@@ -1,6 +1,9 @@
 # Nebula architecture
 
-**Status:** Proposed design. The TypeScript examples illustrate the intended API.
+**Status:** The [Go CLI](cmd/nebula/main.go) runs TypeScript and JavaScript
+pipelines in memory. It uses [Sobek](https://github.com/grafana/sobek) for
+orchestration and a registry of Go handlers for work.
+Persistence, replay, worker processes and the UI are design targets.
 
 Nebula should make a notification as simple as `await notify(message)` and let a
 kernel build share gigabytes of source without copying them through the scheduler.
@@ -10,23 +13,27 @@ runtime decides when work runs, and executors perform the work.**
 ## A pipeline from the author's perspective
 
 ```ts
-const build = transform("build", buildImage)
-const unit = step("unit", runUnitTests)
-const integration = step("integration", runIntegrationTests)
-const publish = step("publish", publishImage)
+import { all, pipeline, step } from "@nebula/sdk"
 
-export const release = pipeline("release", async (commit: string) => {
+type Image = string
+const build = step<string, Image>("build")
+const unit = step<Image>("unit")
+const integration = step<Image>("integration")
+const publish = step<Image>("publish")
+
+export default pipeline("release", async (commit: string) => {
   const image = build(commit)
-  await all([unit(image), integration(image)], { failure: "collect" })
+  await all([unit(image), integration(image)])
   await publish(image)
 })
 ```
 
-Calling `build` constructs a `Task<Image>` without starting a worker. `all`
-requests both checks, which depend on the same image. Nebula resolves the build
-once, then runs the checks concurrently if capacity allows. In `collect` mode,
-the join waits for both checks and throws an aggregate error if either fails.
-Only a successful join reaches `publish`.
+Calling `build` constructs a `Task<Image>` without starting a worker. Awaiting
+`all` requests both checks, which depend on the same image. Nebula resolves the
+build once, then runs the checks concurrently. `all` collects both outcomes
+and throws an aggregate error if either fails. Only a successful join reaches
+`publish`. The [Go integration test](internal/orchestration/run_test.go) supplies
+these four handlers; the CLI has its own [manifest example](examples/manifest.ts).
 
 This is a hybrid of data flow and ordinary control flow. Tasks describe the
 dependencies known so far. Authors can `await` a result and use `if`, loops,
@@ -35,9 +42,11 @@ shows work discovered so far; it cannot predict every future branch.
 
 ## System boundaries
 
+The target architecture keeps the language adapter separate from scheduling:
+
 ```mermaid
 flowchart LR
-    SDK["TypeScript SDK · Node.js"] -->|Commands| R["Go orchestration runtime"]
+    SDK["TypeScript SDK · Sobek"] -->|Commands| R["Go engine"]
     R -->|Recorded results| SDK
     UI["CLI and Solid.js / Ark UI dashboard"] <-->|Run API| R
     R <-->|History, timers, ready work| DB[(SQLite)]
@@ -53,21 +62,71 @@ flowchart LR
 | Executor | One attempt's environment, resource limits, processes, logs and cleanup | Reports an outcome for the assigned attempt. Never retries a business operation on its own. |
 | CLI and dashboard | Starting and inspecting runs, requesting cancellation | Use the same API. Read state derived from history rather than modifying the queue. |
 
-These are logical boundaries. Initially one Go program can host the API,
-scheduler, SQLite store and local process executor. A disposable Node.js process
-runs orchestration code. For TypeScript steps, the executor starts a separate
-handler process with the capabilities that step needs.
+### Decision: JavaScript orchestrates; registered steps do I/O
 
-The local SDK transport uses versioned JSON-RPC over stdio. Reserve stdout for
-protocol frames and route diagnostics to stderr. Messages carry values, handler
-identifiers and artifact references; never send closures or a live process.
-The SDK can multiplex pending requests by ID, so a slow step need not block an
-independent one.
+The pipeline module defines callable tasks. At run time, its default export can
+await a step, inspect the result, handle a failure or decide what to request
+next. A static graph alone cannot express “discover packages, then build each
+one” without moving that control flow into a special scheduler operation.
+
+| Where | Allowed work |
+| --- | --- |
+| Module initialization | Define tasks, constants and pure helpers. The step bridge is installed only after evaluation. |
+| Pipeline body | Compute with small values, branch, loop, compose pipelines and request named steps. |
+| Step handler | Use the capabilities granted by the host, including file access, commands or service clients. Return a result or failure. |
+
+`step<Input, Output>("name")` is a typed reference. Only an entry in the
+run's Go registry makes the step available. For example, `--file` installs
+`readText` with a path selected by the operator. Pipeline code cannot choose
+another path. Separate registries let tests substitute fixtures.
+
+The embedded VM has no Node module loader, filesystem, network, process or
+timer APIs. We remove `Date` and `Math.random`; future time and randomness
+requests should return recorded values. Direct I/O in orchestration would run
+again on replay, possibly duplicating a write or choosing a different branch.
+
+The first resolver accepts only `@nebula/sdk`. Next, allow local helpers and
+pinned, bundleable libraries that work with the same restricted globals.
+Installing a package must never grant it host APIs. For libraries that need
+Node or I/O, a future executor can launch a separate Node step with its own
+dependencies and permissions. Keep heavy computations in steps as well.
+
+### How the Go CLI executes a pipeline today
+
+1. [Compile](internal/orchestration/compile.go) bundles one `.ts` or `.js`
+   entry with the [embedded SDK](internal/orchestration/sdk.ts) using esbuild's
+   Go API. It emits a script so the engine does not depend on Sobek's experimental
+   ESM loader. Check types separately with `tsc --noEmit`.
+2. [Run](internal/orchestration/run.go) creates a fresh Sobek VM and invokes
+   the default export with a JSON input. A task memoizes its promise on first
+   demand. A step request queues a name and a JSON payload, returning a pending
+   promise to the SDK. No live JS objects cross into handlers.
+3. The [engine](internal/engine/engine.go) validates the batch of ready names
+   and JSON payloads before dispatch. Go handlers run concurrently. Once the
+   batch settles, the VM's owning goroutine delivers results in request order,
+   draining promise continuations that can enqueue the next batch.
+4. A final JSON value ends the run. Returning with queued work, an unhandled
+   rejection or a pending root promise with no ready work fails the run.
+   The CLI writes JSON to stdout and logs to stderr.
+
+Batching makes ordering easy to test but a slow handler delays the next turn
+of an independent branch. A later scheduler can resume individual branches
+once it records the order of completions. Today the engine has no persistent
+history, admission limits or replay. It validates JSON syntax; signatures in
+TypeScript are erased and do not verify a handler's schema.
+
+Sobek fits a single Go binary and lets us control the host interface. This is
+for trusted local code. A context deadline can interrupt running JavaScript;
+Go handlers must cooperate with cancellation. There is no process or heap
+isolation for untrusted code.
 
 ## Task semantics
 
-- **Demand starts work.** Awaiting a task, joining it, or resolving a dependent
-  task requests execution. Discarding a handle does nothing. Diagnose discarded
+The Go CLI supports lazy calls, per-handle memoization, callable
+pipelines and collect-mode joins.
+
+- **Demand starts work.** Awaiting a task or resolving a dependent task requests
+  execution. Even `all` is lazy. Discarding a handle does nothing. Diagnose discarded
   operations because an omitted `await` can otherwise silently skip a side effect.
 - **A handle names one logical invocation within a run.** Two consumers of the
   same handle share its eventual result or failure, including any retries. Handles
@@ -81,19 +140,78 @@ independent one.
   secrets, process execution and filesystems. Direct I/O in orchestration would
   make replay unsafe.
 
-The proposed `Task<T>` implements `PromiseLike<T>` for native `await`. JavaScript
-also resolves thenables returned by `async` functions. Use a synchronous helper
-to return a lazy task directly:
+Pipelines are callable too. A child pipeline produces a task like a step but
+opens its own orchestration scope. The parent owns the child until it settles;
+the run owns shared invocation results.
+
+### Decision: lazy calls and native `await`
+
+`Task<T>` implements `PromiseLike<T>`. Normal JavaScript resolution rules
+apply: returning a task from an `async` function, `Promise.resolve(task)` and
+`Promise.all([task])` all request results. Use Nebula's `all` when the graph
+needs a recorded join.
+
+| Authoring construct | Use it to | Result when called |
+| --- | --- | --- |
+| Synchronous helper returning a task | Compose work without executing it | `Task<T>` |
+| Async helper returning a task | Resolve work and return the value | `Promise<T>` |
+| Callable pipeline with an async body | Defer a whole workflow, including its control flow | `Task<T>` |
+
+Use a child pipeline when a result must carry a guarantee. In this example,
+`verifiedImage` returns an image after both checks succeed:
 
 ```ts
-function plan(commit: string) { return build(commit) }          // Task<Image>
-async function resolve(commit: string) { return build(commit) } // Promise<Image>
+const verifiedImage = pipeline("verified-image", async (commit: string) => {
+  const image = build(commit)
+  await all([unit(image), integration(image)])
+  return await image
+})
+
+const release = pipeline("release", async (commit: string) => {
+  await publish(verifiedImage(commit))
+})
 ```
+
+The final `await image` reuses the build result. If a check fails, `publish`
+is blocked because its input failed. In the inline version above,
+the failed join prevents the call to `publish` altogether. Neither invokes the
+publication handler.
+
+Plain objects can group related outputs when that fits the domain. There is no
+required plan wrapper.
 
 Keep runtime bindings scoped to the current run. A process-global mutable
 runtime would let concurrent tests or pipelines accidentally share work.
 
-## From command to recorded result
+### Data and control dependencies
+
+The inline release example has these upstream IDs:
+
+| ID | Invocation | Data inputs | Control predecessors |
+| --- | --- | --- | --- |
+| 1 | `release` | — | — |
+| 2 | `build` | — | — |
+| 3 | `unit` | 2 | — |
+| 4 | `integration` | 2 | — |
+| 5 | `all` | — | 3, 4 |
+| 6 | `publish` | 2 | 5 |
+
+Passing a task handle preserves a **data edge**. Awaiting a result or join
+resumes a continuation with an observed outcome. Record that observation as a
+**control edge** when the continuation requests new work. Constructing a handle
+early does not bypass a later gate. Reusing an existing handle never retrofits
+new dependencies onto work already scheduled.
+
+The join waits for both checks. Publication is only requested on the success
+path. A `catch` branch could instead request a notification after a failed
+join, so a control edge denotes order, not unconditional success. Preserve
+the outcome in history. Do not infer either kind of edge from timestamps or
+by comparing raw values after an `await`.
+
+A durable runtime should record which continuation and join resumed it, so
+unrelated concurrent branches cannot inherit each other's ordering.
+
+## Design target: from command to recorded result
 
 The runtime distinguishes a **command** (a request), an **event** (a fact already
 accepted), and an **attempt** (physical work a worker may perform).
@@ -153,7 +271,7 @@ if (answer === "approved") await deploy(releaseId)
 
 Persist incoming decisions in an inbox keyed by run and request, including ones
 that arrive before the wait is registered. Record a timer deadline and let the
-orchestration process exit. The first accepted decision or timeout closes the
+orchestration VM shut down. The first accepted decision or timeout closes the
 wait in a transaction. Late or duplicate messages cannot trigger deployment.
 
 On resume, rerun the pinned orchestration code against ordered history. Resolve
@@ -202,10 +320,20 @@ resume a run is a recovery error: never silently repeat the producing operation.
 
 ## Delivery and verification
 
-**First milestone:** run one typed pipeline locally from a Go CLI, persist its
-step results in SQLite and inspect them in a Solid.js dashboard with Ark UI.
-Use local processes and filesystem artifacts. Start with the shared-build CI
-example: show one build, two independent checks and a publish gated on both.
+**Working now:** the Go integration test exercises the shared-build
+CI scenario with injected handlers. One build feeds concurrent checks, both
+failures are observable and publication requires both checks to pass.
+
+**First milestone:** record stable invocation IDs, dependencies and outcomes
+for this scenario. Run it with local processes, SQLite history and filesystem
+artifacts. Compare the observed dependencies, failures and published outputs.
+Expose that same trace in the Solid.js/Ark UI dashboard.
+
+For development, a file watcher can recheck code and preview the known graph.
+Changes should never replace the bundle of a running pipeline. Start a fresh
+run on explicit request; reuse eligible transformations through the normal
+cache rules. Keep embedding optional: an SDK may eventually manage the local
+process without requiring a second implementation of orchestration.
 
 **Next:** add crash recovery, durable timers and the event inbox. Exercise the
 same scheduling decisions with an in-memory store, a virtual clock and injected
@@ -230,8 +358,8 @@ Use these five scenarios as acceptance criteria:
 
 ### Open design questions
 
-- Is native `await` worth implicit thenable resolution in async helpers, or
-  should task execution always require an explicit resolver?
+- How should tooling flag unused task handles without warning on intentionally
+  unrequested branches?
 - Which orchestration restrictions can tooling enforce, and which require an
   isolated runtime for deterministic replay?
 - At what point should checkpointing replace replaying a large partition history?
