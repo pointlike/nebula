@@ -64,8 +64,14 @@ export function Status(p: { value: string; badge?: boolean }) {
   </span>
 }
 
+export function stepType(node: Step) {
+  if (node.handler === "workspace.exec") return "exec"
+  if (node.handler === "workspace.snapshot") return "source"
+  return node.handler || node.name
+}
+
 export function StepIcon(p: { node: Step }) {
-  const target = () => p.node.handler || p.node.name
+  const target = () => stepType(p.node)
   return <span class="step-icon" data-type={target()}>
     <Switch fallback={<SquareFunction />}>
       <Match when={p.node.kind === "join"}><GitMerge /></Match>

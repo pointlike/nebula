@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/grafana/sobek"
@@ -22,7 +23,8 @@ type Program struct {
 	digest [sha256.Size]byte
 
 	// v1 pinned the exact entry spelling and used a single source file.
-	filename, source string
+	filename string
+	modules  moduleLoader
 }
 
 // Compile takes the entry as data. It cannot resolve local imports.
@@ -79,20 +81,27 @@ func compileFS(modules fs.FS, entry, filename, version string) (*Program, error)
 }
 
 func compile(fsys fs.FS, entry, filename, source string) (*Program, error) {
-	modules := moduleLoader{fsys, entry, source}
+	modules := moduleLoader{fsys: fsys, entry: entry, source: source, imports: new(sync.Map)}
+	p, err := modules.bundle()
+	if err != nil {
+		return nil, err
+	}
+	// Retain the exact source graph for compatibility, never its filesystem
+	// grant. A reusable Program can outlive an open module root.
+	modules.fsys = nil
+	p.filename, p.modules = filename, modules
+	return p, nil
+}
+
+func (modules moduleLoader) bundle() (*Program, error) {
 	plugin := api.Plugin{Name: "nebula", Setup: modules.setup}
 	// A fixed virtual entry keeps esbuild from probing the user's entry path
 	// as a file or glob. All module identities are relative to the granted FS.
-	p, err := buildProgram(entry, api.BuildOptions{
+	return buildProgram(modules.entry, api.BuildOptions{
 		EntryPoints: []string{"entry"}, Plugins: []api.Plugin{plugin},
 		TsconfigRaw: `{"compilerOptions":{"verbatimModuleSyntax":true}}`,
 		LogOverride: importErrors,
 	})
-	if err != nil {
-		return nil, err
-	}
-	p.filename, p.source = filename, source
-	return p, nil
 }
 
 func buildProgram(filename string, options api.BuildOptions) (*Program, error) {

@@ -68,3 +68,23 @@ type loadedHistory struct {
 func (h loadedHistory) Load(context.Context, string) ([]engine.Event, error) {
 	return h.events, nil
 }
+
+// Named imports tree-shake the workspace module away, but a namespace
+// import can observe the entire build export list. On a v2 mismatch try
+// the original exports, accepting only an exact recorded bundle digest.
+func (h loadedHistory) compatibleBuild(p *Program) *Program {
+	if len(h.events) == 0 {
+		return p
+	}
+	matches := func(p *Program) bool {
+		return strings.HasPrefix(h.events[0].Definition, fmt.Sprintf("%s:%x:", currentVersion, p.digest))
+	}
+	if !matches(p) {
+		modules := p.modules
+		modules.originalBuild = true
+		if old, err := modules.bundle(); err == nil && matches(old) {
+			return old
+		}
+	}
+	return p
+}

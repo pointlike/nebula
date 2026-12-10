@@ -135,8 +135,9 @@ test("both builds share one source snapshot", async () => {
 
 - `mock(stepReference, fixture)` accepts a typed value, an `Error`, or a sync
   or async function. Use a registry name such as `mock("readText", "hello")`
-  for a private step. A missing mock fails the simulation. `exec` and `snapshot`
-  have no real implementations in tests.
+  for a private step. A missing mock fails the simulation. For builds, mock
+  `snapshot` and the operations you use: `exec`, `workspace.exec` or
+  `workspace.snapshot`. See the [workspace tests](sdk/workspace.test.ts).
 - Mock functions receive the resolved arguments, then invocation metadata.
   For example, `mock(compile, (tree, mode) => ({ ...tree, digest: mode }))`
   infers both parameters from the step signature.
@@ -238,9 +239,52 @@ go run ./cmd/nebula export --artifacts ./objects sha256:… ./release
 Existing pipelines can still import `source` and `exec` from `@nebula/sdk`.
 `source()` is the original name for `snapshot()`.
 
+## Keep intermediate files between commands
+
+Use `workspace(tree, async ws => …)` when several commands need to read and
+modify the same files. For example, build and run the C program in one working
+directory, then keep just the executable:
+
+```ts
+import { pipeline } from "@nebula/sdk"
+import { snapshot, workspace } from "@nebula/sdk/build"
+
+export default pipeline("checked-binary", () =>
+  workspace(snapshot(), async ws => {
+    await ws.exec("build", ["make", "MODE=release"])
+    await ws.exec("check", ["./bin/hello", "release"])
+    return ws.snapshot(["bin/hello"])
+  })
+)
+```
+
+`snapshot()` reads the checkout granted by `--source`. `ws.snapshot(paths)`
+captures the selected files **inside the working directory**. In the example,
+the check sees the binary produced by `make` without an intermediate archive.
+The generated `config.h` and object file are discarded when the scope ends.
+
+Each `ws.exec` is a separate step with its own logs, timing and outcome.
+Await operations in order: overlapping operations on the same workspace
+fail. Keep `ws` and its tasks inside the callback. Return a snapshot to pass
+files to another stage. Use standalone `exec` for cacheable commands.
+
+The [multi-stage example](examples/workspace.ts) passes one input task to
+two workspaces. Debug and release each configure, compile, link and check in
+their own writable copy. Only the source and two final binaries are stored:
+
+```sh
+go run ./cmd/nebula run --allow-exec --source examples/hello \
+  --artifacts ./objects --jobs 2 examples/workspace.ts
+```
+
+The runner creates a working copy on the first operation and removes it
+on success, failure or cancellation. If a crash loses a live working copy,
+`resume` stops before dispatching more work. Start a new run with a fresh ID.
+A completed scope replays from recorded results without running commands.
+
 ## Reuse unchanged builds
 
-Run the C example twice with the same artifact store. On the second run, both
+Run [examples/build.ts](examples/build.ts) twice with the same artifact store. On the second run, both
 compilations report `cache hit` on stderr. The two executable checks still run.
 This works with or without SQLite.
 

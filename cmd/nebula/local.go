@@ -69,18 +69,22 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 			return err
 		}
 		run.Steps["exec"] = runner.Handler(project, b.noCache)
+		run.Scopes = map[string]func() *engine.Scope{"workspace": runner.Workspace}
 	}
 	run.Definition += fmt.Sprintf("\x00local-v1\x00%s\x00%s\x00%t", dir, b.source, b.allowExec)
 	run.Verify = func(ctx context.Context, handler string, output json.RawMessage) error {
-		if handler != "exec" && handler != "source" {
+		if handler != "exec" && handler != "source" && handler != "workspace.snapshot" {
 			return nil
 		}
 		var ref *artifact.Ref
 		if err := json.Unmarshal(output, &ref); err != nil {
 			return err
 		}
-		if ref == nil {
+		if ref == nil && handler == "exec" {
 			return nil // A check with no outputs.
+		}
+		if ref == nil {
+			return errors.New("expected a tree artifact")
 		}
 		return store.Verify(ctx, *ref)
 	}

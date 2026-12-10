@@ -45,7 +45,7 @@ func (w *workers) submit(commands []Command, nodes []Node) {
 	w.ready = slices.Grow(w.ready, len(commands))
 	w.done = slices.Grow(w.done, len(commands))
 	for _, cmd := range commands {
-		w.ready = append(w.ready, job{cmd, w.run.Steps[nodes[cmd.ID-1].target()]})
+		w.ready = append(w.ready, job{cmd, w.run.handler(&nodes[cmd.ID-1])})
 	}
 	for range min(len(commands), w.run.Parallelism-w.active) {
 		w.active++

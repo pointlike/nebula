@@ -96,6 +96,45 @@ export default pipeline("manifest", async () => {
 	}
 }
 
+func TestPreWorkspaceV2Replay(t *testing.T) {
+	// Captured before adding workspace. A local with that name must not
+	// be renamed by esbuild when the new module is tree-shaken.
+	p, err := Compile("cmp1.ts", `import { pipeline } from "@nebula/sdk";export default pipeline("p",async()=>{const workspace = () => 1; return workspace() })`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprintf("%x", p.digest); got != "da88f6d006bbba8305feda0999ca7b3bc908b41569c58e22e8241e02bb32b4c9" {
+		t.Fatalf("v2 fingerprint changed: %s", got)
+	}
+
+	files := fstest.MapFS{
+		"namespace.ts": {Data: []byte(`export { default } from "./list.ts"`)},
+		"list.ts":      {Data: []byte(`import * as build from "@nebula/sdk/build"; export default () => Object.keys(build)`)},
+	}
+	p, err = CompileFS(files, "namespace.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(files, "list.ts") // replay must use the compiled source graph
+	ctx := t.Context()
+	store, err := history.Open(ctx, filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const digest = "dab3068390ae4f1db41b63586e0ab666505b0c0aa664d58176e07f0bfc8218c2"
+	input := json.RawMessage("null")
+	def := fmt.Sprintf("sobek-v2:%s:%x:%x", digest, sha256.Sum256(input), sha256.Sum256(nil))
+	if err := store.Append(ctx, "namespace", 0, engine.Event{Kind: engine.Started, Definition: def}); err != nil {
+		t.Fatal(err)
+	}
+	run := engine.Run{ID: "namespace", History: store, Resume: true}
+	out, err := p.Execute(ctx, input, run)
+	if err != nil || string(out) != `["exec","snapshot"]` {
+		t.Fatalf("v2 namespace: %s, %v", out, err)
+	}
+}
+
 func TestCompileFSIdentity(t *testing.T) {
 	files := fstest.MapFS{
 		"entry/main.ts": {Data: []byte(`

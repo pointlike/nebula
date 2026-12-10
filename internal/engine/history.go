@@ -112,6 +112,7 @@ func EventAt(events []Event, i int) Event {
 // first new decision can extend history.
 type journal struct {
 	store   History
+	verify  func(context.Context, string, json.RawMessage) error
 	id      string
 	past    []Event
 	version int
@@ -119,7 +120,7 @@ type journal struct {
 }
 
 func (r Run) open(ctx context.Context) (*journal, error) {
-	j := &journal{store: r.History, id: r.ID}
+	j := &journal{store: r.History, verify: r.Verify, id: r.ID}
 	if r.History == nil && (r.Resume || r.ID != "") {
 		return nil, errors.New("a named run requires history")
 	}
@@ -160,6 +161,24 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 	if err := j.trace.apply(event); err != nil {
 		return err
 	}
+	// A recorded prefix is safe to extend only after *all* outstanding
+	// attempts have outcomes, even when it ends in a partial completion.
+	if j.version+1 == len(j.past) && j.trace.pending != 0 {
+		return ErrIndeterminate
+	}
+	// A terminal failure may also contain successful, undelivered results
+	// from siblings drained by the scheduler. Verify those on replay too.
+	if j.replaying() && j.verify != nil {
+		for _, result := range event.Results {
+			if result.Error != "" {
+				continue
+			}
+			node := &j.trace.Nodes[result.Invocation-1]
+			if err := j.verify(ctx, node.target(), result.Output); err != nil {
+				return fmt.Errorf("recover %s (%d): %w", node.Name, node.ID, err)
+			}
+		}
+	}
 	if j.store != nil && !j.replaying() {
 		// Once a decision is made, finish its commit even if a cancellation
 		// arrives mid-write. Check the original context before more work.
@@ -173,11 +192,6 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 		}
 	}
 	j.version++
-	// A recorded prefix is safe to extend only after *all* outstanding
-	// attempts have outcomes, even when it ends in a partial completion.
-	if j.version == len(j.past) && j.trace.pending != 0 {
-		return ErrIndeterminate
-	}
 	return nil
 }
 
@@ -202,9 +216,17 @@ func sameInvocation(a, b Invocation) bool {
 		slices.Equal(a.Data, b.Data) && slices.Equal(a.Control, b.Control)
 }
 
-func (j *journal) finish(ctx context.Context, turn Turn, failure error, remaining []Result) (json.RawMessage, error) {
+func (j *journal) finish(ctx context.Context, turn Turn, failure, cleanup error, remaining []Result) (json.RawMessage, error) {
 	event := Event{Kind: Finished, Changes: turn.Changes, Results: remaining}
-	if failure != nil {
+	if cleanup != nil {
+		// On replay the recorded message already includes any pipeline failure.
+		if !j.replaying() {
+			cleanup = errors.Join(failure, cleanup)
+		}
+		failure = cleanup
+		event.Failure = failure.Error()
+		event.Issue = &Failure{Kind: "cleanup"}
+	} else if failure != nil {
 		event.Failure = cmp.Or(failure.Error(), "pipeline failed")
 		event.Issue = &Failure{Kind: "pipeline"}
 	} else if j.store != nil {

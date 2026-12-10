@@ -130,6 +130,46 @@ func inspect(t *testing.T, store engine.History, id string) engine.Trace {
 	return trace
 }
 
+func TestReplayScopeCleanupFailure(t *testing.T) {
+	ctx := t.Context()
+	db, err := history.Open(ctx, filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p := compile(t, `
+		import { pipeline, step } from "@nebula/sdk"
+		import { workspace } from "@nebula/sdk/build"
+		export default pipeline("build", async fail => {
+			await workspace({}, async ws => {
+				await ws.exec("write", ["make"])
+				if (fail) throw Error("body failed")
+			})
+			return step("publish")()
+		})
+	`)
+	release := errors.New("cannot clean up scope")
+	scopes := map[string]func() *engine.Scope{
+		"workspace": func() *engine.Scope {
+			return &engine.Scope{
+				Steps: engine.Registry{"workspace.exec": engine.Step(func(context.Context, any) (any, error) { return nil, nil })},
+				Close: func() error { return release },
+			}
+		},
+	}
+	for _, input := range []string{"true", "false"} {
+		run := engine.Run{History: db, ID: input, Scopes: scopes}
+		_, err := p.Execute(ctx, json.RawMessage(input), run)
+		if !errors.Is(err, release) || strings.Contains(err.Error(), "body failed") != (input == "true") {
+			t.Fatalf("unexpected failure: %v", err)
+		}
+		run.Resume, run.Scopes = true, nil
+		if _, replay := p.Execute(ctx, json.RawMessage(input), run); replay == nil || replay.Error() != err.Error() {
+			t.Fatalf("replayed %v, want %v", replay, err)
+		}
+	}
+}
+
 func TestParallelScopesAndReplayedFailure(t *testing.T) {
 	p := compile(t, `
 		import { pipeline, step, all } from "@nebula/sdk"

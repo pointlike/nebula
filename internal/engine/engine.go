@@ -91,11 +91,14 @@ type Advance func([]Result) (Turn, error)
 // Run describes a single execution. Definition pins the code, input and
 // execution profile supplied by the adapter. History is optional.
 type Run struct {
-	ID          string
-	Definition  string
-	History     History
-	Resume      bool
-	Steps       Registry
+	ID         string
+	Definition string
+	History    History
+	Resume     bool
+	Steps      Registry
+	// Optional factories keyed by pipeline handler, local to one execution.
+	Scopes      map[string]func() *Scope
+	active      scopes
 	Parallelism int
 	Observe     func(Observation)
 	// Verify checks recorded results that reference external state before replay.
@@ -110,13 +113,21 @@ func digest(data []byte) string {
 // Execute advances orchestration only on the calling goroutine. Each dispatch
 // is committed before the workers see it; each delivery is committed before
 // next sees it. Neither waits for unrelated outstanding attempts.
-func (r Run) Execute(ctx context.Context, next Advance) (json.RawMessage, error) {
+func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	j, err := r.open(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if len(r.Scopes) != 0 {
+		r.active = make(scopes)
+		defer func() {
+			if cleanup := r.active.close(); cleanup != nil {
+				output, err = nil, errors.Join(err, cleanup)
+			}
+		}()
 	}
 	var pool *workers
 	var results []Result
@@ -125,17 +136,23 @@ func (r Run) Execute(ctx context.Context, next Advance) (json.RawMessage, error)
 		if ctx.Err() != nil {
 			break
 		}
-		if err == nil {
+		if j.version == len(j.past) && len(turn.Commands) != 0 {
+			if err := r.checkResume(j.trace.Nodes, turn.Settled); err != nil {
+				return nil, err
+			}
+		}
+		cleanup := j.releaseScopes(r.active, results, turn.Settled)
+		if err == nil && cleanup == nil {
 			err = r.validate(j, turn)
 		}
-		if err != nil || turn.Output != nil {
+		if err != nil || cleanup != nil || turn.Output != nil {
 			// A rejected root (e.g. Promise.all) can leave other attempts
 			// outstanding. Record their outcomes without resuming the VM.
 			remaining := pool.drain()
 			if ctx.Err() != nil {
 				return nil, j.cancel(ctx, remaining)
 			}
-			return j.finish(ctx, turn, err, remaining)
+			return j.finish(ctx, turn, err, cleanup, remaining)
 		}
 
 		if len(turn.Commands) != 0 {
@@ -149,8 +166,8 @@ func (r Run) Execute(ctx context.Context, next Advance) (json.RawMessage, error)
 			}
 		}
 		if j.replaying() {
-			results, err = r.replay(ctx, j)
-			if err != nil {
+			results = EventAt(j.past, j.version).Results
+			if err := j.commit(ctx, Event{Kind: Completed}); err != nil {
 				return nil, err
 			}
 			continue
@@ -159,7 +176,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (json.RawMessage, error)
 		if len(turn.Commands) == 1 && j.trace.pending == 1 {
 			// No other work can make progress. Keep serial pipelines inline.
 			cmd := turn.Commands[0]
-			results = []Result{r.work(ctx, cmd, r.Steps[j.trace.Nodes[cmd.ID-1].target()])}
+			results = []Result{r.work(ctx, cmd, r.handler(&j.trace.Nodes[cmd.ID-1]))}
 		} else {
 			if pool == nil {
 				pool = newWorkers(ctx, r)
@@ -178,25 +195,6 @@ func (r Run) Execute(ctx context.Context, next Advance) (json.RawMessage, error)
 	return nil, j.cancel(ctx, pool.drain())
 }
 
-func (r Run) replay(ctx context.Context, j *journal) ([]Result, error) {
-	results := EventAt(j.past, j.version).Results
-	if err := j.commit(ctx, Event{Kind: Completed}); err != nil {
-		return nil, err
-	}
-	if r.Verify != nil {
-		for _, result := range results {
-			if result.Error != "" {
-				continue
-			}
-			node := j.trace.Nodes[result.Invocation-1]
-			if err := r.Verify(ctx, node.target(), result.Output); err != nil {
-				return nil, fmt.Errorf("recover %s (%d): %w", node.Name, node.ID, err)
-			}
-		}
-	}
-	return results, nil
-}
-
 func (r Run) validate(j *journal, turn Turn) error {
 	switch {
 	case turn.Output != nil && (len(turn.Commands) != 0 || j.trace.pending != 0):
@@ -208,6 +206,7 @@ func (r Run) validate(j *journal, turn Turn) error {
 	}
 	// Check the whole batch before dispatch. Replayed commands never need
 	// live handlers, but must still match the original graph and input hashes.
+	var closed map[ID]bool
 	for _, cmd := range turn.Commands {
 		if !json.Valid(cmd.Input) {
 			return fmt.Errorf("invocation %d: invalid JSON input", cmd.ID)
@@ -215,18 +214,17 @@ func (r Run) validate(j *journal, turn Turn) error {
 		if j.replaying() && j.past[j.version].Kind == Dispatched {
 			continue
 		}
-		i := int(cmd.ID) - 1
-		var name string
-		switch {
-		case cmd.ID <= 0 || i >= len(j.trace.Nodes)+len(turn.Invocations):
+		step := invocation(j.trace.Nodes, turn.Invocations, cmd.ID)
+		if step == nil {
 			return fmt.Errorf("unknown invocation %d", cmd.ID)
-		case i < len(j.trace.Nodes):
-			name = j.trace.Nodes[i].target()
-		default:
-			name = turn.Invocations[i-len(j.trace.Nodes)].target()
 		}
-		if r.Steps[name] == nil {
-			return fmt.Errorf("step %q is not registered for this run", name)
+		if r.Steps[step.target()] == nil {
+			if closed == nil && len(turn.Settled) != 0 {
+				closed = settledIDs(turn.Settled)
+			}
+			if err := r.bind(j.trace.Nodes, turn.Invocations, closed, step); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

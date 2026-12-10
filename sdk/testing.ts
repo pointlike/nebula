@@ -151,10 +151,22 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
       outcome = { status: "failed", error: new Error("pipeline returned with unjoined work") }
     }
     if (!outcome) {
-      const missing = queue.find(({ row }) => !handlers.has(row.handler))?.row
-      if (missing) {
-        outcome = { status: "failed", error: new Error(`No mock for "${missing.handler}" (step "${missing.name}")`) }
-      } else if (!queue.length && !active) {
+      for (const { row } of queue) {
+        if (!handlers.has(row.handler)) {
+          outcome = { status: "failed", error: new Error(`No mock for "${row.handler}" (step "${row.name}")`) }
+          break
+        }
+        // A caller may catch a workspace's rejection and request more
+        // work before its last queued command reaches the host.
+        if (row.handler === "workspace.exec" || row.handler === "workspace.snapshot") {
+          const scope = trace[row.parent - 1]
+          if (scope?.handler !== "workspace" || scope.status !== "pending") {
+            outcome = { status: "failed", error: new Error(`workspace scope ${row.parent} returned with unjoined work`) }
+            break
+          }
+        }
+      }
+      if (!queue.length && !active) {
         outcome = { status: "failed", error: new Error("pipeline stalled: pending promise with no ready steps") }
       }
     }

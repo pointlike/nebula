@@ -42,7 +42,7 @@ func ExecuteFile(ctx context.Context, filename, root string, input json.RawMessa
 func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
 	return execute(ctx, input, run, func(version string) (*Program, error) {
 		if version == legacyVersion {
-			return compileV1(p.filename, p.source)
+			return compileV1(p.filename, p.modules.source)
 		}
 		return p, nil
 	})
@@ -62,6 +62,9 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, prepare
 		return nil, err
 	}
 	if run.History != nil {
+		if h, ok := run.History.(loadedHistory); ok && version == currentVersion {
+			p = h.compatibleBuild(p)
+		}
 		run.Definition = fmt.Sprintf("%s:%x:%x:%x", version, p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
 	}
 	vm := sobek.New()

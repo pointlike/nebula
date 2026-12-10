@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -57,48 +58,83 @@ func (r Runner) Exec(ctx context.Context, spec Command) (*artifact.Ref, error) {
 }
 
 func (r Runner) execute(ctx context.Context, spec Command) (result *artifact.Ref, err error) {
-	tmp, err := os.MkdirTemp(r.TempDir, "work-")
+	dir, err := r.materialize(ctx, spec.Input)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		err = errors.Join(err, os.RemoveAll(tmp))
+		err = errors.Join(err, dir.close())
 	}()
-	work := filepath.Join(tmp, "workspace")
-	if spec.Input == nil {
-		err = os.Mkdir(work, 0700)
-	} else if spec.Input.Kind != "tree" {
-		return nil, fmt.Errorf("unsupported input artifact %q", spec.Input.Kind)
-	} else {
-		err = r.Store.Materialize(ctx, spec.Input.Digest, work)
-	}
-	if err != nil {
+	if err := r.runProcess(ctx, spec, dir); err != nil {
 		return nil, err
-	}
-	if err := r.runProcess(ctx, spec, work, tmp); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("%s: %w", spec.Argv[0], err)
 	}
 	if len(spec.Outputs) == 0 {
 		return nil, nil
 	}
-	ref, err := r.Store.Snapshot(ctx, work, spec.Outputs)
+	ref, err := r.Store.Snapshot(ctx, dir.work, spec.Outputs)
 	if err != nil {
 		return nil, err
 	}
 	return &ref, nil
 }
 
-func (r Runner) runProcess(ctx context.Context, spec Command, work, tmp string) error {
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "TMPDIR=" + tmp}
+type workdir struct{ tmp, work string }
+
+func (d workdir) close() error {
+	if err := os.RemoveAll(d.tmp); !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	// Build tools can leave read-only or inaccessible directories. Only
+	// repair directories in this private tree, never files or symlink targets.
+	if err := filepath.WalkDir(d.tmp, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.IsDir() {
+			return os.Chmod(path, 0700)
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	return os.RemoveAll(d.tmp)
+}
+
+func (r Runner) materialize(ctx context.Context, input *artifact.Ref) (workdir, error) {
+	tmp, err := os.MkdirTemp(r.TempDir, "work-")
+	if err != nil {
+		return workdir{}, err
+	}
+	dir := workdir{tmp, filepath.Join(tmp, "workspace")}
+	if input == nil {
+		err = os.Mkdir(dir.work, 0700)
+	} else if input.Kind != "tree" {
+		err = fmt.Errorf("unsupported input artifact %q", input.Kind)
+	} else {
+		err = r.Store.Materialize(ctx, input.Digest, dir.work)
+	}
+	if err != nil {
+		return workdir{}, errors.Join(err, dir.close())
+	}
+	return dir, nil
+}
+
+func (r Runner) runProcess(ctx context.Context, spec Command, dir workdir) error {
+	err := r.launch(ctx, spec, dir)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%s: %w", spec.Argv[0], err)
+	}
+	return nil
+}
+
+func (r Runner) launch(ctx context.Context, spec Command, dir workdir) error {
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir.tmp, "TMPDIR=" + dir.tmp}
 	for _, key := range slices.Sorted(maps.Keys(spec.Env)) {
 		env = append(env, key+"="+spec.Env[key])
 	}
 	for delay := time.Millisecond; ; delay *= 2 {
 		cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
-		cmd.Dir, cmd.Env = work, env
+		cmd.Dir, cmd.Env = dir.work, env
 		cmd.Stdout = engine.LogWriter(ctx, "stdout", r.Logs)
 		cmd.Stderr = engine.LogWriter(ctx, "stderr", r.Logs)
 		cmd.WaitDelay = 2 * time.Second

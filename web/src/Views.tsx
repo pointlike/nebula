@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
 import { ChevronDown, ChevronUp, FileBox, Search, X } from "lucide-solid"
-import { Artifact, CopyButton, Detail, duration, elapsed, label, Log, Selection, size, Status, Step, StepIcon, time, Values } from "./model"
+import { Artifact, CopyButton, Detail, duration, elapsed, label, Log, Selection, size, Status, Step, StepIcon, stepType, time, Values } from "./model"
 
 export function Timeline(p: Selection & { run: Detail }) {
   const start = () => p.run.startedAt || 0
@@ -109,7 +109,7 @@ export function Inspector(p: {
   const deps = () => [...(p.node.data || []), ...(p.node.control || [])]
   const command = createMemo(() => {
     const argv = (p.values?.input as { argv?: string[] } | undefined)?.argv
-    if (p.node.handler !== "exec" || !Array.isArray(argv)) return
+    if (stepType(p.node) !== "exec" || !Array.isArray(argv)) return
     return argv.map(arg => /^[\w./:=+-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" ")
   })
   return <Tabs.Root class="inspector" classList={{ expanded: expanded() }} defaultValue="Overview">

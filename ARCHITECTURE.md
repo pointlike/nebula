@@ -307,7 +307,10 @@ includes the compiled output of transitive imports. Edits that leave the
 bundle identical, such as a change to an erased type, keep the same digest.
 The CLI checks the history version before compiling: `sobek-v2` bundles local
 modules, while `sobek-v1` uses the [frozen SDK](internal/orchestration/sdk-v1.ts)
-and the original entry path spelling. Replay verifies the fingerprint, then
+and the original entry path spelling. For older v2 bundles that enumerated the
+build module's exports, Nebula can retry compilation with the original export
+list. It uses the same captured sources and requires an exact digest match.
+Replay verifies the fingerprint, then
 compares each decision with recorded names, IDs, dependency edges, settlements
 and attempt input hashes. Each `completed` event supplies one group of
 results, including failures, without calling handlers. Older
@@ -438,8 +441,8 @@ come from recorded runtime decisions. A **rerun** instead starts a new run.
 
 ### Local process steps
 
-The [build pipeline](examples/build.ts) demonstrates the same layout needed
-for two configurations of a kernel checkout:
+The [build pipeline](examples/build.ts) runs two configurations of a small C
+project from a shared source snapshot:
 
 ```ts
 import { exec, snapshot } from "@nebula/sdk/build"
@@ -468,9 +471,9 @@ Invocation names and handler identities are both checked during replay.
    or syncs and atomically renames the new archive under its SHA-256 digest.
    Concurrent identical snapshots share one object. The reference contains
    `kind`, `digest` and archive `size`.
-2. The [local runner](internal/local/runner.go) creates a workspace per attempt,
-   extracting and verifying the input in one pass. Consumers share no writable
-   files. The child receives a literal argument vector, the host `PATH`, private
+2. For standalone `exec`, the [local runner](internal/local/runner.go) creates
+   a workspace per attempt and verifies the input as it extracts it. No writable
+   files are shared. The child receives a literal argument vector, the host `PATH`, private
    `HOME` and `TMPDIR` and any requested environment variables. Its streams go to
    stderr. This is host execution with the user's permissions.
 3. After a successful exit, the runner snapshots only the declared paths. A
@@ -481,9 +484,33 @@ Invocation names and handler identities are both checked during replay.
 4. `nebula export` restores a verified tree into a new directory. A missing or
    corrupt artifact is a recovery error. It never triggers a silent rebuild.
 
-For kernel-scale trees, reflinks or OverlayFS could reduce copying without
-changing this contract. A shared mutable workspace would require worker
-affinity, serialized mutations and recovery from a snapshot or clean rebuild.
+### Scoped mutable workspaces
+
+The [workspace helper](internal/orchestration/workspace.ts) implements
+`workspace(tree, body)` as a lazy pipeline. Its data dependency is the input
+tree. Each `ws.exec` or `ws.snapshot` is an individual step; the parent
+invocation identifies the scope. Only the input reference and arguments
+cross the host boundary. The working directory stays local to the executor.
+
+With `--allow-exec`, the [local executor](internal/local/workspace.go)
+materializes the tree on the first operation. The [scheduler](internal/engine/scopes.go)
+binds handlers to the scope and rejects overlapping operations. No worker
+slot needs to wait for the callback to finish. On settlement the scheduler
+releases the directory as soon as its last handler has returned. On early
+exit it drains workers before cleaning up remaining scopes.
+
+The callback can publish selected files with `ws.snapshot(paths)`. Later
+writes cannot change that artifact. A command in a mutable workspace depends
+on all prior changes to the directory, so it cannot use the standalone
+`exec` cache key. Independent scopes can run concurrently against the same
+input artifact.
+
+Replay verifies recorded artifacts without creating directories or running
+commands. Before extending the journal, the scheduler checks for any open
+scope with a recorded operation. If one remains open after delivering the
+last result, it refuses the entire next dispatch, even in unrelated branches.
+A snapshot records selected files, not a checkpoint of all mutable state.
+Once the callback settles, downstream work can resume from its result.
 
 ### Incremental builds
 
@@ -533,7 +560,10 @@ both checks without dispatching a second build.
 
 The [local build test](cmd/nebula/local_test.go) compiles and executes debug
 and release binaries, exports the published trees and resumes without a live
-checkout. It also checks that a missing artifact stops replay.
+checkout. It also checks that a missing artifact stops replay. The
+[workspace tests](cmd/nebula/workspace_test.go) exercise the same project in
+separate configure, compile, link and check steps, including cancellation,
+cleanup and interrupted histories.
 
 The [dashboard integration test](internal/dashboard/server_test.go) uses
 separate writer and reader connections to observe logs before completion and
