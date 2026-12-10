@@ -12,6 +12,7 @@ export type Host = {
   declare: (kind: Kind, name: string, parent: number, data: number[], control: number[], handler: string) => number
   settle: (id: number, status: "passed" | "failed" | "blocked") => void
   retry: (id: number, policy: Retry) => void
+  schedule: (id: number, options: string) => void
   request: (id: number, input: string, arity: number) => Promise<string>
 }
 
@@ -26,6 +27,8 @@ function current() {
 }
 
 export const hooks = {
+  __nebulaSchedule(id: number, options: string) { current().schedule(id, options) },
+  __nebulaPolicy(_options: string) { /* admission belongs to the coordinator */ },
   get __nebulaScope() { return current().scope },
   get __nebulaDeclare() { return current().declare },
   get __nebulaSettle() { return current().settle },

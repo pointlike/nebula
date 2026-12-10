@@ -1,0 +1,443 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sync"
+	"time"
+
+	"nebula/internal/cluster"
+	"nebula/internal/engine"
+	"nebula/internal/history"
+	"nebula/internal/orchestration"
+	"nebula/internal/runs"
+	"nebula/internal/scheduler"
+)
+
+// All admission is bounded, including runs blocked on an exclusive group.
+// Queueing for a run gate reserves no agent capacity or execution permits.
+type coordinator struct {
+	ctx       context.Context
+	store     *history.SQLite
+	ledger    *cluster.Ledger
+	profile   engine.Run
+	hub       *cluster.Hub
+	scheduler *scheduler.Scheduler
+	timeout   time.Duration
+	logs      io.Writer
+	cfg       serverConfig
+	mu        sync.Mutex
+	live      map[string]*running
+	groups    map[string][]*running
+	admitting []*running // submissions whose root policy is still unknown
+	wg        sync.WaitGroup
+	wake      chan struct{}
+}
+
+type running struct {
+	ID       string `json:"id"`
+	Queue    string `json:"queue"`
+	Priority string `json:"priority"`
+	Group    string `json:"group,omitempty"`
+	Status   string `json:"status"`
+	cancel   context.CancelFunc
+	open     chan struct{}
+	turn     chan struct{}
+}
+
+type reply struct {
+	out json.RawMessage
+	err error
+}
+
+// Admission is serialized only while reserving a run ID. SQLite is the durable
+// submission inbox; its identity survives a suspension and wake-up.
+func (c *coordinator) launch(id string, s orchestration.Snapshot, resume bool, version int, fresh bool) (<-chan reply, error) {
+	if id == "" || len(id) > 256 || s.Timeout <= 0 || s.Jobs < 0 || !json.Valid([]byte(s.Input)) {
+		return nil, errors.New("invalid submission")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return nil, c.ctx.Err()
+	}
+	if c.live[id] != nil {
+		return nil, engine.ErrConflict
+	}
+	if len(c.live) >= c.cfg.MaxRuns {
+		return nil, errors.New("active run admission limit reached")
+	}
+	policy := scheduler.Policy{Queue: s.Queue, Priority: s.Priority}
+	if err := c.scheduler.Begin(id, policy); err != nil {
+		return nil, err
+	}
+	if fresh {
+		data, err := json.Marshal(s)
+		if err == nil {
+			err = c.ledger.Submit(c.ctx, id, c.profile.ResumeKey, data, s.Priority)
+		}
+		if err != nil {
+			c.scheduler.End(id)
+			return nil, err
+		}
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, min(c.timeout, s.Timeout))
+	r := &running{ID: id, Queue: s.Queue, Priority: s.Priority, Status: "running", open: make(chan struct{}), cancel: cancel}
+	r.turn = make(chan struct{})
+	if len(c.admitting) == 0 {
+		close(r.turn)
+	}
+	c.admitting = append(c.admitting, r)
+	c.live[id] = r
+	done := make(chan reply, 1)
+	c.wg.Go(func() {
+		defer cancel()
+		res := c.execute(ctx, r, s, resume, version)
+		if resume && version == 0 {
+			c.hub.EndRecovery(id)
+		}
+		res.err = c.finish(ctx, r, res.err)
+		done <- res
+	})
+	return done, nil
+}
+
+// Compilation is parallel. Only group admission must observe submission
+// order, so a slow older bundle cannot supersede a newer one. Release the
+// next entrant before waiting for a group slot. The caller holds c.mu.
+func (c *coordinator) admitted(r *running) {
+	if r.turn == nil {
+		return
+	}
+	r.turn = nil
+	i := slices.Index(c.admitting, r)
+	c.admitting = slices.Delete(c.admitting, i, i+1)
+	if i == 0 && len(c.admitting) > 0 {
+		close(c.admitting[0].turn)
+	}
+}
+
+func (c *coordinator) policy(ctx context.Context, r *running, raw string) error {
+	var opts struct{ Queue, Priority, Group, Policy string }
+	if err := json.Unmarshal([]byte(raw), &opts); err != nil {
+		return err
+	}
+	if r.turn == nil {
+		return errors.New("root policy already set")
+	}
+	if opts.Group != "" {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-r.turn:
+		}
+	}
+	c.mu.Lock()
+	c.admitted(r)
+	if ctx.Err() != nil {
+		c.mu.Unlock()
+		return ctx.Err()
+	}
+	if r.Queue == "" {
+		r.Queue = opts.Queue
+	}
+	if r.Priority == "" {
+		r.Priority = opts.Priority
+	}
+	// The root's policy runs before the first ready request. A nested
+	// pipeline cannot change scheduling policy for an existing run.
+	if err := c.scheduler.Configure(r.ID, scheduler.Policy{Queue: r.Queue, Priority: r.Priority}); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if opts.Group == "" {
+		c.mu.Unlock()
+		return nil
+	}
+	queue := c.groups[opts.Group]
+	switch opts.Policy {
+	case "", "queue":
+	case "reject":
+		if len(queue) > 0 {
+			c.mu.Unlock()
+			return fmt.Errorf("run group %q is busy", opts.Group)
+		}
+	case "latest", "cancel-previous":
+		if len(queue) > 0 {
+			for _, prev := range queue[1:] {
+				prev.Status = "superseded"
+				prev.cancel()
+			}
+			queue = queue[:1]
+			if opts.Policy == "cancel-previous" {
+				queue[0].cancel()
+			}
+		}
+	default:
+		c.mu.Unlock()
+		return errors.New("invalid run concurrency policy")
+	}
+	r.Group = opts.Group
+	c.groups[r.Group] = append(queue, r)
+	if len(queue) == 0 {
+		c.mu.Unlock()
+		return nil
+	}
+	r.Status = "queued"
+	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.open:
+		return ctx.Err()
+	}
+}
+
+func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.admitted(r) // failed compilation, initialization or cancellation
+	c.scheduler.End(r.ID)
+	delete(c.live, r.ID)
+	if r.Group != "" {
+		q := c.groups[r.Group]
+		for i, node := range q {
+			if node != r {
+				continue
+			}
+			q = append(q[:i], q[i+1:]...)
+			if len(q) == 0 {
+				delete(c.groups, r.Group)
+			} else {
+				c.groups[r.Group] = q
+				if i == 0 {
+					q[0].Status = "running"
+					close(q[0].open)
+				}
+			}
+			break
+		}
+	}
+	// A cancellation can win while a waking run is still queued for its
+	// group, before replay claims the timer, or just as the VM suspends.
+	// Serialize the final check with operator actions and supersession.
+	var waiting *engine.WaitingError
+	if ctx.Err() != nil && c.ctx.Err() == nil && (errors.Is(err, ctx.Err()) || errors.As(err, &waiting)) {
+		err = c.cancelPending(r.ID, ctx.Err())
+	}
+	if err != nil && !errors.As(err, &waiting) && !errors.Is(err, engine.ErrConflict) {
+		fmt.Fprintf(c.logs, "run %q: %v\n", r.ID, err)
+	} else if err == nil {
+		fmt.Fprintf(c.logs, "run %q finished\n", r.ID)
+	}
+	// Keep the inbox through suspension: a crash can follow a Fired
+	// claim before its next ready attempt gets a chance to run.
+	if errors.As(err, &waiting) {
+		select {
+		case c.wake <- struct{}{}:
+		default:
+		}
+		return err
+	}
+	if err == nil || errors.Is(err, engine.ErrCanceled) {
+		c.ledger.Forget(c.ctx, r.ID)
+	} else if c.ctx.Err() == nil {
+		events, e := c.store.InspectEvents(c.ctx, r.ID, false)
+		if e == nil && (len(events) == 0 || events[len(events)-1].Kind == engine.Finished || events[len(events)-1].Kind == engine.Canceled) {
+			c.ledger.Forget(c.ctx, r.ID)
+		}
+	}
+	return err
+}
+
+func (c *coordinator) cancelPending(id string, cause error) error {
+	events, err := c.store.InspectEvents(c.ctx, id, false)
+	if err != nil {
+		return err
+	}
+	if len(events) == 0 || events[len(events)-1].Kind == engine.Canceled {
+		return errors.Join(engine.ErrCanceled, cause)
+	}
+	if events[len(events)-1].Kind == engine.Finished {
+		return cause
+	}
+	kind := engine.Canceled
+	if errors.Is(cause, context.DeadlineExceeded) {
+		kind = "timeout"
+	}
+	stop := engine.Event{Kind: engine.Canceled, At: time.Now().UnixMicro(), Failure: cause.Error(), Issue: &engine.Failure{Kind: kind}}
+	// The same trace validator used by replay rejects a terminal event
+	// without results if any authorized attempt is still unaccounted for.
+	if _, err := engine.Inspect(append(events, stop)); err != nil {
+		return fmt.Errorf("%w: %v", engine.ErrIndeterminate, err)
+	}
+	if err := c.store.Append(c.ctx, id, len(events), stop); err != nil {
+		return err
+	}
+	return errors.Join(engine.ErrCanceled, cause)
+}
+
+func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.Snapshot, resume bool, version int) reply {
+	p, err := s.Compile()
+	if err != nil {
+		return reply{err: err}
+	}
+	run := c.profile
+	run.ID, run.Resume, run.ExpectedVersion = r.ID, resume, version
+	run.Parallelism, run.Private = s.Jobs, !s.Previews
+	run.Scheduler = c.scheduler
+	run.Offer = c.hub.Offer
+	run.Reconcile = c.hub.Reconcile
+	run.CloseRemoteScope = c.hub.CloseScope
+	run.ResumeData = func() ([]byte, error) {
+		c.mu.Lock()
+		s.Priority, s.Queue = r.Priority, r.Queue
+		c.mu.Unlock()
+		return json.Marshal(s)
+	}
+	service := runs.Service{Store: c.store}
+	exec, flush := service.Record(ctx, &run)
+	run.ApplyPolicy = func(raw string) error { return c.policy(exec, r, raw) }
+	out, err := p.Execute(exec, json.RawMessage(s.Input), run)
+	return reply{out, errors.Join(err, flush())}
+}
+
+func (c *coordinator) change(ctx context.Context, op change) error {
+	switch op.Action {
+	case "preempt":
+		return c.scheduler.Preempt(op.ID)
+	case "priority":
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		r := c.live[op.ID]
+		if r == nil {
+			return runs.ErrNotFound
+		}
+		if err := c.scheduler.SetPriority(op.ID, op.Value); err != nil {
+			return err
+		}
+		r.Priority = op.Value
+		return c.ledger.Priority(ctx, op.ID, op.Value)
+	case "drain", "undrain":
+		drain := op.Action == "drain"
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err := c.hub.Drain(op.ID, drain); err != nil {
+			return err
+		}
+		return c.ledger.Hold(ctx, "agent", op.ID, drain)
+	case "pause", "unpause":
+		pause := op.Action == "pause"
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err := c.scheduler.Pause(op.ID, pause); err != nil {
+			return err
+		}
+		return c.ledger.Hold(ctx, "queue", op.ID, pause)
+	case "cancel":
+		c.mu.Lock()
+		if r := c.live[op.ID]; r != nil {
+			r.cancel()
+			c.mu.Unlock()
+			return nil
+		}
+		c.mu.Unlock()
+		ok, err := (runs.Service{Store: c.store}).Cancel(ctx, op.ID)
+		if err == nil && !ok {
+			return runs.ErrNotFound
+		}
+		return err
+	default:
+		return errors.New("unknown scheduling action")
+	}
+}
+
+func (c *coordinator) recover() error {
+	if err := c.hub.RestoreHolds(c.ctx); err != nil {
+		return err
+	}
+	saved, err := c.ledger.Saved(c.ctx, c.profile.ResumeKey)
+	if err != nil {
+		return err
+	}
+	// Rebuild pending permits across the entire inbox before any writer
+	// can admit a new attempt on the embedded agent.
+	for _, item := range saved {
+		if item.Kind == engine.Waiting {
+			continue
+		}
+		if item.Kind == engine.Canceled || item.Kind == engine.Finished {
+			if err := c.ledger.Forget(c.ctx, item.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		if item.Kind != "" {
+			events, err := c.store.InspectEvents(c.ctx, item.ID, false)
+			if err != nil {
+				return err
+			}
+			trace, err := engine.Inspect(events)
+			if err != nil {
+				return err
+			}
+			if err := c.hub.Expect(c.ctx, item.ID, trace); err != nil {
+				return err
+			}
+		}
+	}
+	for _, item := range saved {
+		if item.Kind == engine.Waiting || item.Kind == engine.Finished || item.Kind == engine.Canceled {
+			continue
+		}
+		var s orchestration.Snapshot
+		if err := json.Unmarshal(item.Data, &s); err != nil {
+			return err
+		}
+		s.Priority = item.Priority
+		if _, err := c.launch(item.ID, s, item.Kind != "", 0, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *coordinator) watch() error {
+	for c.ctx.Err() == nil {
+		w, err := c.store.NextWake(c.ctx, c.profile.ResumeKey)
+		if err != nil {
+			return err
+		}
+		delay := time.Second
+		if w.Metadata != nil {
+			var s orchestration.Snapshot
+			err = json.Unmarshal(w.Metadata, &s)
+			if err == nil {
+				_, err = c.launch(w.ID, s, true, w.Version, false)
+			}
+			// The firing deletes this version. Delay stale candidates without
+			// blocking an unrelated run behind a slow worker.
+			if err == nil || errors.Is(err, engine.ErrConflict) {
+				delay = 250 * time.Millisecond
+			}
+			if err := c.store.Snooze(c.ctx, w, time.Now().Add(delay)); err != nil {
+				return err
+			}
+			continue
+		}
+		if w.Ready != 0 {
+			delay = min(delay, time.Until(time.UnixMicro(w.Ready)))
+		}
+		select {
+		case <-c.ctx.Done():
+			return nil
+		case <-c.wake:
+		case <-time.After(delay):
+		}
+	}
+	return nil
+}

@@ -103,7 +103,9 @@ func TestPreWorkspaceV2Replay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprintf("%x", p.digest); got != "da88f6d006bbba8305feda0999ca7b3bc908b41569c58e22e8241e02bb32b4c9" {
+	const recorded = "da88f6d006bbba8305feda0999ca7b3bc908b41569c58e22e8241e02bb32b4c9"
+	h := loadedHistory{events: []engine.Event{{Kind: engine.Started, Definition: currentVersion + ":" + recorded + ":"}}}
+	if got := fmt.Sprintf("%x", h.compatibleBuild(p).digest); got != recorded {
 		t.Fatalf("v2 fingerprint changed: %s", got)
 	}
 

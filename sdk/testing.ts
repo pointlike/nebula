@@ -41,6 +41,13 @@ export type Invocation = Info & {
   data: number[]
   control: number[]
   status: "pending" | "passed" | "failed" | "blocked"
+  scheduling?: {
+    resources: { cpuMillis: number, memory: number, disk: number }
+    requires?: import("../internal/orchestration/scheduling.ts").Requirements
+    concurrency?: { group: string, limit: number }
+    preferredCPUMillis: number
+    preemption?: string
+  }
 }
 
 type Payload<A extends unknown[]> = A extends [] ? null : A extends [infer I] ? I : A
@@ -141,6 +148,9 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
     retry(id, policy) {
       policies.set(id, policy)
     },
+    schedule(id, raw) {
+      trace[id - 1].scheduling = JSON.parse(raw)
+    },
     request(id, payload, arity) {
       return new Promise((resolve, reject) => {
         queue.push({ row: trace[id - 1], payload, arity, resolve, reject, retry: policies.get(id), attempt: 0 })
@@ -164,6 +174,7 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
   // Fire the next virtual deadline only after the current turn drains. A
   // retry reuses both the original JSON payload and the pending resolver.
   const timers: { at: number, request: Request }[] = []
+  const permits = new Map<string, { used: number, limit: number, waiting: Request[], head: number }>()
   let elapsedMs = 0
   let ordered = true
 
@@ -173,9 +184,24 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
   }
 
   function dispatch(request: Request) {
+    const group = request.row.scheduling?.concurrency
+    let permit = group && permits.get(group.group)
+    if (group) {
+      if (!permit) permits.set(group.group, permit = { used: 0, limit: group.limit, waiting: [], head: 0 })
+      if (permit.used >= group.limit) {
+        permit.waiting.push(request)
+        return
+      }
+      permit.used++
+    }
     active++
     void invoke(request, handlers.get(request.row.handler)!, history, elapsedMs).then(delay => {
       active--
+      if (permit && group) {
+        permit.used--
+        if (permit.head < permit.waiting.length && outcome?.status !== "failed") dispatch(permit.waiting[permit.head++])
+        if (!permit.used) permits.delete(group.group)
+      }
       if (delay !== undefined && outcome?.status !== "failed") {
         defer(request, delay)
       }
@@ -191,8 +217,19 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
       outcome = { status: "failed", error: new Error("pipeline returned with unjoined work") }
     }
     if (!outcome) {
+      let limits: Map<string, number> | undefined
       for (const { row } of queue) {
         if (row.kind === "timer") continue
+        const group = row.scheduling?.concurrency
+        if (group) {
+          limits ??= new Map()
+          const previous = permits.get(group.group)?.limit ?? limits.get(group.group)
+          if (previous && previous !== group.limit) {
+            outcome = { status: "failed", error: new Error(`Conflicting limits for concurrency group "${group.group}"`) }
+            break
+          }
+          limits.set(group.group, group.limit)
+        }
         if (!handlers.has(row.handler)) {
           outcome = { status: "failed", error: new Error(`No mock for "${row.handler}" (step "${row.name}")`) }
           break

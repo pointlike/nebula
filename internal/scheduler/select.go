@@ -1,0 +1,183 @@
+package scheduler
+
+import (
+	"cmp"
+	"slices"
+	"time"
+)
+
+const (
+	ageInterval  = 30 * time.Second
+	maxBackfills = 8
+)
+
+func (t *ticket) priority(now int64) int {
+	p := t.owner.run.priority
+	if p == 0 || p == 4 {
+		return p
+	}
+	age := max(0, now-t.QueuedAt) / ageInterval.Microseconds()
+	return min(3, p+int(age))
+}
+
+// Only explicitly critical work can cut across queues. Aging raises
+// ordinary work up to high, and idle never competes for a fair share.
+func (t *ticket) class() int {
+	switch t.owner.run.priority {
+	case 0:
+		return 0
+	case 4:
+		return 2
+	}
+	return 1
+}
+
+func (c *Session) blocked() string {
+	r, q := c.run, c.run.queue
+	switch {
+	case c.ctx.Err() != nil:
+		return "canceled"
+	case q.paused:
+		return "queue paused"
+	case r.active == 0 && q.MaxConcurrentRuns > 0 && q.activeRuns >= q.MaxConcurrentRuns:
+		return "queue run limit"
+	case c.limit > 0 && r.active >= c.limit:
+		return "run parallelism limit"
+	}
+	return ""
+}
+
+type candidate struct {
+	t     *ticket
+	index int
+	agent *runner
+}
+
+// Weighted virtual starts between queues; within a queue, priority then
+// least recently served run. A fresh or previously idle queue cannot bank
+// unlimited credit. Equal deadlines always have a stable tie breaker.
+func (a *ticket) before(b *ticket, now int64) bool {
+	ar, br := a.owner.run, b.owner.run
+	aq, bq := ar.queue, br.queue
+	return cmp.Or(cmp.Compare(b.class(), a.class()), cmp.Compare(aq.pass, bq.pass), cmp.Compare(aq.last, bq.last),
+		cmp.Compare(b.priority(now), a.priority(now)), cmp.Compare(ar.last, br.last),
+		cmp.Compare(a.seq, b.seq)) < 0
+}
+
+func (s *Scheduler) pick(now int64) candidate {
+	// Backfill resource holes, but after a bounded number of starts or
+	// sufficient age, drain one compatible agent for the blocked ticket.
+	// All other agents continue to make progress.
+	var held *runner
+	var protected candidate
+	if t := s.protect; t != nil {
+		if t.class() != 0 && t.owner.blocked() == "" {
+			free, possible, _ := s.placement(t, nil)
+			if free != nil {
+				protected = candidate{t, slices.Index(t.owner.ready, t), free}
+			}
+			held = possible
+		}
+		if held == nil {
+			s.protect = nil
+		}
+	}
+	var best candidate
+	var protect *ticket
+	for _, r := range s.runs {
+		c := r.session
+		if c == nil || len(c.ready) == 0 || c.blocked() != "" || c.permitsFull() {
+			continue
+		}
+		for i := 0; i < len(c.ready); i += c.ready[i].width {
+			t := c.ready[i]
+			free, possible, _ := s.placement(t, held)
+			if free != nil {
+				if best.t == nil || t.before(best.t, now) {
+					best = candidate{t, i, free}
+				}
+				break
+			}
+			if held == nil && possible != nil && t.class() != 0 &&
+				(s.grants-t.after >= maxBackfills || now-t.QueuedAt >= ageInterval.Microseconds()) &&
+				(protect == nil || t.seq < protect.seq) {
+				protect = t
+			}
+		}
+	}
+	if protected.t != nil && (best.t == nil || best.t.class() != 2 || protected.t.class() == 2) {
+		return protected
+	}
+	if protect != nil {
+		s.protect = protect
+		return s.pick(now)
+	}
+	return best
+}
+
+func (s *Scheduler) schedule() {
+	if s.waiting == 0 {
+		return
+	}
+	now := s.now().UnixMicro()
+	for s.waiting > 0 {
+		// Avoid scanning a wide backlog every time a fleet fills up.
+		space := false
+		for _, a := range s.agents {
+			if !a.draining && (a.MaxConcurrent == 0 || a.active < a.MaxConcurrent) && a.used.CPUMillis < a.Capacity.CPUMillis {
+				space = true
+				break
+			}
+		}
+		if !space {
+			s.reclaim()
+			return
+		}
+		winner := s.pick(now)
+		if winner.t == nil {
+			s.reclaim()
+			return
+		}
+		s.reserve(winner, now)
+	}
+}
+
+func (s *Scheduler) reserve(w candidate, now int64) {
+	t, a := w.t, w.agent
+	c := t.owner
+	r, q := c.run, c.run.queue
+	if w.index <= len(c.ready)/2 {
+		// Backfill behind a blocked head without shifting the backlog.
+		copy(c.ready[1:w.index+1], c.ready[:w.index])
+		c.ready[0] = nil
+		c.ready = c.ready[1:]
+	} else {
+		c.ready = slices.Delete(c.ready, w.index, w.index+1)
+	}
+	if s.protect == t {
+		s.protect = nil
+	}
+	q.waiting--
+	s.waiting--
+	s.grants++
+	q.last, r.last = s.grants, s.grants
+	s.virtual = max(q.pass, s.virtual)
+	q.pass = s.virtual + a.charge(t.Options.Resources)/float64(q.Weight)
+	if r.active == 0 {
+		q.activeRuns++
+	}
+	r.active++
+	a.active++
+	a.used.add(t.need(), 1)
+	if g := s.groups[t.Options.Concurrency.Group]; g != nil {
+		g.active++
+		c.byPermit[g]--
+		if c.byPermit[g] == 0 {
+			delete(c.byPermit, g)
+		}
+	}
+	l := &Lease{Agent: a.ID, Invocation: t.Invocation, ticket: t, runner: a, since: now, resources: t.need(), state: "offered"}
+	s.active[l] = struct{}{}
+	c.reserved = append(c.reserved, l)
+	c.signal()
+}

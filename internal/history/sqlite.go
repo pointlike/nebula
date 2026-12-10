@@ -77,7 +77,7 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 	const insert = `INSERT INTO events(run, seq, body)
 		SELECT ?1, ?2 + 1, ?3
 		WHERE ?2 = (SELECT COALESCE(MAX(seq), 0) FROM events WHERE run = ?1)`
-	index := event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled
+	index := event.Kind == engine.Authorized || event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled
 	if !index && values.checkpoint == nil && values.preview == nil {
 		res, err := s.db.ExecContext(ctx, insert, id, version, body)
 		return appended(res, err)
@@ -101,15 +101,18 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 		}
 	}
 	switch event.Kind {
-	case engine.Waiting:
-		// A cancellation can arrive between the last heartbeat and the
-		// suspension. Keep the writer responsible until the handoff commits.
+	case engine.Waiting, engine.Authorized:
+		// A cancellation can race a suspension or an execution fence.
+		// Serialize the check with the same write as the journal event.
 		var canceled bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity WHERE run=? AND cancel=1)`, id).Scan(&canceled); err != nil {
 			return err
 		}
 		if canceled {
 			return engine.ErrCanceled
+		}
+		if event.Kind == engine.Authorized {
+			break
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO wakeups(run,seq,ready,profile,metadata) VALUES(?,?,?,?,?)`,
 			id, version+1, event.WakeAt, event.ResumeKey, event.ResumeData)

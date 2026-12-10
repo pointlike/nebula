@@ -1,0 +1,213 @@
+package scheduler
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+)
+
+// All state transitions, including reservations and their notifications,
+// happen under one mutex. No user code or I/O runs with the mutex held.
+type Scheduler struct {
+	now                func() time.Time
+	preemptForCritical bool
+	mu                 sync.Mutex
+	queues             map[string]*queue
+	runs               map[string]*run
+	agents             map[string]*runner
+	groups             map[string]*group
+	active             map[*Lease]struct{}
+	maxReady, waiting  int
+	sequence, grants   uint64
+	virtual            float64
+	protect            *ticket
+}
+
+type runner struct {
+	Agent
+	used     Resources
+	active   int
+	draining bool
+	heldDisk int64
+	recent   map[string]struct{}
+	order    []string
+}
+
+type queue struct {
+	Queue
+	name                string
+	paused              bool
+	activeRuns, waiting int
+	pass                float64
+	last                uint64
+}
+
+type run struct {
+	id       string
+	queue    *queue
+	priority int
+	last     uint64
+	active   int
+	session  *Session
+}
+
+type group struct {
+	limit, active, refs int
+}
+
+var priorities = [...]string{"idle", "low", "normal", "high", "critical"}
+
+func New(config Config) *Scheduler {
+	if config.Now == nil {
+		config.Now = time.Now
+	}
+	s := &Scheduler{
+		now: config.Now, preemptForCritical: config.PreemptForCritical,
+		queues: make(map[string]*queue), runs: make(map[string]*run), agents: make(map[string]*runner),
+		groups: make(map[string]*group), active: make(map[*Lease]struct{}), maxReady: config.MaxReady,
+	}
+	for name, policy := range config.Queues {
+		policy.Weight = max(1, policy.Weight)
+		s.queues[name] = &queue{name: name, Queue: policy}
+	}
+	if s.queues["default"] == nil {
+		s.queues["default"] = &queue{name: "default", Queue: Queue{Weight: 1}}
+	}
+	return s
+}
+
+func (s *Scheduler) Register(agent Agent) error {
+	return s.RegisterDrained(agent, false)
+}
+
+func (s *Scheduler) RegisterDrained(agent Agent, drained bool) error {
+	if err := agent.defaults(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.agents[agent.ID] != nil {
+		return fmt.Errorf("agent %q already registered", agent.ID)
+	}
+	s.agents[agent.ID] = &runner{Agent: agent.clone(), draining: drained}
+	s.schedule()
+	return nil
+}
+
+// A lease points to this registration, never to a future agent reusing
+// its name. A disconnect cannot release another agent's capacity.
+func (s *Scheduler) Remove(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.agents[id]
+	if a == nil {
+		return
+	}
+	delete(s.agents, id)
+	for _, r := range s.runs {
+		if r.session == nil {
+			continue
+		}
+		for _, t := range r.session.ready {
+			if t.Affinity.runner == a {
+				r.session.closeLocked(fmt.Errorf("workspace agent %q disconnected", id))
+				break
+			}
+		}
+	}
+	s.schedule()
+}
+
+func (s *Scheduler) Drain(id string, drain bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.agents[id]
+	if a == nil {
+		return fmt.Errorf("unknown agent %q", id)
+	}
+	a.draining = drain
+	s.schedule()
+	return nil
+}
+
+func (s *Scheduler) Pause(name string, paused bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q := s.queues[name]
+	if q == nil {
+		return fmt.Errorf("unknown queue %q", name)
+	}
+	q.paused = paused
+	s.schedule()
+	return nil
+}
+
+func (s *Scheduler) Begin(id string, policy Policy) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runs[id] != nil {
+		return fmt.Errorf("run %q already registered", id)
+	}
+	r := &run{id: id}
+	if err := s.configure(r, policy); err != nil {
+		return err
+	}
+	s.runs[id] = r
+	return nil
+}
+
+// Configure supplies root defaults after evaluating the module but before
+// the first ready request. Never replace an active scheduling session.
+func (s *Scheduler) Configure(id string, policy Policy) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.runs[id]
+	if r == nil || r.session != nil || r.active != 0 {
+		return fmt.Errorf("run %q cannot change queue", id)
+	}
+	return s.configure(r, policy)
+}
+
+func (s *Scheduler) configure(r *run, policy Policy) error {
+	q := s.queues[cmp.Or(policy.Queue, "default")]
+	if q == nil {
+		return fmt.Errorf("unknown queue %q", policy.Queue)
+	}
+	p := slices.Index(priorities[:], cmp.Or(policy.Priority, "normal"))
+	if p < 0 {
+		return fmt.Errorf("unknown priority %q", policy.Priority)
+	}
+	r.queue, r.priority = q, p
+	return nil
+}
+
+func (s *Scheduler) SetPriority(id, priority string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.runs[id]
+	if r == nil {
+		return fmt.Errorf("unknown run %q", id)
+	}
+	p := slices.Index(priorities[:], priority)
+	if p < 0 {
+		return fmt.Errorf("unknown priority %q", priority)
+	}
+	r.priority = p
+	s.schedule()
+	return nil
+}
+
+func (s *Scheduler) End(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.runs[id]; r != nil {
+		if r.session != nil {
+			r.session.closeLocked(errors.New("run ended"))
+		}
+		delete(s.runs, id)
+		s.schedule()
+	}
+}

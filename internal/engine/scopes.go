@@ -3,6 +3,8 @@ package engine
 import (
 	"errors"
 	"fmt"
+
+	"nebula/internal/scheduler"
 )
 
 // Scope provides additional step handlers for one pipeline invocation.
@@ -12,7 +14,9 @@ type Scope struct {
 	Steps Registry
 	Close func() error
 
-	busy ID
+	busy     ID
+	affinity scheduler.Affinity
+	agent    string
 }
 
 type scopes map[ID]*Scope
@@ -80,7 +84,7 @@ func (r Run) checkResume(nodes []Node, settled []Settlement) error {
 	closed := settledIDs(settled)
 	for i := range nodes {
 		n := &nodes[i]
-		if n.Parent == 0 || n.Attempts == 0 {
+		if n.Parent == 0 || n.Attempts == 0 || n.Status == Ready {
 			continue
 		}
 		parent := &nodes[n.Parent-1]

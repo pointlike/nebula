@@ -3,7 +3,8 @@ import type { Args, Inputs, Task } from "../internal/orchestration/sdk.ts"
 import { handler } from "./runtime.ts"
 
 export { sleep, type Duration, type StepOptions } from "../internal/orchestration/durable.ts"
-export { pipeline, all, type Task } from "../internal/orchestration/sdk.ts"
+export { all, type Task } from "../internal/orchestration/sdk.ts"
+export { pipeline, map, type Resources, type Scheduling, type Requirements, type PipelineOptions, type Priority } from "../internal/orchestration/scheduling.ts"
 // Compatibility exports. New pipelines import build operations from @nebula/sdk/build.
 export { snapshot as source, exec, type Artifact, type ExecInput } from "./build.ts"
 
@@ -23,9 +24,9 @@ type Signature = (...args: never[]) => unknown
 type FixedName<A extends unknown[]> = number extends A["length"] ? never : A extends Required<A> ? string : never
 
 export function step(name: string, options?: StepOptions): Step<[], void>
-export function step<F extends Signature>(name: FixedName<Parameters<F>>, options?: StepOptions): Step<Parameters<F>, Awaited<ReturnType<F>>>
-export function step<I>(name: [I] extends [Signature] ? never : string, options?: StepOptions): Step<Args<I>, void>
-export function step<I, O>(name: string, options?: StepOptions): Step<Args<I>, O>
-export function step(name: string, options?: StepOptions) {
+export function step<F extends Signature>(name: FixedName<Parameters<F>>, options?: StepOptions<Parameters<F>>): Step<Parameters<F>, Awaited<ReturnType<F>>>
+export function step<I>(name: [I] extends [Signature] ? never : string, options?: StepOptions<Args<I>>): Step<Args<I>, void>
+export function step<I, O>(name: string, options?: StepOptions<Args<I>>): Step<Args<I>, O>
+export function step(name: string, options?: StepOptions<never[]>) {
   return Object.assign(define(name, options), { [handler]: name })
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"nebula/internal/scheduler"
 )
 
 // Trace is the same projection used during execution and offline inspection.
@@ -21,12 +23,15 @@ type Trace struct {
 	WakeAt  int64 `json:"wakeAt,omitempty"`
 	timers  timers
 	pending int
+	queued  int
 }
 
 type AttemptDetail struct {
-	Number   int    `json:"number"`
-	Status   string `json:"status"`
-	QueuedAt int64  `json:"queuedAt,omitempty"`
+	Agent        string `json:"agent,omitempty"`
+	AuthorizedAt int64  `json:"authorizedAt,omitempty"`
+	Number       int    `json:"number"`
+	Status       string `json:"status"`
+	QueuedAt     int64  `json:"queuedAt,omitempty"`
 	*Timing
 	Error   string   `json:"error,omitempty"`
 	Failure *Failure `json:"failure,omitempty"`
@@ -34,9 +39,13 @@ type AttemptDetail struct {
 }
 
 type Node struct {
-	Deadline int64           `json:"deadline,omitempty"`
-	Retry    *Retry          `json:"retry,omitempty"`
-	History  []AttemptDetail `json:"history,omitempty"`
+	Preemptions  int                `json:"preemptions,omitempty"`
+	Options      *scheduler.Options `json:"options,omitempty"`
+	Agent        string             `json:"agent,omitempty"`
+	AuthorizedAt int64              `json:"authorizedAt,omitempty"`
+	Deadline     int64              `json:"deadline,omitempty"`
+	Retry        *Retry             `json:"retry,omitempty"`
+	History      []AttemptDetail    `json:"history,omitempty"`
 	Invocation
 	Status   string     `json:"status"`
 	Attempts int        `json:"attempts,omitempty"`
@@ -85,7 +94,9 @@ func (t *Trace) apply(e Event) error {
 			return errors.New("empty completion")
 		}
 		return t.complete(e)
-	case Dispatched:
+	case Authorized:
+		return t.authorize(e)
+	case Ready, Dispatched:
 		if err := t.update(e.Changes); err != nil {
 			return err
 		}
@@ -97,14 +108,14 @@ func (t *Trace) apply(e Event) error {
 		if len(e.Timers) > 0 && len(e.Attempts) == 0 {
 			return nil
 		}
-		return t.dispatch(e.Attempts, e.At)
+		return t.dispatch(e.Attempts, e.At, e.Kind == Ready)
 	case Advanced:
 		if (t.pending == 0 && len(t.timers) == 0) || (len(e.Invocations) == 0 && len(e.Settled) == 0) {
 			return errors.New("unexpected orchestration changes")
 		}
 		return t.update(e.Changes)
 	case Finished, Canceled:
-		if len(e.Results) != t.pending || (e.Kind == Finished && e.Failure == "" && (t.pending != 0 || len(t.timers) != 0)) {
+		if len(e.Results) != t.pending-t.queued || (e.Kind == Finished && e.Failure == "" && (t.pending != 0 || len(t.timers) != 0)) {
 			return errors.New("missing or mismatched attempt results")
 		}
 		if err := t.complete(e); err != nil {
@@ -115,6 +126,7 @@ func (t *Trace) apply(e Event) error {
 		}
 		t.WakeAt = 0
 		t.timers = nil
+		t.pending, t.queued = 0, 0
 		t.EndedAt, t.Failure = e.At, e.Issue
 		if t.StartedAt != 0 {
 			t.DurationUs = max(0, e.At-t.StartedAt)
@@ -127,7 +139,7 @@ func (t *Trace) apply(e Event) error {
 				t.Status, status = Canceled, Canceled
 			}
 			for i := range t.Nodes {
-				if t.Nodes[i].Status == "pending" || t.Nodes[i].Status == Waiting {
+				if t.Nodes[i].Status == Ready || t.Nodes[i].Status == "pending" || t.Nodes[i].Status == Waiting {
 					t.Nodes[i].Status, t.Nodes[i].Deadline = status, 0
 				}
 			}
@@ -182,14 +194,14 @@ func (t *Trace) ready(n *Node) error {
 		}
 	}
 	for _, dep := range n.Control {
-		if status := t.Nodes[dep-1].Status; status == "pending" || status == "dispatched" || status == Waiting {
+		if status := t.Nodes[dep-1].Status; status == Ready || status == "pending" || status == "dispatched" || status == Waiting {
 			return fmt.Errorf("invocation %d awaits control dependency %d", n.ID, dep)
 		}
 	}
 	return nil
 }
 
-func (t *Trace) dispatch(attempts []Attempt, at int64) error {
+func (t *Trace) dispatch(attempts []Attempt, at int64, queued bool) error {
 	if len(attempts) == 0 {
 		return errors.New("empty dispatch")
 	}
@@ -204,18 +216,53 @@ func (t *Trace) dispatch(attempts []Attempt, at int64) error {
 		if err := t.ready(n); err != nil {
 			return err
 		}
-		if !a.Retry.valid() || (a.Number > 1 && (n.Retry == nil || a.Number > n.Retry.Attempts || a.Retry == nil || *a.Retry != *n.Retry)) {
+		if a.Options != nil {
+			if err := a.Options.Validate(); err != nil {
+				return err
+			}
+		}
+		if a.Number > 1 && !sameOptions(n.Options, a.Options) {
+			return fmt.Errorf("changed retry scheduling for invocation %d", n.ID)
+		}
+		limit := 1
+		if n.Retry != nil {
+			limit = n.Retry.Attempts
+		}
+		if !a.Retry.valid() || (a.Number > 1 && (a.Number > limit+n.Preemptions || (n.Retry == nil) != (a.Retry == nil) || n.Retry != nil && *n.Retry != *a.Retry)) {
 			return fmt.Errorf("invalid retry policy for invocation %d", n.ID)
 		}
 		if a.Number > 1 {
 			n.Error, n.Failure, n.Timing, n.Cache = "", nil, nil, nil
 			n.QueueUs, n.DurationUs = 0, 0
 		}
-		n.Retry = a.Retry
+		n.Retry, n.Options = a.Retry, a.Options
+		n.Agent, n.AuthorizedAt = "", 0
 		n.Status, n.Attempts = "dispatched", a.Number
 		n.QueuedAt = at
+		if queued {
+			n.Status = Ready
+			t.queued++
+		}
 	}
 	t.pending += len(attempts)
+	return nil
+}
+
+func (t *Trace) authorize(e Event) error {
+	if len(e.Authorizations) == 0 {
+		return errors.New("empty authorization")
+	}
+	for _, a := range e.Authorizations {
+		if a.Invocation < 1 || int(a.Invocation) > len(t.Nodes) || a.Agent == "" {
+			return errors.New("invalid execution authorization")
+		}
+		n := &t.Nodes[a.Invocation-1]
+		if n.Status != Ready || n.Attempts != a.Number {
+			return fmt.Errorf("unexpected execution authorization for invocation %d", n.ID)
+		}
+		n.Status, n.Agent, n.AuthorizedAt = Dispatched, a.Agent, e.At
+		t.queued--
+	}
 	return nil
 }
 
@@ -253,8 +300,16 @@ func (t *Trace) complete(e Event) error {
 		if result.RetryAt != retryAt {
 			return fmt.Errorf("invalid retry deadline for invocation %d", id)
 		}
-		if node.Retry != nil {
+		if result.Failure != nil && result.Failure.Kind == "preempted" {
+			if node.Options == nil || node.Options.Preemption != "restart" || node.Preemptions >= scheduler.MaxPreemptions {
+				return fmt.Errorf("invalid preemption for invocation %d", id)
+			}
+			node.Status = "preempted"
+			node.Preemptions++
+		}
+		if node.Retry != nil || node.Options != nil && node.Options.Preemption == "restart" {
 			node.History = append(node.History, AttemptDetail{
+				Agent: node.Agent, AuthorizedAt: node.AuthorizedAt,
 				Number: node.Attempts, Status: node.Status, QueuedAt: node.QueuedAt, Timing: node.Timing, Error: node.Error, Failure: node.Failure, RetryAt: retryAt,
 			})
 		}

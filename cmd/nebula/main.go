@@ -65,6 +65,14 @@ func (g grants) configureRun(execution *engine.Run, logs io.Writer, pipeline str
 }
 
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "agent":
+			return agentCommand(ctx, args[1:], logs)
+		case "cluster", "priority", "drain", "undrain", "pause", "unpause", "explain", "cancel", "preempt":
+			return control(ctx, args, out, logs)
+		}
+	}
 	if len(args) > 0 && args[0] == "serve" {
 		return serve(ctx, args[1:], logs)
 	}
@@ -80,7 +88,9 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")
-		fmt.Fprintln(logs, "       nebula serve [--db PATH] [grants]")
+		fmt.Fprintln(logs, "       nebula serve [--listen HOST:PORT] [--db PATH] [grants]")
+		fmt.Fprintln(logs, "       nebula agent --connect URL [--name NAME] [--allow-exec]")
+		fmt.Fprintln(logs, "       nebula cluster | explain RUN | priority RUN LEVEL | drain AGENT | pause QUEUE")
 		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT]")
 		fmt.Fprintln(logs, "       nebula export --artifacts DIR DIGEST DEST")
 		flags.PrintDefaults()
@@ -91,6 +101,11 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	previews := flags.Bool("previews", false, "store small step inputs and outputs for the dashboard")
 	input := flags.String("input", "null", "JSON pipeline input")
 	moduleRoot := flags.String("module-root", "", "root for local pipeline imports (default: pipeline directory)")
+	remote := flags.Bool("remote", false, "submit the module closure to the coordinator")
+	server := flags.String("server", defaultServer(), "coordinator URL")
+	detach := flags.Bool("detach", false, "return once the coordinator has accepted a submission")
+	priority := flags.String("priority", "", "run priority (critical, high, normal, low, idle)")
+	queue := flags.String("queue", "", "scheduling queue")
 	var host grants
 	host.flags(flags)
 	flags.BoolVar(&host.noCache, "no-cache", false, "skip cache reads and writes for new build commands")
@@ -109,6 +124,15 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	}
 	if *jobs < 0 {
 		return fmt.Errorf("--jobs must be positive or zero for automatic sizing")
+	}
+	if *remote {
+		if args[0] != "run" || *db != "" || host.file != "" || host.allowExec || host.source != "" || host.artifacts != "" || host.noCache {
+			return errors.New("remote runs use the coordinator's database and host grants")
+		}
+		return submit(ctx, *server, *id, flags.Arg(0), *moduleRoot, *input, *priority, *queue, *jobs, *timeout, *previews, *detach, out)
+	}
+	if *detach || *priority != "" || *queue != "" {
+		return errors.New("queue, priority and detach require --remote")
 	}
 	execution := engine.Run{ID: *id, Resume: args[0] == "resume", Parallelism: *jobs, Private: !*previews}
 	var service runs.Service

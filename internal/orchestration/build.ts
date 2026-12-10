@@ -1,4 +1,5 @@
 import { input, lazy, request, type Task } from "./sdk.ts"
+import { configure, type Scheduling } from "./scheduling.ts"
 
 export type Artifact = {
   readonly kind: "tree"
@@ -11,7 +12,7 @@ export function snapshot(): Task<Artifact> {
   return lazy("step", "snapshot", [], id => request<Artifact>(id, "snapshot", null, 0), "source")
 }
 
-type Command = {
+type Command = Scheduling & {
   input?: Artifact | Task<Artifact>
   argv: readonly [string, ...string[]]
   env?: Readonly<Record<string, string>>
@@ -25,9 +26,10 @@ export type Build = Command & {
 
 export function exec(name: string, options: Build): Task<Artifact>
 export function exec(name: string, options: Command & { outputs?: never, cache?: never }): Task<void>
-export function exec(name: string, { input: tree, ...command }: Command & { outputs?: readonly string[] }) {
+export function exec(name: string, { input: tree, resources, requires, concurrency, preemption, ...command }: Command & { outputs?: readonly string[] }) {
   return lazy<Artifact | void>("step", name, [tree], async (id, values) => {
     const ref = await input(id, values)
+    configure(id, { resources, requires, concurrency, preemption }, [])
     return request<Artifact | void>(id, name, { ...command, input: ref })
   }, "exec")
 }

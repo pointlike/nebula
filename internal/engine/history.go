@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"nebula/internal/scheduler"
 )
 
 var (
@@ -42,11 +44,20 @@ func (v Invocation) target() string { return cmp.Or(v.Handler, v.Name) }
 
 // An attempt identifies physical work, distinct from its logical invocation.
 type Attempt struct {
-	Invocation ID              `json:"invocation"`
-	Retry      *Retry          `json:"retry,omitempty"`
-	Number     int             `json:"number"`
-	InputHash  string          `json:"inputHash"`
-	Input      json.RawMessage `json:"input,omitempty"`
+	Options    *scheduler.Options `json:"options,omitempty"`
+	Invocation ID                 `json:"invocation"`
+	Retry      *Retry             `json:"retry,omitempty"`
+	Number     int                `json:"number"`
+	InputHash  string             `json:"inputHash"`
+	Input      json.RawMessage    `json:"input,omitempty"`
+}
+
+// Authorization is the durable point after which missing results are
+// indeterminate. Ready attempts can be reconstructed from their commands.
+type Authorization struct {
+	Invocation ID     `json:"invocation"`
+	Number     int    `json:"number"`
+	Agent      string `json:"agent"`
 }
 
 type Settlement struct {
@@ -66,8 +77,10 @@ type Event struct {
 	At         int64  `json:"at,omitempty"`
 	Definition string `json:"definition,omitempty"`
 	Changes
-	Timers []Timer `json:"timers,omitempty"`
-	WakeAt int64   `json:"wakeAt,omitempty"`
+	Authorizations []Authorization `json:"authorizations,omitempty"`
+	Queued         bool            `json:"queued,omitempty"` // A fired retry requires separate authorization.
+	Timers         []Timer         `json:"timers,omitempty"`
+	WakeAt         int64           `json:"wakeAt,omitempty"`
 	// Adapter data is private and is never part of the journal.
 	ResumeKey  string    `json:"-"`
 	ResumeData []byte    `json:"-"`
@@ -84,6 +97,8 @@ type Event struct {
 
 const (
 	Started    = "started"
+	Ready      = "ready"
+	Authorized = "authorized"
 	Dispatched = "dispatched"
 	Advanced   = "advanced"
 	Completed  = "completed"
@@ -120,17 +135,20 @@ func EventAt(events []Event, i int) Event {
 // A replay consumes the existing prefix without writing it again. Only the
 // first new decision can extend history.
 type journal struct {
-	store   History
-	verify  func(context.Context, string, json.RawMessage) error
-	id      string
-	past    []Event
-	version int
-	trace   Trace
-	private bool
+	store     History
+	verify    func(context.Context, string, json.RawMessage) error
+	id        string
+	past      []Event
+	version   int
+	trace     Trace
+	private   bool
+	committed map[ID]func()
+	reconcile Reconcile
+	receipts  []Result
 }
 
 func (r Run) open(ctx context.Context) (*journal, error) {
-	j := &journal{store: r.History, verify: r.Verify, id: r.ID, private: r.Private}
+	j := &journal{store: r.History, verify: r.Verify, id: r.ID, private: r.Private, reconcile: r.Reconcile}
 	if r.History == nil && (r.Resume || r.ID != "") {
 		return nil, errors.New("a named run requires history")
 	}
@@ -162,6 +180,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 	if j.replaying() {
 		want := EventAt(j.past, j.version)
 		if want.Kind != event.Kind || want.Definition != event.Definition ||
+			want.Queued != event.Queued || !slices.Equal(want.Authorizations, event.Authorizations) ||
 			want.WakeAt != event.WakeAt || !slices.Equal(want.Timers, event.Timers) ||
 			want.OutputHash != event.OutputHash || want.Failure != event.Failure ||
 			!slices.EqualFunc(want.Attempts, event.Attempts, sameAttempt) || !slices.Equal(want.Settled, event.Settled) ||
@@ -175,10 +194,11 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 	if err := j.trace.apply(event); err != nil {
 		return err
 	}
-	// A recorded prefix is safe to extend only after *all* outstanding
-	// attempts have outcomes, even when it ends in a partial completion.
-	if j.version+1 == len(j.past) && j.trace.pending != 0 {
-		return ErrIndeterminate
+	// Only authorizations (including legacy dispatches) fence recovery.
+	if j.version+1 == len(j.past) && j.trace.pending != j.trace.queued {
+		if err := j.reconcilePending(ctx); err != nil {
+			return err
+		}
 	}
 	// A terminal failure may also contain successful, undelivered results
 	// from siblings drained by the scheduler. Verify those on replay too.
@@ -205,15 +225,23 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 		if err := j.store.Append(ctx, j.id, j.version, event); err != nil {
 			return fmt.Errorf("record %s for run %q: %w", event.Kind, j.id, err)
 		}
+		for _, result := range event.Results {
+			if ack := j.committed[result.Invocation]; ack != nil {
+				delete(j.committed, result.Invocation)
+				if result.Attempt > 0 && (result.Failure == nil || result.Failure.Kind != "indeterminate") {
+					ack()
+				}
+			}
+		}
 	}
 	j.version++
 	return nil
 }
 
-// Only the writer that extended the prefix may terminate it. A hard crash
-// still leaves an unmatched dispatch and the usual indeterminate outcome.
+// A writer extending the prefix, or competing to claim a recovered ready
+// batch, may terminate it. A pure replay cannot cancel another owner.
 func (j *journal) cancel(ctx context.Context, results []Result) error {
-	if j.store == nil || j.version <= len(j.past) {
+	if j.store == nil || j.replaying() || (j.version == len(j.past) && j.trace.queued == 0) {
 		return ctx.Err()
 	}
 	event := Event{Kind: Canceled, Results: results, Failure: ctx.Err().Error(), Issue: classify(ctx.Err())}
@@ -223,8 +251,18 @@ func (j *journal) cancel(ctx context.Context, results []Result) error {
 func sameAttempt(a, b Attempt) bool {
 	// Input is an optional inspection preview. Only the full digest is a
 	// replay invariant, including for histories written without previews.
-	return a.Invocation == b.Invocation && a.Number == b.Number && a.InputHash == b.InputHash &&
+	return a.Invocation == b.Invocation && a.Number == b.Number && a.InputHash == b.InputHash && sameOptions(a.Options, b.Options) &&
 		(a.Retry == b.Retry || a.Retry != nil && b.Retry != nil && *a.Retry == *b.Retry)
+}
+
+func sameOptions(a, b *scheduler.Options) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Equal(*b)
 }
 
 func sameInvocation(a, b Invocation) bool {

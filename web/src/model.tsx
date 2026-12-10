@@ -10,9 +10,11 @@ export type Run = Times & {
   version: number; logCursor: number
 }
 type Failure = { kind: string; exitCode?: number }
-type Attempt = Times & { number: number; queuedAt?: number; error?: string; failure?: Failure; retryAt?: number }
+type Attempt = Times & { number: number; queuedAt?: number; error?: string; failure?: Failure; retryAt?: number; agent?: string }
 export type Step = Times & {
   id: number; name: string; kind: string; handler?: string; parent?: number
+  agent?: string; authorizedAt?: number; preemptions?: number
+  options?: { resources?: { cpuMillis: number, memory: number, disk: number }; concurrency?: { group?: string } }
   data?: number[]; control?: number[]; queuedAt?: number; attempts?: number
   queueUs?: number; durationUs?: number; error?: string
   failure?: Failure; deadline?: number; history?: Attempt[]; retry?: { attempts: number }
@@ -52,7 +54,7 @@ export function size(bytes: number) {
 
 export const dateTime = (us: number) => new Date(us / 1000).toLocaleString()
 export const time = (us: number) => new Date(us / 1000).toLocaleTimeString("en-GB")
-export const label = (status: string) => status === "dispatched" ? "Queued" : status[0].toUpperCase() + status.slice(1)
+export const label = (status: string) => ["ready","dispatched"].includes(status) ? "Queued" : status[0].toUpperCase() + status.slice(1)
 
 export function Status(p: { value: string; badge?: boolean }) {
   return <span class={`state ${p.value} ${p.badge ? "badge" : ""}`} title={label(p.value)}>
@@ -61,7 +63,7 @@ export function Status(p: { value: string; badge?: boolean }) {
       <Match when={p.value === "failed"}><X /></Match>
       <Match when={p.value === "running"}><LoaderCircle class="spin" /></Match>
       <Match when={["blocked", "canceled", "interrupted"].includes(p.value)}><Ban /></Match>
-      <Match when={p.value === "dispatched" || p.value === "waiting"}><Clock3 /></Match>
+      <Match when={p.value === "dispatched" || p.value === "waiting" || p.value === "ready"}><Clock3 /></Match>
     </Switch>
     <Show when={p.badge}>{label(p.value)}</Show>
   </span>

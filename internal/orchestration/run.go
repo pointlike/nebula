@@ -11,6 +11,7 @@ import (
 	"github.com/grafana/sobek/parser"
 
 	"nebula/internal/engine"
+	"nebula/internal/scheduler"
 )
 
 type reply struct {
@@ -135,6 +136,33 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, prepare
 	}); err != nil {
 		return nil, err
 	}
+	var policyApplied bool
+	if err := vm.Set("__nebulaPolicy", func(raw string) {
+		if run.ApplyPolicy != nil {
+			policyApplied = true
+			if err := run.ApplyPolicy(raw); err != nil {
+				panic(vm.NewGoError(err))
+			}
+		}
+	}); err != nil {
+		return nil, err
+	}
+	var scheduling map[engine.ID]*scheduler.Options
+	if err := vm.Set("__nebulaSchedule", func(id engine.ID, raw string) {
+		var options scheduler.Options
+		if err := json.Unmarshal([]byte(raw), &options); err != nil {
+			panic(vm.NewGoError(err))
+		}
+		if err := options.Validate(); err != nil {
+			panic(vm.NewGoError(err))
+		}
+		if scheduling == nil {
+			scheduling = make(map[engine.ID]*scheduler.Options)
+		}
+		scheduling[id] = &options
+	}); err != nil {
+		return nil, err
+	}
 	var policies map[engine.ID]*engine.Retry
 	if err := vm.Set("__nebulaRetry", func(id engine.ID, attempts int, delayMs, maxDelayMs int64, exponential bool) {
 		if policies == nil {
@@ -146,7 +174,8 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, prepare
 	}
 	err = vm.Set("__nebulaRequest", func(id engine.ID, payload string) *sobek.Promise {
 		promise, resolve, reject := vm.NewPromise()
-		turn.Commands = append(turn.Commands, engine.Command{ID: id, Input: json.RawMessage(payload), Retry: policies[id]})
+		turn.Commands = append(turn.Commands, engine.Command{ID: id, Input: json.RawMessage(payload), Retry: policies[id], Options: scheduling[id]})
+		delete(scheduling, id)
 		delete(policies, id)
 		pending[id] = reply{resolve, reject}
 		return promise
@@ -164,6 +193,13 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, prepare
 				return engine.Turn{}, err
 			}
 			root = value.Export().(*sobek.Promise)
+			// A root without options also completes policy discovery.
+			// Later runs need not wait for this pipeline to finish.
+			if run.ApplyPolicy != nil && !policyApplied {
+				if err := run.ApplyPolicy("{}"); err != nil {
+					return turn, err
+				}
+			}
 		} else {
 			// Each resolution drains JS microtasks, possibly requesting more work.
 			for _, result := range results {

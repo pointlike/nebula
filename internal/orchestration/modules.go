@@ -25,14 +25,32 @@ var buildSource string
 //go:embed workspace.ts
 var workspaceSource string
 
+//go:embed scheduling.ts
+var schedulingSource string
+
+// Preserve the exact compiler inputs for histories made before scheduling.
+//
+//go:embed v2/durable.ts
+var previousDurable string
+
+//go:embed v2/build.ts
+var previousBuild string
+
+//go:embed v2/workspace.ts
+var previousWorkspace string
+
 // Both public entry points share a single resolver, including its private
 // scheduling symbol. The Node adapter is replaced at the module boundary.
 const originalSDK = `export { step, pipeline, all } from "./sdk.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
 
+const previousSDK = `export { pipeline, all } from "./sdk.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
+const exportWorkspace = `export { __nebulaWorkspace as workspace } from "./workspace.ts"`
+
 var sdkModules = map[string]string{
-	"@nebula/sdk":          `export { pipeline, all } from "./sdk.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`,
+	"@nebula/sdk":          `export { all } from "./sdk.ts"; export { pipeline, map } from "./scheduling.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`,
+	"./scheduling.ts":      schedulingSource,
 	"./durable.ts":         durableSource,
-	"@nebula/sdk/build":    buildSource + `export { __nebulaWorkspace as workspace } from "./workspace.ts"`,
+	"@nebula/sdk/build":    buildSource + exportWorkspace,
 	"./workspace.ts":       workspaceSource,
 	"./sdk.ts":             sdkSource,
 	"../../sdk/runtime.ts": `export const hooks = globalThis; export const bindTasks = (_, create) => create()`,
@@ -43,6 +61,7 @@ type moduleLoader struct {
 	entry, source string
 	imports       *sync.Map // module name -> source; esbuild can load concurrently
 	cached        bool
+	previous      bool
 	originalBuild bool
 	originalSDK   bool
 }
@@ -117,11 +136,23 @@ func readModule(fsys fs.FS, name string) (string, error) {
 func (m moduleLoader) load(a api.OnLoadArgs) (api.OnLoadResult, error) {
 	if a.Namespace == "sdk" {
 		if text, ok := sdkModules[a.Path]; ok {
+			if m.previous {
+				switch a.Path {
+				case "@nebula/sdk":
+					text = previousSDK
+				case "./durable.ts":
+					text = previousDurable
+				case "./workspace.ts":
+					text = previousWorkspace
+				case "@nebula/sdk/build":
+					text = previousBuild + exportWorkspace
+				}
+			}
 			if m.originalSDK && a.Path == "@nebula/sdk" {
 				text = originalSDK
 			}
 			if m.originalBuild && a.Path == "@nebula/sdk/build" {
-				text = buildSource
+				text = previousBuild
 			}
 			return api.OnLoadResult{Contents: &text, Loader: api.LoaderTS}, nil
 		}

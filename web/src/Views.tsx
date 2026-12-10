@@ -145,7 +145,7 @@ export function Inspector(p: {
         <div class="attempts">
           <For each={p.node.history}>{attempt =>
             <div>
-              <Status value={attempt.status} /><strong>Attempt {attempt.number}</strong>
+              <Status value={attempt.status} /><strong>Attempt {attempt.number}{attempt.agent && ` · ${attempt.agent}`}</strong>
               <span>{attempt.startedAt ? time(attempt.startedAt) : "—"} · {elapsed(attempt, p.now)}</span>
               <Show when={attempt.error}><span>{attempt.failure?.kind} {attempt.failure?.exitCode} · {attempt.error}</span></Show>
               <Show when={attempt.retryAt}>{at =>
@@ -165,8 +165,14 @@ export function Inspector(p: {
         <div><dt>Handler</dt><dd>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</dd></div>
         <div><dt>Started</dt><dd>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
         <Show when={p.node.kind === "step"}>
+          <Show when={p.node.agent}><div><dt>Agent</dt><dd>{p.node.agent}</dd></div></Show>
+          <Show when={p.node.options?.resources}>{r =>
+            <div><dt>Reserved</dt><dd>{r().cpuMillis / 1000} CPU{r().memory ? " · " + size(r().memory) : ""}</dd></div>
+          }</Show>
+          <Show when={p.node.options?.concurrency?.group}>{key => <div><dt>Permit</dt><dd>{key()}</dd></div>}</Show>
           <div><dt>Queue time</dt><dd>{p.node.startedAt ? duration(p.node.queueUs || 0) : "—"}</dd></div>
-          <div><dt>Attempts</dt><dd>{p.node.attempts || 0}{p.node.retry && ` / ${p.node.retry.attempts}`}</dd></div>
+          <div><dt>Attempts</dt><dd>{p.node.attempts || 0}{p.node.retry && ` / ${p.node.retry.attempts + (p.node.preemptions || 0)}`}</dd></div>
+          <Show when={p.node.preemptions}><div><dt>Preemptions</dt><dd>{p.node.preemptions}</dd></div></Show>
         </Show>
         <div><dt>Dependencies</dt><dd>
           <For each={deps()} fallback="None">{id =>

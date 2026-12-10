@@ -20,11 +20,20 @@ import (
 var assets embed.FS
 
 func Handler(service runs.Service, database string) http.Handler {
+	return handler(service, database, true)
+}
+
+// CoordinatorHandler is mounted behind the coordinator's host and credential checks.
+func CoordinatorHandler(service runs.Service, database string) http.Handler {
+	return handler(service, database, false)
+}
+
+func handler(service runs.Service, database string, local bool) http.Handler {
 	mux := http.NewServeMux()
 	files, _ := fs.Sub(assets, "dist")
-	mux.Handle("GET /", http.FileServerFS(files))
+	mux.Handle("/", http.FileServerFS(files))
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
-		stream(r.Context(), w, service, database)
+		stream(r.Context(), w, service, database, !local)
 	})
 	mux.HandleFunc("GET /api/run", func(w http.ResponseWriter, r *http.Request) {
 		detail, err := service.Inspect(r.Context(), r.URL.Query().Get("id"), true)
@@ -62,7 +71,7 @@ func Handler(service runs.Service, database string) http.Handler {
 		if err != nil {
 			host = r.Host
 		}
-		if host != "localhost" && host != "127.0.0.1" {
+		if local && host != "localhost" && host != "127.0.0.1" {
 			http.Error(w, "expected a local host", http.StatusForbidden)
 			return
 		}
@@ -86,7 +95,7 @@ func respond(w http.ResponseWriter, body any, err error) {
 
 // Send an initial snapshot on every (re)connect. Poll a single SQLite counter
 // while idle, refreshing active runs on heartbeat expiry even after a crash.
-func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, database string) {
+func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, database string, coordinator bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	controller := http.NewResponseController(w)
 	ticker := time.NewTicker(350 * time.Millisecond)
@@ -111,9 +120,10 @@ func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, da
 				}
 			}
 			data, err := json.Marshal(struct {
-				Database string         `json:"database"`
-				Runs     []runs.Summary `json:"runs"`
-			}{database, list})
+				Database    string         `json:"database"`
+				Runs        []runs.Summary `json:"runs"`
+				Coordinator bool           `json:"coordinator,omitempty"`
+			}{database, list, coordinator})
 			if err != nil {
 				return
 			}

@@ -285,7 +285,7 @@ describe their full causal graph to Nebula.
 
 The [engine](internal/engine/engine.go) takes a callback that advances the
 orchestrator one turn, a registry of handlers and an optional [history
-interface](internal/engine/history.go). It imports only the Go standard library.
+interface](internal/engine/history.go). The engine and scheduler rely only on the Go standard library.
 The [SQLite adapter](internal/history/sqlite.go) and Sobek adapter depend on
 the engine, independently of each other.
 
@@ -295,6 +295,8 @@ applies the same transitions during execution and `inspect`:
 | Event | Information recorded | When it is committed |
 | --- | --- | --- |
 | `started` | Fingerprint of the compiled script including SDK, input bytes and host profile | Once per run ID |
+| `ready` | Ready attempts, input hashes, scheduling options, graph changes and deadlines | Before shared admission; safe to requeue |
+| `authorized` | Invocation, physical attempt and agent | After acceptance and before permission to start |
 | `dispatched` | New invocations, settlements, attempt IDs, input hashes, retry policies and sleep deadlines | Before any handler in the dispatch can run |
 | `completed` | Ordered physical outcomes, checkpoint hashes, timings, cache decisions and any retry deadlines | Before final results reach the VM |
 | `waiting` | Earliest pending deadline in Unix microseconds | When only future timers remain and the VM can exit |
@@ -336,7 +338,7 @@ store. Sleeping CLI runs also save their source modules and input in SQLite.
 
 After a crash, a dispatched attempt without a recorded outcome might already
 have produced an external effect. Even if other branches have committed results,
-the engine returns `ErrIndeterminate` before starting new work. A recorded
+the engine requires matching remote receipts or returns `ErrIndeterminate` before starting new work. A recorded
 cancellation is terminal and cannot be resumed. These rules also apply to
 attempts that are part of a retry policy.
 
@@ -347,8 +349,9 @@ ordered by invocation ID for ties. It waits for either a worker completion
 or the earliest deadline. A timer never occupies a worker. A retryable
 handler or process failure records its next deadline as part of the failed
 attempt's completion. The original task stays pending. `fired` doubles as
-the next attempt's dispatch, with the original JSON input and an incremented
-attempt number. Only the final outcome resolves or rejects the SDK task.
+the next attempt's dispatch on the fast path. For shared admission, it queues
+the retry for separate authorization. Both reuse the original JSON input
+and increment the attempt number. Only the final outcome resolves or rejects the SDK task.
 
 When only future timers remain, unnamed runs wait in process. Named runs
 atomically record `waiting` and update an indexed wake-up row, then release
@@ -375,7 +378,7 @@ The [application service](internal/runs/service.go) projects history for both
 `nebula inspect` and the [embedded dashboard](internal/dashboard/server.go).
 It combines the engine's validated trace with live progress for outstanding
 attempts only. Run and handler timestamps are Unix microseconds. Queue time
-starts at dispatch, including its commit and any wait for a worker slot.
+starts at readiness or fast-path dispatch, including its commit and any wait for a worker slot.
 Execution time includes the handler's setup and cleanup. Pipeline and join
 nodes have no physical handler duration. Input, output and error previews
 are capped at 16 KiB each. Replay ignores previews and uses the original
@@ -402,57 +405,113 @@ next firing by appending a terminal event and deleting the wake-up in one
 transaction. The dashboard never executes pipeline code or resolves artifact
 paths.
 
-## Design target: leased execution
+## Shared scheduling and leased execution
 
-The runtime distinguishes a **command** (a request), an **event** (a fact already
-accepted), and an **attempt** (physical work a worker may perform).
+The [per-run engine](internal/engine/scheduler.go) owns graph transitions,
+deadline heaps and the single VM goroutine. The [global scheduler](internal/scheduler/)
+owns resources across all runs. Standalone runs keep the inline and local FIFO
+paths until a step declares scheduling metadata. The [coordinator](cmd/nebula/coordinator.go)
+shares one scheduler across submissions and timer wakes. It has an embedded
+agent and can add outbound workers. A single coordinator owns a fleet; SQLite
+provides durable fences, not distributed leader election.
 
-| Identity | Example | Lifetime |
-| --- | --- | --- |
-| Definition | `release@sha256:…` | Immutable bundle of orchestration code, handlers and dependencies |
-| Run | `run-42` | One execution pinned to that bundle, input and resolved profile |
-| Invocation | `run-42/3` | One logical operation, stable through replay and retries |
-| Attempt | `run-42/3/2` | One dispatch, with a lease token that expires or is revoked |
-| Cache key | `sha256:…` | Equivalent transformation inputs within a cache namespace |
+### Admission and fairness
 
-For the release example:
+The coordinator saves a submitted module graph, input and grant profile before
+replying. Admission bounds active VMs including group waiters. The root SDK
+hook sets defaults after resolving arguments and before the first command.
+Compilation can run in parallel. Group admission follows submission order so
+a slower earlier bundle cannot supersede a newer run.
+A new priority changes selection without changing the definition digest.
+Run group policies govern active runs. Pauses, drains and operator priority
+changes survive restart. The submission stays available across waits so a
+crash immediately after a firing can still recover. The execution fingerprint
+and wake profile distinguish standalone, shared and remote-only process
+execution. A manual resume cannot bypass coordinator admission.
 
-1. The SDK walks the requested graph in deterministic order and assigns each
-   distinct handle an invocation ID, independent of which worker finishes first.
-   It submits the handler, inputs and dependency IDs for each invocation.
-2. The runtime validates the request against the current history version. In one
-   transaction, append scheduling events and enqueue ready work. A repeated request
-   with the same ID and payload observes the existing decision.
-3. An executor claims the build attempt, materializes its inputs and runs the
-   handler. It stores the image before returning its immutable reference.
-4. The runtime accepts a completion only for the current lease. It records the
-   result and makes both checks runnable atomically. Duplicate or stale reports
-   cannot advance the run twice.
-5. After both checks succeed, the SDK resumes and requests publication. A failed
-   check instead returns a recorded failure to the author.
+Each ready **physical attempt** is a scheduling unit. Joins, pipeline frames,
+sleeps and retry delays consume no worker capacity. A session batches ready
+requests and uses one buffered notification for grants. The policy runs
+synchronously on admission, release and operator or fleet changes, without
+network or database calls. Consecutive requests with identical constraints
+carry a skip count. Counts by permit let the selector skip an entire run
+when all its requests are blocked on saturated groups, even if interleaved.
+The per-run worker cap, queue active-run cap, named permits and agent capacity
+are checked before the reservation is visible. No permit is held while waiting
+for other resources. A queue counts a run while it has active reservations.
 
-Keep decisions testable as pure functions: `decide(state, command)` produces
-events and `apply(state, event)` updates state. Storage adapters handle
-transactions; the scheduler handles dispatch. The append-only history is
-authoritative. Run summaries, graphs and timelines can be rebuilt from it.
+[Selection](internal/scheduler/select.go) compares priority class first
+(critical, ordinary, idle), then weighted virtual service between queues.
+An assignment charges its dominant fraction of metered agent resources in
+core equivalents, divided by queue weight. This approximates fairness by
+requested capacity per start, not historical wall-clock usage. Within a queue,
+ordinary priority rises one level every 30 seconds up to high. Least-recently
+served run and submission order break ties. Backfill can skip a large request;
+after eight other starts or 30 seconds, a feasible non-idle request can collect
+capacity on one agent. Impossible requests never reserve a machine. The
+[policy tests](internal/scheduler/policy_test.go) inject virtual time into the
+production selector. `go test ./internal/scheduler -bench Fanout -benchmem`
+measures wide batches with no permit, one permit and four interleaved permits.
 
-### Failure, retries and cancellation
+[Placement](internal/scheduler/placement.go) filters handler, pool, OS, arch,
+labels, workspace ownership, drain state and resources. A matching preferred
+CPU allocation and recently verified artifact locality break placement ties.
+Locality hints are bounded and advisory; input verification remains mandatory.
+A workspace retains its registration generation and disk high-water mark
+until cleanup. Other resources return on each completion. Reusing an agent
+name never transfers ownership of a directory.
 
-The runtime classifies failures and applies retry limits, deadlines and backoff.
-A retry keeps the invocation ID and gets a new attempt ID. **At-least-once task
-delivery can repeat a side effect.** For example, a worker can publish an image
-and crash before the runtime records success. A lease check prevents a stale
-completion from changing history, but cannot prevent a second publication.
-Pass the invocation ID as an idempotency key where the external service supports
-it. If an effect is ambiguous and cannot be deduplicated, surface that outcome
-instead of retrying automatically.
+### Authorization and recovery
 
-`fail-fast` stops scheduling pending siblings and requests cancellation of active
-siblings. `collect` lets independent branches finish. A shared dependency stays
-alive while another consumer still needs it. Cancellation is cooperative and
-cannot undo a completed external effect.
+1. Commit `ready` with inputs identified by digest. A [lease](internal/scheduler/session.go)
+   holds capacity. An offer is revocable. The agent validates the assignment
+   and accepts it without running a handler. The VM owner keeps processing
+   other grants, results and deadlines during network round trips.
+2. Commit `authorized` with the exact attempt and agent, checking cancellation
+   and the journal sequence atomically. Only then can a local worker execute.
+   Remote execution also persists an opaque token bound to the run, invocation,
+   attempt, agent and connection generation **before** sending `start`.
+3. Remote agents verify inputs, run the handler, publish outputs, and atomically
+   spool the outcome locally. The coordinator verifies artifacts, journals
+   the result and checkpoint, then acknowledges the token. This ordering lets
+   a lost acknowledgment be sent again without another side effect.
+4. A disconnect stops new admission. Heartbeats renew ownership. A reconnect
+   within the lease reconciles known tokens and resends unacknowledged
+   completions. After coordinator restart, [recovery](internal/cluster/recovery.go)
+   restores permits for outstanding remote receipts across the inbox before
+   admitting new work. It accepts only matching, unexpired receipts.
+   Replay never infers success from a timeout. It requires evidence for all
+   outstanding effects before advancing; unresolved local effects and lost
+   mutable state cannot be reconstructed. A crash between authorization and
+   actual start can therefore be indeterminate too.
 
-### Replay and long waits
+The [transport adapter](internal/cluster/protocol.go) uses versioned JSON on
+an authenticated outbound WebSocket, with bounded best-effort logs and a
+priority control channel. Heartbeats are sent every five seconds when idle;
+the reconnect grace is 30 seconds. Separate authenticated HTTP requests move
+immutable tar archives. A receiver verifies size and SHA-256 before atomic
+publication. The coordinator, not agent-provided metadata, selects the pool
+and limits advertised handlers to its grants. All participants are trusted
+within a coordinator. Neither Sobek nor a working directory is a sandbox.
+
+### Resource enforcement and preemption
+
+[Linux process quotas](internal/local/governor_linux.go) use delegated
+cgroup v2 controllers. Minima are reserved globally. Locally, an elastic
+command may borrow spare CPU up to its preference. Shrinks must succeed before
+the next process is created inside its cgroup. Disk and ungoverned executors
+use admission accounting. A critical reserve remains available even when
+ordinary work is queued.
+
+Ordinary reprioritization never interrupts effects. Explicit restartable
+[preemption](internal/scheduler/preemption.go) cancels one physical attempt,
+retains capacity until its executor returns and records confirmed termination
+as `preempted`. Only then may an immediate retry deadline release a new
+attempt. Two preemptions per invocation are tracked separately from the retry
+limit and backoff exponent. An ambiguous remote result cannot trigger this
+path. Cooperative in-command checkpointing is future work.
+
+### Future: approval inbox and long waits
 
 ```ts
 await requestApproval(releaseId)
@@ -621,10 +680,17 @@ virtual clock across restarts, exercise parallel timers and reject retries
 with missing outcomes. The [service tests](cmd/nebula/serve_test.go) race
 two owners against one wake-up and verify cancellation and grant matching.
 
+The [coordinator integration test](cmd/nebula/coordinator_test.go) runs a
+remote workspace through the actual API and agent, verifies streamed logs
+and exports the uploaded tree. [Admission tests](internal/engine/admission_test.go)
+exercise interrupted authorizations, concurrent writers and recovery alongside
+queued siblings. [Receipt tests](internal/cluster/recovery_test.go) cover
+expiration, duplicates and incorrect agent identity.
+
 **Next:** add an event inbox and explicit idempotency and recovery policies
 for interrupted attempts.
 
-**Later:** support container and remote executors, PostgreSQL coordination and
+**Later:** support container executors, PostgreSQL coordination and
 S3-compatible artifact storage behind the same contracts. Profiles bind resources
 and secret providers to environments. The deployment bundle pins executable code;
 workers resolve secret references at execution time.

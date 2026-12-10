@@ -1,0 +1,295 @@
+package scheduler
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+)
+
+// A Session is one owner's stream of ready commands. A single buffered
+// notification coalesces arbitrarily wide fan-outs without one goroutine
+// or channel per pending command.
+type Session struct {
+	s        *Scheduler
+	run      *run
+	ctx      context.Context
+	stop     func() bool
+	limit    int
+	ready    []*ticket
+	byPermit map[*group]int // waiting tickets only, across all submitted turns
+	reserved []*Lease
+	wake     chan struct{}
+	err      error
+}
+
+type Request struct {
+	InputDigest string
+	Preemptions int
+	Invocation  int
+	Attempt     int
+	Handler     string
+	Options     Options
+	QueuedAt    int64 // Unix microseconds; preserves age on recovery.
+	Affinity    Affinity
+}
+
+type Affinity struct {
+	runner *runner
+	held   *diskHold
+}
+
+type ticket struct {
+	Request
+	owner *Session
+	seq   uint64
+	after uint64
+	width int // adjacent requests with identical placement and permit constraints
+}
+
+// Lease reserves capacity, not permission to execute. The recipient owns
+// Release after Take, including when its execution fence loses a race.
+type Lease struct {
+	Agent      string
+	Invocation int
+	ticket     *ticket
+	runner     *runner
+	since      int64
+	state      string
+	resources  Resources
+	cancel     context.CancelCauseFunc
+}
+
+func (l *Lease) Affinity() Affinity { return Affinity{runner: l.runner} }
+
+func (s *Scheduler) Open(ctx context.Context, id string, limit int) (*Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r := s.runs[id]
+	if r == nil || r.session != nil {
+		return nil, fmt.Errorf("run %q is not registered or already has an owner", id)
+	}
+	c := &Session{s: s, run: r, ctx: ctx, limit: limit, wake: make(chan struct{}, 1)}
+	r.session = c
+	c.stop = context.AfterFunc(ctx, c.Close)
+	return c, nil
+}
+
+var ErrQueueFull = errors.New("scheduler ready limit exceeded")
+
+// RestorePermit accounts for an authorized attempt while the coordinator
+// reconciles its receipt. No new work can use its permit in the meantime.
+func (s *Scheduler) RestorePermit(p Concurrency) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p.Group == "" || p.Limit <= 0 {
+		return nil, errors.New("invalid recovery permit")
+	}
+	g := s.groups[p.Group]
+	if g == nil {
+		g = &group{limit: p.Limit}
+		s.groups[p.Group] = g
+	} else if g.limit != p.Limit {
+		return nil, fmt.Errorf("conflicting limits for concurrency group %q", p.Group)
+	}
+	g.refs++
+	g.active++
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		g.active--
+		s.unref(p.Group)
+		s.schedule()
+	}), nil
+}
+
+// Submit validates the entire turn before publishing any of it.
+func (c *Session) Submit(requests []Request) error {
+	s := c.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.err != nil {
+		return c.err
+	}
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	if s.maxReady > 0 && len(requests) > s.maxReady-s.waiting {
+		return ErrQueueFull
+	}
+	var groups map[string]int
+	for _, req := range requests {
+		if err := req.Options.Validate(); err != nil {
+			return err
+		}
+		if a := req.Affinity.runner; a != nil && s.agents[a.ID] != a {
+			return fmt.Errorf("workspace agent %q disconnected", a.ID)
+		}
+		if p := req.Options.Concurrency; p.Group != "" {
+			if groups == nil {
+				groups = make(map[string]int)
+			}
+			g := s.groups[p.Group]
+			if g != nil && g.limit != p.Limit || groups[p.Group] != 0 && groups[p.Group] != p.Limit {
+				return fmt.Errorf("conflicting limits for concurrency group %q", p.Group)
+			}
+			groups[p.Group] = p.Limit
+		}
+	}
+	now := s.now().UnixMicro()
+	q := c.run.queue
+	if q.waiting == 0 {
+		q.pass = max(q.pass, s.virtual)
+	}
+	c.ready = slices.Grow(c.ready, len(requests))
+	for _, req := range requests {
+		if p := req.Options.Concurrency; p.Group != "" {
+			if s.groups[p.Group] == nil {
+				s.groups[p.Group] = &group{limit: p.Limit}
+			}
+			g := s.groups[p.Group]
+			g.refs++
+			if c.byPermit == nil {
+				c.byPermit = make(map[*group]int)
+			}
+			c.byPermit[g]++
+		}
+		req.Options = req.Options.clone()
+		req.Options.Resources = req.Options.Resources.request()
+		req.QueuedAt = cmp.Or(req.QueuedAt, now)
+		s.sequence++
+		c.ready = append(c.ready, &ticket{Request: req, owner: c, seq: s.sequence, after: s.grants, width: 1})
+	}
+	// Equivalent siblings become eligible together and are always served
+	// from the front. Skip the entire suffix in O(1) while the first is
+	// blocked, e.g. a fan-out of thousands sharing one permit.
+	for i := len(c.ready) - 2; i >= len(c.ready)-len(requests); i-- {
+		a, b := c.ready[i], c.ready[i+1]
+		// Locality only breaks ties between eligible agents.
+		if a.Handler == b.Handler && a.Affinity == b.Affinity && a.Options.Equal(b.Options) {
+			a.width += b.width
+		}
+	}
+	q.waiting += len(requests)
+	s.waiting += len(requests)
+	s.schedule()
+	return nil
+}
+
+// Skip even interleaved fan-outs when every ticket needs a saturated
+// permit. An ungrouped request must always get a chance to backfill.
+func (c *Session) permitsFull() bool {
+	if len(c.byPermit) == 0 || len(c.ready) <= len(c.byPermit) {
+		return false
+	}
+	blocked := 0
+	for g, n := range c.byPermit {
+		if g.active < g.limit {
+			return false
+		}
+		blocked += n
+	}
+	return blocked == len(c.ready)
+}
+
+func (c *Session) signal() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Session) Wake() <-chan struct{} { return c.wake }
+
+func (c *Session) Take() ([]*Lease, error) {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	grants := c.reserved
+	c.reserved = nil
+	return grants, c.err
+}
+
+func (c *Session) Close() {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	if c.err == nil {
+		c.closeLocked(cmp.Or(c.ctx.Err(), context.Canceled))
+		c.s.schedule()
+	}
+}
+
+func (c *Session) closeLocked(err error) {
+	c.stop()
+	c.err = err
+	c.run.session = nil
+	for _, t := range c.ready {
+		c.s.forget(t)
+	}
+	c.s.waiting -= len(c.ready)
+	c.run.queue.waiting -= len(c.ready)
+	c.ready = nil
+	c.byPermit = nil
+	for _, l := range c.reserved {
+		l.releaseLocked()
+	}
+	c.reserved = nil
+	c.signal()
+}
+
+func (s *Scheduler) forget(t *ticket) {
+	if s.protect == t {
+		s.protect = nil
+	}
+	if name := t.Options.Concurrency.Group; name != "" {
+		s.unref(name)
+	}
+}
+
+func (s *Scheduler) unref(name string) {
+	g := s.groups[name]
+	g.refs--
+	if g.refs == 0 {
+		delete(s.groups, name)
+	}
+}
+
+// Current checks the agent generation before an accepted offer is
+// authorized. A stale offer must never target a replacement registration.
+func (l *Lease) Current() bool {
+	s := l.ticket.owner.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, active := s.active[l]
+	return active && s.agents[l.Agent] == l.runner && l.ticket.owner.err == nil
+}
+
+func (l *Lease) Release() {
+	s := l.ticket.owner.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.active[l]; ok {
+		l.releaseLocked()
+		s.schedule()
+	}
+}
+
+func (l *Lease) releaseLocked() {
+	s := l.ticket.owner.s
+	delete(s.active, l)
+	l.runner.used.add(l.resources, -1)
+	l.runner.active--
+	r := l.ticket.owner.run
+	r.active--
+	if r.active == 0 {
+		r.queue.activeRuns--
+	}
+	if name := l.ticket.Options.Concurrency.Group; name != "" {
+		s.groups[name].active--
+	}
+	s.forget(l.ticket)
+}

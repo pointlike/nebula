@@ -1,0 +1,312 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime"
+	"slices"
+
+	"nebula/internal/scheduler"
+)
+
+// An offer may reserve a remote slot, but must never start the work.
+// Start is called only after the journal authorizes this exact attempt.
+type Assignment struct {
+	Run, Agent, Handler string
+	Invocation, Scope   ID
+	Attempt             int
+	Input               json.RawMessage
+	Options             scheduler.Options
+}
+
+type Reservation struct {
+	Start     Handler
+	Release   func()
+	Committed func() // Acknowledge only a durably recorded outcome.
+}
+
+// An offer can be retried before authorization. No start message has
+// been sent and no physical attempt has been consumed.
+var ErrOfferLost = errors.New("agent disconnected before authorization")
+
+type proposal struct {
+	Reservation
+	lease *scheduler.Lease
+	err   error
+}
+
+func (p proposal) release() {
+	if p.Release != nil {
+		p.Release()
+	}
+	p.lease.Release()
+}
+
+// Only SDK requests with scheduling metadata opt an otherwise standalone
+// execution into admission. Leave the legacy inline/FIFO fast path alone.
+func (s *execution) enableLocal() error {
+	if s.run.Scheduler != nil {
+		return nil
+	}
+	s.local = &scheduler.Agent{ID: "local", OS: runtime.GOOS, Arch: runtime.GOARCH, Pool: "general",
+		Handlers: []string{"*"}, Capacity: scheduler.Resources{CPUMillis: int64(runtime.GOMAXPROCS(0)) * 1000},
+		MaxConcurrent: s.run.Parallelism}
+	s.run.Scheduler = scheduler.New(scheduler.Config{})
+	if err := s.run.Scheduler.Register(*s.local); err != nil {
+		return err
+	}
+	return s.run.Scheduler.Begin(s.run.ID, scheduler.Policy{})
+}
+
+// Replay reconstructs the original command bytes (not optional previews).
+// Discard each as soon as its authorization appears. A prefix can end after
+// a partial completion, with older, still-ready siblings in several turns.
+func (s *execution) remember(commands []Command) {
+	if s.positions == nil {
+		s.positions = make(map[ID]int)
+	}
+	for _, cmd := range commands {
+		s.positions[cmd.ID] = len(s.recovered)
+		s.recovered = append(s.recovered, cmd)
+	}
+}
+
+func (s *execution) replayAuthorization(ctx context.Context) error {
+	e := s.past[s.version]
+	if err := s.commit(ctx, Event{Kind: Authorized, Authorizations: e.Authorizations}); err != nil {
+		return err
+	}
+	for _, a := range e.Authorizations {
+		s.recovered[s.positions[a.Invocation]] = Command{}
+		delete(s.positions, a.Invocation)
+	}
+	if len(s.positions) == 0 {
+		s.recovered = s.recovered[:0]
+	}
+	return nil
+}
+
+func (s *execution) recoverReady(commands []Command) ([]Command, error) {
+	if len(s.recovered) == 0 {
+		return commands, nil
+	}
+	if err := s.enableLocal(); err != nil {
+		return nil, err
+	}
+	batch := make([]Command, 0, len(s.positions)+len(commands))
+	for _, cmd := range s.recovered {
+		if cmd.ID == 0 {
+			continue
+		}
+		n := &s.trace.Nodes[cmd.ID-1]
+		if s.run.Steps[n.target()] == nil {
+			if cmd.Retry != nil {
+				return nil, fmt.Errorf("missing handler for retry of invocation %d", cmd.ID)
+			}
+			if err := s.run.bind(s.trace.Nodes, nil, nil, &n.Invocation); err != nil {
+				return nil, err
+			}
+		}
+		batch = append(batch, cmd)
+	}
+	s.recovered, s.positions = nil, nil
+	return append(batch, commands...), nil
+}
+
+func (s *execution) enqueue(commands []Command) error {
+	w := s.pool
+	if w.session == nil {
+		session, err := s.run.Scheduler.Open(w.ctx, s.run.ID, w.run.Parallelism)
+		if err != nil {
+			return err
+		}
+		w.session, w.grants = session, session.Wake()
+		w.offers = make(chan proposal)
+		s.pending = make(map[ID]Command)
+	}
+	requests := make([]scheduler.Request, len(commands))
+	for i, cmd := range commands {
+		n := &s.trace.Nodes[cmd.ID-1]
+		req := scheduler.Request{Invocation: int(cmd.ID), Attempt: n.Attempts, Handler: n.target(), QueuedAt: n.QueuedAt}
+		req.Preemptions = n.Preemptions
+		if s.run.Locality != nil {
+			req.InputDigest = s.run.Locality(req.Handler, cmd.Input)
+		}
+		if cmd.Options != nil {
+			req.Options = *cmd.Options
+		}
+		if s.local != nil && !s.local.Fits(req.Handler, req.Options) {
+			return fmt.Errorf("invocation %d: local agent cannot satisfy scheduling requirements or resources", cmd.ID)
+		}
+		if scope := s.run.active[n.Parent]; scope != nil && scope.busy == n.ID {
+			req.Affinity = scope.affinity
+		}
+		requests[i] = req
+		s.pending[cmd.ID] = cmd
+	}
+	return w.session.Submit(requests)
+}
+
+func (s *execution) propose(ctx context.Context) error {
+	w := s.pool
+	leases, err := w.session.Take()
+	if err != nil {
+		return s.reject(ctx, err)
+	}
+	var local []proposal
+	var requeue []Command
+	for _, l := range leases {
+		id := ID(l.Invocation)
+		n := &s.trace.Nodes[id-1]
+		if !l.Current() {
+			l.Release()
+			requeue = append(requeue, s.pending[id])
+			continue
+		}
+		if l.Agent == "local" {
+			local = append(local, proposal{Reservation: Reservation{Start: s.run.handler(n)}, lease: l})
+			continue
+		}
+		cmd := s.pending[id]
+		a := Assignment{Run: s.run.ID, Agent: l.Agent, Handler: n.target(), Invocation: id, Attempt: n.Attempts, Input: cmd.Input}
+		if cmd.Options != nil {
+			a.Options = *cmd.Options
+		}
+		if a.Options.Resources.CPUMillis == 0 {
+			a.Options.Resources.CPUMillis = 1000
+		}
+		if scope := s.run.active[n.Parent]; scope != nil && scope.busy == id {
+			a.Scope = n.Parent
+			// No workspace may be created until the start is authorized.
+		}
+		// Network round trips must never block the VM owner, timer heap,
+		// unrelated offers or deliveries.
+		w.wg.Go(func() {
+			p := proposal{lease: l}
+			if w.run.Offer == nil {
+				p.err = errors.New("remote execution is not configured")
+			} else {
+				p.Reservation, p.err = w.run.Offer(w.ctx, a)
+			}
+			select {
+			case w.offers <- p:
+			case <-w.ctx.Done():
+				p.release()
+			}
+		})
+	}
+	if len(requeue) != 0 {
+		if err := s.enqueue(requeue); err != nil {
+			for _, p := range local {
+				p.release()
+			}
+			return s.reject(ctx, err)
+		}
+	}
+	return s.authorize(ctx, local)
+}
+
+func (s *execution) pin(scope *Scope, id ID, l *scheduler.Lease) {
+	scope.affinity = l.Pin()
+	if scope.agent != "" {
+		return
+	}
+	scope.agent = l.Agent
+	closeLocal := scope.Close
+	closeRemote, runID := s.run.CloseRemoteScope, s.run.ID
+	scope.Close = func() error {
+		defer scope.affinity.Release()
+		if scope.agent != "local" && closeRemote != nil {
+			return errors.Join(closeRemote(scope.agent, runID, id), closeLocal())
+		}
+		return closeLocal()
+	}
+}
+
+// Batch grants that are available together, never wait for the slowest
+// acceptance. Until Append succeeds every reservation is still revocable.
+func (s *execution) authorize(ctx context.Context, batch []proposal) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	defer func() {
+		for _, p := range batch {
+			p.release()
+		}
+	}()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var retry []Command
+	valid := batch[:0]
+	for _, p := range batch {
+		if !p.lease.Current() || errors.Is(p.err, ErrOfferLost) {
+			retry = append(retry, s.pending[ID(p.lease.Invocation)])
+			p.release()
+		} else {
+			valid = append(valid, p)
+		}
+	}
+	batch = valid
+	if len(retry) > 0 {
+		if err := s.enqueue(retry); err != nil {
+			return s.reject(ctx, err)
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+	}
+	e := Event{Kind: Authorized, At: s.timestamp(), Authorizations: make([]Authorization, len(batch))}
+	for i, p := range batch {
+		id := ID(p.lease.Invocation)
+		if p.err == nil && p.Start == nil {
+			p.err = errors.New("missing executor")
+		}
+		if p.err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			err := fmt.Errorf("offer invocation %d to %q: %w", id, p.lease.Agent, p.err)
+			return s.reject(ctx, err)
+		}
+		p.lease.Accepted()
+		e.Authorizations[i] = Authorization{id, s.trace.Nodes[id-1].Attempts, p.lease.Agent}
+	}
+	if err := s.commit(ctx, e); err != nil {
+		if errors.Is(err, ErrCanceled) {
+			// SQLite declined the fence; only prior grants need outcomes.
+			for _, a := range e.Authorizations {
+				n := &s.trace.Nodes[a.Invocation-1]
+				n.Status, n.Agent, n.AuthorizedAt = Ready, "", 0
+				s.trace.queued++
+			}
+			return errors.Join(err, s.commit(ctx, Event{Kind: Canceled, Results: s.pool.drain(), Failure: context.Canceled.Error(), Issue: classify(context.Canceled)}))
+		}
+		return err
+	}
+	w := s.pool
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.ready = slices.Grow(w.ready, len(batch))
+	for _, p := range batch {
+		id := ID(p.lease.Invocation)
+		n := &s.trace.Nodes[id-1]
+		if scope := s.run.active[n.Parent]; scope != nil && scope.busy == id {
+			s.pin(scope, n.Parent, p.lease)
+		}
+		if p.Committed != nil && s.store != nil {
+			if s.committed == nil {
+				s.committed = make(map[ID]func())
+			}
+			s.committed[id] = p.Committed
+		}
+		p.lease.Authorized()
+		w.ready = append(w.ready, job{Command: s.pending[id], handler: p.Start, release: p.release, lease: p.lease})
+		delete(s.pending, id)
+	}
+	w.start(len(batch))
+	batch = nil // ownership transferred to the workers
+	return nil
+}

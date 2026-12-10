@@ -1,0 +1,151 @@
+package scheduler_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"nebula/internal/scheduler"
+)
+
+func TestVirtualTimeAndPriorityClasses(t *testing.T) {
+	now := time.Unix(1, 0)
+	s := scheduler.New(scheduler.Config{Queues: map[string]scheduler.Queue{"bulk": {Weight: 8}}, Now: func() time.Time { return now }})
+	idle := open(t, s, "idle", scheduler.Policy{Queue: "bulk", Priority: "idle"})
+	normal := open(t, s, "normal", scheduler.Policy{Queue: "bulk", Priority: "normal"})
+	critical := open(t, s, "critical", scheduler.Policy{Priority: "critical"})
+	check(t, idle.Submit(requests(1)))
+	check(t, normal.Submit(requests(1)))
+	now = now.Add(24 * time.Hour)
+	check(t, critical.Submit(requests(1)))
+	check(t, s.Register(scheduler.Agent{ID: "a", Handlers: []string{"build"}, MaxConcurrent: 1}))
+	snap := s.Snapshot()
+	if snap.Active[0].Run != "critical" || snap.Waiting[0].EffectivePriority != "idle" || snap.Waiting[1].EffectivePriority != "high" {
+		t.Fatalf("wrong priority classes: %+v", snap)
+	}
+	one(t, critical).Release()
+	one(t, normal).Release()
+	one(t, idle).Release()
+}
+
+func TestEqualWeightsChargeDominantResources(t *testing.T) {
+	s := scheduler.New(scheduler.Config{Queues: map[string]scheduler.Queue{"bulk": {Weight: 1}}})
+	a := open(t, s, "big", scheduler.Policy{Queue: "bulk"})
+	b := open(t, s, "small", scheduler.Policy{})
+	big := requests(40)
+	for i := range big {
+		big[i].Options.Resources.Memory = 400
+	}
+	check(t, a.Submit(big))
+	check(t, b.Submit(requests(40)))
+	check(t, s.Register(scheduler.Agent{ID: "agent", MaxConcurrent: 1, Handlers: []string{"build"}, Capacity: scheduler.Resources{CPUMillis: 4000, Memory: 400}}))
+	large := 0
+	for range 25 {
+		if s.Snapshot().Active[0].Run == "big" {
+			large++
+			one(t, a).Release()
+		} else {
+			one(t, b).Release()
+		}
+	}
+	if large != 5 {
+		t.Fatalf("large assignments: %d; expected equal dominant shares (5 large / 20 small)", large)
+	}
+}
+
+func TestWorkspaceHoldsOnlyDiskAndLocalityBreaksTies(t *testing.T) {
+	s := scheduler.New(scheduler.Config{})
+	for _, id := range []string{"a", "b"} {
+		check(t, s.Register(scheduler.Agent{ID: id, Handlers: []string{"build"}, Capacity: scheduler.Resources{CPUMillis: 1000, Disk: 100}}))
+	}
+	s.Remember("b", "tree")
+	r := open(t, s, "r", scheduler.Policy{})
+	batch := requests(1)
+	batch[0].InputDigest = "tree"
+	batch[0].Options.Resources.Disk = 80
+	check(t, r.Submit(batch))
+	l := one(t, r)
+	if l.Agent != "b" {
+		t.Fatal("did not prefer the warm agent")
+	}
+	pin := l.Pin()
+	l.Release()
+	defer pin.Release()
+	if used := s.Snapshot().Agents[1].Used; used != (scheduler.Resources{Disk: 80}) {
+		t.Fatalf("scope lost disk or held CPU: %+v", used)
+	}
+	check(t, s.Drain("a", true))
+	other := open(t, s, "other", scheduler.Policy{})
+	check(t, other.Submit(batch))
+	if got := s.Snapshot().Waiting[0].Blocked["b"]; got != "workspace disk reserved" {
+		t.Fatal(got)
+	}
+	batch[0].Affinity = pin
+	check(t, r.Submit(batch))
+	one(t, r).Release()
+	pin.Release()
+	one(t, other).Release()
+}
+
+func TestCriticalReservationAndConfirmedTermination(t *testing.T) {
+	s := scheduler.New(scheduler.Config{PreemptForCritical: true})
+	check(t, s.Register(scheduler.Agent{ID: "a", Handlers: []string{"build"}, Capacity: scheduler.Resources{CPUMillis: 2000}, Reserved: scheduler.Resources{CPUMillis: 1000}}))
+	regular := open(t, s, "normal", scheduler.Policy{})
+	batch := requests(2)
+	batch[0].Options.Preemption = "restart"
+	check(t, regular.Submit(batch))
+	l := one(t, regular)
+	ctx, cancel := l.Running(t.Context())
+	defer cancel()
+	critical := open(t, s, "hot", scheduler.Policy{Priority: "critical"})
+	big := requests(1)
+	big[0].Options.Resources.CPUMillis = 2000
+	check(t, critical.Submit(big))
+	if context.Cause(ctx) != scheduler.ErrPreempted {
+		t.Fatal("no preemption requested")
+	}
+	if got := s.Snapshot(); len(got.Active) != 1 || got.Active[0].State != "stopping" || len(got.Waiting) != 2 {
+		t.Fatalf("resources reused before termination: %+v", got)
+	}
+	l.Release()
+	one(t, critical).Release()
+	next := one(t, regular)
+	next.Running(t.Context())
+	if s.Preempt("normal") == nil {
+		t.Fatal("preempted a non-restartable step")
+	}
+	next.Release()
+}
+
+func TestInterleavedPermitsAllowBackfillAcrossTurns(t *testing.T) {
+	s := scheduler.New(scheduler.Config{})
+	check(t, s.Register(scheduler.Agent{ID: "a", Handlers: []string{"build"}, MaxConcurrent: 3}))
+	c := open(t, s, "r", scheduler.Policy{})
+	batch := requests(12)
+	for i := range batch {
+		batch[i].Options.Concurrency = scheduler.Concurrency{Group: []string{"east", "west"}[i%2], Limit: 1}
+	}
+	check(t, c.Submit(batch))
+	grants, err := c.Take()
+	check(t, err)
+	if len(grants) != 2 {
+		t.Fatalf("expected one slot per group, got %d", len(grants))
+	}
+	check(t, c.Submit([]scheduler.Request{{Handler: "build", Invocation: 13}}))
+	filler := one(t, c)
+	if filler.Invocation != 13 {
+		t.Fatalf("expected ungrouped work, got %v", filler.Invocation)
+	}
+	filler.Release()
+	for i := 2; i < len(batch); i++ {
+		grants[i%2].Release()
+		next := one(t, c)
+		if next.Invocation != i+1 {
+			t.Fatalf("grant %v out of order, expected %v", next.Invocation, i+1)
+		}
+		grants[i%2] = next
+	}
+	for _, l := range grants {
+		l.Release()
+	}
+}

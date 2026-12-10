@@ -1,0 +1,169 @@
+package cluster
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/url"
+	"path/filepath"
+	"time"
+
+	"nebula/internal/engine"
+)
+
+// The journal remains authoritative. This small, private index binds opaque
+// tokens to their durable attempt identities for acknowledgement recovery.
+type Ledger struct{ db *sql.DB }
+
+func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	db, err := sql.Open("sqlite", uri.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS leases(
+  token TEXT PRIMARY KEY, generation TEXT NOT NULL, expires INTEGER NOT NULL, agent TEXT NOT NULL, run TEXT NOT NULL,
+  invocation INTEGER NOT NULL, attempt INTEGER NOT NULL, UNIQUE(run,invocation,attempt)
+ ) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS renewals(generation TEXT PRIMARY KEY,expires INTEGER NOT NULL) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS holds(kind TEXT NOT NULL,name TEXT NOT NULL, PRIMARY KEY(kind,name)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS submissions(
+  run TEXT PRIMARY KEY, profile TEXT NOT NULL, payload BLOB NOT NULL, priority TEXT NOT NULL,
+  created INTEGER NOT NULL
+ ) WITHOUT ROWID;`)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Ledger{db}, nil
+}
+func (l *Ledger) Close() error { return l.db.Close() }
+func (l *Ledger) authorize(ctx context.Context, id, generation string, a engine.Assignment) error {
+	_, err := l.db.ExecContext(ctx, `INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt) VALUES(?,?,?,?,?,?,?)`, id, generation, time.Now().Add(lease).UnixMicro(), a.Agent, a.Run, a.Invocation, max(1, a.Attempt))
+	return err
+}
+func (l *Ledger) acknowledged(ctx context.Context, agent, token string, h engine.History) bool {
+	var run string
+	var id engine.ID
+	var attempt int
+	if err := l.db.QueryRowContext(ctx, `SELECT run,invocation,attempt FROM leases WHERE agent=? AND token=?`, agent, token).Scan(&run, &id, &attempt); err != nil {
+		return false
+	}
+	events, err := h.Load(ctx, run)
+	if err != nil {
+		return false
+	}
+	for _, e := range events {
+		for _, r := range e.Results {
+			if r.Invocation == id && max(1, r.Attempt) == attempt {
+				return r.Failure == nil || r.Failure.Kind != "indeterminate"
+			}
+		}
+	}
+	return false
+}
+
+// A submit is accepted only once. Interrupted orchestration can reconstruct
+// its exact source closure and input without trusting grants from the client.
+func (l *Ledger) Submit(ctx context.Context, run, profile string, data []byte, priority string) error {
+	res, err := l.db.ExecContext(ctx, `INSERT OR IGNORE INTO submissions(run,profile,payload,priority,created)
+ SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM events WHERE run=?1)`, run, profile, data, priority, time.Now().UnixMicro())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("run ID already exists")
+	}
+	return nil
+}
+func (l *Ledger) Priority(ctx context.Context, id, priority string) error {
+	_, err := l.db.ExecContext(ctx, `UPDATE submissions SET priority=? WHERE run=?`, priority, id)
+	return err
+}
+func (l *Ledger) Forget(ctx context.Context, id string) error {
+	_, err := l.db.ExecContext(ctx, "DELETE FROM submissions WHERE run=?", id)
+	return err
+}
+
+type Saved struct {
+	ID, Priority, Kind string
+	Data               []byte
+}
+
+func (l *Ledger) Saved(ctx context.Context, profile string) ([]Saved, error) {
+	// Sleepers stay in the inbox for crash recovery after a firing, but
+	// thousands of their pinned bundles need not be read on startup.
+	rows, err := l.db.QueryContext(ctx, `SELECT run,payload,priority,
+		coalesce((SELECT json_extract(CAST(body AS TEXT),'$.kind') FROM events e
+			WHERE e.run=s.run ORDER BY seq DESC LIMIT 1),'')
+		FROM submissions s WHERE profile=? AND NOT EXISTS
+		(SELECT 1 FROM wakeups w WHERE w.run=s.run) ORDER BY created,run`, profile)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Saved
+	for rows.Next() {
+		var s Saved
+		if err := rows.Scan(&s.ID, &s.Data, &s.Priority, &s.Kind); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (l *Ledger) renew(ctx context.Context, generation string) error {
+	_, err := l.db.ExecContext(ctx, `INSERT INTO renewals(generation,expires) VALUES(?,?)
+ ON CONFLICT(generation) DO UPDATE SET expires=excluded.expires`, generation, time.Now().Add(lease).UnixMicro())
+	return err
+}
+func (l *Ledger) lookup(ctx context.Context, run string, n engine.Node) (string, time.Time, error) {
+	var id string
+	var expires int64
+	err := l.db.QueryRowContext(ctx, `SELECT token,max(l.expires,coalesce(r.expires,0)) FROM leases l LEFT JOIN renewals r USING(generation)
+ WHERE run=? AND invocation=? AND attempt=? AND agent=?`, run, n.ID, n.Attempts, n.Agent).Scan(&id, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", time.Time{}, nil
+	}
+	return id, time.UnixMicro(expires), err
+}
+
+func (l *Ledger) Hold(ctx context.Context, kind, id string, active bool) error {
+	query := "DELETE FROM holds WHERE kind=? AND name=?"
+	if active {
+		query = "INSERT OR IGNORE INTO holds(kind,name) VALUES(?,?)"
+	}
+	_, err := l.db.ExecContext(ctx, query, kind, id)
+	return err
+}
+
+// Load holds before accepting agents or publishing any ready work.
+func (h *Hub) RestoreHolds(ctx context.Context) error {
+	rows, err := h.Ledger.db.QueryContext(ctx, "SELECT kind,name FROM holds")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, id string
+		if err := rows.Scan(&kind, &id); err != nil {
+			return err
+		}
+		if kind == "queue" {
+			// Stale configuration entries may name a removed queue.
+			h.Scheduler.Pause(id, true)
+		} else if kind == "agent" {
+			h.drained[id] = true
+			if id == "local" {
+				h.Scheduler.Drain(id, true)
+			}
+		}
+	}
+	return rows.Err()
+}

@@ -8,6 +8,7 @@ import {
 } from "lucide-solid"
 import { CopyButton, dateTime, Detail, elapsed, label, Log, request, Run, Status, Step, time } from "./model"
 import { Graph } from "./Graph"
+import { Cluster } from "./Cluster"
 import { artifacts, Artifacts, Inspector, Logs, Timeline } from "./Views"
 import "./style.css"
 
@@ -164,8 +165,9 @@ function RunView(p: { id: string; run: Run; now: number }) {
   </>
 }
 
-function Empty(p: { db: string }) {
-  const command = () => `nebula run --db '${p.db.replaceAll("'", "'\\''")}' --id first --file README.md examples/manifest.ts`
+function Empty(p: { db: string; coordinator?: boolean }) {
+  const command = () => p.coordinator ? `nebula run --remote --server ${location.origin} examples/scheduling.ts`
+    : `nebula run --db '${p.db.replaceAll("'", "'\\''")}' --id first --file README.md examples/manifest.ts`
   return <div class="blank welcome">
     <img src="/nebula.svg" alt="" />
     <h1>Watch your first run</h1>
@@ -175,16 +177,17 @@ function Empty(p: { db: string }) {
 }
 
 function App() {
-  const [data, setData] = createStore<{ runs: Run[]; database: string }>({ runs: [], database: "" })
+  const [data, setData] = createStore<{ runs: Run[]; database: string; coordinator?: boolean }>({ runs: [], database: "" })
   const [connected, setConnected] = createSignal(false)
   const [open, setOpen] = createSignal(!matchMedia("(max-width: 760px)").matches)
   const [dark, setDark] = createSignal(localStorage.theme === "dark")
   const [hash, setHash] = createSignal(location.hash.slice(1))
+  const cluster = () => data.coordinator && hash() === "@cluster"
   const [now, setNow] = createSignal(Date.now() * 1000)
   const current = createMemo(() => data.runs.find(r => encodeURIComponent(r.id) === hash()) || data.runs[0])
   createEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
-    document.title = `${current()?.id || "Runs"} · Nebula`
+    document.title = `${cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
   })
   onMount(() => {
     const feed = new EventSource("/api/events")
@@ -193,6 +196,10 @@ function App() {
       setConnected(true)
     }
     feed.onerror = () => setConnected(false)
+    const narrow = matchMedia("(max-width: 760px)")
+    const resize = () => setOpen(!narrow.matches)
+    narrow.addEventListener("change", resize)
+    onCleanup(() => narrow.removeEventListener("change", resize))
     const navigate = () => setHash(location.hash.slice(1))
     window.addEventListener("hashchange", navigate)
     const clock = setInterval(() => { if (data.runs.some(run => run.status === "running" || run.status === "waiting")) setNow(Date.now() * 1000) }, 200)
@@ -205,7 +212,7 @@ function App() {
   return <>
     <Show when={open()}>
       <button class="scrim" aria-label="Dismiss run history" onClick={() => setOpen(false)} />
-      <Sidebar runs={data.runs} current={current()?.id} now={now()} db={data.database} close={() => setOpen(false)} />
+      <Sidebar runs={data.runs} current={cluster() ? undefined : current()?.id} now={now()} db={data.database} close={() => setOpen(false)} />
     </Show>
     <main>
       <header>
@@ -213,7 +220,8 @@ function App() {
           <button class="icon" title="Show run history" onClick={() => setOpen(true)}><PanelLeft /></button>
         </Show>
         <a href="#">Runs</a>
-        <Show when={current()}>{run => <>
+        <Show when={data.coordinator}><a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a></Show>
+        <Show when={!cluster() && current()}>{run => <>
           <ChevronRight /><code title={run().id}>{run().id}</code><CopyButton what="run ID" value={run().id} />
         </>}</Show>
         <span class="connection" classList={{ offline: !connected() }}>{connected() ? "Live" : "Connecting…"}</span>
@@ -221,11 +229,13 @@ function App() {
           <Show when={dark()} fallback={<Moon />}><Sun /></Show>
         </button>
       </header>
+      <Show when={!cluster()} fallback={<Cluster />}>
       <Show when={current()?.id} keyed fallback={
         <Show when={data.database} fallback={<div class="blank">Connecting to run history…</div>}>
-          <Empty db={data.database} />
+          <Empty db={data.database} coordinator={data.coordinator} />
         </Show>
       }>{id => <RunView id={id} run={current()!} now={now()} />}</Show>
+      </Show>
     </main>
   </>
 }

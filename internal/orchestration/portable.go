@@ -20,22 +20,40 @@ type Snapshot struct {
 	Jobs     int               `json:"jobs"`
 	Timeout  time.Duration     `json:"timeout"`
 	Previews bool              `json:"previews,omitempty"`
+	Queue    string            `json:"queue,omitempty"`
+	Priority string            `json:"priority,omitempty"`
+}
+
+// Capture bundles only the static module closure; a submitter never grants
+// the coordinator access to a path on the submitting computer.
+func Capture(filename, root string) (Snapshot, error) {
+	p, err := compileFile(filename, root, currentVersion)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return p.snapshot(), nil
+}
+
+func (p *Program) snapshot() Snapshot {
+	m := p.modules
+	sources := map[string]string{m.entry: m.source}
+	m.imports.Range(func(name, source any) bool {
+		sources[name.(string)] = source.(string)
+		return true
+	})
+	return Snapshot{Entry: m.entry, Sources: sources}
 }
 
 func ExecutePortableFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run, timeout time.Duration) (json.RawMessage, error) {
 	var program *Program
 	// Serialize only if the run actually suspends.
 	run.ResumeData = func() ([]byte, error) {
-		m := program.modules
-		if m.imports == nil {
+		if program.modules.imports == nil {
 			return nil, nil
-		} // No portable module graph in v1.
-		sources := map[string]string{m.entry: m.source}
-		m.imports.Range(func(name, source any) bool {
-			sources[name.(string)] = source.(string)
-			return true
-		})
-		return json.Marshal(Snapshot{Entry: m.entry, Sources: sources, Input: string(input), Jobs: run.Parallelism, Timeout: timeout, Previews: !run.Private})
+		}
+		s := program.snapshot()
+		s.Input, s.Jobs, s.Timeout, s.Previews = string(input), run.Parallelism, timeout, !run.Private
+		return json.Marshal(s)
 	}
 	return execute(ctx, input, run, func(version string) (*Program, error) {
 		var err error

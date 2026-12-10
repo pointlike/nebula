@@ -5,7 +5,7 @@ control flow in TypeScript or JavaScript. Go runs it in an embedded Sobek VM
 and dispatches named steps. Only the steps have access to host I/O.
 
 **Status: early implementation.** Run local builds in private workspaces,
-resume workflows across restarts and watch named runs in the dashboard. See the
+resume workflows across restarts and schedule work across agents. See the
 [architecture](ARCHITECTURE.md) for the execution model.
 
 ## Run a pipeline
@@ -154,9 +154,160 @@ builds, match `--source`, `--artifacts` and `--allow-exec` as applicable.
 With no grants, `serve` wakes only grant-free runs. It uses the saved module
 sources and input; editing a file cannot change a suspended workflow.
 Use `--allow-exec` only with a trusted database and trusted pipelines.
-Each service wakes one run at a time and bypasses the project cache. The
+Without `--listen`, each service wakes one run at a time and bypasses the project cache. The
 shorter of the run and service timeouts applies to each wake (both default
 to 30 seconds).
+
+## Schedule work across runs
+
+[examples/scheduling.ts](examples/scheduling.ts) runs directly with
+`go run ./cmd/nebula run examples/scheduling.ts`. To share capacity across
+pipelines, start one coordinator for a database. It includes a local agent
+and the dashboard at [127.0.0.1:7331](http://127.0.0.1:7331):
+
+```sh
+go build -o /tmp/nebula ./cmd/nebula
+/tmp/nebula serve --listen 127.0.0.1:7331 --db cluster.db --cpu 4 --memory-mib 4096
+```
+
+In another terminal:
+
+```sh
+/tmp/nebula run --remote --id checks-1 examples/scheduling.ts
+/tmp/nebula cluster
+```
+
+`--remote` submits the static module closure and input. `--detach` returns the
+accepted ID immediately. The coordinator supplies the host grants, database and
+artifact store. Use `--server URL` or `NEBULA_SERVER` for a different address.
+The execution timeout includes queue time; set `--timeout` on both `run` and
+`serve` for longer builds. A submitted run that suspends wakes on a coordinator
+with matching grants and the same `--no-local-exec` setting. Restart that
+coordinator to recover submitted runs. Standalone `resume` and plain `serve`
+are for local runs.
+
+```ts
+import { map, pipeline, step } from "@nebula/sdk"
+
+const hash = step<(value: string) => string>("sha256", {
+  resources: { cpu: 0.25, memory: "8MiB" },
+  concurrency: { group: "checksums", limit: 4 },
+})
+
+export default pipeline("checks", (values: string[]) =>
+  map(values, { concurrency: 8 }, value => hash(value)),
+  { priority: "normal" },
+)
+```
+
+`map` keeps at most eight callbacks in flight here and returns results in
+input order. The shared `checksums` permit allows four attempts at a time
+across runs. A group can also be a function of the resolved step arguments.
+All users of a live group must agree on its limit. `simulate()` honors permits
+and exposes normalized requests on `trace[i].scheduling`.
+
+- **Resources:** `step` and `exec` accept `resources` and `requires`.
+  Set workspace defaults in the third argument to `workspace(tree, body, options)`;
+  an individual `ws.exec` can override them. CPU is in cores, down to 0.001;
+  default 1. Memory and disk accept bytes or `KiB`, `MiB`, `GiB`, `TiB`.
+  Their default request is zero. A zero capacity for either is unmetered.
+  `--slots` limits attempts separately. A workspace retains disk and agent
+  affinity between commands, releasing CPU, memory, slots and step permits.
+- **Placement:** `requires: { os: "linux", arch: "amd64", pool: "build",
+  labels: ["gcc"] }` requires every listed constraint. Use Go OS/architecture
+  names. A standalone run rejects an impossible request. A coordinator can
+  wait for a matching agent. `snapshot()` and `readText` use the coordinator's
+  explicit directory and file grants.
+- **Priority:** `--queue` and `--priority` override root pipeline defaults.
+  Nested work inherits them. `critical` can bypass queue shares, `high`
+  gets preference in its queue, `normal` and `low` age up to `high`, and
+  `idle` only gets spare eligible capacity. Only submit trusted pipelines;
+  an authorized submitter can request critical priority.
+- **Run groups:** a root pipeline option such as
+  `concurrency: { group: branch => "deploy:" + branch, policy: "latest" }`
+  gates entire active runs. `queue` serializes them, `reject` fails when busy,
+  `latest` keeps the active run and newest waiter, and `cancel-previous` also
+  asks the active run to stop. A suspended run releases the gate and reacquires
+  it on wake. These policies are separate from step permits.
+
+### Add an agent
+
+For a two-process build on one machine, set the same `NEBULA_AGENT_TOKEN`
+in both terminals. Use a fresh private directory for each agent. This example
+keeps the checkout on the coordinator and runs all processes on the worker:
+
+```sh
+# Coordinator
+/tmp/nebula serve --listen 127.0.0.1:7331 --db builds.db \
+  --source examples/hello --artifacts ./build-objects --allow-exec --no-local-exec
+
+# Worker
+/tmp/nebula agent --connect http://127.0.0.1:7331 --name builder \
+  --dir ./builder-state --cpu 4 --labels gcc --allow-exec
+
+# Submit from a third terminal
+/tmp/nebula run --remote --id build-1 examples/workspace.ts
+```
+
+For different machines, use HTTPS. A non-loopback listener requires
+`--tls-cert`, `--tls-key` and `NEBULA_TOKEN`. Set `NEBULA_TOKEN` on the
+submitting client too. In the browser, use the token as the HTTP Basic
+password. Agent credentials are separate. A coordinator `--config` can
+restrict agent IDs, credentials and pools and set scheduling limits:
+
+```json
+{
+  "agents": { "builder": { "pool": "build", "tokenEnv": "BUILDER_TOKEN" } },
+  "queues": { "ci": { "weight": 3, "maxConcurrentRuns": 8 },
+              "batch": { "weight": 1 } },
+  "localPool": "general",
+  "maxRuns": 128,
+  "maxReady": 100000,
+  "preemptForCritical": false
+}
+```
+
+Set `BUILDER_TOKEN` on the coordinator and its value as `NEBULA_AGENT_TOKEN`
+on `builder`. Without an `agents` map the shared agent token enrolls workers
+in `general`. The `default` queue always exists. Queues divide capacity;
+they do not grant access to a pool. Use one trust domain per coordinator:
+agents share artifact access, and `--allow-exec` permits host processes.
+Resource requests account for capacity; they do not sandbox a command.
+
+### Inspect and control scheduling
+
+The **Cluster** tab shows agents, queue pressure, active runs and the reasons
+each agent is blocked. Run history records placement and physical attempts.
+The CLI exposes the same controls:
+
+```sh
+/tmp/nebula explain build-1
+/tmp/nebula priority build-1 high
+/tmp/nebula drain builder       # undrain builder to admit new work
+/tmp/nebula pause ci            # unpause ci to resume
+/tmp/nebula cancel build-1
+```
+
+By default, higher priority only changes the next admission. `--reserve-cpu 1`
+keeps one core for critical work. On Linux, `--cgroup-root DIR` on the agent
+or local coordinator enables process quotas under an already delegated cgroup
+v2 subtree. Enable the CPU controller, plus memory for memory limits.
+`cpu: { min: 1, preferred: 4 }` lets a command borrow spare CPU. The agent
+applies lower quotas before starting a neighbor. Without cgroups the minimum
+is accounted and the preference guides placement. Disk is accounting only.
+
+Only a step explicitly marked `preemption: "restart"` may be interrupted for
+rescheduling. Use it for work safe to repeat from scratch. `nebula preempt ID`
+requests one such interruption. `preemptForCritical` enables automatic reclaim
+when stopping one eligible attempt would make critical work fit. The executor
+must confirm cancellation. Each invocation has two preemptions, independent of
+its ordinary retry policy. Mutable workspace commands cannot opt in.
+
+A waiting offer is safe to reschedule. Once start is authorized, Nebula
+requires a recorded outcome or a verified, unexpired agent receipt. Agents
+save unacknowledged results under `--dir` and reconnect automatically. Losing
+an agent or its lease does not prove a command stopped. Unknown outcomes
+and lost live workspaces require investigation before starting a new run.
 
 ## Test a pipeline in TypeScript
 
@@ -437,8 +588,8 @@ Keep the database private: it contains step results, error details and logs,
 plus the module sources and input of suspended runs. `--previews` opts into
 showing small inputs, outputs and failure messages (up to 16 KiB each),
 including command arguments. Logs remain visible without previews. Each
-execution captures up to 1 MiB or 8,192 log writes, whichever comes first. The terminal still
-receives all output. Older histories retain their original recorded values.
+execution captures up to 1 MiB or 8,192 log writes, whichever comes first. A local terminal still
+receives all output; remote log streaming is best effort. Older histories retain their original recorded values.
 
 Omit `--db` and `--id` for an in-memory run. Use `--jobs N` to cap simultaneous
 handlers or `--jobs 1` for serial execution.

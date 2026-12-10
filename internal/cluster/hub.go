@@ -1,0 +1,373 @@
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"nebula/internal/engine"
+	"nebula/internal/scheduler"
+)
+
+// Hub owns connection generations. Socket loss stops new admission immediately;
+// already authorized attempts can reconnect with the same session and receipt.
+type Hub struct {
+	Scheduler *scheduler.Scheduler
+	Ledger    *Ledger
+	History   engine.History
+	Verify    func(context.Context, string, json.RawMessage) error
+	mu        sync.Mutex
+	peers     map[string]*peer
+	drained   map[string]bool
+	owners    map[scopeKey]*peer
+	missing   map[string]*missing
+}
+type peer struct {
+	id, session  string
+	conn         *link
+	generation   string
+	registered   bool
+	disconnected *time.Timer
+	expired      chan struct{}
+	pending      map[string]*offer
+}
+type offer struct {
+	link     *link
+	accepted chan frame
+	complete chan outcome
+	started  bool
+	stopping bool
+	log      func(string, string)
+}
+
+func NewHub(s *scheduler.Scheduler, ledger *Ledger, h engine.History) *Hub {
+	return &Hub{Scheduler: s, Ledger: ledger, History: h, peers: map[string]*peer{}, drained: map[string]bool{}, owners: map[scopeKey]*peer{}, missing: map[string]*missing{}}
+}
+
+func (h *Hub) Drain(id string, drain bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.Scheduler.Drain(id, drain); err != nil {
+		return err
+	}
+	h.drained[id] = drain
+	return nil
+}
+
+func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, allowed []string) {
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	l := connect(r.Context(), ws)
+	defer l.stop()
+	hello, err := l.read()
+	if err != nil || hello.Type != "register" || hello.Version != protocol || hello.Agent == nil || !validToken(hello.Session) {
+		return
+	}
+	a := *hello.Agent
+	if a.ID == "" || a.ID == "local" || r.Header.Get("X-Nebula-Agent") != a.ID {
+		return
+	}
+	a.Pool = pool
+	a.Handlers = slices.DeleteFunc(a.Handlers, func(name string) bool { return !slices.Contains(allowed, name) })
+	if len(a.Handlers) == 0 {
+		return
+	}
+	h.mu.Lock()
+	p := h.peers[a.ID]
+	resume := p != nil && p.registered
+	if p == nil {
+		p = &peer{generation: token(), id: a.ID, session: hello.Session, expired: make(chan struct{}), pending: make(map[string]*offer)}
+		h.peers[a.ID] = p
+	} else if p.session != hello.Session || p.conn != nil {
+		h.mu.Unlock()
+		return
+	}
+	p.conn = l
+	if p.disconnected != nil {
+		p.disconnected.Stop()
+		p.disconnected = nil
+	}
+	l.send(frame{Type: "welcome", Version: protocol, Resume: resume, Pool: a.Pool})
+	h.mu.Unlock()
+	defer h.detach(p, l)
+	renewed := time.Now()
+	ready, err := l.read()
+	if err != nil || ready.Type != "ready" {
+		return
+	}
+	h.mu.Lock()
+	if !resume {
+		if err := h.Scheduler.RegisterDrained(a, h.drained[a.ID]); err != nil {
+			h.mu.Unlock()
+			return
+		}
+		p.registered = true
+	} else {
+		known := make(map[string]bool, len(hello.Tokens))
+		for _, id := range hello.Tokens {
+			known[id] = true
+		}
+		for id, o := range p.pending {
+			// A lost start message cannot be retransmitted blindly.
+			if o.started && !known[id] {
+				select {
+				case o.complete <- outcome{Lost: true}:
+				default:
+				}
+			} else if o.stopping {
+				l.send(frame{Type: "cancel", Token: id})
+			}
+		}
+		// If cancellation outlasted the coordinator's wait for a
+		// response, stop the orphan before taking on more work.
+		for _, id := range hello.Tokens {
+			if p.pending[id] == nil && validToken(id) {
+				l.send(frame{Type: "cancel", Token: id})
+			}
+		}
+	}
+	h.Scheduler.Drain(a.ID, h.drained[a.ID])
+	h.mu.Unlock()
+	for {
+		m, err := l.read()
+		if err != nil {
+			return
+		}
+		if time.Since(renewed) >= heartbeat {
+			h.mu.Lock()
+			busy := len(p.pending) > 0
+			h.mu.Unlock()
+			if busy && h.Ledger.renew(r.Context(), p.generation) != nil {
+				return
+			}
+			renewed = time.Now()
+		}
+		if m.Type == "heartbeat" {
+			continue
+		}
+		if !validToken(m.Token) {
+			return
+		}
+		h.mu.Lock()
+		o := p.pending[m.Token]
+		if missing := h.missing[m.Token]; missing != nil && m.Type == "completed" && m.Outcome != nil && missing.agent == p.id && time.Now().Before(missing.expires) {
+			select {
+			case missing.result <- *m.Outcome:
+			default:
+			}
+			h.mu.Unlock()
+			continue
+		}
+		if o != nil {
+			switch m.Type {
+			case "accepted", "rejected", "closed":
+				select {
+				case o.accepted <- m:
+				default:
+				}
+			case "log":
+				if o.started && o.log != nil && (m.Stream == "stdout" || m.Stream == "stderr") {
+					o.log(m.Stream, m.Text)
+				}
+			case "lost":
+				if o.started {
+					select {
+					case o.complete <- outcome{Lost: true}:
+					default:
+					}
+				}
+			case "completed":
+				if m.Outcome != nil && o.started {
+					select {
+					case o.complete <- *m.Outcome:
+					default:
+					}
+				}
+			}
+		}
+		h.mu.Unlock()
+		if o == nil && m.Type == "completed" && m.Outcome != nil {
+			// A previous connection may have lost the ACK after SQLite committed.
+			if h.Ledger.acknowledged(r.Context(), p.id, m.Token, h.History) {
+				l.send(frame{Type: "ack", Token: m.Token})
+			}
+		}
+	}
+}
+
+func (h *Hub) detach(p *peer, l *link) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p.conn != l {
+		return
+	}
+	p.conn = nil
+	h.Scheduler.Drain(p.id, true)
+	var timer *time.Timer
+	timer = time.AfterFunc(lease, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.peers[p.id] == p && p.conn == nil && p.disconnected == timer {
+			delete(h.peers, p.id)
+			h.Scheduler.Remove(p.id)
+			close(p.expired)
+		}
+	})
+	p.disconnected = timer
+}
+
+func (h *Hub) request(ctx context.Context, p *peer, m frame) (*offer, error) {
+	o := &offer{accepted: make(chan frame, 1), complete: make(chan outcome, 1)}
+	h.mu.Lock()
+	l := p.conn
+	o.link = l
+	if l == nil || !l.send(m) {
+		if h.peers[p.id] == p {
+			h.Scheduler.Drain(p.id, true)
+		}
+		h.mu.Unlock()
+		return nil, engine.ErrOfferLost
+	}
+	p.pending[m.Token] = o
+	h.mu.Unlock()
+	timer := time.NewTimer(heartbeat)
+	defer timer.Stop()
+	var err error
+	select {
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-l.ctx.Done():
+		err = engine.ErrOfferLost
+	case <-timer.C:
+		err = errors.New("agent did not accept assignment")
+	case r := <-o.accepted:
+		if r.Type == "accepted" && m.Type == "offer" {
+			return o, nil
+		}
+		if r.Type != "closed" || m.Type != "close" {
+			err = errors.New("agent declined assignment")
+		} else if r.Error != "" {
+			err = errors.New(r.Error)
+		}
+	}
+	h.mu.Lock()
+	delete(p.pending, m.Token)
+	if err != nil && m.Type == "offer" {
+		l.send(frame{Type: "cancel", Token: m.Token})
+	}
+	h.mu.Unlock()
+	return nil, err
+}
+
+func (h *Hub) CloseScope(agent, run string, scope engine.ID) error {
+	key := scopeKey{run, scope}
+	h.mu.Lock()
+	p := h.owners[key]
+	delete(h.owners, key)
+	h.mu.Unlock()
+	if p == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), heartbeat)
+	defer cancel()
+	_, err := h.request(ctx, p, frame{Type: "close", Token: token(), Scope: scope, Run: run})
+	return err
+}
+
+func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservation, error) {
+	h.mu.Lock()
+	p := h.peers[a.Agent]
+	if p != nil && a.Scope != 0 {
+		k := scopeKey{a.Run, a.Scope}
+		if old := h.owners[k]; old != nil && old != p {
+			h.mu.Unlock()
+			return engine.Reservation{}, errors.New("lost mutable workspace agent session")
+		}
+	}
+	h.mu.Unlock()
+	if p == nil {
+		return engine.Reservation{}, engine.ErrOfferLost
+	}
+	id := token()
+	o, err := h.request(ctx, p, frame{Type: "offer", Token: id, Run: a.Run, Handler: a.Handler, Input: a.Input, Options: &a.Options, Scope: a.Scope})
+	if err != nil {
+		return engine.Reservation{}, err
+	}
+	release := func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(p.pending, id)
+		if !o.started && p.conn != nil {
+			p.conn.send(frame{Type: "cancel", Token: id})
+		}
+	}
+	start := func(ctx context.Context, _ json.RawMessage) (engine.Result, error) {
+		if err := h.Ledger.authorize(ctx, id, p.generation, a); err != nil {
+			return engine.Result{}, fmt.Errorf("%w: %v", engine.ErrIndeterminate, err)
+		}
+		h.mu.Lock()
+		if a.Scope != 0 {
+			h.owners[scopeKey{a.Run, a.Scope}] = p
+		}
+		o.log = func(stream, text string) { fmt.Fprint(engine.LogWriter(ctx, stream, io.Discard), text) }
+		o.started = p.conn == o.link && p.conn.send(frame{Type: "start", Token: id})
+		h.mu.Unlock()
+		if !o.started {
+			return engine.Result{}, engine.ErrIndeterminate
+		}
+		var result outcome
+		select {
+		case result = <-o.complete:
+		case <-p.expired:
+			return engine.Result{}, engine.ErrIndeterminate
+		case <-ctx.Done():
+			h.mu.Lock()
+			o.stopping = true
+			if p.conn != nil {
+				p.conn.send(frame{Type: "cancel", Token: id})
+			}
+			h.mu.Unlock()
+			select {
+			case result = <-o.complete:
+			case <-time.After(heartbeat):
+				return engine.Result{}, engine.ErrIndeterminate
+			}
+		}
+		if !result.Lost && result.Error == "" {
+			h.Scheduler.Remember(a.Agent, InputDigest(a.Handler, a.Input))
+			if a.Handler == "exec" || a.Handler == "workspace.snapshot" {
+				var ref struct{ Digest string }
+				if json.Unmarshal(result.Output, &ref) == nil {
+					h.Scheduler.Remember(a.Agent, ref.Digest)
+				}
+			}
+		}
+		return h.decode(ctx, a.Handler, result)
+	}
+	// The engine calls this only after the authoritative result commit.
+	committed := func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if p.conn != nil {
+			p.conn.send(frame{Type: "ack", Token: id})
+		}
+	}
+	return engine.Reservation{Start: start, Release: release, Committed: committed}, nil
+}
+
+type processError struct {
+	message string
+	code    int
+}
+
+func (e processError) Error() string { return e.message }
+func (e processError) ExitCode() int { return e.code }

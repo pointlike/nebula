@@ -313,3 +313,20 @@ dd .icon { height: 16px }
   .workspace > [data-part=list] { justify-content: space-between; gap: 8px }
   .workspace > [data-part=list] svg { display: none }
 }
+
+.cluster { padding: 26px var(--pad) 48px; background: var(--side); flex: 1 }
+.cluster h2 { display: flex; align-items: center; gap: 9px; font-size: 15px; margin: 28px 0 12px }
+.cluster h2 svg, .cluster a, header a[aria-current="page"] { color: var(--accent) }
+.cluster > .scroll { border: 1px solid var(--edge); border-radius: 12px; background: var(--paper) }
+.cluster table { text-align: left; width: 100%; border-collapse: collapse; font-size: 13px }
+.cluster th { color: var(--secondary); font-size: 12px; font-weight: 550 }
+.cluster th, .cluster td { padding: 12px 16px; white-space: nowrap }
+.cluster td { border-top: 1px solid var(--edge) }
+.cluster td:last-child, .cluster th:last-child { text-align: right }
+.cluster button, .cluster select { border: 1px solid var(--edge); border-radius: 7px; height: 30px; padding: 0 10px; background: var(--paper) }
+.cluster p { font-size: 12px; color: var(--mute); margin-top: 4px }
+.cluster progress { display: block; width: 93px; height: 6px; margin-top: 5px; accent-color: var(--accent) }
+.cluster summary { cursor: pointer; color: var(--secondary) }
+.cluster button:hover { color: var(--accent); background: var(--tint) }
+.cluster td button { margin-left: 8px }
+.state.ready, .state.preempted { color: var(--accent) }

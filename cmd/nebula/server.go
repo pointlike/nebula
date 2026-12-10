@@ -1,0 +1,250 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"nebula/internal/artifact"
+	"nebula/internal/cluster"
+	"nebula/internal/dashboard"
+	"nebula/internal/engine"
+	"nebula/internal/history"
+	"nebula/internal/local"
+	"nebula/internal/runs"
+	"nebula/internal/scheduler"
+)
+
+type serverOptions struct {
+	listen, configuration, cert, key string
+	capacity                         capacityFlags
+	noLocal                          bool
+}
+
+func (s *serverOptions) flags(f *flag.FlagSet) {
+	f.StringVar(&s.listen, "listen", "", "enable coordinator API, dashboard and agents on HOST:PORT")
+	f.StringVar(&s.configuration, "config", "", "JSON scheduler configuration")
+	f.StringVar(&s.cert, "tls-cert", "", "TLS certificate for remote connections")
+	f.StringVar(&s.key, "tls-key", "", "TLS key")
+	f.BoolVar(&s.noLocal, "no-local-exec", false, "reserve process execution for connected agents")
+	s.capacity.flags(f)
+}
+
+func coordinate(parent context.Context, options serverOptions, store *history.SQLite, path string, host grants, profile engine.Run, timeout time.Duration, logs io.Writer) error {
+	cfg, err := config(options.configuration)
+	if err != nil {
+		return err
+	}
+	admin := os.Getenv("NEBULA_TOKEN")
+	if !cluster.Loopback(options.listen) && (admin == "" || options.cert == "" || options.key == "") {
+		return errors.New("remote coordinator requires NEBULA_TOKEN, --tls-cert and --tls-key")
+	}
+	if (options.cert == "") != (options.key == "") {
+		return errors.New("provide both TLS certificate and key")
+	}
+	embedded, err := options.capacity.agent("local", cfg.LocalPool, profile)
+	if err != nil {
+		return err
+	}
+	handlers := slices.DeleteFunc(slices.Clone(embedded.Handlers), func(name string) bool { return name == "readText" || name == "source" })
+	if options.noLocal {
+		embedded.Handlers = slices.DeleteFunc(embedded.Handlers, func(name string) bool { return name == "exec" || strings.HasPrefix(name, "workspace.") })
+	}
+	sch := scheduler.New(scheduler.Config{Queues: cfg.Queues, MaxReady: cfg.MaxReady, PreemptForCritical: cfg.PreemptForCritical})
+	if err := sch.Register(embedded); err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", options.listen)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	ledger, err := cluster.OpenLedger(parent, path)
+	if err != nil {
+		return err
+	}
+	defer ledger.Close()
+	governor, err := local.NewGovernor(options.capacity.cgroup, embedded.Capacity.CPUMillis)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(governor.Context(parent))
+	defer cancel()
+	hub := cluster.NewHub(sch, ledger, store)
+	hub.Verify = profile.Verify
+	profile.Locality = cluster.InputDigest
+	// Both manual replay (Definition) and automatic recovery (ResumeKey)
+	// must respect the same execution boundary. A standalone process with
+	// matching grants has no knowledge of the coordinator's reservations.
+	domain := "cluster-v1:"
+	if options.noLocal {
+		domain += "remote-exec:"
+	}
+	profile.Definition = domain + profile.Definition
+	profile.ResumeKey = domain + profile.ResumeKey
+	c := &coordinator{ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout,
+		live: map[string]*running{}, groups: map[string][]*running{}, wake: make(chan struct{}, 1)}
+	defer func() { cancel(); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
+	mux := http.NewServeMux()
+	mux.Handle("/", dashboard.CoordinatorHandler(runs.Service{Store: store}, path))
+	mux.HandleFunc("GET /api/cluster", c.snapshot)
+	mux.HandleFunc("POST /api/submit", c.submission)
+	mux.HandleFunc("POST /api/control", func(w http.ResponseWriter, r *http.Request) {
+		var op change
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&op); err != nil {
+			http.Error(w, "invalid action", 400)
+			return
+		}
+		if err := c.change(r.Context(), op); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		json.NewEncoder(w).Encode(true)
+	})
+	agents := http.NewServeMux()
+	if host.artifacts != "" {
+		objects, err := artifact.Open(host.artifacts)
+		if err != nil {
+			return err
+		}
+		agents.Handle("/api/artifacts/{digest}", cluster.Archives(objects))
+	}
+	check := func(expected, got string) bool {
+		return expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(got)) == 1
+	}
+	router := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !bearer {
+			key = ""
+		}
+		if r.URL.Path == "/api/agent" || strings.HasPrefix(r.URL.Path, "/api/artifacts/") {
+			name := r.Header.Get("X-Nebula-Agent")
+			g := agentGrant{Pool: "general", TokenEnv: "NEBULA_AGENT_TOKEN"}
+			if cfg.Agents != nil {
+				g = cfg.Agents[name]
+			}
+			if name == "" || g.TokenEnv == "" || !check(os.Getenv(g.TokenEnv), key) {
+				http.Error(w, "invalid agent credential", 401)
+				return
+			}
+			if r.URL.Path == "/api/agent" {
+				hub.ServeAgent(w, r, g.Pool, handlers)
+				return
+			}
+			agents.ServeHTTP(w, r)
+			return
+		}
+		if admin != "" {
+			_, pw, _ := r.BasicAuth()
+			if !check(admin, key) && !check(admin, pw) {
+				w.Header().Set("WWW-Authenticate", `Basic realm="Nebula"`)
+				http.Error(w, "coordinator authentication required", 401)
+				return
+			}
+		} else if !cluster.Loopback(r.Host) {
+			http.Error(w, "expected a local host", 403)
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/cancel" && r.Header.Get("X-Nebula-Action") != "schedule" {
+			http.Error(w, "missing action header", 403)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+	server := http.Server{Handler: router, ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	if err := c.recover(); err != nil {
+		return err
+	}
+	result := make(chan error, 2)
+	go func() { result <- c.watch() }()
+	go func() {
+		if options.cert != "" {
+			result <- server.ServeTLS(listener, options.cert, options.key)
+		} else {
+			result <- server.Serve(listener)
+		}
+	}()
+	scheme := "http"
+	if options.cert != "" {
+		scheme = "https"
+	}
+	fmt.Fprintf(logs, "Nebula coordinator: %s://%s\n", scheme, listener.Addr())
+	select {
+	case <-ctx.Done():
+	case err = <-result:
+	}
+	cancel()
+	server.Close()
+	if parent.Err() != nil || errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
+	runID := r.URL.Query().Get("run")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	c.mu.Lock()
+	live := make([]running, 0, len(c.live))
+	for _, run := range c.live {
+		if runID != "" && run.ID != runID {
+			continue
+		}
+		live = append(live, *run)
+	}
+	c.mu.Unlock()
+	slices.SortFunc(live, func(a, b running) int { return strings.Compare(a.ID, b.ID) })
+	snap := c.scheduler.Inspect(runID, limit)
+	result := struct {
+		scheduler.Snapshot
+		Runs []running `json:"runs"`
+	}{snap, live}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(result)
+}
+func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
+	var b submission
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&b); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	done, err := c.launch(b.ID, b.Program, false, 0, true)
+	if err != nil {
+		http.Error(w, err.Error(), 409)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if b.Detach {
+		w.WriteHeader(http.StatusAccepted)
+		json.NewEncoder(w).Encode(map[string]string{"id": b.ID, "status": "accepted"})
+		return
+	}
+	select {
+	case <-r.Context().Done():
+		return
+	case result := <-done:
+		var wait *engine.WaitingError
+		if errors.As(result.err, &wait) {
+			json.NewEncoder(w).Encode(map[string]any{"id": b.ID, "status": "waiting", "wakeAt": wait.WakeAt})
+			return
+		}
+		if result.err != nil {
+			http.Error(w, result.err.Error(), 422)
+			return
+		}
+		json.NewEncoder(w).Encode(result.out)
+	}
+}

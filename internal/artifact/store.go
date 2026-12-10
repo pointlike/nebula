@@ -90,11 +90,40 @@ func (s *Store) Snapshot(ctx context.Context, dir string, paths []string) (Ref, 
 	}
 	sum := hex.EncodeToString(hash.Sum(nil))
 	ref := Ref{Kind: "tree", Digest: "sha256:" + sum, Size: info.Size()}
+	return s.publish(ctx, tmp, ref)
+}
+
+// Receive validates the complete object before publishing its name. The
+// HTTP data plane never writes partial downloads into the live store.
+func (s *Store) Receive(ctx context.Context, ref Ref, src io.Reader) error {
+	if ref.Kind != "tree" || ref.Size < 0 || ref.Size >= 1<<62 {
+		return errors.New("invalid tree reference")
+	}
+	tmp, err := os.CreateTemp(s.dir, ".receive-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(reader{ctx, src}, ref.Size+1))
+	if err != nil {
+		return err
+	}
+	if n != ref.Size || "sha256:"+hex.EncodeToString(h.Sum(nil)) != ref.Digest {
+		return fmt.Errorf("%w: transfer digest or size mismatch", errCorrupt)
+	}
+	_, err = s.publish(ctx, tmp, ref)
+	return err
+}
+
+func (s *Store) publish(ctx context.Context, tmp *os.File, ref Ref) (Ref, error) {
+	sum := strings.TrimPrefix(ref.Digest, "sha256:")
 	if err := ctx.Err(); err != nil {
 		return Ref{}, err
 	}
 	// Avoid syncing a redundant temporary archive on unchanged checkouts.
-	err = s.Verify(ctx, ref)
+	err := s.Verify(ctx, ref)
 	if err == nil {
 		return ref, nil
 	}
@@ -203,15 +232,19 @@ func (s *Store) Verify(ctx context.Context, ref Ref) error {
 	return s.read(ctx, ref.Digest, ref.Size, nil)
 }
 
-func (s *Store) read(ctx context.Context, digest string, size int64, dest *os.Root) error {
+func (s *Store) Archive(digest string) (*os.File, error) {
 	sum, ok := strings.CutPrefix(digest, "sha256:")
 	if !ok || len(sum) != sha256.Size*2 {
-		return fmt.Errorf("invalid artifact digest %q", digest)
+		return nil, fmt.Errorf("invalid artifact digest %q", digest)
 	}
 	if _, err := hex.DecodeString(sum); err != nil {
-		return fmt.Errorf("invalid artifact digest %q", digest)
+		return nil, fmt.Errorf("invalid artifact digest %q", digest)
 	}
-	f, err := os.Open(filepath.Join(s.dir, sum+".tar"))
+	return os.Open(filepath.Join(s.dir, sum+".tar"))
+}
+
+func (s *Store) read(ctx context.Context, digest string, size int64, dest *os.Root) error {
+	f, err := s.Archive(digest)
 	if err != nil {
 		return fmt.Errorf("open artifact %s: %w", digest, err)
 	}
@@ -237,7 +270,7 @@ func (s *Store) read(ctx context.Context, digest string, size int64, dest *os.Ro
 	if _, err := io.Copy(io.Discard, buf); err != nil {
 		return err
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != sum {
+	if "sha256:"+hex.EncodeToString(hash.Sum(nil)) != digest {
 		return fmt.Errorf("%w: digest mismatch for %s", errCorrupt, digest)
 	}
 	return nil

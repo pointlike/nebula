@@ -1,8 +1,9 @@
 import { hooks } from "../../sdk/runtime.ts"
 import { input, lazy, request, step, type Inputs, type Task } from "./sdk.ts"
+import { configure, type Scheduling } from "./scheduling.ts"
 
 export type Duration = number | `${number}${"ms" | "s" | "m" | "h" | "d"}`
-export type StepOptions = {
+export type StepOptions<A extends unknown[] = []> = Scheduling<A> & {
   retry?: {
     /** Total attempts, including the first call. */
     attempts: number
@@ -40,19 +41,23 @@ export function sleep(duration: Duration): Task<void> {
   return lazy("timer", "sleep", [], async id => { await request(id, "sleep", ms) })
 }
 
-export function defineStep<A extends unknown[], O>(name: string, options?: StepOptions) {
-  if (options?.retry === undefined) return step<A, O>(name)
-  const { attempts, delay = 0, backoff = "constant", maxDelay = 3153600000000 } = options.retry
+function retryPolicy({ attempts, delay = 0, backoff = "constant", maxDelay = 3153600000000 }: NonNullable<StepOptions["retry"]>) {
   if (!Number.isInteger(attempts) || attempts < 1 || attempts > 1000) {
     throw new RangeError("retry.attempts must be an integer from 1 to 1000")
   }
   if (backoff !== "constant" && backoff !== "exponential") {
     throw new RangeError("retry.backoff must be constant or exponential")
   }
-  const policy = { attempts, delayMs: milliseconds(delay), maxDelayMs: milliseconds(maxDelay), exponential: backoff === "exponential" }
+  return { attempts, delayMs: milliseconds(delay), maxDelayMs: milliseconds(maxDelay), exponential: backoff === "exponential" }
+}
+
+export function defineStep<A extends unknown[], O>(name: string, options?: StepOptions<A>) {
+  if (!options) return step<A, O>(name)
+  const policy = options.retry && retryPolicy(options.retry)
   return (...args: Inputs<A>) => lazy<O>("step", name, args, async (id, values) => {
     const value = await input(id, values)
-    hooks.__nebulaRetry(id, policy.attempts, policy.delayMs, policy.maxDelayMs, policy.exponential)
+    configure(id, options, (values.length > 1 ? value : values.length ? [value] : []) as A)
+    if (policy) hooks.__nebulaRetry(id, policy.attempts, policy.delayMs, policy.maxDelayMs, policy.exponential)
     return request<O>(id, name, value, values.length)
   })
 }

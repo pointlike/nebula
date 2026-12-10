@@ -3,6 +3,7 @@ module nebula
 go 1.26.0
 
 require (
+	github.com/coder/websocket v1.8.16
 	github.com/evanw/esbuild v0.28.2
 	github.com/grafana/sobek v0.0.0-20261214135830-32fe722227d3
 	modernc.org/sqlite v1.57.0

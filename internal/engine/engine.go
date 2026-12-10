@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"nebula/internal/scheduler"
 )
 
 type Handler func(context.Context, json.RawMessage) (Result, error)
@@ -58,11 +60,14 @@ func encode[O any](output O, err error) (Result, error) {
 }
 
 type Command struct {
+	Options *scheduler.Options
 	Retry   *Retry
 	attempt int
 	ID      ID
 	Input   json.RawMessage
 }
+
+func (c Command) restartable() bool { return c.Options != nil && c.Options.Preemption == "restart" }
 
 const PreviewLimit = 16 << 10
 
@@ -106,10 +111,17 @@ type Advance func([]Result) (Turn, error)
 // Run describes a single execution. Definition pins the code, input and
 // execution profile supplied by the adapter. History is optional.
 type Run struct {
-	ID         string
-	Definition string
-	History    History
-	Resume     bool
+	// Locality is an optional placement hint, independent of validation.
+	Locality         func(handler string, input json.RawMessage) string
+	Reconcile        Reconcile
+	Scheduler        *scheduler.Scheduler
+	Offer            func(context.Context, Assignment) (Reservation, error)
+	CloseRemoteScope func(agent, run string, scope ID) error
+	ApplyPolicy      func(string) error
+	ID               string
+	Definition       string
+	History          History
+	Resume           bool
 	// ExpectedVersion pins an automatic wake to a specific waiting prefix.
 	ExpectedVersion int
 	// ResumeKey routes a suspension to a matching host. ResumeData holds
@@ -151,7 +163,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 			}
 		}()
 	}
-	s := scheduler{journal: j, run: r}
+	s := execution{journal: j, run: r}
 	defer func() {
 		if s.pool != nil {
 			s.pool.stop()
@@ -163,7 +175,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 		if ctx.Err() != nil {
 			break
 		}
-		if j.version == len(j.past) && (len(turn.Commands) != 0 || len(j.trace.timers) != 0) {
+		if j.version == len(j.past) && (len(turn.Commands) != 0 || len(j.trace.timers) != 0 || j.trace.queued != 0) {
 			if err := r.checkResume(j.trace.Nodes, turn.Settled); err != nil {
 				return nil, err
 			}
@@ -175,7 +187,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 		if err != nil || cleanup != nil || turn.Output != nil {
 			// A rejected root (e.g. Promise.all) can leave other attempts
 			// outstanding. Record their outcomes without resuming the VM.
-			remaining := s.pool.drain()
+			remaining := append(s.pool.drain(), j.receipts...)
 			if ctx.Err() != nil {
 				return nil, j.cancel(ctx, remaining)
 			}
@@ -223,10 +235,18 @@ func (r Run) validate(j *journal, turn Turn) error {
 		if step == nil {
 			return fmt.Errorf("unknown invocation %d", cmd.ID)
 		}
-		if step.Kind == "timer" || (j.replaying() && j.past[j.version].Kind == Dispatched) {
+		if cmd.Options != nil {
+			if err := cmd.Options.Validate(); err != nil {
+				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
+			}
+		}
+		if step.Kind == "timer" || (j.replaying() && (j.past[j.version].Kind == Dispatched || j.past[j.version].Kind == Ready)) {
 			continue
 		}
 		if r.Steps[step.target()] == nil {
+			if cmd.restartable() {
+				return fmt.Errorf("scoped operations cannot be restarted")
+			}
 			if cmd.Retry != nil {
 				return fmt.Errorf("step %q is not registered for retries", step.target())
 			}
@@ -270,10 +290,13 @@ func (r Run) work(ctx context.Context, cmd Command, handler Handler) Result {
 		r.Observe(Observation{Attempt: attempt, ID: cmd.ID, At: timing.StartedAt, Status: "running"})
 		ctx = context.WithValue(ctx, observerKey{}, observer{attempt, cmd.ID, r.Observe})
 	}
-	if cmd.Retry != nil {
+	if cmd.Retry != nil || cmd.restartable() {
 		// A handler may use the input buffer as scratch space. Every
 		// physical attempt must receive the original command bytes.
 		cmd.Input = slices.Clone(cmd.Input)
+	}
+	if cmd.Options != nil {
+		ctx = WithPlacement(ctx, *cmd.Options)
 	}
 	result := execute(ctx, handler, cmd.Input)
 	result.Invocation, result.Attempt, result.RetryAt = cmd.ID, attempt, 0

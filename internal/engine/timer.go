@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"errors"
 	"fmt"
+	"nebula/internal/scheduler"
 	"time"
 )
 
@@ -25,8 +26,12 @@ func (r *Retry) valid() bool {
 // Only a recorded handler or process failure can release another attempt.
 // Missing outcomes, cancellation and protocol errors are never retryable.
 func (n *Node) retryAt(at int64, result Result) int64 {
+	if result.Failure != nil && result.Failure.Kind == "preempted" && n.Options != nil && n.Options.Preemption == "restart" && n.Preemptions < scheduler.MaxPreemptions {
+		return at
+	}
 	p := n.Retry
-	if p == nil || n.Attempts >= p.Attempts || result.Error == "" || result.Failure == nil {
+	attempt := n.Attempts - n.Preemptions
+	if p == nil || attempt >= p.Attempts || result.Error == "" || result.Failure == nil {
 		return 0
 	}
 	if k := result.Failure.Kind; k != "handler" && k != "process" {
@@ -34,7 +39,7 @@ func (n *Node) retryAt(at int64, result Result) int64 {
 	}
 	delay := min(p.DelayMs, p.MaxDelayMs)
 	if p.Exponential && delay > 0 {
-		for i := 1; i < n.Attempts && delay < p.MaxDelayMs; i++ {
+		for i := 1; i < attempt && delay < p.MaxDelayMs; i++ {
 			delay = min(2*delay, p.MaxDelayMs)
 		}
 	}
@@ -113,5 +118,5 @@ func (t *Trace) fire(e Event) error {
 		return errors.New("missing retry dispatch")
 	}
 	n.Status, n.Deadline = "pending", 0
-	return t.dispatch(e.Attempts, e.At)
+	return t.dispatch(e.Attempts, e.At, e.Queued)
 }

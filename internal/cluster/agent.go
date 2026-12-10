@@ -1,0 +1,443 @@
+package cluster
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"nebula/internal/artifact"
+	"nebula/internal/engine"
+	"nebula/internal/local"
+	"nebula/internal/scheduler"
+)
+
+type Agent struct {
+	Server, Key, Dir string
+	Info             scheduler.Agent
+	Store            *artifact.Store
+	Steps            engine.Registry
+	Workspace        func() *engine.Scope
+	Logs             io.Writer
+
+	mu      sync.Mutex
+	conn    *link
+	session string
+	jobs    map[string]*task
+	scopes  map[scopeKey]*engine.Scope
+	wg      sync.WaitGroup
+}
+
+type scopeKey struct {
+	run   string
+	scope engine.ID
+}
+type task struct {
+	offer  frame
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (a *Agent) Run(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Join(a.Dir, "receipts"), 0700); err != nil {
+		return err
+	}
+	a.session = token()
+	a.jobs = make(map[string]*task)
+	a.scopes = make(map[scopeKey]*engine.Scope)
+	defer a.clear()
+	var disconnected time.Time
+	backoff := 200 * time.Millisecond
+	for ctx.Err() == nil {
+		hdr := http.Header{}
+		hdr.Set("Authorization", "Bearer "+a.Key)
+		hdr.Set("X-Nebula-Agent", a.Info.ID)
+		dial, cancel := context.WithTimeout(ctx, heartbeat)
+		ws, resp, err := websocket.Dial(dial, a.Server+"/api/agent", &websocket.DialOptions{HTTPHeader: hdr})
+		cancel()
+		if err == nil {
+			connected := false
+			err = a.sessionLoop(ctx, ws, &connected)
+			if connected {
+				backoff = 200 * time.Millisecond
+				disconnected = time.Now()
+			}
+		} else if resp != nil && (resp.StatusCode == 401 || resp.StatusCode == 403) {
+			return fmt.Errorf("agent enrollment: %s", resp.Status)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if !disconnected.IsZero() && time.Since(disconnected) >= lease/2 {
+			a.clear()
+			a.session = token()
+			disconnected = time.Time{}
+		}
+		fmt.Fprintf(a.Logs, "agent disconnected: %v; reconnecting\n", err)
+		select {
+		case <-time.After(backoff + time.Duration(rand.Int64N(int64(backoff/4)))):
+		case <-ctx.Done():
+			return nil
+		}
+		backoff = min(3*time.Second, 2*backoff)
+	}
+	return nil
+}
+
+// A brief transport outage is not an execution cancellation. A lost session
+// does end all processes and invalidates every mutable workspace.
+func (a *Agent) clear() {
+	a.mu.Lock()
+	for _, j := range a.jobs {
+		if j.cancel != nil {
+			j.cancel()
+		}
+	}
+	a.mu.Unlock()
+	a.wg.Wait()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, s := range a.scopes {
+		s.Close()
+	}
+	clear(a.scopes)
+	clear(a.jobs)
+}
+
+func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *bool) error {
+	l := connect(ctx, ws)
+	defer l.stop()
+	a.mu.Lock()
+	var active []string
+	for token, j := range a.jobs {
+		if j.cancel != nil {
+			active = append(active, token)
+		}
+	}
+	a.mu.Unlock()
+	info := a.Info
+	l.send(frame{Type: "register", Version: protocol, Agent: &info, Session: a.session, Tokens: active})
+	welcome, err := l.read()
+	if err != nil {
+		return err
+	}
+	if welcome.Type != "welcome" || welcome.Version != protocol {
+		return fmt.Errorf("registration rejected: %s", welcome.Error)
+	}
+	*connected = true
+	a.Info.Pool = welcome.Pool
+	if !welcome.Resume {
+		// A replacement coordinator has no live reservation for old tasks.
+		// Finish those before advertising free capacity; never reuse their scopes.
+		timer := time.AfterFunc(lease/2, func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			for _, id := range active {
+				if j := a.jobs[id]; j != nil && j.cancel != nil {
+					j.cancel()
+				}
+			}
+		})
+		a.wg.Wait()
+		timer.Stop()
+		a.clear()
+	}
+	l.send(frame{Type: "ready"})
+	fmt.Fprintf(a.Logs, "Agent %s connected to %s\n", a.Info.ID, a.Server)
+	a.mu.Lock()
+	a.conn = l
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.conn = nil
+		for id, j := range a.jobs {
+			if j.cancel == nil {
+				delete(a.jobs, id)
+			}
+		}
+	}()
+	// Re-send completed outcomes, never launch them again.
+	entries, err := os.ReadDir(filepath.Join(a.Dir, "receipts"))
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !validToken(entry.Name()) {
+			continue
+		}
+		b, err := os.ReadFile(a.path(entry.Name()))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		var m frame
+		if json.Unmarshal(b, &m) == nil && m.Token == entry.Name() && m.Type == "completed" {
+			select {
+			case l.control <- m:
+			case <-l.ctx.Done():
+				return l.ctx.Err()
+			}
+		}
+	}
+	for {
+		m, err := l.read()
+		if err != nil {
+			return err
+		}
+		if m.Type == "heartbeat" {
+			continue
+		}
+		if !validToken(m.Token) {
+			return errors.New("invalid execution token")
+		}
+		a.mu.Lock()
+		j := a.jobs[m.Token]
+		switch m.Type {
+		case "offer":
+			if j != nil || !a.accept(m) {
+				l.send(frame{Type: "rejected", Token: m.Token})
+			} else {
+				a.jobs[m.Token] = &task{offer: m}
+				l.send(frame{Type: "accepted", Token: m.Token})
+			}
+		case "start":
+			if j != nil && j.cancel == nil {
+				var run context.Context
+				run, j.cancel = context.WithCancel(ctx)
+				j.done = make(chan struct{})
+				a.wg.Go(func() { defer j.cancel(); a.execute(run, j) })
+			} else if j == nil {
+				l.send(frame{Type: "lost", Token: m.Token})
+			}
+		case "cancel":
+			if j != nil && j.cancel != nil {
+				j.cancel()
+			} else {
+				delete(a.jobs, m.Token)
+			}
+		case "ack":
+			delete(a.jobs, m.Token)
+			os.Remove(a.path(m.Token))
+		case "close":
+			key := scopeKey{m.Run, m.Scope}
+			var pending []<-chan struct{}
+			for _, job := range a.jobs {
+				if job.done != nil && job.offer.Run == key.run && job.offer.Scope == key.scope {
+					pending = append(pending, job.done)
+				}
+			}
+			a.mu.Unlock()
+			// A lost cancellation reply is not proof the workspace is idle.
+			// Cleanup may itself be slow; keep reading control frames.
+			a.wg.Go(func() {
+				for _, done := range pending {
+					<-done
+				}
+				a.mu.Lock()
+				s := a.scopes[key]
+				delete(a.scopes, key)
+				a.mu.Unlock()
+				var msg string
+				if s != nil {
+					if err := s.Close(); err != nil {
+						msg = err.Error()
+					}
+				}
+				l.send(frame{Type: "closed", Token: m.Token, Error: msg})
+			})
+			continue
+		}
+		a.mu.Unlock()
+	}
+}
+
+func validToken(id string) bool        { _, err := hex.DecodeString(id); return len(id) == 40 && err == nil }
+func (a *Agent) path(id string) string { return filepath.Join(a.Dir, "receipts", id) }
+
+func (a *Agent) accept(m frame) bool {
+	if m.Options == nil || !a.Info.Fits(m.Handler, *m.Options) || m.Options.Resources.CPUMillis <= 0 {
+		return false
+	}
+	scoped := m.Handler == "workspace.exec" || m.Handler == "workspace.snapshot"
+	if scoped != (m.Scope != 0) || scoped && a.Workspace == nil || !scoped && a.Steps[m.Handler] == nil {
+		return false
+	}
+	// Validate local capacity as a final guard against stale advertisements.
+	used := m.Options.Resources
+	n := 1
+	for _, j := range a.jobs {
+		if j.done != nil {
+			select {
+			case <-j.done:
+				continue
+			default:
+			}
+		}
+		n++
+		if scoped && m.Run == j.offer.Run && m.Scope == j.offer.Scope {
+			return false
+		}
+		r := j.offer.Options.Resources
+		used.CPUMillis += r.CPUMillis
+		used.Memory += r.Memory
+		used.Disk += r.Disk
+	}
+	cap := a.Info.Capacity
+	return (a.Info.MaxConcurrent == 0 || n <= a.Info.MaxConcurrent) && used.CPUMillis <= cap.CPUMillis &&
+		(cap.Memory == 0 || used.Memory <= cap.Memory) && (cap.Disk == 0 || used.Disk <= cap.Disk)
+}
+
+type stream struct {
+	agent       *Agent
+	token, name string
+	remaining   int
+}
+
+func (s *stream) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 && s.remaining > 0 {
+		size := min(len(p), 16<<10, s.remaining)
+		s.agent.mu.Lock()
+		if l := s.agent.conn; l != nil {
+			logs := l.logs
+			if len(l.control) < 4 {
+				logs = l.control
+			}
+			select {
+			case logs <- frame{Type: "log", Token: s.token, Stream: s.name, Text: string(p[:size])}:
+			default:
+			}
+		}
+		s.agent.mu.Unlock()
+		s.remaining -= size
+		p = p[size:]
+	}
+	return n, nil
+}
+
+func (a *Agent) execute(ctx context.Context, job *task) {
+	m := job.offer
+	result, err := a.invoke(ctx, m)
+
+	o := outcome{Output: result.Output}
+	if err != nil {
+		o.Error = err.Error()
+		o.Canceled = ctx.Err() != nil
+		var exit interface{ ExitCode() int }
+		if errors.As(err, &exit) {
+			code := exit.ExitCode()
+			o.Code = &code
+		}
+		o.Invalid = engine.IsInvalidInput(err)
+	}
+	receipt := frame{Type: "completed", Token: m.Token, Outcome: &o}
+	data, err := json.Marshal(receipt)
+	if err == nil {
+		err = spool(a.path(m.Token), data)
+	}
+	close(job.done)
+	if err != nil {
+		fmt.Fprintf(a.Logs, "cannot preserve completion: %v\n", err)
+		a.mu.Lock()
+		if l := a.conn; l != nil {
+			l.send(frame{Type: "lost", Token: m.Token})
+		}
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Lock()
+	l := a.conn
+	a.mu.Unlock()
+	if l != nil {
+		l.send(receipt)
+	}
+}
+
+func spool(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".receipt-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
+	handler := a.Steps[m.Handler]
+	first := true
+	if m.Scope != 0 {
+		key := scopeKey{m.Run, m.Scope}
+		a.mu.Lock()
+		s := a.scopes[key]
+		first = s == nil
+		if s == nil && a.Workspace != nil {
+			s = a.Workspace()
+			a.scopes[key] = s
+		}
+		a.mu.Unlock()
+		if s != nil {
+			handler = s.Steps[m.Handler]
+		}
+	}
+	if handler == nil {
+		return engine.Result{}, engine.InvalidInput(errors.New("handler unavailable"))
+	}
+	build := m.Handler == "exec" || strings.HasPrefix(m.Handler, "workspace.")
+	if build && first {
+		var input struct{ Input *artifact.Ref }
+		if err := json.Unmarshal(m.Input, &input); err != nil {
+			return engine.Result{}, engine.InvalidInput(err)
+		}
+		if input.Input != nil {
+			if err := a.transfer(ctx, *input.Input, false); err != nil {
+				return engine.Result{}, err
+			}
+		}
+	}
+	stdout := &stream{a, m.Token, "stdout", 1 << 20}
+	stderr := &stream{a, m.Token, "stderr", 1 << 20}
+	ctx = local.WithStreams(ctx, stdout, stderr)
+	ctx = engine.WithPlacement(ctx, *m.Options)
+	if m.Handler == "log" {
+		var msg string
+		if err := json.Unmarshal(m.Input, &msg); err != nil {
+			return engine.Result{}, engine.InvalidInput(err)
+		}
+		fmt.Fprintln(stdout, msg)
+		return engine.Result{Output: json.RawMessage("null")}, nil
+	}
+	r, err := handler(ctx, m.Input)
+	if err == nil && build {
+		var ref *artifact.Ref
+		if err = json.Unmarshal(r.Output, &ref); err == nil && ref != nil {
+			if err = a.transfer(ctx, *ref, true); err != nil {
+				// The process has already succeeded. An upload failure is
+				// never a retryable process failure.
+				return engine.Result{}, engine.InvalidInput(fmt.Errorf("publish output: %w", err))
+			}
+		}
+	}
+	return r, err
+}

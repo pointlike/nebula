@@ -84,9 +84,10 @@ func (h loadedHistory) compatibleBuild(p *Program) *Program {
 	}
 	if !matches(p) {
 		modules := p.modules
-		modules.cached, modules.originalSDK = true, true
-		for _, originalBuild := range []bool{false, true} {
-			modules.originalBuild = originalBuild
+		modules.cached, modules.previous = true, true
+		for version := range 3 {
+			modules.originalSDK = version >= 1
+			modules.originalBuild = version >= 2
 			if old, err := modules.bundle(); err == nil && matches(old) {
 				return old
 			}

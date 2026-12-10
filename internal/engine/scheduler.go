@@ -6,21 +6,46 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"nebula/internal/scheduler"
 )
 
 // The owner is the only writer to the trace, timer queue and VM. Workers
 // see just the ready physical attempts, never sleeps or backoff delays.
-type scheduler struct {
+type execution struct {
 	*journal
-	run     Run
-	pool    *workers
-	retries map[ID]Command // only opt-in commands, reconstructed by replay
+	run       Run
+	pool      *workers
+	local     *scheduler.Agent
+	pending   map[ID]Command
+	recovered []Command
+	positions map[ID]int
+	retries   map[ID]Command // only opt-in commands, reconstructed by replay
 }
 
-func (s *scheduler) dispatch(ctx context.Context, turn Turn) ([]Command, error) {
+func (s *execution) dispatch(ctx context.Context, turn Turn) ([]Command, error) {
 	// An unnamed run can apply dispatches directly, without allocating a
 	// journal batch for every turn. Both paths use the same trace checks.
 	event := Event{Kind: Dispatched, Changes: turn.Changes}
+	if s.replaying() {
+		if s.past[s.version].Kind == Ready {
+			event.Kind = Ready
+		}
+	} else {
+		if s.run.Scheduler == nil {
+			for _, cmd := range turn.Commands {
+				if cmd.Options != nil || len(s.recovered) != 0 {
+					if err := s.enableLocal(); err != nil {
+						return nil, err
+					}
+					break
+				}
+			}
+		}
+		if s.run.Scheduler != nil {
+			event.Kind = Ready
+		}
+	}
 	if s.store != nil {
 		event.Attempts = make([]Attempt, 0, len(turn.Commands))
 	} else if err := s.trace.update(turn.Changes); err != nil {
@@ -45,7 +70,7 @@ func (s *scheduler) dispatch(ctx context.Context, turn Turn) ([]Command, error) 
 		if event.Timers != nil {
 			commands = append(commands, cmd)
 		}
-		if cmd.Retry != nil {
+		if cmd.Retry != nil || cmd.restartable() {
 			if s.retries == nil {
 				s.retries = make(map[ID]Command)
 			}
@@ -53,7 +78,7 @@ func (s *scheduler) dispatch(ctx context.Context, turn Turn) ([]Command, error) 
 		}
 		attempt := s.attempt(cmd, 1)
 		if s.store == nil {
-			if err := s.trace.dispatch([]Attempt{attempt}, 0); err != nil {
+			if err := s.trace.dispatch([]Attempt{attempt}, 0, event.Kind == Ready); err != nil {
 				return nil, err
 			}
 		} else {
@@ -69,14 +94,20 @@ func (s *scheduler) dispatch(ctx context.Context, turn Turn) ([]Command, error) 
 		return commands, nil
 	}
 	replay := s.replaying()
-	if err := s.commit(ctx, event); err != nil || replay {
+	if err := s.commit(ctx, event); err != nil {
 		return nil, err
+	}
+	if replay {
+		if event.Kind == Ready {
+			s.remember(commands)
+		}
+		return nil, nil
 	}
 	return commands, nil
 }
 
-func (s *scheduler) attempt(cmd Command, number int) Attempt {
-	a := Attempt{Invocation: cmd.ID, Number: number, Retry: cmd.Retry}
+func (s *execution) attempt(cmd Command, number int) Attempt {
+	a := Attempt{Invocation: cmd.ID, Number: number, Retry: cmd.Retry, Options: cmd.Options}
 	if s.store != nil {
 		a.InputHash = digest(cmd.Input)
 		if !s.replaying() && !s.private && number == 1 && len(cmd.Input) <= PreviewLimit {
@@ -86,7 +117,7 @@ func (s *scheduler) attempt(cmd Command, number int) Attempt {
 	return a
 }
 
-func (s *scheduler) timestamp() int64 {
+func (s *execution) timestamp() int64 {
 	if s.replaying() {
 		return s.past[s.version].At
 	}
@@ -95,7 +126,7 @@ func (s *scheduler) timestamp() int64 {
 
 // Commit physical outcomes together in enqueue order. Retryable failures
 // schedule deadlines in the very same checkpoint, without settling JS.
-func (s *scheduler) complete(ctx context.Context, results []Result) ([]Result, error) {
+func (s *execution) complete(ctx context.Context, results []Result) ([]Result, error) {
 	e := Event{Kind: Completed, Results: results}
 	if s.store == nil && len(s.retries) == 0 {
 		return results, s.trace.complete(e)
@@ -133,14 +164,25 @@ func (s *scheduler) complete(ctx context.Context, results []Result) ([]Result, e
 	return delivery, nil
 }
 
-func (s *scheduler) fire(ctx context.Context, timer Timer) ([]Command, []Result, error) {
+func (s *execution) fire(ctx context.Context, timer Timer) ([]Command, []Result, error) {
 	e := Event{Kind: Fired, At: s.timestamp(), Timers: []Timer{timer}}
 	var commands []Command
 	var results []Result
 	if cmd, retry := s.retries[timer.Invocation]; retry {
 		cmd.attempt = s.trace.Nodes[cmd.ID-1].Attempts + 1
 		e.Attempts = []Attempt{s.attempt(cmd, cmd.attempt)}
-		if !s.replaying() {
+		if s.replaying() {
+			e.Queued = s.past[s.version].Queued
+			if e.Queued {
+				s.remember([]Command{cmd})
+			}
+		} else {
+			if cmd.Options != nil && s.run.Scheduler == nil {
+				if err := s.enableLocal(); err != nil {
+					return nil, nil, err
+				}
+			}
+			e.Queued = s.run.Scheduler != nil
 			if s.run.Steps[s.trace.Nodes[cmd.ID-1].target()] == nil {
 				return nil, nil, fmt.Errorf("missing handler for retry of invocation %d", cmd.ID)
 			}
@@ -149,19 +191,21 @@ func (s *scheduler) fire(ctx context.Context, timer Timer) ([]Command, []Result,
 	} else {
 		results = []Result{{Invocation: timer.Invocation, Output: json.RawMessage("null")}}
 	}
-	// The firing is also the retry's dispatch fence. Losing owners cannot
-	// deliver a sleep or start a handler.
+	// A firing claims the timer. Scheduled retries still need capacity
+	// and a separate authorization before any execution.
 	return commands, results, s.commit(ctx, e)
 }
 
 // Wait until at least one logical result can be delivered. A recorded
 // delivery always wins over today's wall clock during replay.
-func (s *scheduler) await(ctx context.Context, commands []Command) ([]Result, error) {
+func (s *execution) await(ctx context.Context, commands []Command) ([]Result, error) {
 	for ctx.Err() == nil {
 		var results []Result
 		var err error
 		if s.replaying() {
 			switch s.past[s.version].Kind {
+			case Authorized:
+				err = s.replayAuthorization(ctx)
 			case Waiting:
 				if len(s.trace.timers) == 0 {
 					return nil, ErrDiverged
@@ -173,10 +217,14 @@ func (s *scheduler) await(ctx context.Context, commands []Command) ([]Result, er
 				}
 				_, results, err = s.fire(ctx, s.trace.timers[0])
 			case Finished:
-				if s.past[s.version].Failure != errLiveScope.Error() {
+				recorded := s.past[s.version]
+				failure := errLiveScope
+				if recorded.Issue != nil && recorded.Issue.Kind == "scheduling" {
+					failure = errors.New(recorded.Failure)
+				} else if recorded.Failure != errLiveScope.Error() {
 					return nil, ErrDiverged
 				}
-				_, err := s.finish(ctx, Turn{}, errLiveScope, nil, nil)
+				_, err := s.finish(ctx, Turn{}, failure, nil, nil)
 				return nil, err
 			default:
 				results, err = s.complete(ctx, nil)
@@ -184,10 +232,26 @@ func (s *scheduler) await(ctx context.Context, commands []Command) ([]Result, er
 		} else {
 			// A timer-only dispatch or retry checkpoint can be the last
 			// recorded event, with no logical result to return to the VM.
-			if s.version == len(s.past) && len(s.trace.timers) != 0 {
+			if s.version == len(s.past) && (len(s.trace.timers) != 0 || s.trace.queued != 0 || len(s.receipts) != 0) {
 				if err := s.run.checkResume(s.trace.Nodes, nil); err != nil {
 					return nil, err
 				}
+			}
+			// A continuation from an earlier delivery may declare new work.
+			// Persist the reconciled delivery before admitting any of it.
+			if len(s.receipts) > 0 {
+				s.remember(commands)
+				commands = nil
+				results, err = s.complete(ctx, s.receipts)
+				s.receipts = nil
+				if err != nil || len(results) > 0 {
+					return results, err
+				}
+				continue
+			}
+			commands, err = s.recoverReady(commands)
+			if err != nil {
+				return nil, err
 			}
 			results, err = s.live(ctx, commands)
 			commands = nil
@@ -198,12 +262,14 @@ func (s *scheduler) await(ctx context.Context, commands []Command) ([]Result, er
 	}
 	remaining := s.pool.drain()
 	for _, cmd := range commands {
-		remaining = append(remaining, notStarted(cmd.ID, ctx.Err()))
+		if s.trace.Nodes[cmd.ID-1].Status == Dispatched {
+			remaining = append(remaining, notStarted(cmd.ID, ctx.Err()))
+		}
 	}
 	return nil, s.cancel(ctx, remaining)
 }
 
-func (s *scheduler) suspend(ctx context.Context, deadline int64) error {
+func (s *execution) suspend(ctx context.Context, deadline int64) error {
 	if len(s.run.active) != 0 {
 		_, err := s.finish(ctx, Turn{}, errLiveScope, nil, nil)
 		return err
@@ -228,15 +294,36 @@ func (s *scheduler) suspend(ctx context.Context, deadline int64) error {
 	return &WaitingError{WakeAt: deadline}
 }
 
-func (s *scheduler) submit(ctx context.Context, commands []Command) {
+// A refused admission must not strand earlier authorizations. There is
+// no result for work which never got past the ready fence.
+func (s *execution) reject(ctx context.Context, cause error) error {
+	results := s.pool.drain()
+	if ctx.Err() != nil {
+		return s.cancel(ctx, results)
+	}
+	e := Event{Kind: Finished, Results: results, Failure: cause.Error(), Issue: &Failure{Kind: "scheduling"}}
+	return errors.Join(cause, s.commit(ctx, e))
+}
+
+func (s *execution) submit(ctx context.Context, commands []Command) error {
 	if s.pool == nil {
 		s.pool = newWorkers(ctx, s.run)
 	}
+	if s.run.Scheduler != nil {
+		if err := s.enqueue(commands); err != nil {
+			if s.pool.session == nil && ctx.Err() == nil {
+				return err // No owner: never terminate a competing writer.
+			}
+			return s.reject(ctx, err)
+		}
+		return nil
+	}
 	s.pool.submit(commands, s.trace.Nodes)
+	return nil
 }
 
-func (s *scheduler) live(ctx context.Context, commands []Command) ([]Result, error) {
-	if len(commands) == 1 && s.trace.pending == 1 && len(s.trace.timers) == 0 {
+func (s *execution) live(ctx context.Context, commands []Command) ([]Result, error) {
+	if s.run.Scheduler == nil && len(commands) == 1 && s.trace.pending == 1 && len(s.trace.timers) == 0 {
 		cmd := commands[0]
 		result := s.run.work(ctx, cmd, s.run.handler(&s.trace.Nodes[cmd.ID-1]))
 		if ctx.Err() != nil {
@@ -245,7 +332,9 @@ func (s *scheduler) live(ctx context.Context, commands []Command) ([]Result, err
 		return s.complete(ctx, []Result{result})
 	}
 	if len(commands) > 0 {
-		s.submit(ctx, commands)
+		if err := s.submit(ctx, commands); err != nil {
+			return nil, err
+		}
 	}
 	var deadline int64
 	if len(s.trace.timers) != 0 {
@@ -254,12 +343,18 @@ func (s *scheduler) live(ctx context.Context, commands []Command) ([]Result, err
 	// Select between the worker queue and the clock even for overdue
 	// timers: a stream of zero-delay sleeps must not starve completions.
 	if s.trace.pending != 0 {
-		results := s.pool.take(deadline)
+		results, err := s.take(ctx, deadline)
+		if err != nil && (s.trace.Status != "running" || !errors.Is(err, ctx.Err())) {
+			return nil, err
+		}
 		if ctx.Err() != nil {
 			return nil, s.cancel(ctx, append(results, s.pool.drain()...))
 		}
 		if len(results) != 0 {
 			return s.complete(ctx, results)
+		}
+		if deadline == 0 {
+			return nil, nil
 		}
 	}
 	if delay := time.Until(time.UnixMicro(deadline)); delay > 0 {
@@ -279,7 +374,7 @@ func (s *scheduler) live(ctx context.Context, commands []Command) ([]Result, err
 	}
 	retry, results, err := s.fire(ctx, s.trace.timers[0])
 	if err == nil && len(retry) > 0 {
-		s.submit(ctx, retry)
+		err = s.submit(ctx, retry)
 	}
 	return results, err
 }

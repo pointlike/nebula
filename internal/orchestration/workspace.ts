@@ -1,9 +1,12 @@
 import { hooks } from "../../sdk/runtime.ts"
 import type { Artifact, Build } from "./build.ts"
 import { input, lazy, request, schedule, type Task } from "./sdk.ts"
+import { configure, type Scheduling } from "./scheduling.ts"
+
+type Placement = Omit<Scheduling, "preemption">
 
 export type Workspace = {
-  exec(name: string, argv: Build["argv"]): Task<void>
+  exec(name: string, argv: Build["argv"], options?: Placement): Task<void>
   snapshot(paths: Build["outputs"]): Task<Artifact>
 }
 
@@ -20,6 +23,7 @@ function escaped(): never {
 // user variables named "workspace" in esbuild's fingerprinted output.
 export function __nebulaWorkspace<T>(
   tree: Artifact | Task<Artifact>, body: (ws: Workspace) => T | PromiseLike<T>,
+  options?: Placement,
 ): Task<T> {
   return lazy<T>("pipeline", "workspace", [tree], async (id, values) => {
     const ref = await input(id, values) as Artifact
@@ -33,7 +37,7 @@ export function __nebulaWorkspace<T>(
       if (closed || hooks.__nebulaScope !== owner || (parent ?? owner()) !== id) escaped()
     }
 
-    function operation<O>(name: string, handler: string, args: WorkspaceExec | WorkspaceSnapshot): Task<O> {
+    function operation<O>(name: string, handler: string, args: WorkspaceExec | WorkspaceSnapshot, placement = options): Task<O> {
       check()
       const task = lazy<O>("step", name, [], async step => {
         if (closed || busy) {
@@ -51,6 +55,7 @@ export function __nebulaWorkspace<T>(
             hooks.__nebulaSettle(step, "failed")
             throw conflict
           }
+          if (placement) configure(step, placement, [])
           return await request<O>(step, name, args)
         } finally {
           busy = false
@@ -76,7 +81,12 @@ export function __nebulaWorkspace<T>(
     }
 
     const ws = {
-      exec: (name: string, argv: Build["argv"]) => operation<void>(name, "workspace.exec", { input: ref, argv }),
+      exec: (name: string, argv: Build["argv"], override?: Placement) =>
+        operation<void>(name, "workspace.exec", { input: ref, argv }, override ? {
+          ...options, ...override,
+          resources: { ...options?.resources, ...override.resources },
+          requires: { ...options?.requires, ...override.requires },
+        } : options),
       snapshot: (paths: Build["outputs"]) => operation<Artifact>("snapshot", "workspace.snapshot", { input: ref, paths }),
       toJSON: escaped,
     }

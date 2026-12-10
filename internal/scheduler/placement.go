@@ -1,0 +1,184 @@
+package scheduler
+
+import (
+	"cmp"
+	"slices"
+)
+
+// A disk hold outlives a worker slot. Only the increase over an existing
+// reservation is charged when the next operation in the scope is admitted.
+type diskHold struct {
+	s     *Scheduler
+	bytes int64
+}
+
+func (t *ticket) need() Resources {
+	need := t.Options.Resources
+	if d := t.Affinity.held; d != nil {
+		need.Disk = max(0, need.Disk-d.bytes)
+	}
+	return need
+}
+func (l *Lease) Pin() Affinity {
+	s := l.ticket.owner.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := l.ticket.Affinity
+	a.runner = l.runner
+	if a.held == nil {
+		a.held = &diskHold{s: s}
+	}
+	a.held.bytes += l.resources.Disk
+	l.runner.heldDisk += l.resources.Disk
+	l.resources.Disk = 0
+	return a
+}
+func (a Affinity) Release() {
+	if a.held == nil {
+		return
+	}
+	s := a.held.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a.runner.used.Disk -= a.held.bytes
+	a.runner.heldDisk -= a.held.bytes
+	a.held.bytes = 0
+	s.schedule()
+}
+
+// Use dominant resource share in core equivalents for weighted queue service.
+// Unmetered dimensions cannot influence ordering.
+func (a *runner) charge(r Resources) float64 {
+	c := a.Capacity
+	share := float64(r.CPUMillis) / float64(c.CPUMillis)
+	if c.Memory > 0 {
+		share = max(share, float64(r.Memory)/float64(c.Memory))
+	}
+	if c.Disk > 0 {
+		share = max(share, float64(r.Disk)/float64(c.Disk))
+	}
+	return share * float64(c.CPUMillis) / 1000
+}
+
+func (a *runner) static(t *ticket) string {
+	req := t.Options.Requires
+	switch {
+	case t.Affinity.runner != nil && a != t.Affinity.runner:
+		return "workspace pinned to " + t.Affinity.runner.ID
+	case !slices.Contains(a.Handlers, t.Handler) && !slices.Contains(a.Handlers, "*"):
+		return "handler unavailable"
+	case req.Pool != "" && req.Pool != a.Pool:
+		return "pool mismatch"
+	case req.OS != "" && req.OS != a.OS:
+		return "OS mismatch"
+	case req.Arch != "" && req.Arch != a.Arch:
+		return "architecture mismatch"
+	case a.draining:
+		return "matching agent draining"
+	}
+	for _, label := range req.Labels {
+		if !slices.Contains(a.Labels, label) {
+			return "missing label: " + label
+		}
+	}
+	if !a.Capacity.fits(Resources{}, t.Options.Resources) {
+		return "request exceeds agent capacity"
+	}
+	// Holding this agent cannot help if the workspace itself needs another
+	// operation here before it can return its retained disk.
+	if a.Capacity.Disk > 0 && a.Capacity.Disk-a.heldDisk < t.need().Disk {
+		return "workspace disk reserved"
+	}
+	if t.class() != 2 && !a.fits(t.need()) {
+		return "reserved for critical work"
+	}
+	return ""
+}
+func (a *runner) fits(r Resources) bool {
+	return a.Capacity.fits(a.Reserved, r)
+}
+func (a *runner) blocked(t *ticket, held *runner) string {
+	switch {
+	case a == held && t.class() != 2 && t.Affinity.runner == nil:
+		return "capacity protected for older work"
+	case a.MaxConcurrent > 0 && a.active >= a.MaxConcurrent:
+		return "agent concurrency limit"
+	case !a.Capacity.fits(a.used, t.need()):
+		return "waiting for free resources"
+	}
+	if t.class() != 2 {
+		available := a.Capacity
+		available.add(a.Reserved, -1)
+		if !available.fits(a.used, t.need()) || a.Reserved.Memory != 0 && available.Memory == 0 && t.need().Memory > 0 ||
+			a.Reserved.Disk != 0 && available.Disk == 0 && t.need().Disk > 0 {
+			return "reserved for critical work"
+		}
+	}
+	return ""
+}
+
+func (s *Scheduler) placement(t *ticket, held *runner) (free, feasible *runner, reason string) {
+	if g := s.groups[t.Options.Concurrency.Group]; g != nil && g.active >= g.limit {
+		return nil, nil, "concurrency group limit"
+	}
+	reason = "no matching agent"
+	for _, a := range s.agents {
+		if why := a.static(t); why != "" {
+			if feasible == nil && (why == "matching agent draining" || why == "request exceeds agent capacity" || why == "workspace disk reserved" || why == "reserved for critical work") && (reason == "no matching agent" || why < reason) {
+				reason = why
+			}
+			continue
+		}
+		why := a.blocked(t, held)
+		if feasible == nil || a.ID < feasible.ID {
+			feasible, reason = a, why
+		}
+		if why == "" && (free == nil || betterAgent(a, free, t)) {
+			free = a
+		}
+	}
+	if free != nil {
+		reason = ""
+	}
+	return
+}
+
+func betterAgent(a, b *runner, t *ticket) bool {
+	preferred := t.Options.PreferredCPUMillis
+	meets := a.Capacity.CPUMillis-a.used.CPUMillis >= preferred
+	if meets != (b.Capacity.CPUMillis-b.used.CPUMillis >= preferred) {
+		return meets
+	}
+	_, cachedA := a.recent[t.InputDigest]
+	_, cachedB := b.recent[t.InputDigest]
+	if cachedA != cachedB {
+		return cachedA
+	}
+	return cmp.Or(cmp.Compare(a.active, b.active), cmp.Compare(a.ID, b.ID)) < 0
+}
+
+// Locality is advisory and bounded. A cache miss or eviction is still safe:
+// the executor verifies the object or fetches it by digest.
+func (s *Scheduler) Remember(id, digest string) {
+	if digest == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.agents[id]
+	if a == nil {
+		return
+	}
+	if a.recent == nil {
+		a.recent = make(map[string]struct{})
+	}
+	if _, ok := a.recent[digest]; ok {
+		return
+	}
+	if len(a.order) >= 256 {
+		delete(a.recent, a.order[0])
+		a.order = a.order[1:]
+	}
+	a.recent[digest] = struct{}{}
+	a.order = append(a.order, digest)
+}

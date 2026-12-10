@@ -1,0 +1,64 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { setImmediate } from "node:timers/promises"
+import { all, map, pipeline, step } from "@nebula/sdk"
+import { exec } from "@nebula/sdk/build"
+import { mock, simulate } from "@nebula/sdk/testing"
+
+test("group permits serialize matching keys, preserving handler arguments", async () => {
+  const write = step<(branch: string, version: number) => string>("publish", {
+    concurrency: { group: branch => `publish:${branch}`, limit: 1 },
+    resources: { cpu: { min: 0.25, preferred: 2 }, memory: "1.5GiB" },
+  })
+  const build = pipeline("build", (branch: string) => all([write(branch, 1), write(branch, 2), write("other", 1)]),
+    { priority: "low", concurrency: { group: branch => branch, policy: "latest" } })
+  let active = 0, peak = 0
+  const result = await simulate(build("main"), { overrides: [mock(write, async (branch, version) => {
+    peak = Math.max(peak, ++active)
+    await setImmediate()
+    active--
+    return `${branch}:${version}`
+  })] })
+  assert.equal(peak, 2)
+  assert.equal(result.status, "passed")
+  assert.deepEqual(result.output, ["main:1", "main:2", "other:1"])
+  const scheduled = result.trace.find(n => n.name === "publish")!.scheduling!
+  assert.equal(scheduled.resources.cpuMillis, 250)
+  assert.equal(scheduled.resources.memory, 1610612736)
+  assert.equal(scheduled.concurrency?.group, "publish:main")
+})
+
+test("bounded mapping preserves order and scheduling is outside the command payload", async () => {
+  const job = pipeline("map", () => map([1, 2, 3, 4], { concurrency: 2 }, async n => {
+    await exec("check", { argv: ["echo", String(n)], requires: { labels: ["gcc"] } })
+    return n
+  }))
+  const result = await simulate(job(), { overrides: [mock(exec, undefined)] })
+  assert.equal(result.status, "passed")
+  assert.deepEqual(result.output, [1,2,3,4])
+  assert.deepEqual(result.calls(exec)[0].input, { argv: ["echo","1"] })
+  assert.deepEqual(result.trace[1].scheduling?.requires?.labels, ["gcc"])
+})
+
+test("conflicting permit limits reject a turn before any handlers run", async () => {
+  const first = step<void>("write", { concurrency: { group: "deploy", limit: 1 } })
+  const second = step<void>("write", { concurrency: { group: "deploy", limit: 2 } })
+  const result = await simulate(all([first(), second()]), { overrides: [mock(first, undefined)] })
+  assert.equal(result.status, "failed")
+  assert.match(String(result.error), /Conflicting limits/)
+  assert.equal(result.calls(first).length, 0)
+})
+
+test("CPU quantities accept integral millicores and reject finer fractions", async () => {
+  for (const value of [1.001, 1.0001]) {
+    const job = step<void>("precise", { resources: { cpu: value } })
+    const result = await simulate(job(), { overrides: [mock(job, undefined)] })
+    if (value === 1.001) {
+      assert.equal(result.status, "passed")
+      assert.equal(result.trace[0].scheduling?.resources.cpuMillis, 1001)
+    } else {
+      assert.equal(result.status, "failed")
+      assert.equal(result.calls(job).length, 0)
+    }
+  }
+})

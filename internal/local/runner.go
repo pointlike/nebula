@@ -26,6 +26,15 @@ type Runner struct {
 	Logs    io.Writer
 }
 
+// A workspace spans commands. Bind each command's streams at execution time,
+// rather than retaining the first attempt's transport in the workspace.
+type streamsKey struct{}
+type streams struct{ stdout, stderr io.Writer }
+
+func WithStreams(ctx context.Context, stdout, stderr io.Writer) context.Context {
+	return context.WithValue(ctx, streamsKey{}, streams{stdout, stderr})
+}
+
 type Command struct {
 	Input   *artifact.Ref     `json:"input"`
 	Argv    []string          `json:"argv"`
@@ -137,11 +146,29 @@ func (r Runner) launch(ctx context.Context, spec Command, dir workdir) error {
 		cmd.Dir, cmd.Env = dir.work, env
 		cmd.Stdout = engine.LogWriter(ctx, "stdout", r.Logs)
 		cmd.Stderr = engine.LogWriter(ctx, "stderr", r.Logs)
+		if output, ok := ctx.Value(streamsKey{}).(streams); ok {
+			cmd.Stdout, cmd.Stderr = output.stdout, output.stderr
+		}
 		cmd.WaitDelay = 2 * time.Second
 		configureProcess(cmd)
-		err := cmd.Start()
+		release, err := constrain(ctx, cmd)
+		if err != nil {
+			return engine.InvalidInput(err)
+		}
+		err = cmd.Start()
 		if err == nil {
-			return cmd.Wait()
+			err = cmd.Wait()
+			if release != nil {
+				if cleanup := release(); cleanup != nil {
+					return engine.InvalidInput(errors.Join(err, cleanup))
+				}
+			}
+			return err
+		}
+		if release != nil {
+			if cleanup := release(); cleanup != nil {
+				return errors.Join(err, cleanup)
+			}
 		}
 		// A parallel fork can briefly inherit a writable descriptor for a
 		// freshly extracted executable. Retry only a refused start, never Wait.

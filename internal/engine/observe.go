@@ -30,6 +30,11 @@ func (e protocolError) Unwrap() error { return e.error }
 // InvalidInput marks a handler's decoding or argument validation error.
 func InvalidInput(err error) error { return protocolError{"invalid-input", err} }
 
+func IsInvalidInput(err error) bool {
+	var p protocolError
+	return errors.As(err, &p) && p.kind == "invalid-input"
+}
+
 func classify(err error) *Failure {
 	var protocol protocolError
 	var process interface{ ExitCode() int }

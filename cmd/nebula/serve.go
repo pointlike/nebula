@@ -20,6 +20,8 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(logs)
 	path := flags.String("db", "runs.db", "SQLite history file")
+	var options serverOptions
+	options.flags(flags)
 	timeout := flags.Duration("timeout", 30*time.Second, "maximum execution time per wake")
 	var host grants
 	host.flags(flags)
@@ -43,6 +45,9 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(logs, "Watching %s for waiting runs\n", *path)
+	if options.listen != "" {
+		return coordinate(ctx, options, store, *path, host, profile, *timeout, logs)
+	}
 	for ctx.Err() == nil {
 		wake, err := store.NextWake(ctx, profile.ResumeKey)
 		if err != nil {
