@@ -1,9 +1,10 @@
 # Nebula architecture
 
 **Status:** The [Go CLI](cmd/nebula/main.go) runs TypeScript and JavaScript
-pipelines in memory. It uses [Sobek](https://github.com/grafana/sobek) for
-orchestration and a registry of Go handlers for work.
-Persistence, replay, worker processes and the UI are design targets.
+pipelines with optional SQLite history and replay. It uses
+[Sobek](https://github.com/grafana/sobek) for orchestration and a registry of
+Go handlers for work.
+Worker processes and the UI are design targets.
 
 Nebula should make a notification as simple as `await notify(message)` and let a
 kernel build share gigabytes of source without copying them through the scheduler.
@@ -101,19 +102,21 @@ dependencies and permissions. Keep heavy computations in steps as well.
    the default export with a JSON input. A task memoizes its promise on first
    demand. A step request queues a name and a JSON payload, returning a pending
    promise to the SDK. No live JS objects cross into handlers.
-3. The [engine](internal/engine/engine.go) validates the batch of ready names
-   and JSON payloads before dispatch. Go handlers run concurrently. Once the
-   batch settles, the VM's owning goroutine delivers results in request order,
-   draining promise continuations that can enqueue the next batch.
+3. The [engine](internal/engine/engine.go) validates the graph, grants and JSON
+   inputs before dispatch. A single command runs inline. For a wider batch, at
+   most `--jobs` workers claim commands and write to independent result slots.
+   The default limit is `max(2, GOMAXPROCS)`. Once the batch settles, the VM's
+   owning goroutine delivers results in request order, draining promise
+   continuations that can enqueue the next batch.
 4. A final JSON value ends the run. Returning with queued work, an unhandled
    rejection or a pending root promise with no ready work fails the run.
    The CLI writes JSON to stdout and logs to stderr.
 
-Batching makes ordering easy to test but a slow handler delays the next turn
-of an independent branch. A later scheduler can resume individual branches
-once it records the order of completions. Today the engine has no persistent
-history, admission limits or replay. It validates JSON syntax; signatures in
-TypeScript are erased and do not verify a handler's schema.
+Batching makes ordering easy to reproduce but a slow handler delays the next
+turn of an independent branch. A later scheduler can resume individual branches
+once it records the order of completions. `--jobs` limits active handlers, not
+the number of tasks a pipeline can construct. TypeScript signatures are erased
+and do not verify a handler's schema.
 
 Sobek fits a single Go binary and lets us control the host interface. This is
 for trusted local code. A context deadline can interrupt running JavaScript;
@@ -123,7 +126,7 @@ isolation for untrusted code.
 ## Task semantics
 
 The Go CLI supports lazy calls, per-handle memoization, callable
-pipelines and collect-mode joins.
+pipelines, explicit dependency edges and collect-mode joins.
 
 - **Demand starts work.** Awaiting a task or resolving a dependent task requests
   execution. Even `all` is lazy. Discarding a handle does nothing. Diagnose discarded
@@ -208,10 +211,57 @@ join, so a control edge denotes order, not unconditional success. Preserve
 the outcome in history. Do not infer either kind of edge from timestamps or
 by comparing raw values after an `await`.
 
-A durable runtime should record which continuation and join resumed it, so
-unrelated concurrent branches cannot inherit each other's ordering.
+The embedded SDK schedules direct task inputs before declaring their consumer.
+Sobek's async context tracker restores the current pipeline ID across promise
+reactions. Each pipeline tracks its most recent explicit observation. A join
+captures its branches once, so later steps need only one edge to the join.
+Use `all` for concurrent branches: arbitrary native promise combinators do not
+describe their full causal graph to Nebula.
 
-## Design target: from command to recorded result
+## Local history and replay
+
+The [engine](internal/engine/engine.go) takes a callback that advances the
+orchestrator one turn, a registry of handlers and an optional [history
+interface](internal/engine/history.go). It imports only the Go standard library.
+The [SQLite adapter](internal/history/sqlite.go) and Sobek adapter depend on
+the engine, independently of each other.
+
+Each named run is an ordered stream of events. The [trace](internal/engine/trace.go)
+applies the same transitions during execution and `inspect`:
+
+| Event | Information recorded | When it is committed |
+| --- | --- | --- |
+| `started` | Fingerprint of the compiled script including SDK, input bytes and host profile | Once per run ID |
+| `dispatched` | New invocations, orchestration settlements, ordered attempt IDs and input hashes | Before any handler in a batch can run |
+| `completed` | JSON outputs or failures in dispatch order | After the whole batch settles, before results reach the VM |
+| `finished` | Remaining graph changes and final output hash or failure | Before returning to the caller |
+
+SQLite uses WAL with full synchronization. A single conditional insert checks
+the expected sequence number and appends the event. Two processes resuming the
+same prefix cannot both claim the next dispatch. No transaction stays open
+while handlers run. A larger batch costs the same number of commits as a single
+step. Unnamed runs skip storage and input hashing.
+
+`resume` takes the original code, input and grant again. It verifies the
+fingerprint, then compares each decision with recorded names, IDs, dependency
+edges, settlements and attempt input hashes. Completed batches supply recorded
+results, including failures, without calling handlers. Only new decisions are
+appended. A mismatch stops the run before new effects. The CLI pins the
+absolute path granted to `readText`, not the current contents of that path.
+The database stores step results, not a copy of the pipeline bundle.
+
+Recovery is safe at committed batch boundaries. If a dispatch has no matching
+completion, any of its handlers might already have produced an external effect.
+The engine returns `ErrIndeterminate` rather than guessing which commands to
+retry. This also applies to interruption during a batch. There is one attempt
+per invocation today. Inspection and replay load the run's history in memory;
+large files should eventually travel as artifact references.
+
+Run `go test ./internal/engine -bench BenchmarkExecute -benchmem` to measure
+the scheduler with and without SQLite, using a preconstructed batch of 1 or 64
+identity handlers. This excludes TypeScript compilation and the VM.
+
+## Design target: leased execution
 
 The runtime distinguishes a **command** (a request), an **event** (a fact already
 accepted), and an **attempt** (physical work a worker may perform).
@@ -320,14 +370,16 @@ resume a run is a recovery error: never silently repeat the producing operation.
 
 ## Delivery and verification
 
-**Working now:** the Go integration test exercises the shared-build
-CI scenario with injected handlers. One build feeds concurrent checks, both
-failures are observable and publication requires both checks to pass.
+**Working now:** the Go integration tests exercise the shared-build CI scenario
+with injected handlers and SQLite history. One build feeds concurrent checks,
+both failures are observable and publication requires both checks to pass.
+The [recovery test](internal/orchestration/recovery_test.go) exits a process
+after the build commit but before the SDK receives it. A fresh process resumes
+both checks without dispatching a second build.
 
-**First milestone:** record stable invocation IDs, dependencies and outcomes
-for this scenario. Run it with local processes, SQLite history and filesystem
-artifacts. Compare the observed dependencies, failures and published outputs.
-Expose that same trace in the Solid.js/Ark UI dashboard.
+**First milestone remaining:** run the scenario with local worker processes and
+filesystem artifacts. Compare the observed dependencies, failures and published
+outputs. Expose that same trace in the Solid.js/Ark UI dashboard.
 
 For development, a file watcher can recheck code and preview the known graph.
 Changes should never replace the bundle of a running pipeline. Start a fresh
@@ -335,11 +387,9 @@ run on explicit request; reuse eligible transformations through the normal
 cache rules. Keep embedding optional: an SDK may eventually manage the local
 process without requiring a second implementation of orchestration.
 
-**Next:** add crash recovery, durable timers and the event inbox. Exercise the
-same scheduling decisions with an in-memory store, a virtual clock and injected
-step outcomes. In a real process and SQLite test, stop the runtime after it
-commits the build result but before the SDK receives it. Restarting must resume
-both checks without dispatching a second build.
+**Next:** add durable timers and the event inbox. Exercise the same scheduling
+decisions with an in-memory store, a virtual clock and injected step outcomes.
+Introduce explicit idempotency and recovery policies for interrupted attempts.
 
 **Later:** support container and remote executors, PostgreSQL coordination and
 S3-compatible artifact storage behind the same contracts. Profiles bind resources

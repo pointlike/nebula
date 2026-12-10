@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,19 +14,35 @@ import (
 )
 
 type reply struct {
-	step            string
 	resolve, reject func(any) error
 }
 
-// Run owns one VM on one goroutine. Only plain commands and results cross
-// the boundary to workers. In particular, workers never settle JS promises.
+// The VM saves the current pipeline ID when registering promise reactions.
+// Each reaction restores its own scope, even across parallel child pipelines.
+type scopes struct{ current engine.ID }
+
+func (s *scopes) Grab() any         { return s.current }
+func (s *scopes) Resumed(value any) { s.current = value.(engine.ID) }
+func (s *scopes) Exited()           { s.current = 0 }
+
 func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.Registry) (json.RawMessage, error) {
+	return p.Execute(ctx, input, engine.Run{Steps: steps})
+}
+
+// Execute owns one VM on one goroutine. Workers never settle JS promises.
+// The caller's definition identifies its handler version and granted profile.
+func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
 	if !json.Valid(input) {
 		return nil, errors.New("expected a JSON pipeline input")
+	}
+	if run.History != nil {
+		run.Definition = fmt.Sprintf("sobek-v1:%x:%x:%x", p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
 	}
 	vm := sobek.New()
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
 	vm.SetMaxCallStackSize(1024)
+	var scope scopes
+	vm.SetAsyncContextTracker(&scope)
 	// String conversion can itself execute JS and throw. Keep it inside the VM.
 	describe, _ := sobek.AssertFunction(vm.Get("String"))
 	stop := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
@@ -54,12 +71,35 @@ func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.R
 		return nil, errors.New("invalid orchestration entry point")
 	}
 
-	var ready []engine.Command
+	var turn engine.Turn
+	var lastID engine.ID
 	var pending []reply
-	err = vm.Set("__nebulaRequest", func(name, payload string) *sobek.Promise {
+	if err := vm.Set("__nebulaScope", func(call sobek.FunctionCall) sobek.Value {
+		if len(call.Arguments) != 0 {
+			scope.current = engine.ID(call.Arguments[0].ToInteger())
+		}
+		return vm.ToValue(int(scope.current))
+	}); err != nil {
+		return nil, err
+	}
+	if err := vm.Set("__nebulaDeclare", func(kind, name string, parent engine.ID, data, control []engine.ID) int {
+		lastID++
+		turn.Invocations = append(turn.Invocations, engine.Invocation{
+			ID: lastID, Kind: kind, Name: name, Parent: parent, Data: data, Control: control,
+		})
+		return int(lastID)
+	}); err != nil {
+		return nil, err
+	}
+	if err := vm.Set("__nebulaSettle", func(id engine.ID, status string) {
+		turn.Settled = append(turn.Settled, engine.Settlement{ID: id, Status: status})
+	}); err != nil {
+		return nil, err
+	}
+	err = vm.Set("__nebulaRequest", func(id engine.ID, payload string) *sobek.Promise {
 		promise, resolve, reject := vm.NewPromise()
-		ready = append(ready, engine.Command{Step: name, Input: json.RawMessage(payload)})
-		pending = append(pending, reply{name, resolve, reject})
+		turn.Commands = append(turn.Commands, engine.Command{ID: id, Input: json.RawMessage(payload)})
+		pending = append(pending, reply{resolve, reject})
 		return promise
 	})
 	if err != nil {
@@ -67,7 +107,8 @@ func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.R
 	}
 
 	var root *sobek.Promise
-	return engine.Run(ctx, steps, func(results []engine.Result) (engine.Turn, error) {
+	return run.Execute(ctx, func(results []engine.Result) (engine.Turn, error) {
+		turn = engine.Turn{}
 		if root == nil {
 			value, err := start(sobek.Undefined(), vm.ToValue(string(input)))
 			if err != nil {
@@ -81,8 +122,8 @@ func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.R
 			for i, result := range results {
 				call := batch[i]
 				var err error
-				if result.Err != nil {
-					err = call.reject(fmt.Sprintf("%s: %v", call.step, result.Err))
+				if result.Error != "" {
+					err = call.reject(result.Error)
 				} else {
 					err = call.resolve(string(result.Output))
 				}
@@ -94,23 +135,18 @@ func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.R
 		if root.State() == sobek.PromiseStateRejected {
 			message, err := describe(sobek.Undefined(), root.Result())
 			if err != nil {
-				return engine.Turn{}, errors.New("pipeline failed with an unprintable rejection")
+				return turn, errors.New("pipeline failed with an unprintable rejection")
 			}
-			return engine.Turn{}, fmt.Errorf("pipeline failed: %s", message.String())
+			return turn, fmt.Errorf("pipeline failed: %s", message.String())
 		}
 		if len(unhandled) != 0 {
-			return engine.Turn{}, errors.New("unhandled promise rejection in pipeline")
+			return turn, errors.New("unhandled promise rejection in pipeline")
 		}
-		turn := engine.Turn{Commands: ready}
-		ready = nil
 		if root.State() == sobek.PromiseStateFulfilled {
 			if !sobek.IsString(root.Result()) {
-				return engine.Turn{}, errors.New("pipeline did not return JSON")
+				return turn, errors.New("pipeline did not return JSON")
 			}
 			turn.Output = json.RawMessage(root.Result().String())
-			if !json.Valid(turn.Output) {
-				return engine.Turn{}, errors.New("pipeline did not return JSON")
-			}
 		}
 		return turn, nil
 	})

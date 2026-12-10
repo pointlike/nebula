@@ -3,11 +3,16 @@
 package engine
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 type Handler func(context.Context, json.RawMessage) (json.RawMessage, error)
@@ -29,26 +34,50 @@ func Step[I, O any](fn func(context.Context, I) (O, error)) Handler {
 }
 
 type Command struct {
-	Step  string
+	ID    ID
 	Input json.RawMessage
 }
 
 type Result struct {
-	Output json.RawMessage
-	Err    error
+	Output json.RawMessage `json:"output,omitempty"`
+	Error  string          `json:"error,omitempty"`
 }
 
 // A turn ends with either a final JSON value or a batch of ready commands.
 type Turn struct {
+	Changes
 	Commands []Command
 	Output   json.RawMessage
 }
 
 type Advance func([]Result) (Turn, error)
 
-// Run advances orchestration on the calling goroutine. Each batch executes
-// concurrently, but results are delivered in request order, never finish order.
-func Run(ctx context.Context, steps Registry, next Advance) (json.RawMessage, error) {
+// Run describes a single execution. Definition pins the code, input and
+// execution profile supplied by the adapter. History is optional.
+type Run struct {
+	ID          string
+	Definition  string
+	History     History
+	Resume      bool
+	Steps       Registry
+	Parallelism int
+}
+
+func digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// Execute advances orchestration on the calling goroutine. A batch has two
+// commit points: before effects start, and before results reach orchestration.
+func (r Run) Execute(ctx context.Context, next Advance) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	j, err := r.open(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var results []Result
 	for {
 		if err := ctx.Err(); err != nil {
@@ -58,38 +87,122 @@ func Run(ctx context.Context, steps Registry, next Advance) (json.RawMessage, er
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if err == nil {
+			err = r.validate(j, turn)
+		}
+		if err != nil || turn.Output != nil {
+			return j.finish(ctx, turn, err)
+		}
+		results, err = r.dispatch(ctx, j, turn)
 		if err != nil {
 			return nil, err
 		}
-		if turn.Output != nil {
-			if len(turn.Commands) != 0 {
-				return nil, errors.New("pipeline returned with unjoined work")
-			}
-			return turn.Output, nil
-		}
-		if len(turn.Commands) == 0 {
-			return nil, errors.New("pipeline stalled: pending promise with no ready steps")
-		}
-		// Check the entire batch before allowing any effects.
-		for _, cmd := range turn.Commands {
-			if steps[cmd.Step] == nil {
-				return nil, fmt.Errorf("step %q is not registered for this run", cmd.Step)
-			}
-			if !json.Valid(cmd.Input) {
-				return nil, fmt.Errorf("step %q: invalid JSON input", cmd.Step)
-			}
-		}
-		results = make([]Result, len(turn.Commands))
-		var wg sync.WaitGroup
-		for i, cmd := range turn.Commands {
-			wg.Go(func() {
-				output, err := steps[cmd.Step](ctx, cmd.Input)
-				if err == nil && !json.Valid(output) {
-					err = errors.New("invalid JSON result")
-				}
-				results[i] = Result{Output: output, Err: err}
-			})
-		}
-		wg.Wait()
 	}
+}
+
+func (r Run) validate(j *journal, turn Turn) error {
+	switch {
+	case turn.Output != nil && len(turn.Commands) != 0:
+		return errors.New("pipeline returned with unjoined work")
+	case turn.Output == nil && len(turn.Commands) == 0:
+		return errors.New("pipeline stalled: pending promise with no ready steps")
+	case turn.Output != nil && !json.Valid(turn.Output):
+		return errors.New("pipeline did not return JSON")
+	}
+	// Check the whole batch before dispatch. Replayed commands never need
+	// live handlers, but must still match the original graph and input hashes.
+	for _, cmd := range turn.Commands {
+		if !json.Valid(cmd.Input) {
+			return fmt.Errorf("invocation %d: invalid JSON input", cmd.ID)
+		}
+		if j.replaying() && j.past[j.version].Kind == Dispatched {
+			continue
+		}
+		i := int(cmd.ID) - 1
+		var name string
+		switch {
+		case cmd.ID <= 0 || i >= len(j.trace.Nodes)+len(turn.Invocations):
+			return fmt.Errorf("unknown invocation %d", cmd.ID)
+		case i < len(j.trace.Nodes):
+			name = j.trace.Nodes[i].Name
+		default:
+			name = turn.Invocations[i-len(j.trace.Nodes)].Name
+		}
+		if r.Steps[name] == nil {
+			return fmt.Errorf("step %q is not registered for this run", name)
+		}
+	}
+	return nil
+}
+
+func (r Run) dispatch(ctx context.Context, j *journal, turn Turn) ([]Result, error) {
+	attempts := make([]Attempt, len(turn.Commands))
+	for i, cmd := range turn.Commands {
+		attempts[i] = Attempt{Invocation: cmd.ID, Number: 1}
+		if j.store != nil {
+			attempts[i].InputHash = digest(cmd.Input)
+		}
+	}
+	replay := j.replaying()
+	if err := j.commit(ctx, Event{Kind: Dispatched, Changes: turn.Changes, Attempts: attempts}); err != nil {
+		return nil, err
+	}
+	if replay {
+		return j.results()
+	}
+	results := r.executeBatch(ctx, j.trace.Nodes, turn.Commands)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return results, j.commit(ctx, Event{Kind: Completed, Results: results})
+}
+
+func execute(ctx context.Context, handler Handler, input json.RawMessage) Result {
+	out, err := handler(ctx, input)
+	switch {
+	case err != nil:
+		return Result{Error: cmp.Or(err.Error(), "step failed")}
+	case !json.Valid(out):
+		return Result{Error: "invalid JSON result"}
+	default:
+		return Result{Output: out}
+	}
+}
+
+// A single command stays on the caller. For fan-out use at most one worker
+// per slot, writing directly into the result's position in request order.
+func (r Run) executeBatch(ctx context.Context, nodes []Node, commands []Command) []Result {
+	results := make([]Result, len(commands))
+	work := func(i int) {
+		cmd := commands[i]
+		results[i] = execute(ctx, r.Steps[nodes[cmd.ID-1].Name], cmd.Input)
+	}
+	if len(commands) == 1 || r.Parallelism == 1 {
+		for i := range commands {
+			if ctx.Err() != nil {
+				break
+			}
+			work(i)
+		}
+		return results
+	}
+	limit := r.Parallelism
+	if limit <= 0 {
+		limit = max(2, runtime.GOMAXPROCS(0))
+	}
+	var cursor atomic.Int64
+	var wg sync.WaitGroup
+	for range min(limit, len(commands)) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(cursor.Add(1)) - 1
+				if i >= len(commands) {
+					return
+				}
+				work(i)
+			}
+		})
+	}
+	wg.Wait()
+	return results
 }

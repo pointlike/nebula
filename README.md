@@ -4,9 +4,9 @@ Nebula is a local-first pipeline engine for build jobs and workflows. Write the
 control flow in TypeScript or JavaScript. Go runs it in an embedded Sobek VM
 and dispatches named steps. Only the steps have access to host I/O.
 
-**Status: early implementation.** Runs are in memory. See the [architecture](ARCHITECTURE.md)
-for the execution model and plans for durable history, workers and a Solid.js
-dashboard built with Ark UI.
+**Status: early implementation.** Run in memory or record a named run in SQLite
+for inspection and recovery. See the [architecture](ARCHITECTURE.md) for the
+execution model and plans for workers and a Solid.js dashboard built with Ark UI.
 
 ## Run a pipeline
 
@@ -49,3 +49,30 @@ only the embedded `@nebula/sdk` import. It has no Node APIs, `fetch`, timers,
 
 esbuild strips types. To check the example separately, run `tsc -p examples`
 with TypeScript 5.9.
+
+## Record, inspect and resume
+
+Give a run a unique ID and a SQLite file. The database is created on first use:
+
+```sh
+go run ./cmd/nebula run --db runs.db --id first --file README.md examples/manifest.ts
+go run ./cmd/nebula inspect --db runs.db --id first
+go run ./cmd/nebula resume --db runs.db --id first --file README.md examples/manifest.ts
+```
+
+`inspect` prints a JSON trace with step outcomes, attempts, data dependencies
+and control dependencies. Here, `sha256` and `lineCount` both consume the result
+of `readText`; `log` waits for their `all` join.
+
+`resume` reruns the control flow with recorded results. On a completed run it
+returns the original result without reading the granted file or logging again.
+Supply the same pipeline, JSON input and file grant. Use a new ID to rerun
+the work, for example after editing the file.
+
+The engine saves a batch's outcomes together before resuming the pipeline.
+If the process stops after dispatch but before those outcomes are saved,
+Nebula reports an unknown outcome and refuses to repeat the batch. The database
+contains step outputs, including text returned by `readText`.
+
+Omit `--db` and `--id` for an in-memory run. Use `--jobs N` to cap simultaneous
+handlers or `--jobs 1` for serial execution.

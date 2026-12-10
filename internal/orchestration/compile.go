@@ -3,6 +3,7 @@
 package orchestration
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -17,7 +18,8 @@ import (
 var sdk string
 
 type Program struct {
-	code *sobek.Program
+	code   *sobek.Program
+	digest [sha256.Size]byte
 }
 
 // Compile takes the entry source as data. There is deliberately no filesystem
@@ -70,5 +72,5 @@ func Compile(filename, source string) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Program{code: code}, nil
+	return &Program{code: code, digest: sha256.Sum256([]byte(script))}, nil
 }

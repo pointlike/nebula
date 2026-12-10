@@ -9,12 +9,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"nebula/internal/engine"
+	"nebula/internal/history"
 	"nebula/internal/orchestration"
 )
 
@@ -33,22 +35,68 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	flags.SetOutput(logs)
 	flags.Usage = func() {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
+		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
+		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")
 		flags.PrintDefaults()
 	}
+	db := flags.String("db", "", "SQLite history file for named runs")
+	id := flags.String("id", "", "unique run ID within the history file")
+	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: GOMAXPROCS, minimum 2)")
 	input := flags.String("input", "null", "JSON pipeline input")
 	file := flags.String("file", "", "grant readText access to one UTF-8 file (up to 1 MiB)")
 	timeout := flags.Duration("timeout", 30*time.Second, "execution timeout")
-	if len(args) == 0 || args[0] != "run" {
+	if len(args) == 0 || (args[0] != "run" && args[0] != "resume" && args[0] != "inspect") {
 		flags.Usage()
 		return flag.ErrHelp
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if flags.NArg() != 1 {
+	inspect := args[0] == "inspect"
+	if (inspect && flags.NArg() != 0) || (!inspect && flags.NArg() != 1) {
 		flags.Usage()
 		return flag.ErrHelp
 	}
+	if *jobs < 0 {
+		return fmt.Errorf("--jobs must be positive or zero for automatic sizing")
+	}
+	execution := engine.Run{ID: *id, Resume: args[0] == "resume", Parallelism: *jobs}
+	if *db != "" || *id != "" || args[0] != "run" {
+		if *db == "" || *id == "" {
+			return fmt.Errorf("provide both --db and --id for a named run")
+		}
+		store, err := history.Open(ctx, *db)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		if inspect {
+			events, err := store.Load(ctx, *id)
+			if err != nil {
+				return err
+			}
+			if len(events) == 0 {
+				return fmt.Errorf("run %q not found", *id)
+			}
+			trace, err := engine.Inspect(events)
+			if err != nil {
+				return err
+			}
+			encoder := json.NewEncoder(out)
+			encoder.SetIndent("", "  ")
+			return encoder.Encode(trace)
+		}
+		execution.History = store
+	}
+	if *file != "" {
+		path, err := filepath.Abs(*file)
+		if err != nil {
+			return err
+		}
+		*file = path
+	}
+	execution.Definition = "cli-v1:" + *file
+	execution.Steps = registry(*file, logs)
 	source, err := os.ReadFile(flags.Arg(0))
 	if err != nil {
 		return err
@@ -59,7 +107,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	result, err := program.Run(ctx, json.RawMessage(*input), registry(*file, logs))
+	result, err := program.Execute(ctx, json.RawMessage(*input), execution)
 	if err != nil {
 		return err
 	}
