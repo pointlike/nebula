@@ -1,0 +1,18 @@
+{
+  "name": "@nebula/sdk",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./sdk/index.ts",
+    "./testing": "./sdk/testing.ts"
+  },
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "check": "tsc -p examples && tsc --noEmit",
+    "test": "npm run check && node --test sdk/*.test.ts examples/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3"
+  }
+}

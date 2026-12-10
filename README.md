@@ -47,8 +47,60 @@ fails with `step "readText" is not registered for this run`. The VM supports
 only the embedded `@nebula/sdk` import. It has no Node APIs, `fetch`, timers,
 `Date` or `Math.random`. Use trusted pipelines: the VM runs in the CLI process.
 
-esbuild strips types. To check the example separately, run `tsc -p examples`
-with TypeScript 5.9.
+## Test a pipeline in TypeScript
+
+Import the same pipeline the CLI runs. In the test, use `@nebula/sdk/testing`
+to supply handlers and inspect their calls. From the repository root with
+Node.js 22.18+ and npm:
+
+```sh
+npm ci
+npm test
+```
+
+`npm run check` runs just the TypeScript checks. The CLI uses esbuild to strip
+types, so it doesn't run the type checker itself.
+
+For example, save this as `examples/build.test.ts` to test the [C build](examples/build.ts)
+without a compiler, checkout or artifact store:
+
+```ts
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { exec, source } from "@nebula/sdk"
+import { mock, simulate } from "@nebula/sdk/testing"
+import build from "./build.ts"
+
+test("both builds share one source snapshot", async () => {
+  const tree = { kind: "tree", digest: "fixture", size: 10 } as const
+  const result = await simulate(build(), {
+    overrides: [
+      mock(source, tree),
+      mock(exec, (command, { name }) => {
+        if (command.outputs) return { ...tree, digest: name }
+      }),
+    ],
+  })
+
+  assert.equal(result.status, "passed")
+  assert.equal(result.calls(source).length, 1)
+  assert.equal(result.output.release.digest, "build-release")
+})
+```
+
+- `mock(stepReference, fixture)` accepts a typed value, an `Error`, or a sync
+  or async function. Use a registry name such as `mock("readText", "hello")`
+  for a private step. A missing mock fails the simulation. `exec` and `source`
+  have no real implementations in tests.
+- `result.calls(stepReference)` lists actual calls in dispatch order, with
+  inputs, outputs or errors. `result.trace` also shows pipelines, joins and
+  blocked steps. On failure, check `result.error` and the calls that ran.
+- Each simulation has its own mocks and task results. You can reuse the same
+  lazy task in concurrent tests. Node runs the pipeline and mock code directly;
+  use the CLI to check VM restrictions, process execution and recovery.
+
+See the [example tests](examples/pipelines.test.ts) and [SDK tests](sdk/testing.test.ts)
+for failure handling, shared tasks and nested pipelines.
 
 ## Watch a run
 

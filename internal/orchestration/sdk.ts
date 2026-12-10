@@ -1,62 +1,64 @@
-// Only request dispatches host work. The other hooks describe the graph.
-type Kind = "step" | "pipeline" | "join"
-declare function __nebulaScope(next?: number): number
-declare function __nebulaDeclare(kind: Kind, name: string, parent: number, data: number[], control: number[], handler: string): number
-declare function __nebulaSettle(id: number, status: "passed" | "failed" | "blocked"): void
-declare function __nebulaRequest(id: number, input: string): Promise<string>
+// Sobek provides these hooks directly. Node binds the same resolver per simulation.
+import { __nebulaDeclare, __nebulaRequest, __nebulaScope, __nebulaSettle, bindTasks } from "../../sdk/runtime.ts" // @node
 
+export type Kind = "step" | "pipeline" | "join"
 const schedule = Symbol("schedule")
+export { schedule } // @node
+const lazy = bindTasks(schedule) // @node
 type Pending<T> = { id: number, output: Promise<T> }
 export type Task<T> = PromiseLike<T> & { [schedule](parent: number): Pending<T> }
 type Args<I> = [I] extends [void] ? [] : [input: I | Task<I>]
 
-// Keep the most recent explicit observation per pipeline. A join represents
-// all of its branches with one edge, rather than copying the whole history.
-const observed = new Map<number, number>()
+export function createResolver() { // @node
+  // Keep the most recent explicit observation per pipeline. A join represents
+  // all of its branches with one edge, rather than copying the whole history.
+  const observed = new Map<number, number>()
 
-function lazy<T>(
-  kind: Kind, name: string, inputs: unknown[],
-  run: (id: number, values: Promise<unknown>[]) => Promise<T>,
-  handler = "",
-): Task<T> {
-  let pending: Pending<T> | undefined
-  return {
-    [schedule](parent) {
-      if (pending) return pending
-      const deps: number[] = []
-      const values = inputs.map(value => {
-        if (value && typeof value === "object" && schedule in value) {
-          const dependency = (value as Task<unknown>)[schedule](parent)
-          deps.push(dependency.id)
-          return dependency.output
+  function lazy<T>(
+    kind: Kind, name: string, inputs: unknown[],
+    run: (id: number, values: Promise<unknown>[]) => Promise<T>,
+    handler = "",
+  ): Task<T> {
+    let pending: Pending<T> | undefined
+    return {
+      [schedule](parent) {
+        if (pending) return pending
+        const deps: number[] = []
+        const values = inputs.map(value => {
+          if (value && typeof value === "object" && schedule in value) {
+            const dependency = (value as Task<unknown>)[schedule](parent)
+            deps.push(dependency.id)
+            return dependency.output
+          }
+          return Promise.resolve(value)
+        })
+        const data = kind === "join" ? [] : deps
+        const control = kind === "join" ? deps : []
+        const previous = observed.get(parent)
+        if (previous && !deps.includes(previous)) control.push(previous)
+        const id = __nebulaDeclare(kind, name, parent, data, control, handler)
+        const output = Promise.resolve().then(() => run(id, values))
+        return pending = { id, output }
+      },
+      // Promise assimilation reads `then` in the awaiting context, but calls
+      // it in a later job. Capture the caller here, including for shared tasks.
+      get then(): PromiseLike<T>["then"] {
+        const parent = __nebulaScope()
+        return (resolve, reject) => {
+          const { id, output } = this[schedule](parent)
+          return output.then(value => {
+            observed.set(parent, id)
+            return value
+          }, error => {
+            observed.set(parent, id)
+            throw error
+          }).then(resolve, reject)
         }
-        return Promise.resolve(value)
-      })
-      const data = kind === "join" ? [] : deps
-      const control = kind === "join" ? deps : []
-      const previous = observed.get(parent)
-      if (previous && !deps.includes(previous)) control.push(previous)
-      const id = __nebulaDeclare(kind, name, parent, data, control, handler)
-      const output = Promise.resolve().then(() => run(id, values))
-      return pending = { id, output }
-    },
-    // Promise assimilation reads `then` in the awaiting context, but calls
-    // it in a later job. Capture the caller here, including for shared tasks.
-    get then(): PromiseLike<T>["then"] {
-      const parent = __nebulaScope()
-      return (resolve, reject) => {
-        const { id, output } = this[schedule](parent)
-        return output.then(value => {
-          observed.set(parent, id)
-          return value
-        }, error => {
-          observed.set(parent, id)
-          throw error
-        }).then(resolve, reject)
-      }
-    },
+      },
+    }
   }
-}
+  return lazy // @node
+} // @node
 
 async function input(id: number, values: Promise<unknown>[]) {
   try {
@@ -104,7 +106,7 @@ type Command = {
   env?: Readonly<Record<string, string>>
 }
 
-type Build = Command & {
+export type Build = Command & {
   outputs: readonly [string, ...string[]]
   // Opt in only when the declared inputs determine the entire output tree.
   cache?: { tools?: readonly string[], version?: string }

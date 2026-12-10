@@ -1,0 +1,190 @@
+import { AsyncLocalStorage } from "node:async_hooks"
+import { createResolver, type Kind, type Task } from "../internal/orchestration/sdk.ts"
+import type { Handler } from "./index.ts"
+import { handler, runtime, type Host } from "./runtime.ts"
+
+type Target<I, O> = Handler<I, O> | string
+type Info = { readonly id: number, readonly name: string }
+type Fixture<I, O> = O | Error | ((input: I, info: Info) => O | PromiseLike<O>)
+
+export type Override = {
+  readonly handler: string
+  readonly run: (input: unknown, info: Info) => unknown
+}
+
+function nameOf<I, O>(target: Target<I, O>) {
+  return typeof target === "string" ? target : target[handler]
+}
+
+/** Replace a registered handler with a function, a JSON fixture or a failure. */
+export function mock<I, O>(target: Handler<I, O>, fixture: Fixture<NoInfer<I>, NoInfer<O>>): Override
+export function mock<I, O>(target: string, fixture: Fixture<I, O>): Override
+export function mock(target: Target<unknown, unknown>, fixture: unknown): Override {
+  const name = nameOf(target)
+  if (!name) throw new TypeError("Expected a step, source, exec or a handler name")
+  return {
+    handler: name,
+    run(input, info) {
+      if (fixture instanceof Error) throw fixture
+      return typeof fixture === "function" ? fixture(input, info) : fixture
+    },
+  }
+}
+
+export type Invocation = Info & {
+  kind: Kind
+  handler: string
+  parent: number
+  data: number[]
+  control: number[]
+  status: "pending" | "passed" | "failed" | "blocked"
+}
+
+export type Call<I, O> = Info & { readonly input: I } & (
+  | { readonly status: "passed", readonly output: O, readonly error?: never }
+  | { readonly status: "failed", readonly error: unknown, readonly output?: never }
+)
+
+type History = Map<string, Call<unknown, unknown>[]>
+
+// Keep only the history alive when the caller retains a simulation result.
+function callsFor(history: History) {
+  return function calls<I, O>(target: Target<I, O>): readonly Call<I, O>[] {
+    return (history.get(nameOf(target)) ?? []) as Call<I, O>[]
+  }
+}
+
+const context = new AsyncLocalStorage<{ host: Host, parent: number }>()
+runtime.current = () => {
+  const scope = context.getStore()
+  if (!scope) throw new Error("Resolve a task inside simulate()")
+  return scope.host
+}
+
+type Request = {
+  row: Invocation
+  payload: string
+  resolve: (output: string) => void
+  reject: (reason: string) => void
+}
+
+type Outcome<T> = { status: "passed", output: T } | { status: "failed", error: unknown }
+
+// Record in dispatch order, but deliver each result when its handler finishes.
+// Keep call history separate from mutable fixture and pipeline values.
+async function invoke({ row, payload, resolve, reject }: Request, run: Override["run"], history: History) {
+  const { handler, name, id } = row
+  let records = history.get(handler)
+  if (!records) history.set(handler, records = [])
+  const index = records.length++
+  const call = { id, name, input: JSON.parse(payload) }
+  try {
+    const value = await run(JSON.parse(payload), { id, name })
+    const result = JSON.stringify(value ?? null)
+    if (result === undefined) throw new TypeError("Expected a JSON result")
+    records[index] = { ...call, status: "passed", output: JSON.parse(result) }
+    row.status = "passed"
+    resolve(result)
+  } catch (error) {
+    row.status = "failed"
+    records[index] = { ...call, status: "failed", error }
+    reject(error instanceof Error ? error.message : String(error))
+  }
+}
+
+/** Resolve a lazy production task with only the handlers provided by this test. */
+export async function simulate<T>(root: Task<T>, options: { overrides?: readonly Override[] } = {}) {
+  const handlers = new Map<string, Override["run"]>()
+  for (const { handler, run } of options.overrides ?? []) {
+    if (handlers.has(handler)) throw new Error(`Duplicate mock for "${handler}"`)
+    handlers.set(handler, run)
+  }
+
+  const trace: Invocation[] = []
+  const history: History = new Map()
+  const queue: Request[] = []
+  let closed = false
+  const host: Host = {
+    root,
+    tasks: new WeakMap(),
+    resolve: createResolver(),
+    scope(next) {
+      if (next !== undefined) context.enterWith({ host, parent: next })
+      return context.getStore()!.parent
+    },
+    declare(kind, name, parent, data, control, handler) {
+      if (closed) throw new Error("Simulation has finished")
+      const id = trace.length + 1
+      trace.push({ id, kind, name, parent, data, control, handler: handler || name, status: "pending" })
+      return id
+    },
+    settle(id, status) {
+      if (!closed) trace[id - 1].status = status
+    },
+    request(id, payload) {
+      return new Promise((resolve, reject) => {
+        queue.push({ row: trace[id - 1], payload, resolve, reject })
+      })
+    },
+  }
+
+  let outcome: Outcome<T> | undefined
+  let active = 0
+  let scheduled = false
+  const done = Promise.withResolvers<Outcome<T>>()
+
+  // Coalesce completions and let promise continuations drain before dispatch.
+  function scheduleTurn() {
+    if (scheduled) return
+    scheduled = true
+    setImmediate(advance)
+  }
+
+  function advance() {
+    scheduled = false
+    // Validate the whole turn before invoking a mock. Configuration errors
+    // must not enter a pipeline's catch block as ordinary step failures.
+    if (outcome?.status === "passed" && queue.length) {
+      outcome = { status: "failed", error: new Error("pipeline returned with unjoined work") }
+    }
+    if (!outcome) {
+      const missing = queue.find(({ row }) => !handlers.has(row.handler))?.row
+      if (missing) {
+        outcome = { status: "failed", error: new Error(`No mock for "${missing.handler}" (step "${missing.name}")`) }
+      } else if (!queue.length && !active) {
+        outcome = { status: "failed", error: new Error("pipeline stalled: pending promise with no ready steps") }
+      }
+    }
+    if (outcome) {
+      // A race or early rejection can leave mocks in flight.
+      if (!active) done.resolve(outcome)
+      return
+    }
+    active += queue.length
+    for (const request of queue) {
+      void invoke(request, handlers.get(request.row.handler)!, history).then(() => {
+        active--
+        scheduleTurn()
+      })
+    }
+    queue.length = 0
+  }
+
+  void context.run({ host, parent: 0 }, async () => {
+    try {
+      const result = JSON.stringify((await root) ?? null)
+      if (result === undefined) throw new TypeError("Pipeline did not return JSON")
+      outcome ??= { status: "passed", output: JSON.parse(result) as T }
+    } catch (error) {
+      outcome ??= { status: "failed", error }
+    }
+  })
+  // Mock handlers run outside any surrounding simulation's context.
+  context.exit(scheduleTurn)
+  const result = await done.promise
+  closed = true
+  if (result.status === "failed") {
+    for (const row of trace) if (row.status === "pending") row.status = "blocked"
+  }
+  return { ...result, trace, calls: callsFor(history) }
+}

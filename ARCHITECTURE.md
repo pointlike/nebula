@@ -129,6 +129,33 @@ for trusted local code. A context deadline can interrupt running JavaScript;
 Go handlers must cooperate with cancellation. There is no process or heap
 isolation for untrusted code.
 
+### Testing the same pipeline in Node.js
+
+The [Node entry point](sdk/index.ts) and the CLI use the same [task resolver
+and definitions](internal/orchestration/sdk.ts). The resolver owns lazy demand,
+sharing, dependency edges and promise resolution. The host supplies the
+current pipeline scope, records graph changes and handles JSON requests.
+In Sobek a fresh VM owns the resolver and Go provides these hooks. The
+compiler omits the lines marked `// @node` so the existing `sobek-v1` bundle
+fingerprint stays stable. `@nebula/sdk/testing` is available only in Node.
+
+The [test adapter](sdk/testing.ts) gives each `simulate` call a fresh resolver,
+mock registry and call history. `AsyncLocalStorage` tracks the run and parent
+pipeline across `await`. A [per-run weak map](sdk/runtime.ts) binds even
+module-level task handles to that resolver on first demand. Reusing the same
+handle across tests cannot carry a previous mock's result into the next test.
+
+After promise continuations drain, the adapter checks all requested handlers
+before invoking any of them. Missing mocks are configuration errors. Mock
+failures reach the pipeline through the usual rejection path, so `catch` and
+`all` behave as they do with Go handlers. Calls record JSON snapshots in
+dispatch order. Tests inspect these separately from graph nodes: a blocked
+consumer appears in the trace but has no handler call.
+
+This tests orchestration in a trusted Node process. The Go integration tests
+cover the VM's import restrictions, worker limits, cancellation and SQLite
+replay. Test fixtures never enter the CLI's handler registry.
+
 ## Task semantics
 
 The CLI and SDK tests share lazy calls, per-handle memoization, callable

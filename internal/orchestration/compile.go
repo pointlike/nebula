@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/grafana/sobek"
@@ -15,7 +16,19 @@ import (
 )
 
 //go:embed sdk.ts
-var sdk string
+var sdkSource string
+
+// Each VM already has its own global hooks and resolver. Elide the Node
+// import and factory wrapper so v1 histories keep the same script digest.
+var sdk = func() string {
+	var body strings.Builder
+	for line := range strings.Lines(sdkSource) {
+		if !strings.HasSuffix(strings.TrimSpace(line), "// @node") {
+			body.WriteString(line)
+		}
+	}
+	return body.String()
+}()
 
 type Program struct {
 	code   *sobek.Program

@@ -5,9 +5,10 @@
     "moduleResolution": "Bundler",
     "lib": ["ES2021"],
     "types": [],
-    "paths": { "@nebula/sdk": ["../internal/orchestration/sdk.ts"] },
+    "allowImportingTsExtensions": true,
     "strict": true,
     "noEmit": true
   },
-  "include": ["*.ts"]
+  "include": ["*.ts"],
+  "exclude": ["*.test.ts"]
 }

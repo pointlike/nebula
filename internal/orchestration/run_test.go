@@ -93,7 +93,7 @@ func TestRelease(t *testing.T) {
 }
 
 func TestRestrictedImports(t *testing.T) {
-	for _, specifier := range []string{"node:fs", "node:child_process", "some-package", "./local.js"} {
+	for _, specifier := range []string{"@nebula/sdk/testing", "node:async_hooks", "node:fs", "node:child_process", "some-package", "./local.js"} {
 		_, err := orchestration.Compile("test.js", `import "`+specifier+`"; export default () => 1`)
 		if err == nil || !strings.Contains(err.Error(), specifier) {
 			t.Errorf("import %q: %v", specifier, err)
