@@ -104,20 +104,20 @@ dependencies and permissions. Keep heavy computations in steps as well.
    demand. A step request queues a name and a JSON payload, returning a pending
    promise to the SDK. No live JS objects cross into handlers.
 3. The [engine](internal/engine/engine.go) validates the graph, grants and JSON
-   inputs before dispatch. A single command runs inline. For a wider batch, at
-   most `--jobs` workers claim commands and write to independent result slots.
-   The default limit is `max(2, GOMAXPROCS)`. Once the batch settles, the VM's
-   owning goroutine delivers results in request order, draining promise
-   continuations that can enqueue the next batch.
+   inputs before dispatch. At most `--jobs` handlers run concurrently, defaulting
+   to `max(2, GOMAXPROCS)`. Only the VM's owning goroutine resolves promises.
+   Each delivery drains promise continuations, which can request new work
+   while unrelated handlers are still running.
 4. A final JSON value ends the run. Returning with queued work, an unhandled
    rejection or a pending root promise with no ready work fails the run.
    The CLI writes JSON to stdout and logs to stderr.
 
-Batching makes ordering easy to reproduce but a slow handler delays the next
-turn of an independent branch. A later scheduler can resume individual branches
-once it records the order of completions. `--jobs` limits active handlers, not
-the number of tasks a pipeline can construct. TypeScript signatures are erased
-and do not verify a handler's schema.
+For example, `Promise.all` preserves the order of its returned array, but the
+second branch can reach its next `await` first. That can change which invocation
+gets the next ID. Replay follows the recorded delivery order rather than
+sorting results by request ID or worker timestamps. `--jobs` limits active
+handlers, not the number of tasks a pipeline can construct. TypeScript
+signatures are erased and do not verify a handler's schema.
 
 Sobek fits a single Go binary and lets us control the host interface. This is
 for trusted local code. A context deadline can interrupt running JavaScript;
@@ -233,19 +233,20 @@ applies the same transitions during execution and `inspect`:
 | Event | Information recorded | When it is committed |
 | --- | --- | --- |
 | `started` | Fingerprint of the compiled script including SDK, input bytes and host profile | Once per run ID |
-| `dispatched` | New invocations, orchestration settlements, ordered attempt IDs and input hashes | Before any handler in a batch can run |
-| `completed` | JSON outputs or failures in dispatch order | After the whole batch settles, before results reach the VM |
+| `dispatched` | New invocations, orchestration settlements, ordered attempt IDs, input hashes and small input previews | Before any handler in the dispatch can run |
+| `completed` | Invocation IDs, JSON outputs or structured failures, handler timings and cache decisions in delivery order | Before those results reach the VM |
 | `finished` | Remaining graph changes and final output hash or failure | Before returning to the caller |
+| `canceled` | Cancellation or deadline, including available outcomes and commands that never started | When a writer observes cooperative cancellation after its workers stop |
 
 SQLite uses WAL with full synchronization. A single conditional insert checks
 the expected sequence number and appends the event. Two processes resuming the
 same prefix cannot both claim the next dispatch. No transaction stays open
-while handlers run. A larger batch costs the same number of commits as a single
-step. Unnamed runs skip storage and input hashing.
+while handlers run. A completion can cover a subset of a dispatch, and new
+dispatches can overlap earlier ones. Unnamed runs skip storage and input hashing.
 
 `resume` takes the original code, input and grant again. It verifies the
 fingerprint, then compares each decision with recorded names, IDs, dependency
-edges, settlements and attempt input hashes. Completed batches supply recorded
+edges, settlements and attempt input hashes. Completions supply recorded
 results, including failures, without calling handlers. Only new decisions are
 appended. A mismatch stops the run before new effects. The CLI pins the
 absolute file, source and artifact paths and the host process grant. It does
@@ -253,16 +254,45 @@ not hash the live checkout on resume. Recorded artifacts are verified by the
 host before their references reach the VM. The database stores step results,
 not the pipeline bundle or the files inside artifacts.
 
-Recovery is safe at committed batch boundaries. If a dispatch has no matching
-completion, any of its handlers might already have produced an external effect.
-The engine returns `ErrIndeterminate` rather than guessing which commands to
-retry. This also applies to interruption during a batch. There is one attempt
-per invocation today. Inspection and replay load the run's history in memory;
+After a crash, a dispatched attempt without a recorded outcome might already
+have produced an external effect. Even if other branches have committed results,
+the engine returns `ErrIndeterminate` before starting new work. A recorded
+cancellation is terminal and cannot be resumed. There is one attempt per
+invocation today. Inspection and replay load the run's history in memory;
 large files travel as artifact references.
 
 Run `go test ./internal/engine -bench BenchmarkExecute -benchmem` to measure
 the scheduler with and without SQLite, using a preconstructed batch of 1 or 64
 identity handlers. This excludes TypeScript compilation and the VM.
+
+### Local observation and control
+
+The [application service](internal/runs/service.go) projects history for both
+`nebula inspect` and the [embedded dashboard](internal/dashboard/server.go).
+It combines the engine's validated trace with live progress for outstanding
+attempts only. Run and handler timestamps are Unix microseconds. Queue time
+starts at dispatch, including its commit and any wait for a worker slot.
+Execution time includes the handler's setup and cleanup. Pipeline and join
+nodes have no physical handler duration. Input previews are capped at 16 KiB;
+replay compares the full hash and ignores previews and timestamps.
+
+The [recorder](internal/runs/record.go) starts after the writer's first new
+commit. It associates stdout, stderr, cache messages and `log` writes with
+invocation IDs and batches them outside the journal. Capture stops after
+1 MiB or 8,192 writes per execution. An abrupt exit can lose buffered logs.
+An independent SQLite `activity` row holds a heartbeat, provisional worker
+states and the cancellation request. The monitor polls every 400 ms and
+refreshes the heartbeat on changes or every two seconds. After five seconds
+without a heartbeat, the UI treats an unfinished run as interrupted. That is
+an observation, never permission to dispatch it again.
+
+`nebula ui` serves [Solid.js and Ark UI](web/src/main.tsx) on loopback. The
+server checks SQLite's connection-local `data_version` for external commits
+and streams run summaries with server-sent events. A reconnect gets a fresh
+snapshot. The browser requests details for the selected run and fetches new
+log batches by cursor. Cancellation signals the writer through the activity
+row; only that writer can commit the terminal event. The server never executes
+pipeline code or resolves artifact paths.
 
 ## Design target: leased execution
 
@@ -436,8 +466,9 @@ The [local build test](cmd/nebula/local_test.go) compiles and executes debug
 and release binaries, exports the published trees and resumes without a live
 checkout. It also checks that a missing artifact stops replay.
 
-**First milestone remaining:** expose the CLI trace in the Solid.js/Ark UI
-dashboard.
+The [dashboard integration test](internal/dashboard/server_test.go) uses
+separate writer and reader connections to observe logs before completion and
+cancel a live run with queued work.
 
 For development, a file watcher can recheck code and preview the known graph.
 Changes should never replace the bundle of a running pipeline. Start a fresh

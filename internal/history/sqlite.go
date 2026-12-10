@@ -34,7 +34,16 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		seq INTEGER NOT NULL,
 		body BLOB NOT NULL,
 		PRIMARY KEY (run, seq)
-	) WITHOUT ROWID`)
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS starts ON events(run) WHERE seq = 1;
+	CREATE TABLE IF NOT EXISTS activity (
+		run TEXT PRIMARY KEY, at INTEGER NOT NULL, progress BLOB NOT NULL,
+		cancel INTEGER NOT NULL DEFAULT 0
+	) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS logs (
+		seq INTEGER PRIMARY KEY, run TEXT NOT NULL, body BLOB NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS run_logs ON logs(run, seq)`)
 	if err != nil {
 		db.Close()
 		return nil, err

@@ -1,0 +1,163 @@
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
+import { Tabs } from "@ark-ui/solid/tabs"
+import { ChevronDown, ChevronUp, FileBox, Search, X } from "lucide-solid"
+import { Artifact, CopyButton, Detail, duration, elapsed, label, Log, Selection, size, Status, Step, StepIcon, time, Values } from "./model"
+
+export function Timeline(p: Selection & { run: Detail }) {
+  const start = () => p.run.startedAt || 0
+  const length = () => Math.max(1, (p.run.endedAt || p.now) - start())
+  const offset = (at?: number) => `${100 * ((at || start()) - start()) / length()}%`
+  const timed = () => p.nodes.filter(n => n.kind === "step")
+  return <div class="scroll timeline">
+    <Show when={start() && timed().length} fallback={<div class="blank">No step timings were recorded.</div>}>
+      <div class="time-grid">
+        <div class="axis"><span>Step</span>
+          <div><For each={[0, .25, .5, .75, 1]}>{part => <span>{duration(Math.round(part * length()))}</span>}</For></div>
+          <span>Duration</span>
+        </div>
+        <For each={timed()}>{node => {
+          const end = () => node.endedAt || p.run.endedAt || (p.run.status === "running" ? p.now : node.queuedAt)
+          return <button aria-pressed={p.selected === node.id} onClick={() => p.select(node.id)}>
+            <span><Status value={node.status} /><strong>{node.name}</strong></span>
+            <div class="track">
+              <Show when={node.queuedAt}>
+                <i class="queue" title={`Queued ${duration(node.queueUs ?? (end()! - node.queuedAt!))}`} style={{
+                  left: offset(node.queuedAt), right: `calc(100% - ${offset(node.startedAt || end())})`,
+                }} />
+              </Show>
+              <Show when={node.startedAt}>
+                <i class={`bar ${node.status}`} title={`${node.name} · ${elapsed(node, p.now)}`} style={{
+                  left: offset(node.startedAt), right: `calc(100% - ${offset(end())})`,
+                }} />
+              </Show>
+            </div>
+            <span>{elapsed(node, p.now)}</span>
+          </button>
+        }}</For>
+        <div class="key"><i class="queue" />Queued<i class="bar" />Execution</div>
+      </div>
+    </Show>
+  </div>
+}
+
+export function Logs(p: { logs: Log[]; nodes?: Step[] }) {
+  const [search, setSearch] = createSignal("")
+  const [stream, setStream] = createSignal("")
+  const entries = createMemo(() => p.logs.filter(log =>
+    (!stream() || log.stream === stream()) && `${p.nodes?.[log.id - 1]?.name || ""} ${log.text}`.toLowerCase().includes(search().toLowerCase())))
+  let box!: HTMLDivElement
+  let follow = true
+  createEffect(() => {
+    if (entries().length && follow) queueMicrotask(() => { box.scrollTop = box.scrollHeight })
+  })
+  return <div class="logs">
+    <Show when={p.nodes}>
+      <div class="tools">
+        <label class="search"><Search /><input type="search" placeholder="Search logs or steps" aria-label="Search logs"
+          value={search()} onInput={e => setSearch(e.currentTarget.value)} /></label>
+        <select aria-label="Filter log stream" onChange={e => setStream(e.currentTarget.value)}>
+          <option value="">All streams</option>
+          <For each={[...new Set(p.logs.map(l => l.stream))]}>{name => <option>{name}</option>}</For>
+        </select>
+        <CopyButton what="logs" value={entries().map(l => l.text).join("")} />
+      </div>
+    </Show>
+    <div class="scroll console" ref={box} onScroll={() => { follow = box.scrollHeight - box.clientHeight - box.scrollTop < 28 }}>
+      <For each={entries()} fallback={<div class="blank">{p.logs.length ? "No matching logs" : "No logs recorded"}</div>}>
+        {log => <div class="line">
+          <time>{time(log.at)}.{String(Math.floor(log.at / 1000) % 1000).padStart(3, "0")}</time>
+          <Show when={p.nodes}><b>{p.nodes?.[log.id - 1]?.name}</b></Show>
+          <span class={log.stream}>{log.stream}</span>
+          <code>{log.text.replace(/\x1b\[[\d;]*m/g, "").replace(/\r?\n$/, "")}</code>
+        </div>}
+      </For>
+    </div>
+  </div>
+}
+
+export function artifacts(nodes: Step[], run: Detail) {
+  return nodes.flatMap(node => {
+    const ref = run.values?.[node.id]?.output as Artifact | undefined
+    return ref?.kind === "tree" && typeof ref.digest === "string" && typeof ref.size === "number" ? [{ node, ref }] : []
+  })
+}
+
+export function Artifacts(p: { items: ReturnType<typeof artifacts> }) {
+  return <div class="scroll artifacts">
+    <For each={p.items} fallback={<div class="blank">No artifacts recorded</div>}>
+      {({ node, ref }) => <article>
+        <span class="step-icon"><FileBox /></span>
+        <div><strong>{node.name}</strong><small>Tree · {size(ref.size)}</small><code>{ref.digest}</code></div>
+        <CopyButton what="digest" value={ref.digest} />
+      </article>}
+    </For>
+  </div>
+}
+
+function Payload(p: { value: unknown; fallback: string }) {
+  const json = () => JSON.stringify(p.value, null, 2)
+  return <Show when={p.value !== undefined} fallback={<p class="missing">{p.fallback}</p>}>
+    <div class="payload"><pre>{json()}</pre><CopyButton what="JSON" value={json()} /></div>
+  </Show>
+}
+
+export function Inspector(p: {
+  node: Step; values?: Values; logs: Log[]; now: number; nodes: Step[]; select: (id: number) => void; close: () => void
+}) {
+  const [expanded, setExpanded] = createSignal(false)
+  const logs = createMemo(() => p.logs.filter(log => log.id === p.node.id))
+  const deps = () => [...(p.node.data || []), ...(p.node.control || [])]
+  const command = createMemo(() => {
+    const argv = (p.values?.input as { argv?: string[] } | undefined)?.argv
+    if (p.node.handler !== "exec" || !Array.isArray(argv)) return
+    return argv.map(arg => /^[\w./:=+-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" ")
+  })
+  return <Tabs.Root class="inspector" classList={{ expanded: expanded() }} defaultValue="Overview">
+    <div class="inspector-head">
+      <div class="step-title"><StepIcon node={p.node} /><strong title={p.node.name}>{p.node.name}</strong>
+        <Status value={p.node.status} badge />
+        <span>{elapsed(p.node, p.now)}</span>
+      </div>
+      <Tabs.List>
+        <For each={["Overview", "Logs", "Input", "Output"]}>{tab => <Tabs.Trigger value={tab}>
+          {tab}<Show when={tab === "Logs" && logs().length}><small>{logs().length}</small></Show>
+        </Tabs.Trigger>}</For>
+      </Tabs.List>
+      <div class="actions">
+        <button class="icon" title={expanded() ? "Collapse inspector" : "Expand inspector"} onClick={() => setExpanded(!expanded())}>
+          <Show when={expanded()} fallback={<ChevronUp />}><ChevronDown /></Show>
+        </button>
+        <button class="icon" title="Close inspector" onClick={p.close}><X /></button>
+      </div>
+    </div>
+    <Tabs.Content value="Overview" class="scroll">
+      <Show when={p.node.error}>
+        <div class="error">{p.node.failure && <strong>{label(p.node.failure!.kind)} {p.node.failure?.exitCode} · </strong>}{p.node.error}</div>
+      </Show>
+      <Show when={command()}>{argv =>
+        <div class="command"><code>{argv()}</code><CopyButton what="command" value={argv()} /></div>
+      }</Show>
+      <dl>
+        <div><dt>Handler</dt><dd>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</dd></div>
+        <div><dt>Started</dt><dd>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
+        <div><dt>Queue time</dt><dd>{p.node.startedAt ? duration(p.node.queueUs || 0) : "—"}</dd></div>
+        <div><dt>Attempts</dt><dd>{p.node.attempts || 0}</dd></div>
+        <div><dt>Dependencies</dt><dd>
+          <For each={deps()} fallback="None">{id =>
+            <button class="link" onClick={() => p.select(id)}>{p.nodes[id - 1]?.name}</button>
+          }</For>
+        </dd></div>
+        <div><dt>Cache</dt><dd>{p.node.cache ? label(p.node.cache.status) : "Off"} {p.node.cache?.reason && `· ${p.node.cache.reason}`}
+          <Show when={p.node.cache?.key}>{key => <CopyButton what="cache key" value={key()} />}</Show>
+        </dd></div>
+      </dl>
+    </Tabs.Content>
+    <Tabs.Content value="Logs"><Logs logs={logs()} /></Tabs.Content>
+    <Tabs.Content value="Input" class="scroll">
+      <Payload value={p.values?.input} fallback={p.values ? `Only the input digest was recorded: sha256:${p.values.inputHash}` : "No handler input."} />
+    </Tabs.Content>
+    <Tabs.Content value="Output" class="scroll">
+      <Payload value={p.values?.output} fallback={p.values?.size ? `Output is too large to preview (${size(p.values.size)}).` : "No output recorded."} />
+    </Tabs.Content>
+  </Tabs.Root>
+}

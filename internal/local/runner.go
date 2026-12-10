@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"nebula/internal/artifact"
+	"nebula/internal/engine"
 )
 
 type Runner struct {
@@ -47,8 +48,7 @@ func (spec Command) validate() error {
 	return artifact.Validate(spec.Outputs)
 }
 
-// Exec returns nil for a check with no declared outputs. Neither a workspace
-// path nor the process's output stream becomes part of the pipeline history.
+// Exec returns nil for a check with no declared outputs.
 func (r Runner) Exec(ctx context.Context, spec Command) (*artifact.Ref, error) {
 	if err := spec.validate(); err != nil {
 		return nil, err
@@ -99,7 +99,8 @@ func (r Runner) runProcess(ctx context.Context, spec Command, work, tmp string) 
 	for delay := time.Millisecond; ; delay *= 2 {
 		cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
 		cmd.Dir, cmd.Env = work, env
-		cmd.Stdout, cmd.Stderr = r.Logs, r.Logs
+		cmd.Stdout = engine.LogWriter(ctx, "stdout", r.Logs)
+		cmd.Stderr = engine.LogWriter(ctx, "stderr", r.Logs)
 		cmd.WaitDelay = 2 * time.Second
 		configureProcess(cmd)
 		err := cmd.Start()

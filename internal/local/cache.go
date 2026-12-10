@@ -86,7 +86,7 @@ func (c *buildCache) build(ctx context.Context, r Runner, spec Command, info *en
 	if reason == "" {
 		info.Status = "hit"
 		if r.Logs != nil {
-			fmt.Fprintf(r.Logs, "cache hit: %s (%s)\n", spec.Argv[0], key[:12])
+			fmt.Fprintf(engine.LogWriter(ctx, "cache", r.Logs), "cache hit: %s (%s)\n", spec.Argv[0], key[:12])
 		}
 		return &cached, nil
 	}

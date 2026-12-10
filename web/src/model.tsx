@@ -1,0 +1,97 @@
+import { createSignal, Match, onCleanup, Show, Switch } from "solid-js"
+import {
+  Ban, Check, Circle, Clock3, Copy, Folder, GitMerge, LoaderCircle, Package,
+  SquareFunction, Terminal, Workflow, X,
+} from "lucide-solid"
+
+export type Times = { startedAt?: number; endedAt?: number; status: string }
+export type Run = Times & {
+  id: string; name: string; heartbeat?: number; canceling?: boolean
+  version: number; logCursor: number
+}
+export type Step = Times & {
+  id: number; name: string; kind: string; handler?: string; parent?: number
+  data?: number[]; control?: number[]; queuedAt?: number; attempts?: number
+  queueUs?: number; durationUs?: number; error?: string
+  failure?: { kind: string; exitCode?: number }
+  cache?: { status: string; key?: string; reason?: string }
+}
+export type Values = { inputHash: string; input?: unknown; output?: unknown; size?: number }
+export type Detail = Times & {
+  invocations: Step[] | null; error?: string; values?: Record<number, Values>
+}
+export type Log = { id: number; at: number; stream: string; text: string }
+export type Artifact = { kind: "tree"; digest: string; size: number }
+export type Selection = { nodes: Step[]; selected?: number; select: (id: number) => void; now: number }
+
+export async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, options)
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
+}
+
+export function duration(us?: number) {
+  if (us == null) return "—"
+  if (us < 1000) return `${Math.max(0, us)} µs`
+  if (us < 1e6) return `${+(us / 1000).toFixed(1)} ms`
+  if (us < 60e6) return `${+(us / 1e6).toFixed(2)} s`
+  if (us < 3600e6) return `${Math.floor(us / 60e6)}m ${Math.floor(us / 1e6) % 60}s`
+  return `${Math.floor(us / 3600e6)}h ${Math.floor(us / 60e6) % 60}m`
+}
+
+export function elapsed(item: Times, now: number) {
+  const end = item.endedAt || (item.status === "running" ? now : undefined)
+  return item.startedAt && end ? duration(end - item.startedAt) : "—"
+}
+
+export function size(bytes: number) {
+  return bytes < 1024 ? `${bytes} B` : `${+(bytes / 1024).toFixed(1)} KiB`
+}
+
+export const time = (us: number) => new Date(us / 1000).toLocaleTimeString("en-GB")
+export const label = (status: string) => status === "dispatched" ? "Queued" : status[0].toUpperCase() + status.slice(1)
+
+export function Status(p: { value: string; badge?: boolean }) {
+  return <span class={`state ${p.value} ${p.badge ? "badge" : ""}`} title={label(p.value)}>
+    <Switch fallback={<Circle />}>
+      <Match when={p.value === "passed"}><Check /></Match>
+      <Match when={p.value === "failed"}><X /></Match>
+      <Match when={p.value === "running"}><LoaderCircle class="spin" /></Match>
+      <Match when={["blocked", "canceled", "interrupted"].includes(p.value)}><Ban /></Match>
+      <Match when={p.value === "dispatched"}><Clock3 /></Match>
+    </Switch>
+    <Show when={p.badge}>{label(p.value)}</Show>
+  </span>
+}
+
+export function StepIcon(p: { node: Step }) {
+  const target = () => p.node.handler || p.node.name
+  return <span class="step-icon" data-type={target()}>
+    <Switch fallback={<SquareFunction />}>
+      <Match when={p.node.kind === "join"}><GitMerge /></Match>
+      <Match when={p.node.kind === "pipeline"}><Workflow /></Match>
+      <Match when={target() === "source" || target() === "readText"}><Folder /></Match>
+      <Match when={target() === "exec"}><Terminal /></Match>
+      <Match when={target() === "sha256"}><Package /></Match>
+    </Switch>
+  </span>
+}
+
+export function CopyButton(p: { value: string; what: string }) {
+  const [copied, setCopied] = createSignal(false)
+  let reset: number
+  onCleanup(() => clearTimeout(reset))
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(p.value)
+      setCopied(true)
+      clearTimeout(reset)
+      reset = window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      window.prompt(`Copy ${p.what}`, p.value)
+    }
+  }
+  return <button class="icon" title={copied() ? "Copied" : `Copy ${p.what}`} onClick={copy}>
+    <Show when={copied()} fallback={<Copy />}><Check /></Show>
+  </button>
+}

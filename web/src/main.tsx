@@ -1,0 +1,228 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { render } from "solid-js/web"
+import { createStore, reconcile } from "solid-js/store"
+import { Tabs } from "@ark-ui/solid/tabs"
+import {
+  Boxes, CalendarDays, ChartNoAxesGantt, CheckCheck, ChevronRight, Clock3, Database, ListFilter,
+  Moon, Network, PanelLeft, Search, SquareTerminal, Sun, X, Zap,
+} from "lucide-solid"
+import { CopyButton, Detail, elapsed, label, Log, request, Run, Status, Step, time } from "./model"
+import { Graph } from "./Graph"
+import { artifacts, Artifacts, Inspector, Logs, Timeline } from "./Views"
+import "./style.css"
+
+const day = (run: Run) => {
+  if (!run.startedAt) return "Earlier runs"
+  const date = new Date(run.startedAt / 1000)
+  const today = new Date()
+  if (date.toDateString() === today.toDateString()) return "Today"
+  today.setDate(today.getDate() - 1)
+  if (date.toDateString() === today.toDateString()) return "Yesterday"
+  return date.toLocaleDateString(undefined, { dateStyle: "medium" })
+}
+
+function Sidebar(p: { runs: Run[]; current?: string; db: string; now: number; close: () => void }) {
+  const [query, setQuery] = createSignal("")
+  const [status, setStatus] = createSignal("")
+  const visible = createMemo(() => p.runs.filter(run =>
+    (!status() || run.status === status()) && `${run.id} ${run.name}`.toLowerCase().includes(query().trim().toLowerCase())))
+  return <aside>
+    <div class="brand"><img src="/nebula.svg" alt="" />Nebula
+      <button class="icon" title="Hide run history" onClick={p.close}><PanelLeft /></button>
+    </div>
+    <div class="filters">
+      <h2>Run history <small>{visible().length}</small></h2>
+      <div>
+        <label class="search"><Search /><input type="search" placeholder="Search runs…" aria-label="Search runs"
+          value={query()} onInput={e => setQuery(e.currentTarget.value)} /></label>
+        <label class="filter" classList={{ active: !!status() }} title="Filter by status"><ListFilter />
+          <select aria-label="Filter by status" value={status()} onChange={e => setStatus(e.currentTarget.value)}>
+            <option value="">All statuses</option>
+            <For each={["passed", "failed", "running", "canceled", "interrupted"]}>{s => <option value={s}>{label(s)}</option>}</For>
+          </select>
+        </label>
+      </div>
+      <Show when={status()}><button class="clear" onClick={() => setStatus("")}>{label(status())} <X /></button></Show>
+    </div>
+    <nav class="scroll">
+      <For each={visible()} fallback={<p class="missing">{p.runs.length ? "No matching runs" : "No runs yet"}</p>}>
+        {(run, i) => <>
+          <Show when={!i() || day(visible()[i() - 1]) !== day(run)}><h3>{day(run)}</h3></Show>
+          <a href={`#${encodeURIComponent(run.id)}`} aria-current={p.current === run.id ? "page" : undefined}
+            onClick={() => { if (matchMedia("(max-width: 760px)").matches) p.close() }}>
+            <Status value={run.status} />
+            <div><strong>{run.name || run.id}</strong><span>{run.name ? run.id : label(run.status)}</span></div>
+            <div><span>{elapsed(run, p.now)}</span><time>{run.startedAt ? time(run.startedAt) : ""}</time></div>
+          </a>
+        </>}
+      </For>
+    </nav>
+    <footer><Database /><span title={p.db}>{p.db || "Local history"}</span></footer>
+  </aside>
+}
+
+function RunView(p: { id: string; run: Run; now: number }) {
+  const [detail, setDetail] = createStore<Detail>({ status: "", invocations: [] })
+  const [logs, setLogs] = createSignal<Log[]>([])
+  const [error, setError] = createSignal("")
+  const [tab, setTab] = createSignal("Graph")
+  const [selected, select] = createSignal<number>()
+  const [canceling, setCanceling] = createSignal(false)
+  const id = encodeURIComponent(p.id)
+  const nodes = () => detail.invocations || []
+  const graphNodes = createMemo(() => nodes().filter(n => n.kind !== "pipeline" || n.parent))
+  const steps = createMemo(() => nodes().filter(n => n.kind === "step"))
+  const items = createMemo(() => artifacts(steps(), detail))
+  const hits = () => steps().filter(n => n.cache?.status === "hit").length
+  const active = createMemo(() => {
+    if (selected() !== undefined) return selected()
+    const list = steps()
+    return (list.find(n => n.status === "failed") || list.find(n => n.status === "running") ||
+      list.reduce<Step | undefined>((a, n) => !a || (a.durationUs || 0) < (n.durationUs || 0) ? n : a, undefined))?.id
+  })
+  let cursor = 0
+  createEffect(() => {
+    const { version, heartbeat, status } = p.run
+    if (!version && !heartbeat && !status) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    request<Detail>(`/api/run?id=${id}`, { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) {
+        setDetail(reconcile(data))
+        setError("")
+      }
+    }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
+  })
+  createEffect(() => {
+    if (p.run.logCursor <= cursor) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    request<{ cursor: number; logs: Log[] }>(`/api/logs?id=${id}&after=${cursor}`, { signal: controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return
+        cursor = data.cursor
+        setLogs(prev => [...prev, ...data.logs])
+      }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
+  })
+  async function cancel() {
+    if (!confirm(`Cancel ${p.run.id}? This run cannot be resumed.`)) return
+    setCanceling(true)
+    try {
+      await request(`/api/cancel?id=${id}`, { method: "POST", headers: { "X-Nebula-Action": "cancel" } })
+    } catch (e) {
+      setError((e as Error).message)
+      setCanceling(false)
+    }
+  }
+  return <>
+    <section class="summary">
+      <div class="title">
+        <h1>{p.run.name || p.run.id}</h1><Status value={p.run.status} badge />
+        <Show when={p.run.status === "running" && p.run.heartbeat}>
+          <button class="cancel" disabled={p.run.canceling || canceling()} onClick={cancel}>
+            {p.run.canceling || canceling() ? "Canceling…" : "Cancel run"}
+          </button>
+        </Show>
+      </div>
+      <div class="metrics">
+        <Show when={p.run.startedAt}>{at => <>
+          <span><Clock3 />{elapsed(p.run, p.now)}</span>
+          <span><CalendarDays />{new Date(at() / 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}, {time(at())}</span>
+        </>}</Show>
+        <span><CheckCheck />{steps().filter(n => n.status === "passed").length} / {steps().length} steps passed</span>
+        <Show when={hits()}><span><Zap />{hits()} cached</span></Show>
+      </div>
+      <Show when={error() || detail.error || p.run.status === "interrupted"}>
+        <div class="error">{error() || detail.error || "No recent heartbeat. Dispatched steps may have unknown outcomes."}</div>
+      </Show>
+    </section>
+    <Tabs.Root class="workspace" value={tab()} onValueChange={e => setTab(e.value)} lazyMount>
+      <Tabs.List>
+        <Tabs.Trigger value="Graph"><Network />Graph</Tabs.Trigger>
+        <Tabs.Trigger value="Timeline"><ChartNoAxesGantt />Timeline</Tabs.Trigger>
+        <Tabs.Trigger value="Logs"><SquareTerminal />Logs</Tabs.Trigger>
+        <Tabs.Trigger value="Artifacts"><Boxes />Artifacts<small>{items().length}</small></Tabs.Trigger>
+      </Tabs.List>
+      <Tabs.Content value="Graph">
+        <Graph nodes={graphNodes()} now={p.now} selected={active()} select={select} />
+      </Tabs.Content>
+      <Tabs.Content value="Timeline">
+        <Timeline nodes={steps()} now={p.now} run={detail} selected={active()} select={select} />
+      </Tabs.Content>
+      <Tabs.Content value="Logs"><Logs logs={logs()} nodes={nodes()} /></Tabs.Content>
+      <Tabs.Content value="Artifacts"><Artifacts items={items()} /></Tabs.Content>
+      <Show when={["Graph", "Timeline"].includes(tab()) && nodes()[(active() || 0) - 1]} keyed>{node =>
+        <Inspector node={node} nodes={nodes()} values={detail.values?.[node.id]} logs={logs()} now={p.now}
+          close={() => select(0)} select={select} />
+      }</Show>
+    </Tabs.Root>
+  </>
+}
+
+function Empty(p: { db: string }) {
+  const command = () => `nebula run --db '${p.db.replaceAll("'", "'\\''")}' --id first --file README.md examples/manifest.ts`
+  return <div class="blank welcome">
+    <img src="/nebula.svg" alt="" />
+    <h1>Watch your first run</h1>
+    <p>Run a pipeline against this database in another terminal.<br />Its graph and logs will appear here automatically.</p>
+    <div><code>{command()}</code><CopyButton what="command" value={command()} /></div>
+  </div>
+}
+
+function App() {
+  const [data, setData] = createStore<{ runs: Run[]; database: string }>({ runs: [], database: "" })
+  const [connected, setConnected] = createSignal(false)
+  const [open, setOpen] = createSignal(!matchMedia("(max-width: 760px)").matches)
+  const [dark, setDark] = createSignal(localStorage.theme === "dark")
+  const [hash, setHash] = createSignal(location.hash.slice(1))
+  const [now, setNow] = createSignal(Date.now() * 1000)
+  const current = createMemo(() => data.runs.find(r => encodeURIComponent(r.id) === hash()) || data.runs[0])
+  createEffect(() => {
+    document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
+    document.title = `${current()?.id || "Runs"} · Nebula`
+  })
+  onMount(() => {
+    const feed = new EventSource("/api/events")
+    feed.onmessage = e => {
+      setData(reconcile(JSON.parse(e.data)))
+      setConnected(true)
+    }
+    feed.onerror = () => setConnected(false)
+    const navigate = () => setHash(location.hash.slice(1))
+    window.addEventListener("hashchange", navigate)
+    const clock = setInterval(() => { if (data.runs.some(run => run.status === "running")) setNow(Date.now() * 1000) }, 200)
+    onCleanup(() => {
+      feed.close()
+      window.removeEventListener("hashchange", navigate)
+      clearInterval(clock)
+    })
+  })
+  return <>
+    <Show when={open()}>
+      <button class="scrim" aria-label="Dismiss run history" onClick={() => setOpen(false)} />
+      <Sidebar runs={data.runs} current={current()?.id} now={now()} db={data.database} close={() => setOpen(false)} />
+    </Show>
+    <main>
+      <header>
+        <Show when={!open()}>
+          <button class="icon" title="Show run history" onClick={() => setOpen(true)}><PanelLeft /></button>
+        </Show>
+        <a href="#">Runs</a>
+        <Show when={current()}>{run => <>
+          <ChevronRight /><code title={run().id}>{run().id}</code><CopyButton what="run ID" value={run().id} />
+        </>}</Show>
+        <span class="connection" classList={{ offline: !connected() }}>{connected() ? "Live" : "Connecting…"}</span>
+        <button class="icon" title={dark() ? "Light theme" : "Dark theme"} onClick={() => setDark(!dark())}>
+          <Show when={dark()} fallback={<Moon />}><Sun /></Show>
+        </button>
+      </header>
+      <Show when={current()?.id} keyed fallback={
+        <Show when={data.database} fallback={<div class="blank">Connecting to run history…</div>}>
+          <Empty db={data.database} />
+        </Show>
+      }>{id => <RunView id={id} run={current()!} now={now()} />}</Show>
+    </main>
+  </>
+}
+
+render(() => <App />, document.getElementById("app")!)

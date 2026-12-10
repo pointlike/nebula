@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type Handler func(context.Context, json.RawMessage) (Result, error)
@@ -39,10 +40,14 @@ type Command struct {
 	Input json.RawMessage
 }
 
+const PreviewLimit = 16 << 10
+
 type Result struct {
-	Output json.RawMessage `json:"output,omitempty"`
-	Error  string          `json:"error,omitempty"`
-	Cache  *CacheInfo      `json:"cache,omitempty"`
+	Output  json.RawMessage `json:"output,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	Cache   *CacheInfo      `json:"cache,omitempty"`
+	Timing  *Timing         `json:"timing,omitempty"`
+	Failure *Failure        `json:"failure,omitempty"`
 }
 
 // CacheInfo is execution metadata. Only Output or Error reaches orchestration.
@@ -70,6 +75,7 @@ type Run struct {
 	Resume      bool
 	Steps       Registry
 	Parallelism int
+	Observe     func(Observation)
 	// Verify checks recorded results that reference external state before replay.
 	Verify func(context.Context, string, json.RawMessage) error
 }
@@ -92,11 +98,11 @@ func (r Run) Execute(ctx context.Context, next Advance) (json.RawMessage, error)
 	var results []Result
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, j.cancel(ctx, nil)
 		}
 		turn, err := next(results)
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, j.cancel(ctx, nil)
 		}
 		if err == nil {
 			err = r.validate(j, turn)
@@ -148,13 +154,16 @@ func (r Run) validate(j *journal, turn Turn) error {
 
 func (r Run) dispatch(ctx context.Context, j *journal, turn Turn) ([]Result, error) {
 	attempts := make([]Attempt, len(turn.Commands))
+	replay := j.replaying()
 	for i, cmd := range turn.Commands {
 		attempts[i] = Attempt{Invocation: cmd.ID, Number: 1}
 		if j.store != nil {
 			attempts[i].InputHash = digest(cmd.Input)
+			if !replay && len(cmd.Input) <= PreviewLimit {
+				attempts[i].Input = cmd.Input
+			}
 		}
 	}
-	replay := j.replaying()
 	if err := j.commit(ctx, Event{Kind: Dispatched, Changes: turn.Changes, Attempts: attempts}); err != nil {
 		return nil, err
 	}
@@ -176,7 +185,7 @@ func (r Run) dispatch(ctx context.Context, j *journal, turn Turn) ([]Result, err
 	}
 	results := r.executeBatch(ctx, j.trace.Nodes, turn.Commands)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, j.cancel(ctx, results)
 	}
 	return results, j.commit(ctx, Event{Kind: Completed, Results: results})
 }
@@ -185,9 +194,9 @@ func execute(ctx context.Context, handler Handler, input json.RawMessage) Result
 	result, err := handler(ctx, input)
 	switch {
 	case err != nil:
-		return Result{Error: cmp.Or(err.Error(), "step failed"), Cache: result.Cache}
+		return Result{Error: cmp.Or(err.Error(), "step failed"), Cache: result.Cache, Failure: classify(err)}
 	case !json.Valid(result.Output):
-		return Result{Error: "invalid JSON result", Cache: result.Cache}
+		return Result{Error: "invalid JSON result", Cache: result.Cache, Failure: &Failure{Kind: "invalid-result"}}
 	default:
 		return result
 	}
@@ -199,7 +208,27 @@ func (r Run) executeBatch(ctx context.Context, nodes []Node, commands []Command)
 	results := make([]Result, len(commands))
 	work := func(i int) {
 		cmd := commands[i]
-		results[i] = execute(ctx, r.Steps[nodes[cmd.ID-1].target()], cmd.Input)
+		handler := r.Steps[nodes[cmd.ID-1].target()]
+		if r.History == nil && r.Observe == nil {
+			results[i] = execute(ctx, handler, cmd.Input)
+			return
+		}
+		start := time.Now().UnixMicro()
+		stepCtx := ctx
+		if r.Observe != nil {
+			r.Observe(Observation{ID: cmd.ID, At: start, Status: "running"})
+			stepCtx = context.WithValue(ctx, observerKey{}, observer{cmd.ID, r.Observe})
+		}
+		result := execute(stepCtx, handler, cmd.Input)
+		result.Timing = &Timing{StartedAt: start, EndedAt: time.Now().UnixMicro()}
+		results[i] = result
+		if r.Observe != nil {
+			status := "passed"
+			if result.Error != "" {
+				status = "failed"
+			}
+			r.Observe(Observation{ID: cmd.ID, At: result.Timing.EndedAt, Status: status})
+		}
 	}
 	if len(commands) == 1 || r.Parallelism == 1 {
 		for i := range commands {

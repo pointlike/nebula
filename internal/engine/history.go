@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 var (
 	ErrConflict      = errors.New("run history changed")
 	ErrDiverged      = errors.New("replay diverged")
 	ErrIndeterminate = errors.New("dispatched work has no recorded outcome; refusing to repeat it")
+	ErrCanceled      = errors.New("run was canceled; use a new run ID")
 )
 
 // History is append-only. Append must atomically check the expected event
@@ -41,9 +43,10 @@ func (v Invocation) target() string { return cmp.Or(v.Handler, v.Name) }
 // An attempt identifies physical work, distinct from its logical invocation.
 // The local engine makes one attempt and never retries ambiguous effects.
 type Attempt struct {
-	Invocation ID     `json:"invocation"`
-	Number     int    `json:"number"`
-	InputHash  string `json:"inputHash"`
+	Invocation ID              `json:"invocation"`
+	Number     int             `json:"number"`
+	InputHash  string          `json:"inputHash"`
+	Input      json.RawMessage `json:"input,omitempty"`
 }
 
 type Settlement struct {
@@ -60,12 +63,14 @@ type Changes struct {
 
 type Event struct {
 	Kind       string `json:"kind"`
+	At         int64  `json:"at,omitempty"`
 	Definition string `json:"definition,omitempty"`
 	Changes
 	Attempts   []Attempt `json:"attempts,omitempty"`
 	Results    []Result  `json:"results,omitempty"`
 	OutputHash string    `json:"outputHash,omitempty"`
 	Failure    string    `json:"failure,omitempty"`
+	Issue      *Failure  `json:"issue,omitempty"`
 }
 
 const (
@@ -73,6 +78,7 @@ const (
 	Dispatched = "dispatched"
 	Completed  = "completed"
 	Finished   = "finished"
+	Canceled   = "canceled"
 )
 
 // A replay consumes the existing prefix without writing it again. Only the
@@ -101,6 +107,9 @@ func (r Run) open(ctx context.Context) (*journal, error) {
 		if len(events) == 0 {
 			return nil, fmt.Errorf("run %q not found", r.ID)
 		}
+		if events[len(events)-1].Kind == Canceled {
+			return nil, ErrCanceled
+		}
 		j.past = events
 	}
 	return j, j.commit(ctx, Event{Kind: Started, Definition: r.Definition})
@@ -113,21 +122,53 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 		want := j.past[j.version]
 		if want.Kind != event.Kind || want.Definition != event.Definition ||
 			want.OutputHash != event.OutputHash || want.Failure != event.Failure ||
-			!slices.Equal(want.Attempts, event.Attempts) || !slices.Equal(want.Settled, event.Settled) ||
+			!slices.EqualFunc(want.Attempts, event.Attempts, sameAttempt) || !slices.Equal(want.Settled, event.Settled) ||
 			!slices.EqualFunc(want.Invocations, event.Invocations, sameInvocation) {
 			return fmt.Errorf("%w at event %d (%s)", ErrDiverged, j.version+1, want.Kind)
 		}
+		event = want
+	} else if j.store != nil {
+		event.At = time.Now().UnixMicro()
 	}
 	if err := j.trace.apply(event); err != nil {
 		return err
 	}
 	if j.store != nil && !j.replaying() {
+		// Once a decision is made, finish its commit even if a cancellation
+		// arrives mid-write. Check the original context before more work.
+		if ctx.Done() != nil {
+			var stop context.CancelFunc
+			ctx, stop = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+		}
 		if err := j.store.Append(ctx, j.id, j.version, event); err != nil {
 			return fmt.Errorf("record %s for run %q: %w", event.Kind, j.id, err)
 		}
 	}
 	j.version++
 	return nil
+}
+
+// Only the writer that extended the prefix may terminate it. A hard crash
+// still leaves an unmatched dispatch and the usual indeterminate outcome.
+func (j *journal) cancel(ctx context.Context, results []Result) error {
+	if j.store == nil || j.version <= len(j.past) {
+		return ctx.Err()
+	}
+	event := Event{Kind: Canceled, Results: results, Failure: ctx.Err().Error(), Issue: classify(ctx.Err())}
+	for i := range event.Results {
+		if event.Results[i].Timing == nil {
+			// A dispatched command that never acquired a worker.
+			event.Results[i] = Result{Error: event.Failure, Failure: event.Issue}
+		}
+	}
+	return errors.Join(ctx.Err(), j.commit(ctx, event))
+}
+
+func sameAttempt(a, b Attempt) bool {
+	// Input is an optional inspection preview. Only the full digest is a
+	// replay invariant, including for histories written without previews.
+	return a.Invocation == b.Invocation && a.Number == b.Number && a.InputHash == b.InputHash
 }
 
 func sameInvocation(a, b Invocation) bool {
@@ -154,6 +195,7 @@ func (j *journal) finish(ctx context.Context, turn Turn, failure error) (json.Ra
 	event := Event{Kind: Finished, Changes: turn.Changes}
 	if failure != nil {
 		event.Failure = cmp.Or(failure.Error(), "pipeline failed")
+		event.Issue = &Failure{Kind: "pipeline"}
 	} else if j.store != nil {
 		event.OutputHash = digest(turn.Output)
 	}

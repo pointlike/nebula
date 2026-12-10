@@ -17,6 +17,7 @@ import (
 	"nebula/internal/engine"
 	"nebula/internal/history"
 	"nebula/internal/orchestration"
+	"nebula/internal/runs"
 )
 
 func main() {
@@ -30,6 +31,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
+	if len(args) > 0 && args[0] == "ui" {
+		return ui(ctx, args[1:], logs)
+	}
 	if len(args) > 0 && args[0] == "export" {
 		return exportArtifact(ctx, args[1:], logs)
 	}
@@ -39,6 +43,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")
+		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT]")
 		fmt.Fprintln(logs, "       nebula export --artifacts DIR DIGEST DEST")
 		flags.PrintDefaults()
 	}
@@ -69,6 +74,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		return fmt.Errorf("--jobs must be positive or zero for automatic sizing")
 	}
 	execution := engine.Run{ID: *id, Resume: args[0] == "resume", Parallelism: *jobs}
+	var service runs.Service
 	if *db != "" || *id != "" || args[0] != "run" {
 		if *db == "" || *id == "" {
 			return fmt.Errorf("provide both --db and --id for a named run")
@@ -78,23 +84,16 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			return err
 		}
 		defer store.Close()
+		service.Store = store
 		if inspect {
-			events, err := store.Load(ctx, *id)
+			trace, err := service.Inspect(ctx, *id, false)
 			if err != nil {
-				return err
-			}
-			if len(events) == 0 {
-				return fmt.Errorf("run %q not found", *id)
-			}
-			trace, err := engine.Inspect(events)
-			if err != nil {
-				return err
+				return fmt.Errorf("run %q: %w", *id, err)
 			}
 			encoder := json.NewEncoder(out)
 			encoder.SetIndent("", "  ")
 			return encoder.Encode(trace)
 		}
-		execution.History = store
 	}
 	if *file != "" {
 		path, err := filepath.Abs(*file)
@@ -119,6 +118,15 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
+	if service.Store != nil {
+		var flush func() error
+		ctx, flush = service.Record(ctx, &execution)
+		defer func() {
+			if err := flush(); err != nil {
+				fmt.Fprintln(logs, "monitor:", err)
+			}
+		}()
+	}
 	result, err := program.Execute(ctx, json.RawMessage(*input), execution)
 	if err != nil {
 		return err
@@ -139,8 +147,8 @@ func registry(file string, logs io.Writer) engine.Registry {
 			}
 			return n, nil
 		}),
-		"log": engine.Step(func(_ context.Context, message string) (any, error) {
-			_, err := fmt.Fprintln(logs, message)
+		"log": engine.Step(func(ctx context.Context, message string) (any, error) {
+			_, err := fmt.Fprintln(engine.LogWriter(ctx, "log", logs), message)
 			return nil, err
 		}),
 	}

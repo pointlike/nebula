@@ -1,0 +1,156 @@
+package runs
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"nebula/internal/engine"
+)
+
+// Record starts a monitor only after the first successful new commit. Pure
+// replay and competing writers never publish progress or handle cancellation.
+func (s Service) Record(ctx context.Context, run *engine.Run) (context.Context, func() error) {
+	ctx, cancel := context.WithCancel(ctx)
+	r := &recorder{
+		Store: s.Store, id: run.ID, cancel: cancel, stop: make(chan struct{}),
+		progress: make(map[engine.ID]Progress),
+	}
+	run.History, run.Observe = r, r.observe
+	return ctx, func() error {
+		close(r.stop)
+		r.wg.Wait()
+		cancel()
+		return r.err
+	}
+}
+
+type recorder struct {
+	Store
+	id       string
+	cancel   context.CancelFunc
+	stop     chan struct{}
+	wg       sync.WaitGroup
+	started  bool
+	err      error
+	lastBeat time.Time
+
+	mu       sync.Mutex
+	changed  bool
+	progress map[engine.ID]Progress
+	logs     []Log
+	bytes    int
+	entries  int
+}
+
+func (r *recorder) Append(ctx context.Context, id string, version int, e engine.Event) error {
+	if err := r.Store.Append(ctx, id, version, e); err != nil {
+		return err
+	}
+	if !r.started {
+		r.started = true
+		r.wg.Go(r.monitor)
+	}
+	if e.Kind == engine.Completed {
+		r.mu.Lock()
+		clear(r.progress)
+		r.changed = true
+		r.mu.Unlock()
+	}
+	return nil
+}
+
+func (r *recorder) observe(o engine.Observation) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if o.Status != "" {
+		p := r.progress[o.ID]
+		p.ID, p.Status = o.ID, o.Status
+		if o.Status == "running" {
+			p.StartedAt = o.At
+		} else {
+			p.EndedAt = o.At
+		}
+		r.progress[o.ID] = p
+		r.changed = true
+		return
+	}
+	// Bound both captured bytes and overhead from many tiny writes. The
+	// original terminal still receives the complete output.
+	const maxBytes, maxEntries = 1 << 20, 8192
+	if r.bytes > maxBytes || len(o.Bytes) == 0 {
+		return
+	}
+	n := min(len(o.Bytes), maxBytes-r.bytes)
+	if r.entries == maxEntries {
+		n = 0
+	}
+	if n > 0 {
+		r.logs = append(r.logs, Log{o.ID, o.At, o.Stream, string(o.Bytes[:n])})
+		r.bytes += n
+		r.entries++
+	}
+	if n < len(o.Bytes) {
+		r.logs = append(r.logs, Log{o.ID, o.At, "system", "Run log limit reached. Further output is available only in the terminal."})
+		r.bytes = maxBytes + 1
+	}
+}
+
+func (r *recorder) monitor() {
+	tick := time.NewTicker(400 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			r.flush(true)
+		case <-r.stop:
+			r.flush(false)
+			return
+		}
+	}
+}
+
+func (r *recorder) flush(active bool) {
+	r.mu.Lock()
+	logs := r.logs
+	r.logs = nil
+	var progress []Progress
+	heartbeat := active && (r.changed || time.Since(r.lastBeat) >= 2*time.Second)
+	if heartbeat {
+		r.changed = false
+		for _, p := range r.progress {
+			progress = append(progress, p)
+		}
+	}
+	r.mu.Unlock()
+	if !active && len(logs) == 0 {
+		return
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	if len(logs) != 0 {
+		if err := r.AppendLogs(ctx, r.id, logs); err != nil {
+			r.err = err
+		}
+	}
+	if !active {
+		return
+	}
+	// Poll cancellation promptly without writing every tick during a long
+	// command. A progress change always goes out on the next tick.
+	var requested bool
+	var err error
+	if heartbeat {
+		requested, err = r.Heartbeat(ctx, r.id, progress)
+		if err == nil {
+			r.lastBeat = time.Now()
+		}
+	} else {
+		requested, err = r.CancelRequested(ctx, r.id)
+	}
+	if err != nil {
+		r.err = err
+	} else if requested {
+		r.cancel()
+	}
+}

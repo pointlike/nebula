@@ -5,8 +5,8 @@ control flow in TypeScript or JavaScript. Go runs it in an embedded Sobek VM
 and dispatches named steps. Only the steps have access to host I/O.
 
 **Status: early implementation.** Run local builds in private workspaces, store
-immutable artifacts and optionally record a named run in SQLite for inspection
-and recovery. See the [architecture](ARCHITECTURE.md) for the execution model.
+immutable artifacts and watch named runs in the embedded dashboard. See the
+[architecture](ARCHITECTURE.md) for the execution model.
 
 ## Run a pipeline
 
@@ -49,6 +49,42 @@ only the embedded `@nebula/sdk` import. It has no Node APIs, `fetch`, timers,
 
 esbuild strips types. To check the example separately, run `tsc -p examples`
 with TypeScript 5.9.
+
+## Watch a run
+
+Start the dashboard in one terminal:
+
+```sh
+go run ./cmd/nebula ui --db runs.db
+```
+
+Open [127.0.0.1:7331](http://127.0.0.1:7331). In another terminal, from the
+same directory, run the C example with `make` and `cc` on your `PATH`:
+
+```sh
+go run ./cmd/nebula run --db runs.db --id build-01 --jobs 2 \
+  --allow-exec --source examples/hello --artifacts ./objects examples/build.ts
+```
+
+The dashboard follows the newest run. Select a run in the sidebar to keep it
+open, or click **Runs** to follow new runs again. Search by pipeline name or ID
+and filter by status.
+
+- **Graph** shows data dependencies as solid lines and control dependencies as
+  dashed lines. Drag to pan, scroll to zoom, or use the fit button.
+- **Timeline** compares queue time with actual handler time. Select a step in
+  either view for its command, inputs, outputs, cache decision, logs and errors.
+- **Logs** shows output across steps. Search by text or step and filter by stream.
+- **Artifacts** lists each snapshot's producer, size and digest for `export`.
+
+**Cancel run** becomes available after the first heartbeat. Cancellation is
+cooperative and terminal; start a fresh run with a new ID to try again. A lost
+heartbeat instead marks an unfinished run **Interrupted**. Check its history
+before resuming.
+
+The server binds to loopback. `--db` defaults to `runs.db`; `--port 0` selects
+a free port. The binary includes the UI, icons and font. No Node installation
+or internet access is required to use it.
 
 ## Build and test a C program
 
@@ -134,9 +170,10 @@ go run ./cmd/nebula inspect --db runs.db --id first
 go run ./cmd/nebula resume --db runs.db --id first --file README.md examples/manifest.ts
 ```
 
-`inspect` prints a JSON trace with step outcomes, attempts, data dependencies
-and control dependencies. Here, `sha256` and `lineCount` both consume the result
-of `readText`; `log` waits for their `all` join.
+`inspect` prints a JSON trace with step outcomes, attempts, timings, errors and
+dependencies. Timestamps are Unix microseconds; `queueUs` and `durationUs` are
+microseconds. Here, `sha256` and `lineCount` both consume the result of `readText`;
+`log` waits for their `all` join.
 
 `resume` reruns the control flow with recorded results. On a completed run it
 returns the original result without reading the granted file or logging again.
@@ -144,10 +181,37 @@ Supply the same pipeline, JSON input, grants and artifact store. Resume verifies
 recorded artifacts and stops if one is missing or corrupt. Use a new ID to
 rerun the work, for example after editing source files.
 
-The engine saves a batch's outcomes together before resuming the pipeline.
-If the process stops after dispatch but before those outcomes are saved,
-Nebula reports an unknown outcome and refuses to repeat the batch. The database
-contains step outputs, including text returned by `readText`.
+Independent branches can advance as soon as their inputs are ready and a
+worker is available. For example, the debug check in [build.ts](examples/build.ts)
+can start while the release build is still running. The final `all` waits for
+both checks.
+
+Nebula saves outcomes in the order it delivers them to the pipeline. `resume`
+replays that order, even if a later request finished first. If a dispatched
+step has no recorded outcome after a crash, Nebula stops rather than risk
+repeating an external effect.
+
+The database contains step outputs (including `readText`), step inputs up to
+16 KiB (including command arguments and declared environment variables), and
+logs. The dashboard previews values up to 16 KiB. Per execution, up to 1 MiB
+or 8,192 log writes are captured, whichever comes first. The terminal still
+receives all output. Older histories remain readable; missing timing, log and
+input details aren't reconstructed.
 
 Omit `--db` and `--id` for an in-memory run. Use `--jobs N` to cap simultaneous
 handlers or `--jobs 1` for serial execution.
+
+### Develop the dashboard
+
+The [Solid.js and Ark UI source](web/src/main.tsx) builds into
+`internal/dashboard/dist`, embedded by Go. With Node.js 22.12+ and npm:
+
+```sh
+npm ci --prefix web
+npm run build --prefix web
+go build -o /tmp/nebula ./cmd/nebula
+```
+
+Keep the generated bundle with the source changes. For live frontend edits,
+start `nebula ui` on its default port and run `npm run dev --prefix web`.
+The development server proxies `/api` to the local dashboard.

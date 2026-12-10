@@ -13,7 +13,64 @@ import (
 
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
+	"nebula/internal/history"
 )
+
+func TestProcessDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "check.ts")
+	const source = `
+		import { pipeline, all, exec } from "@nebula/sdk"
+		export default pipeline("checks", async () => all([
+			exec("ok", { argv: ["sh", "-c", "echo ready"] }),
+			exec("bad", { argv: ["sh", "-c", "echo broken >&2; exit 7"] }),
+		]))
+	`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	db := filepath.Join(dir, "runs.db")
+	var out, logs bytes.Buffer
+	if err := run(ctx, []string{"run", "--id", "checks", "--db", db, "--allow-exec",
+		"--artifacts", dir, "--jobs", "2", path}, &out, &logs); err == nil {
+		t.Fatal("expected failed process")
+	}
+	if err := run(ctx, []string{"inspect", "--id", "checks", "--db", db}, &out, &logs); err != nil {
+		t.Fatal(err)
+	}
+	var trace engine.Trace
+	if err := json.Unmarshal(out.Bytes(), &trace); err != nil {
+		t.Fatal(err)
+	}
+	store, err := history.Open(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	page, err := store.Logs(ctx, "checks", 0)
+	if err != nil || len(page.Logs) != 2 {
+		t.Fatalf("captured logs: %+v, %v", page, err)
+	}
+	seen := map[string]string{}
+	for _, line := range page.Logs {
+		node := trace.Nodes[line.ID-1]
+		if node.Timing == nil || node.QueuedAt < trace.StartedAt || node.StartedAt > line.At || node.EndedAt < line.At ||
+			node.EndedAt > trace.EndedAt || node.QueueUs != node.StartedAt-node.QueuedAt || node.DurationUs != node.EndedAt-node.StartedAt {
+			t.Fatalf("unexpected timing: %+v, log: %+v", node, line)
+		}
+		if node.Name == "bad" {
+			failure := node.Failure
+			if failure == nil || failure.Kind != "process" || failure.ExitCode == nil || *failure.ExitCode != 7 {
+				t.Fatalf("missing process failure: %+v", node)
+			}
+		}
+		seen[node.Name] = line.Stream + ":" + line.Text
+	}
+	if seen["ok"] != "stdout:ready\n" || seen["bad"] != "stderr:broken\n" {
+		t.Fatalf("unexpected streams: %q", seen)
+	}
+}
 
 func TestBuildExportAndResume(t *testing.T) {
 	for _, tool := range []string{"make", "cc"} {

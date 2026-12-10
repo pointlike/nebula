@@ -9,9 +9,13 @@ import (
 // Trace is the same projection used during execution and offline inspection.
 // It retains the graph and statuses, not the step payloads.
 type Trace struct {
-	Status string `json:"status"`
-	Nodes  []Node `json:"invocations"`
-	Error  string `json:"error,omitempty"`
+	Status     string   `json:"status"`
+	Nodes      []Node   `json:"invocations"`
+	Error      string   `json:"error,omitempty"`
+	Failure    *Failure `json:"failure,omitempty"`
+	StartedAt  int64    `json:"startedAt,omitempty"`
+	EndedAt    int64    `json:"endedAt,omitempty"`
+	DurationUs int64    `json:"durationUs,omitempty"`
 
 	pending []Attempt
 }
@@ -22,6 +26,11 @@ type Node struct {
 	Attempts int        `json:"attempts,omitempty"`
 	Error    string     `json:"error,omitempty"`
 	Cache    *CacheInfo `json:"cache,omitempty"`
+	Failure  *Failure   `json:"failure,omitempty"`
+	QueuedAt int64      `json:"queuedAt,omitempty"`
+	*Timing
+	QueueUs    int64 `json:"queueUs,omitempty"`
+	DurationUs int64 `json:"durationUs,omitempty"`
 }
 
 func Inspect(events []Event) (Trace, error) {
@@ -40,10 +49,32 @@ func Inspect(events []Event) (Trace, error) {
 func (t *Trace) apply(e Event) error {
 	if t.Status == "" && e.Kind == Started {
 		t.Status = "running"
+		t.StartedAt = e.At
 		return nil
 	}
 	if t.Status != "running" {
 		return fmt.Errorf("unexpected %s event", e.Kind)
+	}
+	if e.Kind == Finished || e.Kind == Canceled {
+		t.EndedAt, t.Failure = e.At, e.Issue
+		if t.StartedAt != 0 {
+			t.DurationUs = max(0, e.At-t.StartedAt)
+		}
+	}
+	if e.Kind == Canceled {
+		if len(e.Results) != len(t.pending) {
+			return errors.New("mismatched cancellation results")
+		}
+		if err := t.complete(e.Results); err != nil {
+			return err
+		}
+		t.Status, t.Error = Canceled, e.Failure
+		for i := range t.Nodes {
+			if t.Nodes[i].Status == "pending" {
+				t.Nodes[i].Status = Canceled
+			}
+		}
+		return nil
 	}
 	if len(t.pending) > 0 {
 		if e.Kind != Completed || len(e.Results) != len(t.pending) {
@@ -56,7 +87,7 @@ func (t *Trace) apply(e Event) error {
 	}
 	switch e.Kind {
 	case Dispatched:
-		return t.dispatch(e.Attempts)
+		return t.dispatch(e.Attempts, e.At)
 	case Finished:
 		t.Status = "passed"
 		if e.Failure != "" {
@@ -109,7 +140,7 @@ func (t *Trace) update(changes Changes) error {
 	return nil
 }
 
-func (t *Trace) dispatch(attempts []Attempt) error {
+func (t *Trace) dispatch(attempts []Attempt, at int64) error {
 	if len(attempts) == 0 {
 		return errors.New("empty dispatch")
 	}
@@ -132,6 +163,7 @@ func (t *Trace) dispatch(attempts []Attempt) error {
 			}
 		}
 		n.Status, n.Attempts = "dispatched", a.Number
+		n.QueuedAt = at
 	}
 	t.pending = attempts
 	return nil
@@ -141,9 +173,17 @@ func (t *Trace) complete(results []Result) error {
 	for i, result := range results {
 		node := &t.Nodes[t.pending[i].Invocation-1]
 		node.Cache = result.Cache
+		node.Timing, node.Failure = result.Timing, result.Failure
+		if result.Timing != nil {
+			node.DurationUs = max(0, node.EndedAt-node.StartedAt)
+			node.QueueUs = max(0, node.StartedAt-node.QueuedAt)
+		}
 		switch {
 		case result.Error != "" && len(result.Output) == 0:
 			node.Status, node.Error = "failed", result.Error
+			if result.Failure != nil && (result.Failure.Kind == "canceled" || result.Failure.Kind == "timeout") {
+				node.Status = Canceled
+			}
 		case result.Error == "" && len(result.Output) != 0:
 			node.Status = "passed"
 		default:
