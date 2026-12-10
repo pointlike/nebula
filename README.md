@@ -4,9 +4,9 @@ Nebula is a local-first pipeline engine for build jobs and workflows. Write the
 control flow in TypeScript or JavaScript. Go runs it in an embedded Sobek VM
 and dispatches named steps. Only the steps have access to host I/O.
 
-**Status: early implementation.** Run in memory or record a named run in SQLite
-for inspection and recovery. See the [architecture](ARCHITECTURE.md) for the
-execution model and plans for workers and a Solid.js dashboard built with Ark UI.
+**Status: early implementation.** Run local builds in private workspaces, store
+immutable artifacts and optionally record a named run in SQLite for inspection
+and recovery. See the [architecture](ARCHITECTURE.md) for the execution model.
 
 ## Run a pipeline
 
@@ -50,6 +50,56 @@ only the embedded `@nebula/sdk` import. It has no Node APIs, `fetch`, timers,
 esbuild strips types. To check the example separately, run `tsc -p examples`
 with TypeScript 5.9.
 
+## Build and test a C program
+
+With `make` and `cc` on your `PATH`, run the [build example](examples/build.ts):
+
+```sh
+go run ./cmd/nebula run --allow-exec --source examples/hello \
+  --artifacts ./objects --jobs 2 examples/build.ts
+```
+
+```ts
+import { all, exec, pipeline, source } from "@nebula/sdk"
+
+export default pipeline("build", async () => {
+  const tree = source()
+  const compile = (mode: string) => exec(`build-${mode}`, {
+    input: tree,
+    argv: ["make", `MODE=${mode}`],
+    outputs: ["bin/hello"],
+  })
+  return await all([compile("debug"), compile("release")])
+})
+```
+
+Both builds consume one snapshot of [the source directory](examples/hello/Makefile).
+Each can write `config.h` and `bin/hello` without touching the checkout or the
+other build. The runnable example also executes each binary in a fresh workspace
+and checks its mode. Process output goes to stderr. Stdout contains two small
+artifact references named `debug` and `release`.
+
+To try the release binary, substitute its `sha256:…` digest and choose a new
+destination directory:
+
+```sh
+go run ./cmd/nebula export --artifacts ./objects sha256:… ./release
+./release/bin/hello release
+```
+
+- `--source DIR` grants `source()` access to one tree. Put the artifact store
+  and any SQLite database outside it. Snapshots support regular files and
+  directories, including executable files and empty directories.
+- `--allow-exec` enables host commands **for trusted pipelines and sources**.
+  A workspace is a private working copy, not an OS sandbox. Arguments are passed
+  literally. The process gets `PATH`, private `HOME` and `TMPDIR` directories,
+  and any variables declared in `env`.
+- `exec` starts in an empty workspace when `input` is omitted. Declare relative
+  `outputs` to capture files or directories as one tree. Omit `outputs` for a
+  check with no artifact. A nonzero exit or missing output fails the step.
+- `--artifacts DIR` is required for either grant. Use `--timeout 30m` for long
+  builds; the default run timeout is 30 seconds.
+
 ## Record, inspect and resume
 
 Give a run a unique ID and a SQLite file. The database is created on first use:
@@ -66,8 +116,9 @@ of `readText`; `log` waits for their `all` join.
 
 `resume` reruns the control flow with recorded results. On a completed run it
 returns the original result without reading the granted file or logging again.
-Supply the same pipeline, JSON input and file grant. Use a new ID to rerun
-the work, for example after editing the file.
+Supply the same pipeline, JSON input, grants and artifact store. Resume verifies
+recorded artifacts and stops if one is missing or corrupt. Use a new ID to
+rerun the work, for example after editing source files.
 
 The engine saves a batch's outcomes together before resuming the pipeline.
 If the process stops after dispatch but before those outcomes are saved,

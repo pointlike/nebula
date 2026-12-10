@@ -1,7 +1,8 @@
 # Nebula architecture
 
 **Status:** The [Go CLI](cmd/nebula/main.go) runs TypeScript and JavaScript
-pipelines with optional SQLite history and replay. It uses
+pipelines with local process execution, filesystem artifacts and optional
+SQLite history and replay. It uses
 [Sobek](https://github.com/grafana/sobek) for orchestration and a registry of
 Go handlers for work.
 Worker processes and the UI are design targets.
@@ -247,15 +248,17 @@ fingerprint, then compares each decision with recorded names, IDs, dependency
 edges, settlements and attempt input hashes. Completed batches supply recorded
 results, including failures, without calling handlers. Only new decisions are
 appended. A mismatch stops the run before new effects. The CLI pins the
-absolute path granted to `readText`, not the current contents of that path.
-The database stores step results, not a copy of the pipeline bundle.
+absolute file, source and artifact paths and the host process grant. It does
+not hash the live checkout on resume. Recorded artifacts are verified by the
+host before their references reach the VM. The database stores step results,
+not the pipeline bundle or the files inside artifacts.
 
 Recovery is safe at committed batch boundaries. If a dispatch has no matching
 completion, any of its handlers might already have produced an external effect.
 The engine returns `ErrIndeterminate` rather than guessing which commands to
 retry. This also applies to interruption during a batch. There is one attempt
 per invocation today. Inspection and replay load the run's history in memory;
-large files should eventually travel as artifact references.
+large files travel as artifact references.
 
 Run `go test ./internal/engine -bench BenchmarkExecute -benchmem` to measure
 the scheduler with and without SQLite, using a preconstructed batch of 1 or 64
@@ -339,19 +342,49 @@ come from recorded runtime decisions. A **rerun** instead starts a new run.
 | File, directory or blob | Immutable reference with kind, digest and size | Artifact store; executors verify contents |
 | Workspace | Scoped, mutable directory on a worker | Executor; snapshot selected outputs before cleanup |
 
-For a kernel build, both variants can depend on one immutable checkout:
+### Local process steps
+
+The [build pipeline](examples/build.ts) demonstrates the same layout needed
+for two configurations of a kernel checkout:
 
 ```ts
-const source = checkout("v6.12")
-await all([compile(source, "debug"), compile(source, "release")])
+const tree = source()
+const compile = (mode: string) => exec(`build-${mode}`, {
+  input: tree,
+  argv: ["make", `MODE=${mode}`],
+  outputs: ["bin/hello"],
+})
+await all([compile("debug"), compile("release")])
 ```
 
-Each compilation opens a private writable view of `source`. It can edit
-`.config`, run `make` and snapshot `bzImage` without affecting the other build.
-Start with a directory copy. Reflinks or OverlayFS can reduce copying without
-changing the contract. On failure, discard the view. A later shared workspace
-scope would require worker affinity, serialized mutations and recovery from a
-snapshot or a clean rebuild of the scope.
+`source()` snapshots only the directory granted by `--source`. The two named
+invocations target the same `exec` handler, available only with `--allow-exec`.
+Invocation names and handler identities are both checked during replay.
+
+1. The [artifact store](internal/artifact/store.go) streams a sorted tree into
+   an uncompressed tar archive while hashing it. Normalized headers preserve
+   names, regular file contents, executable bits and directories. Symlinks and
+   special files are unsupported. The store syncs and atomically links the
+   completed object under its SHA-256 digest. Concurrent identical snapshots
+   share one object. The reference contains `kind`, `digest` and archive `size`.
+2. The [local runner](internal/local/runner.go) creates a workspace per attempt,
+   extracting and verifying the input in one pass. Consumers share no writable
+   files. The child receives a literal argument vector, the host `PATH`, private
+   `HOME` and `TMPDIR` and any requested environment variables. Its streams go to
+   stderr. This is host execution with the user's permissions.
+3. After a successful exit, the runner snapshots only the declared paths. A
+   missing output fails the step. With no outputs the result is `null`. On
+   success, failure and cancellation the runner removes the workspace before
+   returning. On Unix cancellation targets the build's process group. A hard
+   crash can leave temporary directories for future garbage collection.
+4. `nebula export` restores a verified tree into a new directory. A missing or
+   corrupt artifact is a recovery error. It never triggers a silent rebuild.
+
+For kernel-scale trees, reflinks or OverlayFS could reduce copying without
+changing this contract. A shared mutable workspace would require worker
+affinity, serialized mutations and recovery from a snapshot or clean rebuild.
+
+### Caching (design target)
 
 **Replay and caching solve different problems.** Replay asks whether this exact
 invocation already finished. A cache lookup asks whether a *different*
@@ -377,9 +410,12 @@ The [recovery test](internal/orchestration/recovery_test.go) exits a process
 after the build commit but before the SDK receives it. A fresh process resumes
 both checks without dispatching a second build.
 
-**First milestone remaining:** run the scenario with local worker processes and
-filesystem artifacts. Compare the observed dependencies, failures and published
-outputs. Expose that same trace in the Solid.js/Ark UI dashboard.
+The [local build test](cmd/nebula/local_test.go) compiles and executes debug
+and release binaries, exports the published trees and resumes without a live
+checkout. It also checks that a missing artifact stops replay.
+
+**First milestone remaining:** expose the CLI trace in the Solid.js/Ark UI
+dashboard.
 
 For development, a file watcher can recheck code and preview the known graph.
 Changes should never replace the bundle of a running pipeline. Start a fresh

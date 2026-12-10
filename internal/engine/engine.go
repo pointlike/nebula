@@ -61,6 +61,8 @@ type Run struct {
 	Resume      bool
 	Steps       Registry
 	Parallelism int
+	// Verify checks recorded results that reference external state before replay.
+	Verify func(context.Context, string, json.RawMessage) error
 }
 
 func digest(data []byte) string {
@@ -124,9 +126,9 @@ func (r Run) validate(j *journal, turn Turn) error {
 		case cmd.ID <= 0 || i >= len(j.trace.Nodes)+len(turn.Invocations):
 			return fmt.Errorf("unknown invocation %d", cmd.ID)
 		case i < len(j.trace.Nodes):
-			name = j.trace.Nodes[i].Name
+			name = j.trace.Nodes[i].target()
 		default:
-			name = turn.Invocations[i-len(j.trace.Nodes)].Name
+			name = turn.Invocations[i-len(j.trace.Nodes)].target()
 		}
 		if r.Steps[name] == nil {
 			return fmt.Errorf("step %q is not registered for this run", name)
@@ -148,7 +150,20 @@ func (r Run) dispatch(ctx context.Context, j *journal, turn Turn) ([]Result, err
 		return nil, err
 	}
 	if replay {
-		return j.results()
+		results, err := j.results()
+		if err != nil || r.Verify == nil {
+			return results, err
+		}
+		for i, result := range results {
+			if result.Error != "" {
+				continue
+			}
+			node := j.trace.Nodes[turn.Commands[i].ID-1]
+			if err := r.Verify(ctx, node.target(), result.Output); err != nil {
+				return nil, fmt.Errorf("recover %s (%d): %w", node.Name, node.ID, err)
+			}
+		}
+		return results, nil
 	}
 	results := r.executeBatch(ctx, j.trace.Nodes, turn.Commands)
 	if err := ctx.Err(); err != nil {
@@ -175,7 +190,7 @@ func (r Run) executeBatch(ctx context.Context, nodes []Node, commands []Command)
 	results := make([]Result, len(commands))
 	work := func(i int) {
 		cmd := commands[i]
-		results[i] = execute(ctx, r.Steps[nodes[cmd.ID-1].Name], cmd.Input)
+		results[i] = execute(ctx, r.Steps[nodes[cmd.ID-1].target()], cmd.Input)
 	}
 	if len(commands) == 1 || r.Parallelism == 1 {
 		for i := range commands {

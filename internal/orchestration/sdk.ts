@@ -1,7 +1,7 @@
 // Only request dispatches host work. The other hooks describe the graph.
 type Kind = "step" | "pipeline" | "join"
 declare function __nebulaScope(next?: number): number
-declare function __nebulaDeclare(kind: Kind, name: string, parent: number, data: number[], control: number[]): number
+declare function __nebulaDeclare(kind: Kind, name: string, parent: number, data: number[], control: number[], handler: string): number
 declare function __nebulaSettle(id: number, status: "passed" | "failed" | "blocked"): void
 declare function __nebulaRequest(id: number, input: string): Promise<string>
 
@@ -17,6 +17,7 @@ const observed = new Map<number, number>()
 function lazy<T>(
   kind: Kind, name: string, inputs: unknown[],
   run: (id: number, values: Promise<unknown>[]) => Promise<T>,
+  handler = "",
 ): Task<T> {
   let pending: Pending<T> | undefined
   return {
@@ -35,7 +36,7 @@ function lazy<T>(
       const control = kind === "join" ? deps : []
       const previous = observed.get(parent)
       if (previous && !deps.includes(previous)) control.push(previous)
-      const id = __nebulaDeclare(kind, name, parent, data, control)
+      const id = __nebulaDeclare(kind, name, parent, data, control, handler)
       const output = Promise.resolve().then(() => run(id, values))
       return pending = { id, output }
     },
@@ -66,22 +67,50 @@ async function input(id: number, values: Promise<unknown>[]) {
   }
 }
 
+async function request<T>(id: number, name: string, value: unknown): Promise<T> {
+  let payload: string
+  try {
+    payload = JSON.stringify(value)
+    if (payload === undefined) throw new TypeError(`${name}: expected a JSON input`)
+  } catch (error) {
+    __nebulaSettle(id, "failed")
+    throw error
+  }
+  const output = await __nebulaRequest(id, payload).catch(message => {
+    throw new Error(`${name}: ${message}`)
+  })
+  return JSON.parse(output)
+}
+
 export function step<I = void, O = void>(name: string) {
   return (...args: Args<I>) => lazy<O>("step", name, args, async (id, values) => {
-    const value = await input(id, values)
-    let payload: string
-    try {
-      payload = JSON.stringify(value)
-      if (payload === undefined) throw new TypeError(`${name}: expected a JSON input`)
-    } catch (error) {
-      __nebulaSettle(id, "failed")
-      throw error
-    }
-    const output = await __nebulaRequest(id, payload).catch(message => {
-      throw new Error(`${name}: ${message}`)
-    })
-    return JSON.parse(output)
+    return request<O>(id, name, await input(id, values))
   })
+}
+
+export type Artifact = {
+  readonly kind: "tree"
+  readonly digest: string
+  readonly size: number
+}
+
+export function source(): Task<Artifact> {
+  return step<void, Artifact>("source")()
+}
+
+type Command = {
+  input?: Artifact | Task<Artifact>
+  argv: readonly [string, ...string[]]
+  env?: Readonly<Record<string, string>>
+}
+
+export function exec(name: string, options: Command & { outputs: readonly [string, ...string[]] }): Task<Artifact>
+export function exec(name: string, options: Command & { outputs?: never }): Task<void>
+export function exec(name: string, { input: tree, ...command }: Command & { outputs?: readonly string[] }) {
+  return lazy<Artifact | void>("step", name, [tree], async (id, values) => {
+    const ref = await input(id, values)
+    return request<Artifact | void>(id, name, { ...command, input: ref })
+  }, "exec")
 }
 
 export function pipeline<I = void, O = void>(name: string, body: (input: I) => O | PromiseLike<O>) {

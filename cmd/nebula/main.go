@@ -11,7 +11,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -31,12 +30,16 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
+	if len(args) > 0 && args[0] == "export" {
+		return exportArtifact(ctx, args[1:], logs)
+	}
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.SetOutput(logs)
 	flags.Usage = func() {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")
+		fmt.Fprintln(logs, "       nebula export --artifacts DIR DIGEST DEST")
 		flags.PrintDefaults()
 	}
 	db := flags.String("db", "", "SQLite history file for named runs")
@@ -44,6 +47,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: GOMAXPROCS, minimum 2)")
 	input := flags.String("input", "null", "JSON pipeline input")
 	file := flags.String("file", "", "grant readText access to one UTF-8 file (up to 1 MiB)")
+	var build buildOptions
+	flags.StringVar(&build.artifacts, "artifacts", "", "directory for immutable build snapshots and workspaces")
+	flags.StringVar(&build.source, "source", "", "grant source access to a directory tree")
+	flags.BoolVar(&build.allowExec, "allow-exec", false, "allow trusted pipelines to run host processes")
 	timeout := flags.Duration("timeout", 30*time.Second, "execution timeout")
 	if len(args) == 0 || (args[0] != "run" && args[0] != "resume" && args[0] != "inspect") {
 		flags.Usage()
@@ -96,7 +103,11 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		*file = path
 	}
 	execution.Definition = "cli-v1:" + *file
+	logs = &lockedWriter{out: logs}
 	execution.Steps = registry(*file, logs)
+	if err := build.configure(&execution, logs); err != nil {
+		return err
+	}
 	source, err := os.ReadFile(flags.Arg(0))
 	if err != nil {
 		return err
@@ -116,7 +127,6 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 }
 
 func registry(file string, logs io.Writer) engine.Registry {
-	var logMu sync.Mutex
 	steps := engine.Registry{
 		"sha256": engine.Step(func(_ context.Context, text string) (string, error) {
 			return fmt.Sprintf("%x", sha256.Sum256([]byte(text))), nil
@@ -129,8 +139,6 @@ func registry(file string, logs io.Writer) engine.Registry {
 			return n, nil
 		}),
 		"log": engine.Step(func(_ context.Context, message string) (any, error) {
-			logMu.Lock()
-			defer logMu.Unlock()
 			_, err := fmt.Fprintln(logs, message)
 			return nil, err
 		}),

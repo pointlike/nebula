@@ -1,0 +1,293 @@
+// Package artifact stores immutable directory snapshots. The archive is also
+// the hash input: names, file contents and executable bits determine identity.
+package artifact
+
+import (
+	"archive/tar"
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+)
+
+type Ref struct {
+	Kind   string `json:"kind"`
+	Digest string `json:"digest"`
+	Size   int64  `json:"size"`
+}
+
+type Store struct {
+	dir string
+}
+
+func Open(dir string) (*Store, error) {
+	dir = filepath.Join(dir, "sha256")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return &Store{dir: dir}, nil
+}
+
+// Validate checks a selection of paths relative to a workspace. A snapshot
+// of "." captures the entire tree.
+func Validate(paths []string) error {
+	selected := make(map[string]bool, len(paths))
+	for _, name := range paths {
+		if !fs.ValidPath(name) || !filepath.IsLocal(name) || strings.Contains(name, `\`) {
+			return fmt.Errorf("invalid artifact path %q", name)
+		}
+		if selected[name] {
+			return fmt.Errorf("duplicate artifact path %q", name)
+		}
+		selected[name] = true
+	}
+	for _, name := range paths {
+		for p := name; p != "."; {
+			p = path.Dir(p)
+			if selected[p] {
+				return fmt.Errorf("overlapping artifact path %q", name)
+			}
+		}
+	}
+	return nil
+}
+
+// Snapshot streams into a temporary file on the same filesystem. Publishing
+// with a hard link is atomic and never replaces an existing object.
+func (s *Store) Snapshot(ctx context.Context, dir string, paths []string) (Ref, error) {
+	if err := Validate(paths); err != nil {
+		return Ref{}, err
+	}
+	tmp, err := os.CreateTemp(s.dir, ".snapshot-")
+	if err != nil {
+		return Ref{}, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	hash := sha256.New()
+	buf := bufio.NewWriterSize(io.MultiWriter(tmp, hash), 128<<10)
+	if err := s.writeTree(ctx, buf, dir, paths); err != nil {
+		return Ref{}, err
+	}
+	if err := buf.Flush(); err != nil {
+		return Ref{}, err
+	}
+	if err := tmp.Sync(); err != nil {
+		return Ref{}, err
+	}
+	info, err := tmp.Stat()
+	if err != nil {
+		return Ref{}, err
+	}
+	sum := hex.EncodeToString(hash.Sum(nil))
+	ref := Ref{Kind: "tree", Digest: "sha256:" + sum, Size: info.Size()}
+	if err := ctx.Err(); err != nil {
+		return Ref{}, err
+	}
+	if err := os.Link(tmp.Name(), filepath.Join(s.dir, sum+".tar")); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return Ref{}, err
+		}
+		if err := s.Verify(ctx, ref); err != nil {
+			return Ref{}, err
+		}
+	}
+	// Flush the directory entry before SQLite can commit a reference to it.
+	if runtime.GOOS != "windows" {
+		parent, err := os.Open(s.dir)
+		if err != nil {
+			return Ref{}, err
+		}
+		defer parent.Close()
+		if err := parent.Sync(); err != nil {
+			return Ref{}, err
+		}
+	}
+	return ref, nil
+}
+
+func (s *Store) writeTree(ctx context.Context, dst io.Writer, dir string, paths []string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	store, err := os.Stat(s.dir)
+	if err != nil {
+		return err
+	}
+	archive := tar.NewWriter(dst)
+	scratch := make([]byte, 64<<10)
+	visit := func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.IsDir() && os.SameFile(info, store) {
+			return errors.New("place the artifact store outside the source tree")
+		}
+		if name == "." {
+			return nil
+		}
+		header := &tar.Header{Name: name, Mode: 0644, Typeflag: tar.TypeReg}
+		switch {
+		case info.IsDir():
+			header.Mode, header.Typeflag = 0755, tar.TypeDir
+			return archive.WriteHeader(header)
+		case info.Mode().IsRegular():
+			header.Size = info.Size()
+			if info.Mode()&0111 != 0 {
+				header.Mode = 0755
+			}
+		default:
+			return fmt.Errorf("unsupported artifact entry %q (%s)", name, info.Mode().Type())
+		}
+		if err := archive.WriteHeader(header); err != nil {
+			return err
+		}
+		f, err := root.Open(filepath.FromSlash(name))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.CopyBuffer(archive, reader{ctx, f}, scratch)
+		return err
+	}
+	for _, name := range slices.Sorted(slices.Values(paths)) {
+		if err := fs.WalkDir(root.FS(), name, visit); err != nil {
+			return fmt.Errorf("snapshot %q: %w", name, err)
+		}
+	}
+	return archive.Close()
+}
+
+// Check cancellation between chunks even when copying a single large file.
+type reader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r reader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(b)
+}
+
+func (s *Store) Verify(ctx context.Context, ref Ref) error {
+	if ref.Kind != "tree" || ref.Size < 0 {
+		return errors.New("invalid tree artifact reference")
+	}
+	return s.read(ctx, ref.Digest, ref.Size, nil)
+}
+
+func (s *Store) read(ctx context.Context, digest string, size int64, dest *os.Root) error {
+	sum, ok := strings.CutPrefix(digest, "sha256:")
+	if !ok || len(sum) != sha256.Size*2 {
+		return fmt.Errorf("invalid artifact digest %q", digest)
+	}
+	if _, err := hex.DecodeString(sum); err != nil {
+		return fmt.Errorf("invalid artifact digest %q", digest)
+	}
+	f, err := os.Open(filepath.Join(s.dir, sum+".tar"))
+	if err != nil {
+		return fmt.Errorf("open artifact %s: %w", digest, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || (size >= 0 && info.Size() != size) {
+		return fmt.Errorf("invalid artifact size or type: %s", digest)
+	}
+	hash := sha256.New()
+	buf := bufio.NewReaderSize(io.TeeReader(reader{ctx, f}, hash), 128<<10)
+	if dest != nil {
+		if err := extract(buf, dest); err != nil {
+			return fmt.Errorf("extract artifact %s: %w", digest, err)
+		}
+	}
+	// Include any bytes after the tar end marker in the verification.
+	if _, err := io.Copy(io.Discard, buf); err != nil {
+		return err
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != sum {
+		return fmt.Errorf("artifact digest mismatch: %s", digest)
+	}
+	return nil
+}
+
+// Materialize always creates a fresh directory. It never shares writable
+// inodes with a snapshot or another consumer of the same snapshot.
+func (s *Store) Materialize(ctx context.Context, digest, dir string) (err error) {
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(dir))
+		}
+	}()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return s.read(ctx, digest, -1, root)
+}
+
+func extract(src io.Reader, root *os.Root) error {
+	archive := tar.NewReader(src)
+	buf := make([]byte, 64<<10)
+	for {
+		h, err := archive.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Localize(h.Name)
+		if err != nil {
+			return err
+		}
+		if h.Typeflag == tar.TypeDir {
+			if err := root.MkdirAll(name, 0755); err != nil {
+				return err
+			}
+			continue
+		}
+		if h.Typeflag != tar.TypeReg {
+			return fmt.Errorf("unsupported entry %q", name)
+		}
+		if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
+			return err
+		}
+		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644|h.FileInfo().Mode()&0111)
+		if err != nil {
+			return err
+		}
+		// Hide File.ReadFrom so CopyBuffer reuses one buffer for the whole tree.
+		_, copyErr := io.CopyBuffer(struct{ io.Writer }{f}, archive, buf)
+		if err := errors.Join(copyErr, f.Close()); err != nil {
+			return err
+		}
+	}
+}

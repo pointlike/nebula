@@ -1,0 +1,100 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"path/filepath"
+	"sync"
+
+	"nebula/internal/artifact"
+	"nebula/internal/engine"
+	"nebula/internal/local"
+)
+
+type lockedWriter struct {
+	mu  sync.Mutex
+	out io.Writer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(p)
+}
+
+type buildOptions struct {
+	source    string
+	artifacts string
+	allowExec bool
+}
+
+func (b buildOptions) configure(run *engine.Run, logs io.Writer) error {
+	if !b.allowExec && b.source == "" {
+		return nil
+	}
+	if b.artifacts == "" {
+		return errors.New("--source and --allow-exec require --artifacts DIR")
+	}
+	dir, err := filepath.Abs(b.artifacts)
+	if err != nil {
+		return err
+	}
+	if b.source != "" {
+		b.source, err = filepath.Abs(b.source)
+		if err != nil {
+			return err
+		}
+		if rel, err := filepath.Rel(b.source, dir); err == nil && filepath.IsLocal(rel) {
+			return errors.New("place --artifacts outside --source")
+		}
+	}
+	store, err := artifact.Open(dir)
+	if err != nil {
+		return err
+	}
+	if b.source != "" {
+		run.Steps["source"] = engine.Step(func(ctx context.Context, _ any) (artifact.Ref, error) {
+			return store.Snapshot(ctx, b.source, []string{"."})
+		})
+	}
+	if b.allowExec {
+		runner := local.Runner{Store: store, TempDir: dir, Logs: logs}
+		run.Steps["exec"] = engine.Step(runner.Exec)
+	}
+	run.Definition += fmt.Sprintf("\x00local-v1\x00%s\x00%s\x00%t", dir, b.source, b.allowExec)
+	run.Verify = func(ctx context.Context, handler string, output json.RawMessage) error {
+		if handler != "exec" && handler != "source" {
+			return nil
+		}
+		var ref *artifact.Ref
+		if err := json.Unmarshal(output, &ref); err != nil {
+			return err
+		}
+		if ref == nil {
+			return nil // A check with no outputs.
+		}
+		return store.Verify(ctx, *ref)
+	}
+	return nil
+}
+
+func exportArtifact(ctx context.Context, args []string, logs io.Writer) error {
+	flags := flag.NewFlagSet("export", flag.ContinueOnError)
+	flags.SetOutput(logs)
+	dir := flags.String("artifacts", "", "artifact store directory")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *dir == "" || flags.NArg() != 2 {
+		return errors.New("usage: nebula export --artifacts DIR DIGEST DEST")
+	}
+	store, err := artifact.Open(*dir)
+	if err != nil {
+		return err
+	}
+	return store.Materialize(ctx, flags.Arg(0), flags.Arg(1))
+}

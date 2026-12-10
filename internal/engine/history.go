@@ -29,10 +29,14 @@ type Invocation struct {
 	ID      ID     `json:"id"`
 	Kind    string `json:"kind"`
 	Name    string `json:"name"`
+	Handler string `json:"handler,omitempty"`
 	Parent  ID     `json:"parent,omitempty"`
 	Data    []ID   `json:"data,omitempty"`
 	Control []ID   `json:"control,omitempty"`
 }
+
+// Named operations may share a handler, for example two build variants.
+func (v Invocation) target() string { return cmp.Or(v.Handler, v.Name) }
 
 // An attempt identifies physical work, distinct from its logical invocation.
 // The local engine makes one attempt and never retries ambiguous effects.
@@ -127,7 +131,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 }
 
 func sameInvocation(a, b Invocation) bool {
-	return a.ID == b.ID && a.Kind == b.Kind && a.Name == b.Name && a.Parent == b.Parent &&
+	return a.ID == b.ID && a.Kind == b.Kind && a.Name == b.Name && a.Handler == b.Handler && a.Parent == b.Parent &&
 		slices.Equal(a.Data, b.Data) && slices.Equal(a.Control, b.Control)
 }
 

@@ -1,0 +1,103 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"nebula/internal/artifact"
+	"nebula/internal/engine"
+)
+
+func TestBuildExportAndResume(t *testing.T) {
+	for _, tool := range []string{"make", "cc"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("example needs %s", tool)
+		}
+	}
+	ctx := t.Context()
+	base := t.TempDir()
+	src := filepath.Join(base, "hello")
+	if err := os.CopyFS(src, os.DirFS("../../examples/hello")); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(base, "store")
+	named := []string{"--db", filepath.Join(base, "runs.db"), "--id", "example"}
+	build := []string{"--artifacts", store, "--source", src, "../../examples/build.ts"}
+	var out, logs bytes.Buffer
+	invoke := func(args ...string) error {
+		out.Reset()
+		logs.Reset()
+		return run(ctx, args, &out, &logs)
+	}
+	if err := invoke(append([]string{"run"}, build...)...); err == nil || !strings.Contains(err.Error(), `"exec" is not registered`) {
+		t.Fatalf("expected explicit process grant: %v", err)
+	}
+	args := append([]string{"run", "--allow-exec"}, named...)
+	args = append(args, build...)
+	if err := invoke(args...); err != nil {
+		t.Fatalf("build: %v\n%s", err, logs.String())
+	}
+	var refs map[string]artifact.Ref
+	if err := json.Unmarshal(out.Bytes(), &refs); err != nil || len(refs) != 2 || refs["debug"].Digest == refs["release"].Digest {
+		t.Fatalf("expected two distinct builds: %s (%v)", out.String(), err)
+	}
+	want := out.String()
+	if files, err := os.ReadDir(src); err != nil || len(files) != 2 {
+		t.Fatalf("modified source: %v, %v", files, err)
+	}
+	if err := invoke(append([]string{"inspect"}, named...)...); err != nil {
+		t.Fatal(err)
+	}
+	var trace engine.Trace
+	if err := json.Unmarshal(out.Bytes(), &trace); err != nil {
+		t.Fatal(err)
+	}
+	var snapshots, compiles int
+	for _, node := range trace.Nodes {
+		switch node.Name {
+		case "source":
+			snapshots++
+		case "build-debug", "build-release":
+			compiles++
+			if len(node.Data) != 1 || trace.Nodes[node.Data[0]-1].Name != "source" {
+				t.Fatalf("missing source dependency: %+v", node)
+			}
+		}
+	}
+	if snapshots != 1 || compiles != 2 {
+		t.Fatalf("unexpected trace: %+v", trace)
+	}
+	for mode, ref := range refs {
+		dest := filepath.Join(base, mode)
+		if err := invoke("export", "--artifacts", store, ref.Digest, dest); err != nil {
+			t.Fatal(err)
+		}
+		if files, err := os.ReadDir(dest); err != nil || len(files) != 1 || files[0].Name() != "bin" {
+			t.Fatalf("unexpected exports: %v, %v", files, err)
+		}
+		if err := exec.CommandContext(ctx, filepath.Join(dest, "bin", "hello"), mode).Run(); err != nil {
+			t.Fatalf("%s executable: %v", mode, err)
+		}
+	}
+	if err := os.RemoveAll(src); err != nil {
+		t.Fatal(err)
+	}
+	args[0] = "resume"
+	if err := invoke(args...); err != nil || out.String() != want || logs.Len() != 0 {
+		t.Fatalf("resume: %v, result = %s, logs = %s", err, out.String(), logs.String())
+	}
+	object := strings.TrimPrefix(refs["release"].Digest, "sha256:") + ".tar"
+	if err := os.Remove(filepath.Join(store, "sha256", object)); err != nil {
+		t.Fatal(err)
+	}
+	if err := invoke(args...); err == nil || !strings.Contains(err.Error(), "recover build-release") || logs.Len() != 0 {
+		t.Fatalf("missing artifacts must stop recovery without a rebuild: %v, logs = %s", err, logs.String())
+	}
+}

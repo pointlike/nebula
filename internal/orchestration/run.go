@@ -82,10 +82,10 @@ func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine
 	}); err != nil {
 		return nil, err
 	}
-	if err := vm.Set("__nebulaDeclare", func(kind, name string, parent engine.ID, data, control []engine.ID) int {
+	if err := vm.Set("__nebulaDeclare", func(kind, name string, parent engine.ID, data, control []engine.ID, handler string) int {
 		lastID++
 		turn.Invocations = append(turn.Invocations, engine.Invocation{
-			ID: lastID, Kind: kind, Name: name, Parent: parent, Data: data, Control: control,
+			ID: lastID, Kind: kind, Name: name, Handler: handler, Parent: parent, Data: data, Control: control,
 		})
 		return int(lastID)
 	}); err != nil {
