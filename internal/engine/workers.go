@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 )
 
 // Workers share one FIFO across dispatches. They can keep claiming work while
@@ -76,8 +77,16 @@ func (w *workers) worker() {
 
 // Wake on the first result and take everything available, in enqueue order.
 // No batching delay, even when a sibling is blocked indefinitely.
-func (w *workers) take() []Result {
+func (w *workers) take(deadline int64) []Result {
+	var alarm <-chan time.Time
+	if deadline != 0 {
+		timer := time.NewTimer(time.Until(time.UnixMicro(deadline)))
+		defer timer.Stop()
+		alarm = timer.C
+	}
 	select {
+	case <-alarm:
+		return nil
 	case <-w.ctx.Done():
 		return nil
 	case <-w.wake:

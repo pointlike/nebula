@@ -4,8 +4,8 @@ Nebula is a local-first pipeline engine for build jobs and workflows. Write the
 control flow in TypeScript or JavaScript. Go runs it in an embedded Sobek VM
 and dispatches named steps. Only the steps have access to host I/O.
 
-**Status: early implementation.** Run local builds in private workspaces, store
-immutable artifacts and watch named runs in the embedded dashboard. See the
+**Status: early implementation.** Run local builds in private workspaces,
+resume workflows across restarts and watch named runs in the dashboard. See the
 [architecture](ARCHITECTURE.md) for the execution model.
 
 ## Run a pipeline
@@ -43,7 +43,7 @@ by name.
 The CLI provides `sha256`, `lineCount` and `log`. `--file` adds `readText`
 for one host-selected UTF-8 file up to 1 MiB. Without that flag the example
 fails with `step "readText" is not registered for this run`. The VM has no
-Node APIs, `fetch`, timers, `Date` or `Math.random`. Use trusted pipelines:
+Node APIs, `fetch`, `setTimeout`, `Date` or `Math.random`. Use trusted pipelines:
 the VM runs in the CLI process.
 
 ## Compose pipelines across files
@@ -91,6 +91,72 @@ under the current directory. Module paths cannot traverse symlinks or
 `node_modules`. The module root controls which files can be bundled;
 `--source` separately grants a directory to `snapshot()`. Node built-ins,
 npm packages, `require()` and dynamic imports are unavailable in orchestration.
+
+## Wait and retry
+
+Use the SDK's `sleep` to wait without occupying a worker. For example, save
+this as `report.ts` to wait for a report and retry if it's still missing:
+
+```ts
+import { pipeline, sleep, step } from "@nebula/sdk"
+
+export const read = step<() => string>("readText", {
+  retry: { attempts: 4, delay: "1s", backoff: "exponential", maxDelay: "3s" },
+})
+export const digest = step<(text: string) => string>("sha256")
+
+export default pipeline("report", async () => {
+  await sleep("5m")
+  return digest(read())
+})
+```
+
+`attempts` includes the first call. If the read keeps failing, the delays
+are 1, 2 and 3 seconds. The digest runs only after a successful read.
+Consumers of the same handle share the attempts, and `catch` sees the final
+failure. A successful return value such as `false` does not trigger a retry.
+
+Durations accept whole milliseconds or strings with `ms`, `s`, `m`, `h`
+or `d` units, such as `"1.5s"`. `delay` defaults to zero and `backoff` to
+`"constant"`. `attempts` must be between 1 and 1,000.
+
+Steps make one attempt by default. Opt in only for operations that can
+safely be repeated. Cancellations, timeouts and invalid step inputs or
+outputs do not trigger retries. A crash can leave a command's outcome unknown;
+Nebula stops in that case even when retries are enabled.
+
+### Resume automatically
+
+Try the [five-second reminder](examples/reminder.ts) with a fresh run ID:
+
+```sh
+go run ./cmd/nebula run --db runs.db --id break-1 examples/reminder.ts
+go run ./cmd/nebula serve --db runs.db
+```
+
+Once only timers remain, a named run saves its deadlines, prints
+`{"status":"waiting","wakeAt":…}` and exits successfully. `wakeAt` is the
+next deadline in Unix microseconds. `serve` watches the database and wakes
+due workflows, even if you start it after the deadline. After the reminder
+appears, stop the service with Ctrl+C. To retrieve the final JSON result:
+
+```sh
+go run ./cmd/nebula resume --db runs.db --id break-1 examples/reminder.ts
+```
+
+You can use `resume` without a service. Before the deadline it reports the
+same wait. After the deadline it continues from recorded results. An unnamed
+run waits in the current process and its `--timeout` includes that wait.
+
+Each service handles **one exact set of grants**. For the report pipeline
+above, supply the same `--file path/to/report` to `run` and `serve`. For
+builds, match `--source`, `--artifacts` and `--allow-exec` as applicable.
+With no grants, `serve` wakes only grant-free runs. It uses the saved module
+sources and input; editing a file cannot change a suspended workflow.
+Use `--allow-exec` only with a trusted database and trusted pipelines.
+Each service wakes one run at a time and bypasses the project cache. The
+shorter of the run and service timeouts applies to each wake (both default
+to 30 seconds).
 
 ## Test a pipeline in TypeScript
 
@@ -149,6 +215,32 @@ test("both builds share one source snapshot", async () => {
   lazy task in concurrent tests. Node runs the pipeline and mock code directly;
   use the CLI to check VM restrictions, process execution and recovery.
 
+`simulate` advances a virtual clock through sleeps and retries. With the
+report pipeline above, the following test covers five minutes of waiting
+and three retry delays without sleeping in real time:
+
+```ts
+import assert from "node:assert/strict"
+import { mock, simulate } from "@nebula/sdk/testing"
+import report, { digest, read } from "./report.ts"
+
+const result = await simulate(report(), {
+  overrides: [
+    mock(read, ({ attempt }) => {
+      if (attempt < 4) throw Error("not ready")
+      return "report contents"
+    }),
+    mock(digest, "fixture-digest"),
+  ],
+})
+assert.equal(result.elapsedMs, 306_000)
+assert.deepEqual(result.calls(read).map(c => c.elapsedMs),
+  [300_000, 301_000, 303_000, 306_000])
+```
+
+`result.calls(read)` lists physical attempts. They share one invocation ID
+and one entry in `result.trace`. See the [timer tests](sdk/durable.test.ts).
+
 See the [example tests](examples/pipelines.test.ts) and [SDK tests](sdk/testing.test.ts)
 for failure handling, shared tasks and nested pipelines.
 
@@ -164,7 +256,7 @@ Open [127.0.0.1:7331](http://127.0.0.1:7331). In another terminal, from the
 same directory, run the C example with `make` and `cc` on your `PATH`:
 
 ```sh
-go run ./cmd/nebula run --db runs.db --id build-01 --jobs 2 \
+go run ./cmd/nebula run --db runs.db --id build-01 --jobs 2 --previews \
   --allow-exec --source examples/hello --artifacts ./objects examples/build.ts
 ```
 
@@ -174,15 +266,15 @@ and filter by status.
 
 - **Graph** shows data dependencies as solid lines and control dependencies as
   dashed lines. Drag to pan, scroll to zoom, or use the fit button.
-- **Timeline** compares queue time with actual handler time. Select a step in
-  either view for its command, inputs, outputs, cache decision, logs and errors.
+- **Timeline** shows queues, attempts and sleeps. Select a step in either view
+  for its retry history, deadline, cache decision, logs and available previews.
 - **Logs** shows output across steps. Search by text or step and filter by stream.
-- **Artifacts** lists each snapshot's producer, size and digest for `export`.
+- **Artifacts** lists previewed snapshots with their producer, size and digest.
 
-**Cancel run** becomes available after the first heartbeat. Cancellation is
-cooperative and terminal; start a fresh run with a new ID to try again. A lost
-heartbeat instead marks an unfinished run **Interrupted**. Check its history
-before resuming.
+**Cancel run** is available while waiting or after an active writer's first
+heartbeat. Cancellation is terminal; start a fresh run with a new ID to try
+again. Waiting runs show the next wake time and need no heartbeat. A lost
+heartbeat marks an active run **Interrupted**. Check its history before resuming.
 
 The server binds to loopback. `--db` defaults to `runs.db`; `--port 0` selects
 a free port. The binary includes the UI, icons and font. No Node installation
@@ -281,11 +373,14 @@ The runner creates a working copy on the first operation and removes it
 on success, failure or cancellation. If a crash loses a live working copy,
 `resume` stops before dispatching more work. Start a new run with a fresh ID.
 A completed scope replays from recorded results without running commands.
+Finish the scope and return a snapshot before a durable wait. Nebula rejects
+suspension with a live working directory.
 
 ## Reuse unchanged builds
 
-Run [examples/build.ts](examples/build.ts) twice with the same artifact store. On the second run, both
-compilations report `cache hit` on stderr. The two executable checks still run.
+Run [examples/build.ts](examples/build.ts) twice with the same store. On
+the second run, both compilations report `cache hit` on stderr. The two
+executable checks still run.
 This works with or without SQLite.
 
 Caching is **opt-in per output-producing command**. Use `cache: {}` when the
@@ -337,12 +432,13 @@ replays that order, even if a later request finished first. If a dispatched
 step has no recorded outcome after a crash, Nebula stops rather than risk
 repeating an external effect.
 
-The database contains step outputs (including `readText`), step inputs up to
-16 KiB (including command arguments and declared environment variables), and
-logs. The dashboard previews values up to 16 KiB. Per execution, up to 1 MiB
-or 8,192 log writes are captured, whichever comes first. The terminal still
-receives all output. Older histories remain readable; missing timing, log and
-input details aren't reconstructed.
+SQLite stores recovery checkpoints separately from the dashboard's previews.
+Keep the database private: it contains step results, error details and logs,
+plus the module sources and input of suspended runs. `--previews` opts into
+showing small inputs, outputs and failure messages (up to 16 KiB each),
+including command arguments. Logs remain visible without previews. Each
+execution captures up to 1 MiB or 8,192 log writes, whichever comes first. The terminal still
+receives all output. Older histories retain their original recorded values.
 
 Omit `--db` and `--id` for an in-memory run. Use `--jobs N` to cap simultaneous
 handlers or `--jobs 1` for serial execution.

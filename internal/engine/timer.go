@@ -1,0 +1,117 @@
+package engine
+
+import (
+	"container/heap"
+	"errors"
+	"fmt"
+	"time"
+)
+
+const maxDelayMs = 36500 * 24 * 60 * 60 * 1000
+
+// Retry limits total physical attempts, including the first one.
+type Retry struct {
+	Attempts    int   `json:"attempts"`
+	DelayMs     int64 `json:"delayMs"`
+	MaxDelayMs  int64 `json:"maxDelayMs"`
+	Exponential bool  `json:"exponential,omitempty"`
+}
+
+func (r *Retry) valid() bool {
+	return r == nil || (r.Attempts >= 1 && r.Attempts <= 1000 &&
+		r.DelayMs >= 0 && r.DelayMs <= maxDelayMs && r.MaxDelayMs >= 0 && r.MaxDelayMs <= maxDelayMs)
+}
+
+// Only a recorded handler or process failure can release another attempt.
+// Missing outcomes, cancellation and protocol errors are never retryable.
+func (n *Node) retryAt(at int64, result Result) int64 {
+	p := n.Retry
+	if p == nil || n.Attempts >= p.Attempts || result.Error == "" || result.Failure == nil {
+		return 0
+	}
+	if k := result.Failure.Kind; k != "handler" && k != "process" {
+		return 0
+	}
+	delay := min(p.DelayMs, p.MaxDelayMs)
+	if p.Exponential && delay > 0 {
+		for i := 1; i < n.Attempts && delay < p.MaxDelayMs; i++ {
+			delay = min(2*delay, p.MaxDelayMs)
+		}
+	}
+	return at + 1000*delay
+}
+
+type Timer struct {
+	Invocation ID    `json:"invocation"`
+	Deadline   int64 `json:"deadline"` // Unix microseconds
+}
+
+// WaitingError is a successful suspension. A fresh owner may replay the
+// prefix before the deadline, but must not append anything until it is due.
+type WaitingError struct {
+	WakeAt int64 `json:"wakeAt"`
+}
+
+func (w *WaitingError) Error() string {
+	return fmt.Sprintf("waiting until %s", time.UnixMicro(w.WakeAt).UTC().Format(time.RFC3339Nano))
+}
+
+var errLiveScope = errors.New("cannot suspend a run with a live mutable workspace; close the workspace before waiting")
+
+// The trace owns the queue so inspection and replay check exactly the same
+// firings. Order equal deadlines by first demand, never map iteration.
+type timers []Timer
+
+func (q timers) Len() int { return len(q) }
+func (q timers) Less(i, j int) bool {
+	return q[i].Deadline < q[j].Deadline ||
+		(q[i].Deadline == q[j].Deadline && q[i].Invocation < q[j].Invocation)
+}
+func (q timers) Swap(i, j int) { q[i], q[j] = q[j], q[i] }
+func (q *timers) Push(v any)   { *q = append(*q, v.(Timer)) }
+func (q *timers) Pop() any {
+	last := len(*q) - 1
+	item := (*q)[last]
+	*q = (*q)[:last]
+	return item
+}
+
+func (t *Trace) schedule(timer Timer, at int64) error {
+	id := timer.Invocation
+	if id < 1 || int(id) > len(t.Nodes) || timer.Deadline < at || timer.Deadline-at > maxDelayMs*1000 {
+		return fmt.Errorf("invalid timer for invocation %d", id)
+	}
+	n := &t.Nodes[id-1]
+	if n.Kind != "timer" || n.Status != "pending" {
+		return fmt.Errorf("unexpected timer for invocation %d", id)
+	}
+	if err := t.ready(n); err != nil {
+		return err
+	}
+	n.Timing = &Timing{StartedAt: at}
+	n.Status, n.Deadline = Waiting, timer.Deadline
+	heap.Push(&t.timers, timer)
+	return nil
+}
+
+func (t *Trace) fire(e Event) error {
+	if len(e.Timers) != 1 || len(t.timers) == 0 || e.Timers[0] != t.timers[0] || e.At < t.timers[0].Deadline {
+		return errors.New("unexpected timer firing")
+	}
+	timer := heap.Pop(&t.timers).(Timer)
+	n := &t.Nodes[timer.Invocation-1]
+	t.Status, t.WakeAt = "running", 0
+	if n.Kind == "timer" {
+		if len(e.Attempts) != 0 {
+			return errors.New("unexpected attempt for sleep")
+		}
+		n.Status, n.EndedAt = "passed", e.At
+		n.DurationUs = e.At - n.StartedAt
+		return nil
+	}
+	if len(e.Attempts) != 1 || e.Attempts[0].Invocation != n.ID {
+		return errors.New("missing retry dispatch")
+	}
+	n.Status, n.Deadline = "pending", 0
+	return t.dispatch(e.Attempts, e.At)
+}

@@ -67,7 +67,7 @@ func (r *recorder) observe(o engine.Observation) {
 	defer r.mu.Unlock()
 	if o.Status != "" {
 		p := r.progress[o.ID]
-		p.ID, p.Status = o.ID, o.Status
+		p.ID, p.Status, p.Attempt = o.ID, o.Status, o.Attempt
 		if o.Status == "running" {
 			p.StartedAt = o.At
 		} else {
@@ -88,12 +88,12 @@ func (r *recorder) observe(o engine.Observation) {
 		n = 0
 	}
 	if n > 0 {
-		r.logs = append(r.logs, Log{o.ID, o.At, o.Stream, string(o.Bytes[:n])})
+		r.logs = append(r.logs, Log{o.Attempt, o.ID, o.At, o.Stream, string(o.Bytes[:n])})
 		r.bytes += n
 		r.entries++
 	}
 	if n < len(o.Bytes) {
-		r.logs = append(r.logs, Log{o.ID, o.At, "system", "Run log limit reached. Further output is available only in the terminal."})
+		r.logs = append(r.logs, Log{o.Attempt, o.ID, o.At, "system", "Run log limit reached. Further output is available only in the terminal."})
 		r.bytes = maxBytes + 1
 	}
 }

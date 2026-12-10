@@ -1,3 +1,4 @@
+import type { Retry } from "../internal/orchestration/durable.ts"
 import type { schedule as key, Kind, Task, createResolver } from "../internal/orchestration/sdk.ts"
 
 export const handler = Symbol("handler")
@@ -10,6 +11,7 @@ export type Host = {
   scope: (next?: number) => number
   declare: (kind: Kind, name: string, parent: number, data: number[], control: number[], handler: string) => number
   settle: (id: number, status: "passed" | "failed" | "blocked") => void
+  retry: (id: number, policy: Retry) => void
   request: (id: number, input: string, arity: number) => Promise<string>
 }
 
@@ -27,6 +29,9 @@ export const hooks = {
   get __nebulaScope() { return current().scope },
   get __nebulaDeclare() { return current().declare },
   get __nebulaSettle() { return current().settle },
+  __nebulaRetry(id: number, attempts: number, delayMs: number, maxDelayMs: number, exponential: boolean) {
+    current().retry(id, { attempts, delayMs, maxDelayMs, exponential })
+  },
   get __nebulaRequest() { return current().request },
 }
 

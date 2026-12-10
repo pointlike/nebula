@@ -54,6 +54,9 @@ func versionForRun(ctx context.Context, run *engine.Run) (string, error) {
 		}
 		run.History = loadedHistory{run.History, events}
 		if len(events) != 0 && strings.HasPrefix(events[0].Definition, legacyVersion+":") {
+			if run.ExpectedVersion != 0 {
+				return "", engine.ErrDiverged
+			}
 			return legacyVersion, nil
 		}
 	}
@@ -69,9 +72,9 @@ func (h loadedHistory) Load(context.Context, string) ([]engine.Event, error) {
 	return h.events, nil
 }
 
-// Named imports tree-shake the workspace module away, but a namespace
-// import can observe the entire build export list. On a v2 mismatch try
-// the original exports, accepting only an exact recorded bundle digest.
+// Both the SDK and the build module gained exports observable through
+// namespace imports. Rebundle only on a mismatch, using the exact same
+// source graph, and accept a fallback only for an exact recorded digest.
 func (h loadedHistory) compatibleBuild(p *Program) *Program {
 	if len(h.events) == 0 {
 		return p
@@ -81,9 +84,12 @@ func (h loadedHistory) compatibleBuild(p *Program) *Program {
 	}
 	if !matches(p) {
 		modules := p.modules
-		modules.originalBuild = true
-		if old, err := modules.bundle(); err == nil && matches(old) {
-			return old
+		modules.cached, modules.originalSDK = true, true
+		for _, originalBuild := range []bool{false, true} {
+			modules.originalBuild = originalBuild
+			if old, err := modules.bundle(); err == nil && matches(old) {
+				return old
+			}
 		}
 	}
 	return p

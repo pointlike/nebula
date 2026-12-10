@@ -66,6 +66,16 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, prepare
 			p = h.compatibleBuild(p)
 		}
 		run.Definition = fmt.Sprintf("%s:%x:%x:%x", version, p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
+		// Check a saved wake-up before evaluating any module code.
+		if run.ExpectedVersion != 0 {
+			h, ok := run.History.(loadedHistory)
+			if !ok || len(h.events) != run.ExpectedVersion || h.events[len(h.events)-1].Kind != engine.Waiting {
+				return nil, engine.ErrConflict
+			}
+			if h.events[0].Definition != run.Definition {
+				return nil, engine.ErrDiverged
+			}
+		}
 	}
 	vm := sobek.New()
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
@@ -125,9 +135,19 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, prepare
 	}); err != nil {
 		return nil, err
 	}
+	var policies map[engine.ID]*engine.Retry
+	if err := vm.Set("__nebulaRetry", func(id engine.ID, attempts int, delayMs, maxDelayMs int64, exponential bool) {
+		if policies == nil {
+			policies = make(map[engine.ID]*engine.Retry)
+		}
+		policies[id] = &engine.Retry{Attempts: attempts, DelayMs: delayMs, MaxDelayMs: maxDelayMs, Exponential: exponential}
+	}); err != nil {
+		return nil, err
+	}
 	err = vm.Set("__nebulaRequest", func(id engine.ID, payload string) *sobek.Promise {
 		promise, resolve, reject := vm.NewPromise()
-		turn.Commands = append(turn.Commands, engine.Command{ID: id, Input: json.RawMessage(payload)})
+		turn.Commands = append(turn.Commands, engine.Command{ID: id, Input: json.RawMessage(payload), Retry: policies[id]})
+		delete(policies, id)
 		pending[id] = reply{resolve, reject}
 		return promise
 	})

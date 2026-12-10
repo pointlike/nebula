@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { Maximize, Minus, Plus, Zap } from "lucide-solid"
-import { elapsed, label, Selection, Status, Step, StepIcon } from "./model"
+import { elapsed, label, time, Selection, Status, Step, StepIcon } from "./model"
 
 // IDs are in topological order. Assign each invocation to the first column
 // after its dependencies, then center the columns on a common axis.
@@ -110,7 +110,8 @@ export function Graph(p: Selection) {
               <strong>{node.name}</strong>
               <small>
                 <Show when={node.cache?.status === "hit"}><Zap />Cached · </Show>
-                {node.startedAt ? elapsed(node, p.now) : node.kind === "step" ? label(node.status) : label(node.kind)}
+                {node.status === "waiting" && node.deadline ? `${node.kind === "timer" ? "Due" : "Retry"} ${time(node.deadline)}` :
+                  node.startedAt ? elapsed(node, p.now) : node.kind === "step" ? label(node.status) : label(node.kind)}
               </small>
             </div>
             <Status value={node.status} />

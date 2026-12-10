@@ -37,10 +37,10 @@ func (r Runner) Handler(project string, disabled bool) engine.Handler {
 	return func(ctx context.Context, payload json.RawMessage) (engine.Result, error) {
 		var spec Command
 		if err := json.Unmarshal(payload, &spec); err != nil {
-			return engine.Result{}, fmt.Errorf("decode exec: %w", err)
+			return engine.Result{}, engine.InvalidInput(fmt.Errorf("decode exec: %w", err))
 		}
 		if err := spec.validate(); err != nil {
-			return engine.Result{}, err
+			return engine.Result{}, engine.InvalidInput(err)
 		}
 		var result engine.Result
 		var ref *artifact.Ref

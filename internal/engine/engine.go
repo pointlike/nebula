@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -21,7 +22,7 @@ func Step[I, O any](fn func(context.Context, I) (O, error)) Handler {
 	return func(ctx context.Context, payload json.RawMessage) (Result, error) {
 		var input I
 		if err := json.Unmarshal(payload, &input); err != nil {
-			return Result{}, fmt.Errorf("decode input: %w", err)
+			return Result{}, InvalidInput(fmt.Errorf("decode input: %w", err))
 		}
 		return encode(fn(ctx, input))
 	}
@@ -36,10 +37,10 @@ func Step2[A, B, O any](fn func(context.Context, A, B) (O, error)) Handler {
 		// would silently accept missing or extra arguments.
 		args := []any{&a, &b}
 		if err := json.Unmarshal(payload, &args); err != nil {
-			return Result{}, fmt.Errorf("decode input: %w", err)
+			return Result{}, InvalidInput(fmt.Errorf("decode input: %w", err))
 		}
 		if len(args) != 2 {
-			return Result{}, errors.New("expected two step arguments")
+			return Result{}, InvalidInput(errors.New("expected two step arguments"))
 		}
 		return encode(fn(ctx, a, b))
 	}
@@ -50,17 +51,31 @@ func encode[O any](output O, err error) (Result, error) {
 		return Result{}, err
 	}
 	data, err := json.Marshal(output)
-	return Result{Output: data}, err
+	if err != nil {
+		return Result{}, protocolError{"invalid-result", err}
+	}
+	return Result{Output: data}, nil
 }
 
 type Command struct {
-	ID    ID
-	Input json.RawMessage
+	Retry   *Retry
+	attempt int
+	ID      ID
+	Input   json.RawMessage
 }
 
 const PreviewLimit = 16 << 10
 
+// Checkpoint describes private recovery data without exposing its contents.
+type Checkpoint struct {
+	Hash string `json:"hash"`
+	Size int    `json:"size"`
+}
+
 type Result struct {
+	Attempt    int         `json:"attempt,omitempty"`
+	RetryAt    int64       `json:"retryAt,omitempty"`
+	Checkpoint *Checkpoint `json:"checkpoint,omitempty"`
 	// Set by the engine, regardless of what the handler returns.
 	Invocation ID              `json:"invocation,omitempty"`
 	Output     json.RawMessage `json:"output,omitempty"`
@@ -95,6 +110,13 @@ type Run struct {
 	Definition string
 	History    History
 	Resume     bool
+	// ExpectedVersion pins an automatic wake to a specific waiting prefix.
+	ExpectedVersion int
+	// ResumeKey routes a suspension to a matching host. ResumeData holds
+	// opaque adapter state, serialized privately only when suspending.
+	ResumeKey  string
+	ResumeData func() ([]byte, error)
+	Private    bool // suppress inspection previews
 	Steps      Registry
 	// Optional factories keyed by pipeline handler, local to one execution.
 	Scopes      map[string]func() *Scope
@@ -129,14 +151,19 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 			}
 		}()
 	}
-	var pool *workers
+	s := scheduler{journal: j, run: r}
+	defer func() {
+		if s.pool != nil {
+			s.pool.stop()
+		}
+	}()
 	var results []Result
 	for ctx.Err() == nil {
 		turn, err := next(results)
 		if ctx.Err() != nil {
 			break
 		}
-		if j.version == len(j.past) && len(turn.Commands) != 0 {
+		if j.version == len(j.past) && (len(turn.Commands) != 0 || len(j.trace.timers) != 0) {
 			if err := r.checkResume(j.trace.Nodes, turn.Settled); err != nil {
 				return nil, err
 			}
@@ -148,15 +175,17 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 		if err != nil || cleanup != nil || turn.Output != nil {
 			// A rejected root (e.g. Promise.all) can leave other attempts
 			// outstanding. Record their outcomes without resuming the VM.
-			remaining := pool.drain()
+			remaining := s.pool.drain()
 			if ctx.Err() != nil {
 				return nil, j.cancel(ctx, remaining)
 			}
 			return j.finish(ctx, turn, err, cleanup, remaining)
 		}
 
+		var commands []Command
 		if len(turn.Commands) != 0 {
-			if err := j.dispatch(ctx, turn); err != nil {
+			commands, err = s.dispatch(ctx, turn)
+			if err != nil {
 				return nil, err
 			}
 		} else if len(turn.Invocations) != 0 || len(turn.Settled) != 0 {
@@ -165,41 +194,20 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 				return nil, err
 			}
 		}
-		if j.replaying() {
-			results = EventAt(j.past, j.version).Results
-			if err := j.commit(ctx, Event{Kind: Completed}); err != nil {
-				return nil, err
-			}
-			continue
-		}
-
-		if len(turn.Commands) == 1 && j.trace.pending == 1 {
-			// No other work can make progress. Keep serial pipelines inline.
-			cmd := turn.Commands[0]
-			results = []Result{r.work(ctx, cmd, r.handler(&j.trace.Nodes[cmd.ID-1]))}
-		} else {
-			if pool == nil {
-				pool = newWorkers(ctx, r)
-				defer pool.stop()
-			}
-			pool.submit(turn.Commands, j.trace.Nodes)
-			results = pool.take()
-		}
-		if ctx.Err() != nil {
-			return nil, j.cancel(ctx, append(results, pool.drain()...))
-		}
-		if err := j.commit(ctx, Event{Kind: Completed, Results: results}); err != nil {
+		results, err = s.await(ctx, commands)
+		if err != nil {
 			return nil, err
 		}
 	}
-	return nil, j.cancel(ctx, pool.drain())
+	return nil, j.cancel(ctx, s.pool.drain())
 }
 
 func (r Run) validate(j *journal, turn Turn) error {
+	pending := j.trace.pending + len(j.trace.timers)
 	switch {
-	case turn.Output != nil && (len(turn.Commands) != 0 || j.trace.pending != 0):
+	case turn.Output != nil && (len(turn.Commands) != 0 || pending != 0):
 		return errors.New("pipeline returned with unjoined work")
-	case turn.Output == nil && len(turn.Commands) == 0 && j.trace.pending == 0:
+	case turn.Output == nil && len(turn.Commands) == 0 && pending == 0:
 		return errors.New("pipeline stalled: pending promise with no ready steps")
 	case turn.Output != nil && !json.Valid(turn.Output):
 		return errors.New("pipeline did not return JSON")
@@ -211,14 +219,17 @@ func (r Run) validate(j *journal, turn Turn) error {
 		if !json.Valid(cmd.Input) {
 			return fmt.Errorf("invocation %d: invalid JSON input", cmd.ID)
 		}
-		if j.replaying() && j.past[j.version].Kind == Dispatched {
-			continue
-		}
 		step := invocation(j.trace.Nodes, turn.Invocations, cmd.ID)
 		if step == nil {
 			return fmt.Errorf("unknown invocation %d", cmd.ID)
 		}
+		if step.Kind == "timer" || (j.replaying() && j.past[j.version].Kind == Dispatched) {
+			continue
+		}
 		if r.Steps[step.target()] == nil {
+			if cmd.Retry != nil {
+				return fmt.Errorf("step %q is not registered for retries", step.target())
+			}
 			if closed == nil && len(turn.Settled) != 0 {
 				closed = settledIDs(turn.Settled)
 			}
@@ -228,21 +239,6 @@ func (r Run) validate(j *journal, turn Turn) error {
 		}
 	}
 	return nil
-}
-
-func (j *journal) dispatch(ctx context.Context, turn Turn) error {
-	attempts := make([]Attempt, len(turn.Commands))
-	replay := j.replaying()
-	for i, cmd := range turn.Commands {
-		attempts[i] = Attempt{Invocation: cmd.ID, Number: 1}
-		if j.store != nil {
-			attempts[i].InputHash = digest(cmd.Input)
-			if !replay && len(cmd.Input) <= PreviewLimit {
-				attempts[i].Input = cmd.Input
-			}
-		}
-	}
-	return j.commit(ctx, Event{Kind: Dispatched, Changes: turn.Changes, Attempts: attempts})
 }
 
 func execute(ctx context.Context, handler Handler, input json.RawMessage) Result {
@@ -265,16 +261,23 @@ func (r Run) work(ctx context.Context, cmd Command, handler Handler) Result {
 	if err := ctx.Err(); err != nil {
 		return notStarted(cmd.ID, err)
 	}
+	attempt := max(1, cmd.attempt)
 	var timing *Timing
 	if r.History != nil || r.Observe != nil {
 		timing = &Timing{StartedAt: time.Now().UnixMicro()}
 	}
 	if r.Observe != nil {
-		r.Observe(Observation{ID: cmd.ID, At: timing.StartedAt, Status: "running"})
-		ctx = context.WithValue(ctx, observerKey{}, observer{cmd.ID, r.Observe})
+		r.Observe(Observation{Attempt: attempt, ID: cmd.ID, At: timing.StartedAt, Status: "running"})
+		ctx = context.WithValue(ctx, observerKey{}, observer{attempt, cmd.ID, r.Observe})
+	}
+	if cmd.Retry != nil {
+		// A handler may use the input buffer as scratch space. Every
+		// physical attempt must receive the original command bytes.
+		cmd.Input = slices.Clone(cmd.Input)
 	}
 	result := execute(ctx, handler, cmd.Input)
-	result.Invocation = cmd.ID
+	result.Invocation, result.Attempt, result.RetryAt = cmd.ID, attempt, 0
+	result.Checkpoint = nil
 	if timing != nil {
 		timing.EndedAt = time.Now().UnixMicro()
 		result.Timing = timing
@@ -284,7 +287,7 @@ func (r Run) work(ctx context.Context, cmd Command, handler Handler) Result {
 		if result.Error != "" {
 			status = "failed"
 		}
-		r.Observe(Observation{ID: cmd.ID, At: timing.EndedAt, Status: status})
+		r.Observe(Observation{Attempt: attempt, ID: cmd.ID, At: timing.EndedAt, Status: status})
 	}
 	return result
 }

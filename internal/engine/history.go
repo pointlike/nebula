@@ -41,9 +41,9 @@ type Invocation struct {
 func (v Invocation) target() string { return cmp.Or(v.Handler, v.Name) }
 
 // An attempt identifies physical work, distinct from its logical invocation.
-// The local engine makes one attempt and never retries ambiguous effects.
 type Attempt struct {
 	Invocation ID              `json:"invocation"`
+	Retry      *Retry          `json:"retry,omitempty"`
 	Number     int             `json:"number"`
 	InputHash  string          `json:"inputHash"`
 	Input      json.RawMessage `json:"input,omitempty"`
@@ -66,13 +66,20 @@ type Event struct {
 	At         int64  `json:"at,omitempty"`
 	Definition string `json:"definition,omitempty"`
 	Changes
-	Attempts []Attempt `json:"attempts,omitempty"`
+	Timers []Timer `json:"timers,omitempty"`
+	WakeAt int64   `json:"wakeAt,omitempty"`
+	// Adapter data is private and is never part of the journal.
+	ResumeKey  string    `json:"-"`
+	ResumeData []byte    `json:"-"`
+	Private    bool      `json:"-"`
+	Attempts   []Attempt `json:"attempts,omitempty"`
 	// Completed contains one ordered delivery. Terminal events may contain
 	// undelivered outcomes collected while stopping the remaining workers.
-	Results    []Result `json:"results,omitempty"`
-	OutputHash string   `json:"outputHash,omitempty"`
-	Failure    string   `json:"failure,omitempty"`
-	Issue      *Failure `json:"issue,omitempty"`
+	Results     []Result `json:"results,omitempty"`
+	OutputHash  string   `json:"outputHash,omitempty"`
+	FailureHash string   `json:"failureHash,omitempty"`
+	Failure     string   `json:"failure,omitempty"`
+	Issue       *Failure `json:"issue,omitempty"`
 }
 
 const (
@@ -80,6 +87,8 @@ const (
 	Dispatched = "dispatched"
 	Advanced   = "advanced"
 	Completed  = "completed"
+	Waiting    = "waiting"
+	Fired      = "fired"
 	Finished   = "finished"
 	Canceled   = "canceled"
 )
@@ -117,10 +126,11 @@ type journal struct {
 	past    []Event
 	version int
 	trace   Trace
+	private bool
 }
 
 func (r Run) open(ctx context.Context) (*journal, error) {
-	j := &journal{store: r.History, verify: r.Verify, id: r.ID}
+	j := &journal{store: r.History, verify: r.Verify, id: r.ID, private: r.Private}
 	if r.History == nil && (r.Resume || r.ID != "") {
 		return nil, errors.New("a named run requires history")
 	}
@@ -138,6 +148,9 @@ func (r Run) open(ctx context.Context) (*journal, error) {
 		if events[len(events)-1].Kind == Canceled {
 			return nil, ErrCanceled
 		}
+		if r.ExpectedVersion != 0 && (len(events) != r.ExpectedVersion || events[len(events)-1].Kind != Waiting) {
+			return nil, ErrConflict
+		}
 		j.past = events
 	}
 	return j, j.commit(ctx, Event{Kind: Started, Definition: r.Definition})
@@ -149,13 +162,14 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 	if j.replaying() {
 		want := EventAt(j.past, j.version)
 		if want.Kind != event.Kind || want.Definition != event.Definition ||
+			want.WakeAt != event.WakeAt || !slices.Equal(want.Timers, event.Timers) ||
 			want.OutputHash != event.OutputHash || want.Failure != event.Failure ||
 			!slices.EqualFunc(want.Attempts, event.Attempts, sameAttempt) || !slices.Equal(want.Settled, event.Settled) ||
 			!slices.EqualFunc(want.Invocations, event.Invocations, sameInvocation) {
 			return fmt.Errorf("%w at event %d (%s)", ErrDiverged, j.version+1, want.Kind)
 		}
 		event = want
-	} else if j.store != nil {
+	} else if j.store != nil && event.At == 0 {
 		event.At = time.Now().UnixMicro()
 	}
 	if err := j.trace.apply(event); err != nil {
@@ -187,6 +201,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 			ctx, stop = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stop()
 		}
+		event.Private = j.private
 		if err := j.store.Append(ctx, j.id, j.version, event); err != nil {
 			return fmt.Errorf("record %s for run %q: %w", event.Kind, j.id, err)
 		}
@@ -208,7 +223,8 @@ func (j *journal) cancel(ctx context.Context, results []Result) error {
 func sameAttempt(a, b Attempt) bool {
 	// Input is an optional inspection preview. Only the full digest is a
 	// replay invariant, including for histories written without previews.
-	return a.Invocation == b.Invocation && a.Number == b.Number && a.InputHash == b.InputHash
+	return a.Invocation == b.Invocation && a.Number == b.Number && a.InputHash == b.InputHash &&
+		(a.Retry == b.Retry || a.Retry != nil && b.Retry != nil && *a.Retry == *b.Retry)
 }
 
 func sameInvocation(a, b Invocation) bool {

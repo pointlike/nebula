@@ -1,7 +1,7 @@
 // Sobek binds one resolver per VM. Node binds one per simulation.
 import { bindTasks, hooks } from "../../sdk/runtime.ts"
 
-export type Kind = "step" | "pipeline" | "join"
+export type Kind = "step" | "pipeline" | "join" | "timer"
 export const schedule = Symbol("schedule")
 export const lazy = bindTasks(schedule, createResolver)
 type Pending<T> = { id: number, output: Promise<T> }

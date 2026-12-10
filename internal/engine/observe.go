@@ -18,12 +18,29 @@ type Failure struct {
 	ExitCode *int   `json:"exitCode,omitempty"`
 }
 
+// A wire error is not a handler failure. In particular, output encoding
+// can fail after a successful side effect and must never trigger a retry.
+type protocolError struct {
+	kind string
+	error
+}
+
+func (e protocolError) Unwrap() error { return e.error }
+
+// InvalidInput marks a handler's decoding or argument validation error.
+func InvalidInput(err error) error { return protocolError{"invalid-input", err} }
+
 func classify(err error) *Failure {
+	var protocol protocolError
 	var process interface{ ExitCode() int }
 	switch {
+	case errors.As(err, &protocol):
+		return &Failure{Kind: protocol.kind}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &Failure{Kind: "timeout"}
-	case errors.Is(err, context.Canceled):
+	case errors.Is(err, ErrIndeterminate), errors.Is(err, ErrConflict), errors.Is(err, ErrDiverged):
+		return &Failure{Kind: "indeterminate"}
+	case errors.Is(err, context.Canceled), errors.Is(err, ErrCanceled):
 		return &Failure{Kind: "canceled"}
 	case errors.As(err, &process):
 		code := process.ExitCode()
@@ -36,18 +53,20 @@ func classify(err error) *Failure {
 // Observation is advisory progress, never a replay decision. Observers must
 // accept concurrent calls and copy Bytes before returning if retaining it.
 type Observation struct {
-	ID     ID
-	At     int64
-	Status string
-	Stream string
-	Bytes  []byte
+	Attempt int
+	ID      ID
+	At      int64
+	Status  string
+	Stream  string
+	Bytes   []byte
 }
 
 type observerKey struct{}
 
 type observer struct {
-	id   ID
-	emit func(Observation)
+	attempt int
+	id      ID
+	emit    func(Observation)
 }
 
 type logWriter struct {
@@ -65,7 +84,7 @@ func LogWriter(ctx context.Context, stream string, out io.Writer) io.Writer {
 }
 
 func (w logWriter) Write(data []byte) (int, error) {
-	w.emit(Observation{ID: w.id, At: time.Now().UnixMicro(), Stream: w.stream, Bytes: data})
+	w.emit(Observation{Attempt: w.attempt, ID: w.id, At: time.Now().UnixMicro(), Stream: w.stream, Bytes: data})
 	if w.out == nil {
 		return len(data), nil
 	}

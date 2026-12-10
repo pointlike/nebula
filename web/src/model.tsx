@@ -6,21 +6,23 @@ import {
 
 export type Times = { startedAt?: number; endedAt?: number; status: string }
 export type Run = Times & {
-  id: string; name: string; heartbeat?: number; canceling?: boolean
+  id: string; name: string; wakeAt?: number; heartbeat?: number; canceling?: boolean
   version: number; logCursor: number
 }
+type Failure = { kind: string; exitCode?: number }
+type Attempt = Times & { number: number; queuedAt?: number; error?: string; failure?: Failure; retryAt?: number }
 export type Step = Times & {
   id: number; name: string; kind: string; handler?: string; parent?: number
   data?: number[]; control?: number[]; queuedAt?: number; attempts?: number
   queueUs?: number; durationUs?: number; error?: string
-  failure?: { kind: string; exitCode?: number }
+  failure?: Failure; deadline?: number; history?: Attempt[]; retry?: { attempts: number }
   cache?: { status: string; key?: string; reason?: string }
 }
-export type Values = { inputHash: string; input?: unknown; output?: unknown; size?: number }
+export type Values = { inputHash: string; outputHash?: string; input?: unknown; output?: unknown; size?: number }
 export type Detail = Times & {
   invocations: Step[] | null; error?: string; values?: Record<number, Values>
 }
-export type Log = { id: number; at: number; stream: string; text: string }
+export type Log = { id: number; attempt?: number; at: number; stream: string; text: string }
 export type Artifact = { kind: "tree"; digest: string; size: number }
 export type Selection = { nodes: Step[]; selected?: number; select: (id: number) => void; now: number }
 
@@ -40,7 +42,7 @@ export function duration(us?: number) {
 }
 
 export function elapsed(item: Times, now: number) {
-  const end = item.endedAt || (item.status === "running" ? now : undefined)
+  const end = item.endedAt || (item.status === "running" || item.status === "waiting" ? now : undefined)
   return item.startedAt && end ? duration(end - item.startedAt) : "—"
 }
 
@@ -48,6 +50,7 @@ export function size(bytes: number) {
   return bytes < 1024 ? `${bytes} B` : `${+(bytes / 1024).toFixed(1)} KiB`
 }
 
+export const dateTime = (us: number) => new Date(us / 1000).toLocaleString()
 export const time = (us: number) => new Date(us / 1000).toLocaleTimeString("en-GB")
 export const label = (status: string) => status === "dispatched" ? "Queued" : status[0].toUpperCase() + status.slice(1)
 
@@ -58,7 +61,7 @@ export function Status(p: { value: string; badge?: boolean }) {
       <Match when={p.value === "failed"}><X /></Match>
       <Match when={p.value === "running"}><LoaderCircle class="spin" /></Match>
       <Match when={["blocked", "canceled", "interrupted"].includes(p.value)}><Ban /></Match>
-      <Match when={p.value === "dispatched"}><Clock3 /></Match>
+      <Match when={p.value === "dispatched" || p.value === "waiting"}><Clock3 /></Match>
     </Switch>
     <Show when={p.badge}>{label(p.value)}</Show>
   </span>
@@ -74,6 +77,7 @@ export function StepIcon(p: { node: Step }) {
   const target = () => stepType(p.node)
   return <span class="step-icon" data-type={target()}>
     <Switch fallback={<SquareFunction />}>
+      <Match when={p.node.kind === "timer"}><Clock3 /></Match>
       <Match when={p.node.kind === "join"}><GitMerge /></Match>
       <Match when={p.node.kind === "pipeline"}><Workflow /></Match>
       <Match when={target() === "source" || target() === "readText"}><Folder /></Match>

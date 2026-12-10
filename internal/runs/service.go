@@ -16,6 +16,7 @@ var ErrNotFound = errors.New("run not found")
 // so losing an update cannot affect recovery or claim a dispatch.
 type Store interface {
 	engine.History
+	InspectEvents(context.Context, string, bool) ([]engine.Event, error)
 	List(context.Context) ([]Summary, error)
 	Revision(context.Context) (int64, error)
 	Activity(context.Context, string) (Activity, error)
@@ -29,6 +30,7 @@ type Store interface {
 type Service struct{ Store Store }
 
 type Summary struct {
+	WakeAt    int64  `json:"wakeAt,omitempty"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Status    string `json:"status"`
@@ -41,8 +43,9 @@ type Summary struct {
 }
 
 type Progress struct {
-	ID     engine.ID `json:"id"`
-	Status string    `json:"status"`
+	Attempt int       `json:"attempt,omitempty"`
+	ID      engine.ID `json:"id"`
+	Status  string    `json:"status"`
 	engine.Timing
 }
 
@@ -52,10 +55,11 @@ type Activity struct {
 }
 
 type Log struct {
-	ID     engine.ID `json:"id"`
-	At     int64     `json:"at"`
-	Stream string    `json:"stream"`
-	Text   string    `json:"text"`
+	Attempt int       `json:"attempt,omitempty"`
+	ID      engine.ID `json:"id"`
+	At      int64     `json:"at"`
+	Stream  string    `json:"stream"`
+	Text    string    `json:"text"`
 }
 
 type LogPage struct {
@@ -69,10 +73,11 @@ type Detail struct {
 }
 
 type Values struct {
-	InputHash string          `json:"inputHash"`
-	Input     json.RawMessage `json:"input,omitempty"`
-	Output    json.RawMessage `json:"output,omitempty"`
-	Size      int             `json:"size,omitempty"`
+	OutputHash string          `json:"outputHash,omitempty"`
+	InputHash  string          `json:"inputHash"`
+	Input      json.RawMessage `json:"input,omitempty"`
+	Output     json.RawMessage `json:"output,omitempty"`
+	Size       int             `json:"size,omitempty"`
 }
 
 const staleAfter = 5 * time.Second
@@ -94,7 +99,7 @@ func (s Service) Cancel(ctx context.Context, id string) (bool, error) {
 }
 
 func (s Service) Inspect(ctx context.Context, id string, values bool) (Detail, error) {
-	events, err := s.Store.Load(ctx, id)
+	events, err := s.Store.InspectEvents(ctx, id, values)
 	if err != nil {
 		return Detail{}, err
 	}
@@ -122,11 +127,16 @@ func (s Service) Inspect(ctx context.Context, id string, values bool) (Detail, e
 		for i := range events {
 			e := engine.EventAt(events, i)
 			for _, a := range e.Attempts {
-				detail.Values[a.Invocation] = Values{InputHash: a.InputHash, Input: a.Input}
+				if a.Number == 1 {
+					detail.Values[a.Invocation] = Values{InputHash: a.InputHash, Input: a.Input}
+				}
 			}
 			for _, result := range e.Results {
 				v := detail.Values[result.Invocation]
 				v.Size = len(result.Output)
+				if result.Error == "" && result.Checkpoint != nil {
+					v.OutputHash, v.Size = result.Checkpoint.Hash, result.Checkpoint.Size
+				}
 				if v.Size <= engine.PreviewLimit {
 					v.Output = result.Output
 				}
@@ -144,7 +154,7 @@ func applyProgress(nodes []engine.Node, updates []Progress) {
 			continue
 		}
 		n := &nodes[update.ID-1]
-		if n.Status != "dispatched" {
+		if n.Status != "dispatched" || (update.Attempt != 0 && update.Attempt != n.Attempts) {
 			continue
 		}
 		n.Timing, n.Status = &update.Timing, update.Status

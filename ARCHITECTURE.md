@@ -84,8 +84,8 @@ by the operator. Pipeline code cannot choose another path. Separate
 registries let tests substitute fixtures.
 
 The embedded VM has no Node module loader, filesystem, network, process or
-timer APIs. We remove `Date` and `Math.random`; future time and randomness
-requests should return recorded values. Direct I/O in orchestration would run
+native timer APIs. We remove `Date` and `Math.random`. The SDK's `sleep`
+asks the scheduler for a recorded timer. Direct I/O in orchestration would run
 again on replay, possibly duplicating a write or choosing a different branch.
 
 ### Local modules and positional arguments
@@ -129,7 +129,7 @@ wire format and the position of mock metadata predictable.
    demand. A step request queues a name and a JSON payload, returning a pending
    promise to the SDK. No live JS objects cross into handlers.
 3. The [engine](internal/engine/engine.go) validates the graph, grants and JSON
-   inputs before dispatch. A lone command runs inline. Overlapping dispatches
+   inputs before dispatch. A lone command can run inline. Overlapping dispatches
    share a [FIFO queue](internal/engine/workers.go) with at most `--jobs` active
    handlers, defaulting to `max(2, GOMAXPROCS)`. The VM's owning goroutine takes
    the available results together and resolves promises by invocation ID. Each
@@ -176,6 +176,11 @@ failures reach the pipeline through the usual rejection path, so `catch` and
 boundaries alongside the payload, so a mock for a single array argument
 receives one array. Calls record JSON snapshots of the typed `args` tuple
 in dispatch order. A blocked consumer appears in the trace but has no call.
+
+Sleeps and retries share a virtual clock scoped to the simulation. The adapter
+advances to the next deadline after draining ready requests. Each call records
+`attempt` and `elapsedMs` alongside the same logical invocation ID. Aborted
+or timed-out mocks and JSON serialization errors are not retried.
 
 This tests orchestration in a trusted Node process. The Go integration tests
 cover the VM's import restrictions, worker limits, cancellation and SQLite
@@ -290,11 +295,13 @@ applies the same transitions during execution and `inspect`:
 | Event | Information recorded | When it is committed |
 | --- | --- | --- |
 | `started` | Fingerprint of the compiled script including SDK, input bytes and host profile | Once per run ID |
-| `dispatched` | New invocations, orchestration settlements, ordered attempt IDs, input hashes and small input previews | Before any handler in the dispatch can run |
-| `completed` | Invocation IDs, JSON outputs or structured failures, handler timings and cache decisions in delivery order | Before those results reach the VM |
+| `dispatched` | New invocations, settlements, attempt IDs, input hashes, retry policies and sleep deadlines | Before any handler in the dispatch can run |
+| `completed` | Ordered physical outcomes, checkpoint hashes, timings, cache decisions and any retry deadlines | Before final results reach the VM |
+| `waiting` | Earliest pending deadline in Unix microseconds | When only future timers remain and the VM can exit |
+| `fired` | A timer's invocation and deadline, plus a new attempt for a retry | Before resolving a sleep or starting another attempt |
 | `advanced` | Graph changes without new commands, such as a child pipeline settling | While other attempts are outstanding, before the next delivery |
 | `finished` | Remaining graph changes and final output hash or failure, including undelivered outcomes on failure | Before returning to the caller |
-| `canceled` | Cancellation or deadline, including available outcomes and commands that never started | When a writer observes cooperative cancellation after its workers stop |
+| `canceled` | Cancellation or timeout, including available outcomes and commands that never started | After workers stop, or atomically when canceling a suspended run |
 
 SQLite uses WAL with full synchronization. A single conditional insert checks
 the expected sequence number and appends the event. Two processes resuming the
@@ -302,31 +309,61 @@ same prefix cannot both claim the next dispatch. No transaction stays open
 while handlers run. A completion can cover a subset of a dispatch, and new
 dispatches can overlap earlier ones. Unnamed runs skip storage and input hashing.
 
+The [checkpoint adapter](internal/history/checkpoints.go) stores recovery
+payloads in one row per delivery in the same transaction as the journal
+entry. The journal records each result's length and SHA-256 digest so recovery
+can split the row and verify every result before use. Failure text is also
+checkpointed. Inspection reads the journal and optional previews without
+loading checkpoints. Existing histories with inline results remain readable.
+
 `resume` takes the original code, input and grant again. The fingerprint
 includes the compiled output of transitive imports. Edits that leave the
 bundle identical, such as a change to an erased type, keep the same digest.
 The CLI checks the history version before compiling: `sobek-v2` bundles local
 modules, while `sobek-v1` uses the [frozen SDK](internal/orchestration/sdk-v1.ts)
-and the original entry path spelling. For older v2 bundles that enumerated the
-build module's exports, Nebula can retry compilation with the original export
-list. It uses the same captured sources and requires an exact digest match.
-Replay verifies the fingerprint, then
-compares each decision with recorded names, IDs, dependency edges, settlements
-and attempt input hashes. Each `completed` event supplies one group of
-results, including failures, without calling handlers. Older
+and the original entry path spelling. For older v2 bundles, Nebula can retry
+compilation with the previous SDK and build exports. It uses the same captured
+sources and requires an exact digest match. Replay compares each decision with
+recorded names, IDs, dependencies, settlements, timers, retry policies and
+attempt input hashes. `completed` events restore results in their original
+delivery groups without calling handlers. Older
 events without result IDs use the preceding dispatch's request order. Only
 new decisions are appended. A mismatch stops the run before new effects.
 The CLI pins the absolute file, source and artifact paths and the host process
 grant. It does not hash the live checkout on resume. The host verifies recorded
-artifacts before their references reach the VM. The database stores step
-results, not the pipeline bundle or the files inside artifacts.
+artifacts before their references reach the VM. Files remain in the artifact
+store. Sleeping CLI runs also save their source modules and input in SQLite.
 
 After a crash, a dispatched attempt without a recorded outcome might already
 have produced an external effect. Even if other branches have committed results,
 the engine returns `ErrIndeterminate` before starting new work. A recorded
-cancellation is terminal and cannot be resumed. There is one attempt per
-invocation today. Inspection and replay load the run's history in memory;
-large files travel as artifact references.
+cancellation is terminal and cannot be resumed. These rules also apply to
+attempts that are part of a retry policy.
+
+### Timers, retries and wake-ups
+
+The [scheduler](internal/engine/scheduler.go) owns a min-heap of deadlines,
+ordered by invocation ID for ties. It waits for either a worker completion
+or the earliest deadline. A timer never occupies a worker. A retryable
+handler or process failure records its next deadline as part of the failed
+attempt's completion. The original task stays pending. `fired` doubles as
+the next attempt's dispatch, with the original JSON input and an incremented
+attempt number. Only the final outcome resolves or rejects the SDK task.
+
+When only future timers remain, unnamed runs wait in process. Named runs
+atomically record `waiting` and update an indexed wake-up row, then release
+the VM. A live mutable workspace prevents suspension. Early replay returns
+the existing deadline. Recorded firings take precedence over the current
+clock, including in parallel branches.
+
+The optional [wake-up service](cmd/nebula/serve.go) selects due runs for its
+exact host profile. It sleeps until the earliest deadline, checking once a
+second for new earlier ones. It compiles the [saved sources](internal/orchestration/portable.go)
+in memory and verifies the definition, input, grants and waiting version before
+starting the VM. Only command-line flags grant capabilities. Since there is no
+live project directory to scope the build cache, automatic wakes bypass it.
+Competing services can read the same row, but only one can commit the next
+`fired` event and remove the wake-up. A later suspension creates a new row.
 
 Run `go test ./internal/engine -bench BenchmarkExecute -benchmem` to measure
 the scheduler with and without SQLite, using a preconstructed batch of 1 or 64
@@ -340,26 +377,30 @@ It combines the engine's validated trace with live progress for outstanding
 attempts only. Run and handler timestamps are Unix microseconds. Queue time
 starts at dispatch, including its commit and any wait for a worker slot.
 Execution time includes the handler's setup and cleanup. Pipeline and join
-nodes have no physical handler duration. Input previews are capped at 16 KiB;
-replay compares the full hash and ignores previews and timestamps.
+nodes have no physical handler duration. Input, output and error previews
+are capped at 16 KiB each. Replay ignores previews and uses the original
+timestamps for timer and backoff decisions.
 
 The [recorder](internal/runs/record.go) starts after the writer's first new
 commit. It associates stdout, stderr, cache messages and `log` writes with
-invocation IDs and batches them outside the journal. Capture stops after
+invocation IDs and attempt numbers and batches them outside the journal. Capture stops after
 1 MiB or 8,192 writes per execution. An abrupt exit can lose buffered logs.
 An independent SQLite `activity` row holds a heartbeat, provisional worker
 states and the cancellation request. The monitor polls every 400 ms and
 refreshes the heartbeat on changes or every two seconds. After five seconds
-without a heartbeat, the UI treats an unfinished run as interrupted. That is
-an observation, never permission to dispatch it again.
+without a heartbeat, the UI treats an active run as interrupted. A suspended
+run needs no heartbeat. An interruption is an observation, never permission
+to dispatch an attempt again.
 
 `nebula ui` serves [Solid.js and Ark UI](web/src/main.tsx) on loopback. The
 server checks SQLite's connection-local `data_version` for external commits
 and streams run summaries with server-sent events. A reconnect gets a fresh
 snapshot. The browser requests details for the selected run and fetches new
-log batches by cursor. Cancellation signals the writer through the activity
-row; only that writer can commit the terminal event. The server never executes
-pipeline code or resolves artifact paths.
+log batches by cursor. Cancellation signals an active writer through the
+activity row. For waiting runs, cancellation competes directly with the
+next firing by appending a terminal event and deleting the wake-up in one
+transaction. The dashboard never executes pipeline code or resolves artifact
+paths.
 
 ## Design target: leased execution
 
@@ -435,7 +476,7 @@ come from recorded runtime decisions. A **rerun** instead starts a new run.
 
 | Data | Representation | Ownership |
 | --- | --- | --- |
-| Small value | Versioned, serializable payload | Stored in history |
+| Small value | Versioned, serializable payload | Stored in a recovery checkpoint referenced by history |
 | File, directory or blob | Immutable reference with kind, digest and size | Artifact store; executors verify contents |
 | Workspace | Scoped, mutable directory on a worker | Executor; snapshot selected outputs before cleanup |
 
@@ -575,9 +616,13 @@ run on explicit request; reuse eligible transformations through the normal
 cache rules. Keep embedding optional: an SDK may eventually manage the local
 process without requiring a second implementation of orchestration.
 
-**Next:** add durable timers and the event inbox. Exercise the same scheduling
-decisions with an in-memory store, a virtual clock and injected step outcomes.
-Introduce explicit idempotency and recovery policies for interrupted attempts.
+The [durability tests](internal/orchestration/durable_test.go) advance a
+virtual clock across restarts, exercise parallel timers and reject retries
+with missing outcomes. The [service tests](cmd/nebula/serve_test.go) race
+two owners against one wake-up and verify cancellation and grant matching.
+
+**Next:** add an event inbox and explicit idempotency and recovery policies
+for interrupted attempts.
 
 **Later:** support container and remote executors, PostgreSQL coordination and
 S3-compatible artifact storage behind the same contracts. Profiles bind resources

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -30,7 +31,43 @@ func main() {
 	}
 }
 
+// One host profile per process. Neither a pipeline nor a saved wake-up
+// can choose the service's filesystem paths or enable host commands.
+type grants struct {
+	file string
+	buildOptions
+}
+
+func (g *grants) flags(flags *flag.FlagSet) {
+	flags.StringVar(&g.file, "file", "", "grant readText access to one UTF-8 file (up to 1 MiB)")
+	flags.StringVar(&g.artifacts, "artifacts", "", "directory for immutable build snapshots and workspaces")
+	flags.StringVar(&g.source, "source", "", "grant snapshot() access to a directory tree")
+	flags.BoolVar(&g.allowExec, "allow-exec", false, "allow trusted pipelines to run host processes")
+}
+
+func (g grants) configureRun(execution *engine.Run, logs io.Writer, pipeline string) error {
+	if g.file != "" {
+		path, err := filepath.Abs(g.file)
+		if err != nil {
+			return err
+		}
+		g.file = path
+	}
+	execution.Definition = "cli-v1:" + g.file
+	execution.Steps = registry(g.file, logs)
+	if err := g.configure(execution, logs, pipeline); err != nil {
+		return err
+	}
+	if execution.Definition != "cli-v1:" {
+		execution.ResumeKey = fmt.Sprintf("%x", sha256.Sum256([]byte(execution.Definition)))
+	}
+	return nil
+}
+
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
+	if len(args) > 0 && args[0] == "serve" {
+		return serve(ctx, args[1:], logs)
+	}
 	if len(args) > 0 && args[0] == "ui" {
 		return ui(ctx, args[1:], logs)
 	}
@@ -43,6 +80,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")
+		fmt.Fprintln(logs, "       nebula serve [--db PATH] [grants]")
 		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT]")
 		fmt.Fprintln(logs, "       nebula export --artifacts DIR DIGEST DEST")
 		flags.PrintDefaults()
@@ -50,14 +88,12 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	db := flags.String("db", "", "SQLite history file for named runs")
 	id := flags.String("id", "", "unique run ID within the history file")
 	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: GOMAXPROCS, minimum 2)")
+	previews := flags.Bool("previews", false, "store small step inputs and outputs for the dashboard")
 	input := flags.String("input", "null", "JSON pipeline input")
 	moduleRoot := flags.String("module-root", "", "root for local pipeline imports (default: pipeline directory)")
-	file := flags.String("file", "", "grant readText access to one UTF-8 file (up to 1 MiB)")
-	var build buildOptions
-	flags.StringVar(&build.artifacts, "artifacts", "", "directory for immutable build snapshots and workspaces")
-	flags.StringVar(&build.source, "source", "", "grant snapshot() access to a directory tree")
-	flags.BoolVar(&build.allowExec, "allow-exec", false, "allow trusted pipelines to run host processes")
-	flags.BoolVar(&build.noCache, "no-cache", false, "skip cache reads and writes for new build commands")
+	var host grants
+	host.flags(flags)
+	flags.BoolVar(&host.noCache, "no-cache", false, "skip cache reads and writes for new build commands")
 	timeout := flags.Duration("timeout", 30*time.Second, "execution timeout")
 	if len(args) == 0 || (args[0] != "run" && args[0] != "resume" && args[0] != "inspect") {
 		flags.Usage()
@@ -74,7 +110,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if *jobs < 0 {
 		return fmt.Errorf("--jobs must be positive or zero for automatic sizing")
 	}
-	execution := engine.Run{ID: *id, Resume: args[0] == "resume", Parallelism: *jobs}
+	execution := engine.Run{ID: *id, Resume: args[0] == "resume", Parallelism: *jobs, Private: !*previews}
 	var service runs.Service
 	if *db != "" || *id != "" || args[0] != "run" {
 		if *db == "" || *id == "" {
@@ -87,26 +123,17 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		defer store.Close()
 		service.Store = store
 		if inspect {
-			trace, err := service.Inspect(ctx, *id, false)
+			detail, err := service.Inspect(ctx, *id, true)
 			if err != nil {
 				return fmt.Errorf("run %q: %w", *id, err)
 			}
 			encoder := json.NewEncoder(out)
 			encoder.SetIndent("", "  ")
-			return encoder.Encode(trace)
+			return encoder.Encode(detail.Trace)
 		}
 	}
-	if *file != "" {
-		path, err := filepath.Abs(*file)
-		if err != nil {
-			return err
-		}
-		*file = path
-	}
-	execution.Definition = "cli-v1:" + *file
 	logs = &lockedWriter{out: logs}
-	execution.Steps = registry(*file, logs)
-	if err := build.configure(&execution, logs, flags.Arg(0)); err != nil {
+	if err := host.configureRun(&execution, logs, flags.Arg(0)); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
@@ -120,7 +147,20 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			}
 		}()
 	}
-	result, err := orchestration.ExecuteFile(ctx, flags.Arg(0), *moduleRoot, json.RawMessage(*input), execution)
+	var result json.RawMessage
+	var err error
+	if service.Store != nil {
+		result, err = orchestration.ExecutePortableFile(ctx, flags.Arg(0), *moduleRoot, json.RawMessage(*input), execution, *timeout)
+	} else {
+		result, err = orchestration.ExecuteFile(ctx, flags.Arg(0), *moduleRoot, json.RawMessage(*input), execution)
+	}
+	var waiting *engine.WaitingError
+	if errors.As(err, &waiting) {
+		return json.NewEncoder(out).Encode(struct {
+			Status string `json:"status"`
+			WakeAt int64  `json:"wakeAt"`
+		}{engine.Waiting, waiting.WakeAt})
+	}
 	if err != nil {
 		return err
 	}

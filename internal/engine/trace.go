@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"container/heap"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,10 +18,25 @@ type Trace struct {
 	EndedAt    int64    `json:"endedAt,omitempty"`
 	DurationUs int64    `json:"durationUs,omitempty"`
 
+	WakeAt  int64 `json:"wakeAt,omitempty"`
+	timers  timers
 	pending int
 }
 
+type AttemptDetail struct {
+	Number   int    `json:"number"`
+	Status   string `json:"status"`
+	QueuedAt int64  `json:"queuedAt,omitempty"`
+	*Timing
+	Error   string   `json:"error,omitempty"`
+	Failure *Failure `json:"failure,omitempty"`
+	RetryAt int64    `json:"retryAt,omitempty"`
+}
+
 type Node struct {
+	Deadline int64           `json:"deadline,omitempty"`
+	Retry    *Retry          `json:"retry,omitempty"`
+	History  []AttemptDetail `json:"history,omitempty"`
 	Invocation
 	Status   string     `json:"status"`
 	Attempts int        `json:"attempts,omitempty"`
@@ -52,35 +68,53 @@ func (t *Trace) apply(e Event) error {
 		t.StartedAt = e.At
 		return nil
 	}
-	if t.Status != "running" {
+	if t.Status != "running" && !(t.Status == Waiting && (e.Kind == Fired || e.Kind == Canceled)) {
 		return fmt.Errorf("unexpected %s event", e.Kind)
 	}
 	switch e.Kind {
+	case Waiting:
+		if t.pending != 0 || len(t.timers) == 0 || t.timers[0].Deadline != e.WakeAt {
+			return errors.New("unexpected suspension")
+		}
+		t.Status, t.WakeAt = Waiting, e.WakeAt
+		return nil
+	case Fired:
+		return t.fire(e)
 	case Completed:
 		if len(e.Results) == 0 {
 			return errors.New("empty completion")
 		}
-		return t.complete(e.Results)
+		return t.complete(e)
 	case Dispatched:
 		if err := t.update(e.Changes); err != nil {
 			return err
 		}
+		for _, timer := range e.Timers {
+			if err := t.schedule(timer, e.At); err != nil {
+				return err
+			}
+		}
+		if len(e.Timers) > 0 && len(e.Attempts) == 0 {
+			return nil
+		}
 		return t.dispatch(e.Attempts, e.At)
 	case Advanced:
-		if t.pending == 0 || (len(e.Invocations) == 0 && len(e.Settled) == 0) {
+		if (t.pending == 0 && len(t.timers) == 0) || (len(e.Invocations) == 0 && len(e.Settled) == 0) {
 			return errors.New("unexpected orchestration changes")
 		}
 		return t.update(e.Changes)
 	case Finished, Canceled:
-		if len(e.Results) != t.pending || (e.Kind == Finished && e.Failure == "" && t.pending != 0) {
+		if len(e.Results) != t.pending || (e.Kind == Finished && e.Failure == "" && (t.pending != 0 || len(t.timers) != 0)) {
 			return errors.New("missing or mismatched attempt results")
 		}
-		if err := t.complete(e.Results); err != nil {
+		if err := t.complete(e); err != nil {
 			return err
 		}
 		if err := t.update(e.Changes); err != nil {
 			return err
 		}
+		t.WakeAt = 0
+		t.timers = nil
 		t.EndedAt, t.Failure = e.At, e.Issue
 		if t.StartedAt != 0 {
 			t.DurationUs = max(0, e.At-t.StartedAt)
@@ -93,8 +127,8 @@ func (t *Trace) apply(e Event) error {
 				t.Status, status = Canceled, Canceled
 			}
 			for i := range t.Nodes {
-				if t.Nodes[i].Status == "pending" {
-					t.Nodes[i].Status = status
+				if t.Nodes[i].Status == "pending" || t.Nodes[i].Status == Waiting {
+					t.Nodes[i].Status, t.Nodes[i].Deadline = status, 0
 				}
 			}
 		}
@@ -110,7 +144,7 @@ func (t *Trace) update(changes Changes) error {
 		if v.ID != ID(len(t.Nodes)+1) || v.Name == "" || v.Parent < 0 || v.Parent >= v.ID {
 			return fmt.Errorf("invalid invocation %d", v.ID)
 		}
-		if v.Kind != "step" && v.Kind != "pipeline" && v.Kind != "join" {
+		if v.Kind != "step" && v.Kind != "pipeline" && v.Kind != "join" && v.Kind != "timer" {
 			return fmt.Errorf("unknown invocation kind %q", v.Kind)
 		}
 		if v.Parent != 0 && t.Nodes[v.Parent-1].Kind != "pipeline" {
@@ -132,10 +166,25 @@ func (t *Trace) update(changes Changes) error {
 		if s.Status != "passed" && s.Status != "failed" && s.Status != "blocked" {
 			return fmt.Errorf("invalid status for invocation %d", s.ID)
 		}
-		if s.Status == "passed" && t.Nodes[s.ID-1].Kind == "step" {
-			return fmt.Errorf("step %d cannot succeed without an attempt", s.ID)
+		kind := t.Nodes[s.ID-1].Kind
+		if s.Status == "passed" && (kind == "step" || kind == "timer") {
+			return fmt.Errorf("%s %d cannot succeed without a result", kind, s.ID)
 		}
 		t.Nodes[s.ID-1].Status = s.Status
+	}
+	return nil
+}
+
+func (t *Trace) ready(n *Node) error {
+	for _, dep := range n.Data {
+		if t.Nodes[dep-1].Status != "passed" {
+			return fmt.Errorf("invocation %d needs result %d", n.ID, dep)
+		}
+	}
+	for _, dep := range n.Control {
+		if status := t.Nodes[dep-1].Status; status == "pending" || status == "dispatched" || status == Waiting {
+			return fmt.Errorf("invocation %d awaits control dependency %d", n.ID, dep)
+		}
 	}
 	return nil
 }
@@ -152,16 +201,17 @@ func (t *Trace) dispatch(attempts []Attempt, at int64) error {
 		if n.Kind != "step" || n.Status != "pending" || a.Number != n.Attempts+1 {
 			return fmt.Errorf("unexpected attempt for invocation %d", n.ID)
 		}
-		for _, dep := range n.Data {
-			if t.Nodes[dep-1].Status != "passed" {
-				return fmt.Errorf("invocation %d needs result %d", n.ID, dep)
-			}
+		if err := t.ready(n); err != nil {
+			return err
 		}
-		for _, dep := range n.Control {
-			if status := t.Nodes[dep-1].Status; status == "pending" || status == "dispatched" {
-				return fmt.Errorf("invocation %d awaits control dependency %d", n.ID, dep)
-			}
+		if !a.Retry.valid() || (a.Number > 1 && (n.Retry == nil || a.Number > n.Retry.Attempts || a.Retry == nil || *a.Retry != *n.Retry)) {
+			return fmt.Errorf("invalid retry policy for invocation %d", n.ID)
 		}
+		if a.Number > 1 {
+			n.Error, n.Failure, n.Timing, n.Cache = "", nil, nil, nil
+			n.QueueUs, n.DurationUs = 0, 0
+		}
+		n.Retry = a.Retry
 		n.Status, n.Attempts = "dispatched", a.Number
 		n.QueuedAt = at
 	}
@@ -169,13 +219,16 @@ func (t *Trace) dispatch(attempts []Attempt, at int64) error {
 	return nil
 }
 
-func (t *Trace) complete(results []Result) error {
-	for _, result := range results {
+func (t *Trace) complete(e Event) error {
+	for _, result := range e.Results {
 		id := result.Invocation
 		if id <= 0 || int(id) > len(t.Nodes) || t.Nodes[id-1].Status != "dispatched" {
 			return fmt.Errorf("unexpected result for invocation %d", id)
 		}
 		node := &t.Nodes[id-1]
+		if result.Attempt != 0 && result.Attempt != node.Attempts {
+			return fmt.Errorf("unexpected attempt result for invocation %d", id)
+		}
 		node.Cache = result.Cache
 		node.Timing, node.Failure = result.Timing, result.Failure
 		if result.Timing != nil {
@@ -188,12 +241,28 @@ func (t *Trace) complete(results []Result) error {
 			if result.Failure != nil && (result.Failure.Kind == "canceled" || result.Failure.Kind == "timeout") {
 				node.Status = Canceled
 			}
-		case result.Error == "" && len(result.Output) != 0:
+		case result.Error == "" && (len(result.Output) != 0 || result.Checkpoint != nil):
 			node.Status = "passed"
 		default:
 			return fmt.Errorf("step %q: invalid recorded result", node.Name)
 		}
+		var retryAt int64
+		if e.Kind == Completed {
+			retryAt = node.retryAt(e.At, result)
+		}
+		if result.RetryAt != retryAt {
+			return fmt.Errorf("invalid retry deadline for invocation %d", id)
+		}
+		if node.Retry != nil {
+			node.History = append(node.History, AttemptDetail{
+				Number: node.Attempts, Status: node.Status, QueuedAt: node.QueuedAt, Timing: node.Timing, Error: node.Error, Failure: node.Failure, RetryAt: retryAt,
+			})
+		}
+		if retryAt != 0 {
+			node.Status, node.Deadline = Waiting, retryAt
+			heap.Push(&t.timers, Timer{Invocation: id, Deadline: retryAt})
+		}
 	}
-	t.pending -= len(results)
+	t.pending -= len(e.Results)
 	return nil
 }

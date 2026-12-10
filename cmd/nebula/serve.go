@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"runtime"
+	"time"
+
+	"nebula/internal/engine"
+	"nebula/internal/history"
+	"nebula/internal/orchestration"
+	"nebula/internal/runs"
+)
+
+func serve(ctx context.Context, args []string, logs io.Writer) error {
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	flags.SetOutput(logs)
+	path := flags.String("db", "runs.db", "SQLite history file")
+	timeout := flags.Duration("timeout", 30*time.Second, "maximum execution time per wake")
+	var host grants
+	host.flags(flags)
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *path == "" || *timeout <= 0 {
+		return errors.New("usage: nebula serve [--db PATH] [--timeout DURATION] [grants]")
+	}
+	store, err := history.Open(ctx, *path)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	logs = &lockedWriter{out: logs}
+	// A portable bundle does not reopen a project directory. Never use
+	// the service's working directory as a project's cache namespace.
+	host.noCache = true
+	var profile engine.Run
+	if err := host.configureRun(&profile, logs, ""); err != nil {
+		return err
+	}
+	fmt.Fprintf(logs, "Watching %s for waiting runs\n", *path)
+	for ctx.Err() == nil {
+		wake, err := store.NextWake(ctx, profile.ResumeKey)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		if wake.Metadata != nil {
+			err := resumeDue(ctx, store, wake, profile, *timeout)
+			if ctx.Err() != nil {
+				return nil
+			}
+			var waiting *engine.WaitingError
+			switch {
+			case errors.As(err, &waiting), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrCanceled):
+				// A concurrent owner may have changed the prefix. This is a
+				// no-op unless a stale index entry still has this exact version.
+				if err := store.Snooze(ctx, wake, time.Now().Add(time.Second)); err != nil {
+					return err
+				}
+			case err != nil:
+				fmt.Fprintf(logs, "run %q: %v\n", wake.ID, err)
+				if err := store.Snooze(ctx, wake, time.Now().Add(time.Minute)); err != nil {
+					return err
+				}
+			default:
+				fmt.Fprintf(logs, "run %q finished\n", wake.ID)
+			}
+			continue
+		}
+		// Sleep until the next deadline, periodically checking for earlier
+		// deadlines committed by other processes. No VM remains resident.
+		delay := time.Second
+		if wake.Ready != 0 {
+			delay = min(delay, time.Until(time.UnixMicro(wake.Ready)))
+		}
+		alarm := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			alarm.Stop()
+		case <-alarm.C:
+		}
+	}
+	return nil
+}
+
+func resumeDue(ctx context.Context, store *history.SQLite, wake history.Wake, run engine.Run, timeout time.Duration) error {
+	if wake.Version <= 0 {
+		return errors.New("invalid wake-up version")
+	}
+	var snapshot orchestration.Snapshot
+	if err := json.Unmarshal(wake.Metadata, &snapshot); err != nil {
+		return err
+	}
+	p, err := snapshot.Compile()
+	if err != nil {
+		return err
+	}
+
+	// Use a copy of the service's configured handlers. Execute checks the
+	// pinned definition (including grants) before evaluating the module.
+	run.ID, run.Resume, run.ExpectedVersion = wake.ID, true, wake.Version
+	run.Parallelism = min(snapshot.Jobs, max(2, runtime.GOMAXPROCS(0)))
+	run.Private = !snapshot.Previews
+	run.ResumeData = func() ([]byte, error) { return wake.Metadata, nil }
+	ctx, cancel := context.WithTimeout(ctx, min(snapshot.Timeout, timeout))
+	defer cancel()
+	ctx, flush := (runs.Service{Store: store}).Record(ctx, &run)
+	_, err = p.Execute(ctx, json.RawMessage(snapshot.Input), run)
+	return errors.Join(err, flush())
+}

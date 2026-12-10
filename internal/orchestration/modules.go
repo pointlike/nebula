@@ -16,6 +16,9 @@ import (
 //go:embed sdk.ts
 var sdkSource string
 
+//go:embed durable.ts
+var durableSource string
+
 //go:embed build.ts
 var buildSource string
 
@@ -24,8 +27,11 @@ var workspaceSource string
 
 // Both public entry points share a single resolver, including its private
 // scheduling symbol. The Node adapter is replaced at the module boundary.
+const originalSDK = `export { step, pipeline, all } from "./sdk.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
+
 var sdkModules = map[string]string{
-	"@nebula/sdk":          `export { step, pipeline, all } from "./sdk.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`,
+	"@nebula/sdk":          `export { pipeline, all } from "./sdk.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`,
+	"./durable.ts":         durableSource,
 	"@nebula/sdk/build":    buildSource + `export { __nebulaWorkspace as workspace } from "./workspace.ts"`,
 	"./workspace.ts":       workspaceSource,
 	"./sdk.ts":             sdkSource,
@@ -36,7 +42,9 @@ type moduleLoader struct {
 	fsys          fs.FS
 	entry, source string
 	imports       *sync.Map // module name -> source; esbuild can load concurrently
+	cached        bool
 	originalBuild bool
+	originalSDK   bool
 }
 
 func (m moduleLoader) setup(build api.PluginBuild) {
@@ -54,7 +62,7 @@ func (m moduleLoader) resolve(a api.OnResolveArgs) (api.OnResolveResult, error) 
 	if a.Namespace == "sdk" || a.Path == "@nebula/sdk" || a.Path == "@nebula/sdk/build" {
 		return api.OnResolveResult{Namespace: "sdk", Path: a.Path}, nil
 	}
-	if (m.fsys == nil && !m.originalBuild) || !(strings.HasPrefix(a.Path, "./") || strings.HasPrefix(a.Path, "../")) {
+	if (m.fsys == nil && !m.cached) || !(strings.HasPrefix(a.Path, "./") || strings.HasPrefix(a.Path, "../")) {
 		return api.OnResolveResult{}, fmt.Errorf("import %q is unavailable in orchestration", a.Path)
 	}
 	name, err := modulePath(path.Dir(a.Importer), a.Path)
@@ -109,6 +117,9 @@ func readModule(fsys fs.FS, name string) (string, error) {
 func (m moduleLoader) load(a api.OnLoadArgs) (api.OnLoadResult, error) {
 	if a.Namespace == "sdk" {
 		if text, ok := sdkModules[a.Path]; ok {
+			if m.originalSDK && a.Path == "@nebula/sdk" {
+				text = originalSDK
+			}
 			if m.originalBuild && a.Path == "@nebula/sdk/build" {
 				text = buildSource
 			}
@@ -119,7 +130,7 @@ func (m moduleLoader) load(a api.OnLoadArgs) (api.OnLoadResult, error) {
 		return api.OnLoadResult{}, fmt.Errorf("cannot load %q in orchestration", a.Path)
 	}
 	text := m.source
-	if a.Path != m.entry && m.originalBuild {
+	if a.Path != m.entry && m.cached {
 		cached, ok := m.imports.Load(a.Path)
 		if !ok {
 			return api.OnLoadResult{}, fmt.Errorf("unknown module %q", a.Path)

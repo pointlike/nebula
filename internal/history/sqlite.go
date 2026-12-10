@@ -36,6 +36,19 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		PRIMARY KEY (run, seq)
 	) WITHOUT ROWID;
 	CREATE INDEX IF NOT EXISTS starts ON events(run) WHERE seq = 1;
+	CREATE TABLE IF NOT EXISTS checkpoints (
+		run TEXT NOT NULL, seq INTEGER NOT NULL, value BLOB NOT NULL,
+		PRIMARY KEY(run,seq)
+	) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS previews (
+		run TEXT NOT NULL, seq INTEGER NOT NULL, value BLOB NOT NULL,
+		PRIMARY KEY(run,seq)
+	) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS wakeups (
+		run TEXT PRIMARY KEY, seq INTEGER NOT NULL, ready INTEGER NOT NULL,
+		profile TEXT NOT NULL, metadata BLOB
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS next_wake ON wakeups(profile,ready) WHERE metadata IS NOT NULL;
 	CREATE TABLE IF NOT EXISTS activity (
 		run TEXT PRIMARY KEY, at INTEGER NOT NULL, progress BLOB NOT NULL,
 		cancel INTEGER NOT NULL DEFAULT 0
@@ -53,26 +66,81 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 
 func (s *SQLite) Close() error { return s.db.Close() }
 
+// The event, recovery values and deadline index have one commit point.
+// In particular, a competing owner must win the version check before it
+// can remove a wake-up or dispatch a retry.
 func (s *SQLite) Append(ctx context.Context, id string, version int, event engine.Event) error {
-	body, err := json.Marshal(event)
+	body, values, err := split(event)
 	if err != nil {
 		return err
 	}
-	// One statement is one atomic compare-and-append, even across processes.
-	res, err := s.db.ExecContext(ctx, `INSERT INTO events(run, seq, body)
+	const insert = `INSERT INTO events(run, seq, body)
 		SELECT ?1, ?2 + 1, ?3
-		WHERE ?2 = (SELECT COALESCE(MAX(seq), 0) FROM events WHERE run = ?1)`, id, version, body)
+		WHERE ?2 = (SELECT COALESCE(MAX(seq), 0) FROM events WHERE run = ?1)`
+	index := event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled
+	if !index && values.checkpoint == nil && values.preview == nil {
+		res, err := s.db.ExecContext(ctx, insert, id, version, body)
+		return appended(res, err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
+	defer tx.Rollback()
+	if err := appended(tx.ExecContext(ctx, insert, id, version, body)); err != nil {
+		return err
+	}
+	if values.checkpoint != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(run,seq,value) VALUES(?,?,?)`, id, version+1, values.checkpoint); err != nil {
+			return err
+		}
+	}
+	if values.preview != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO previews(run,seq,value) VALUES(?,?,?)`, id, version+1, values.preview); err != nil {
+			return err
+		}
+	}
+	switch event.Kind {
+	case engine.Waiting:
+		// A cancellation can arrive between the last heartbeat and the
+		// suspension. Keep the writer responsible until the handoff commits.
+		var canceled bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity WHERE run=? AND cancel=1)`, id).Scan(&canceled); err != nil {
+			return err
+		}
+		if canceled {
+			return engine.ErrCanceled
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO wakeups(run,seq,ready,profile,metadata) VALUES(?,?,?,?,?)`,
+			id, version+1, event.WakeAt, event.ResumeKey, event.ResumeData)
+	case engine.Fired, engine.Canceled:
+		var result sql.Result
+		result, err = tx.ExecContext(ctx, `DELETE FROM wakeups WHERE run=?`, id)
+		if err == nil && event.Kind == engine.Fired {
+			if n, _ := result.RowsAffected(); n != 0 {
+				_, err = tx.ExecContext(ctx, `INSERT INTO activity(run,at,progress) VALUES(?,?,'[]')
+					ON CONFLICT(run) DO UPDATE SET at=excluded.at, progress=excluded.progress`, id, event.At)
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func appended(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
 	if err == nil && n == 0 {
 		return engine.ErrConflict
 	}
 	return err
 }
 
-func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
+func (s *SQLite) events(ctx context.Context, id string) ([]engine.Event, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT seq, body FROM events WHERE run = ? ORDER BY seq`, id)
 	if err != nil {
 		return nil, err

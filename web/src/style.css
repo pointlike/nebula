@@ -142,6 +142,16 @@ h1 { font-size: 29px; font-weight: 670; letter-spacing: -1.05px; line-height: 1.
 .state.passed.badge { color: var(--green-ink); background: var(--green-bg) }
 .state.failed.badge { color: var(--red); background: var(--red-bg) }
 .state.running { color: var(--blue) }
+.state.waiting, .deadline { color: var(--accent) }
+.state.waiting.badge { background: var(--tint) }
+.deadline, .attempts > div {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px var(--pad);
+  font-size: 13px; overflow-wrap: anywhere; border-bottom: 1px solid var(--edge);
+}
+.deadline svg { width: 15px }
+.attempts > div { color: var(--secondary); font-size: 12px }
+.attempts strong { color: var(--text) }
+.attempts > div > span:last-child:not(:first-child) { margin-left: auto }
 .spin { animation: spin 1s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }
 [data-part="list"] { display: flex; align-items: stretch; gap: 28px }
@@ -235,6 +245,7 @@ dd .icon { height: 16px }
 .line time { color: var(--mute); font-size: 12px }
 .line b { color: var(--accent); width: 136px; overflow-wrap: anywhere; font-weight: 550; flex: none }
 .line span { color: var(--green-ink); min-width: 47px; font-size: 12px }
+.line span.attempt { color: var(--mute); min-width: 2ch }
 .line span.stderr, .line span.system { color: var(--red) }
 .line code { white-space: pre-wrap; overflow-wrap: anywhere }
 .artifacts { padding: 10px var(--pad) }
@@ -257,6 +268,7 @@ dd .icon { height: 16px }
 .queue { background: var(--line) }
 .bar { background: var(--green) }
 .bar.running { background: var(--blue) }
+.bar.waiting { background: var(--accent) }
 .bar.failed, .bar.canceled { background: var(--red) }
 .key { margin-top: 20px }
 .key i { width: 15px; height: 10px; border-radius: 2px; margin-left: 10px }

@@ -1,0 +1,207 @@
+package history
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"nebula/internal/engine"
+)
+
+type payloads struct {
+	checkpoint []byte
+	preview    []byte
+}
+
+// Previews are optional and disposable. Preserve the exact bytes (including
+// JSON whitespace) so inspection can verify them against the journal.
+type previews struct {
+	Inputs  [][]byte `json:"inputs,omitempty"`
+	Results [][]byte `json:"results,omitempty"`
+	Failure []byte   `json:"failure,omitempty"`
+}
+
+func hash(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// One SQLite row per delivery, even for wide fan-outs. Each result already
+// records its exact size, so the checkpoint is just the original bytes in
+// delivery order, followed by any terminal error. Never mutate the live event.
+func split(e engine.Event) ([]byte, payloads, error) {
+	var values payloads
+	var preview previews
+	if slices.ContainsFunc(e.Attempts, func(a engine.Attempt) bool { return len(a.Input) != 0 }) {
+		e.Attempts = slices.Clone(e.Attempts)
+		for i, a := range e.Attempts {
+			if !e.Private && len(a.Input) > 0 && len(a.Input) <= engine.PreviewLimit {
+				if preview.Inputs == nil {
+					preview.Inputs = make([][]byte, len(e.Attempts))
+				}
+				preview.Inputs[i] = a.Input
+			}
+			e.Attempts[i].Input = nil
+		}
+	}
+	parts := make([][]byte, 0, len(e.Results))
+	e.Results = slices.Clone(e.Results)
+	for i := range e.Results {
+		r := &e.Results[i]
+		b := []byte(r.Output)
+		if r.Error != "" {
+			b = []byte(r.Error)
+			r.Error = "step failed"
+		}
+		if len(b) == 0 {
+			continue
+		}
+		r.Output = nil
+		r.Checkpoint = &engine.Checkpoint{Hash: hash(b), Size: len(b)}
+		parts = append(parts, b)
+		if !e.Private && len(b) <= engine.PreviewLimit {
+			if preview.Results == nil {
+				preview.Results = make([][]byte, len(e.Results))
+			}
+			preview.Results[i] = b
+		}
+	}
+	if e.Failure != "" && e.Kind != engine.Canceled {
+		b := []byte(e.Failure)
+		e.FailureHash, e.Failure = hash(b), "pipeline failed"
+		parts = append(parts, b)
+		if !e.Private && len(b) <= engine.PreviewLimit {
+			preview.Failure = b
+		}
+	}
+	if len(parts) == 1 {
+		values.checkpoint = parts[0]
+	} else if len(parts) > 1 {
+		values.checkpoint = bytes.Join(parts, nil)
+	}
+	if preview.Inputs != nil || preview.Results != nil || preview.Failure != nil {
+		b, err := json.Marshal(preview)
+		if err != nil {
+			return nil, payloads{}, err
+		}
+		values.preview = b
+	}
+	body, err := json.Marshal(e)
+	return body, values, err
+}
+
+// Recovery reads private checkpoints; dashboard inspection never does.
+// Both queries are bounded by the immutable prefix observed by events().
+func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
+	events, err := s.events(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,value FROM checkpoints WHERE run=? AND seq<=? ORDER BY seq`, id, len(events))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for i := range events {
+		e := &events[i]
+		if e.FailureHash == "" && !slices.ContainsFunc(e.Results, func(r engine.Result) bool { return r.Checkpoint != nil }) {
+			continue // Includes legacy inline results.
+		}
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("run %q event %d: missing checkpoint", id, i+1)
+		}
+		var seq int
+		var b []byte
+		if err := rows.Scan(&seq, &b); err != nil {
+			return nil, err
+		}
+		if seq != i+1 || !restore(e, b) {
+			return nil, fmt.Errorf("run %q event %d: invalid checkpoint", id, i+1)
+		}
+	}
+	if rows.Next() {
+		return nil, fmt.Errorf("run %q: unexpected checkpoint", id)
+	}
+	return events, rows.Err()
+}
+
+func restore(e *engine.Event, b []byte) bool {
+	for i := range e.Results {
+		r := &e.Results[i]
+		c := r.Checkpoint
+		if c == nil {
+			continue
+		}
+		if c.Size <= 0 || c.Size > len(b) || hash(b[:c.Size]) != c.Hash {
+			return false
+		}
+		if r.Error != "" {
+			r.Error = string(b[:c.Size])
+		} else {
+			r.Output = b[:c.Size:c.Size]
+		}
+		b = b[c.Size:]
+	}
+	if e.FailureHash == "" {
+		return len(b) == 0
+	}
+	if len(b) == 0 || hash(b) != e.FailureHash {
+		return false
+	}
+	e.Failure = string(b)
+	return true
+}
+
+func (s *SQLite) InspectEvents(ctx context.Context, id string, includePreviews bool) ([]engine.Event, error) {
+	events, err := s.events(ctx, id)
+	if err != nil || !includePreviews {
+		return events, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,value FROM previews WHERE run=? AND seq<=?`, id, len(events))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq int
+		var b []byte
+		if err := rows.Scan(&seq, &b); err != nil {
+			return nil, err
+		}
+		var p previews
+		if seq < 1 || json.Unmarshal(b, &p) != nil {
+			continue
+		}
+		e := &events[seq-1]
+		for i, input := range p.Inputs {
+			if i < len(e.Attempts) && len(input) <= engine.PreviewLimit && json.Valid(input) && hash(input) == e.Attempts[i].InputHash {
+				e.Attempts[i].Input = input
+			}
+		}
+		for i, result := range p.Results {
+			if i >= len(e.Results) || len(result) == 0 || len(result) > engine.PreviewLimit {
+				continue
+			}
+			r := &e.Results[i]
+			if r.Checkpoint == nil || r.Checkpoint.Hash != hash(result) {
+				continue
+			}
+			if r.Error != "" {
+				r.Error = string(result)
+			} else if json.Valid(result) {
+				r.Output = result
+			}
+		}
+		if len(p.Failure) > 0 && len(p.Failure) <= engine.PreviewLimit && hash(p.Failure) == e.FailureHash {
+			e.Failure = string(p.Failure)
+		}
+	}
+	return events, rows.Err()
+}

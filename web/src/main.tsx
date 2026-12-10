@@ -6,7 +6,7 @@ import {
   Boxes, CalendarDays, ChartNoAxesGantt, CheckCheck, ChevronRight, Clock3, Database, ListFilter,
   Moon, Network, PanelLeft, Search, SquareTerminal, Sun, X, Zap,
 } from "lucide-solid"
-import { CopyButton, Detail, elapsed, label, Log, request, Run, Status, Step, time } from "./model"
+import { CopyButton, dateTime, Detail, elapsed, label, Log, request, Run, Status, Step, time } from "./model"
 import { Graph } from "./Graph"
 import { artifacts, Artifacts, Inspector, Logs, Timeline } from "./Views"
 import "./style.css"
@@ -38,7 +38,7 @@ function Sidebar(p: { runs: Run[]; current?: string; db: string; now: number; cl
         <label class="filter" classList={{ active: !!status() }} title="Filter by status"><ListFilter />
           <select aria-label="Filter by status" value={status()} onChange={e => setStatus(e.currentTarget.value)}>
             <option value="">All statuses</option>
-            <For each={["passed", "failed", "running", "canceled", "interrupted"]}>{s => <option value={s}>{label(s)}</option>}</For>
+            <For each={["passed", "failed", "running", "waiting", "canceled", "interrupted"]}>{s => <option value={s}>{label(s)}</option>}</For>
           </select>
         </label>
       </div>
@@ -71,13 +71,15 @@ function RunView(p: { id: string; run: Run; now: number }) {
   const id = encodeURIComponent(p.id)
   const nodes = () => detail.invocations || []
   const graphNodes = createMemo(() => nodes().filter(n => n.kind !== "pipeline" || n.parent))
+  const timed = createMemo(() => nodes().filter(n => n.kind === "step" || n.kind === "timer"))
   const steps = createMemo(() => nodes().filter(n => n.kind === "step"))
   const items = createMemo(() => artifacts(steps(), detail))
   const hits = () => steps().filter(n => n.cache?.status === "hit").length
   const active = createMemo(() => {
     if (selected() !== undefined) return selected()
-    const list = steps()
+    const list = timed()
     return (list.find(n => n.status === "failed") || list.find(n => n.status === "running") ||
+      list.find(n => n.status === "waiting" && n.deadline === p.run.wakeAt) ||
       list.reduce<Step | undefined>((a, n) => !a || (a.durationUs || 0) < (n.durationUs || 0) ? n : a, undefined))?.id
   })
   let cursor = 0
@@ -118,13 +120,16 @@ function RunView(p: { id: string; run: Run; now: number }) {
     <section class="summary">
       <div class="title">
         <h1>{p.run.name || p.run.id}</h1><Status value={p.run.status} badge />
-        <Show when={p.run.status === "running" && p.run.heartbeat}>
+        <Show when={p.run.status === "waiting" || (p.run.status === "running" && p.run.heartbeat)}>
           <button class="cancel" disabled={p.run.canceling || canceling()} onClick={cancel}>
             {p.run.canceling || canceling() ? "Canceling…" : "Cancel run"}
           </button>
         </Show>
       </div>
       <div class="metrics">
+        <Show when={p.run.wakeAt}>{at =>
+          <span><Clock3 />{at() <= p.now ? "Due since" : "Next wake"} {dateTime(at())}</span>
+        }</Show>
         <Show when={p.run.startedAt}>{at => <>
           <span><Clock3 />{elapsed(p.run, p.now)}</span>
           <span><CalendarDays />{new Date(at() / 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}, {time(at())}</span>
@@ -147,7 +152,7 @@ function RunView(p: { id: string; run: Run; now: number }) {
         <Graph nodes={graphNodes()} now={p.now} selected={active()} select={select} />
       </Tabs.Content>
       <Tabs.Content value="Timeline">
-        <Timeline nodes={steps()} now={p.now} run={detail} selected={active()} select={select} />
+        <Timeline nodes={timed()} now={p.now} run={detail} selected={active()} select={select} />
       </Tabs.Content>
       <Tabs.Content value="Logs"><Logs logs={logs()} nodes={nodes()} /></Tabs.Content>
       <Tabs.Content value="Artifacts"><Artifacts items={items()} /></Tabs.Content>
@@ -190,7 +195,7 @@ function App() {
     feed.onerror = () => setConnected(false)
     const navigate = () => setHash(location.hash.slice(1))
     window.addEventListener("hashchange", navigate)
-    const clock = setInterval(() => { if (data.runs.some(run => run.status === "running")) setNow(Date.now() * 1000) }, 200)
+    const clock = setInterval(() => { if (data.runs.some(run => run.status === "running" || run.status === "waiting")) setNow(Date.now() * 1000) }, 200)
     onCleanup(() => {
       feed.close()
       window.removeEventListener("hashchange", navigate)

@@ -1,15 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { createResolver, type Args, type Kind, type Task } from "../internal/orchestration/sdk.ts"
+import type { Retry } from "../internal/orchestration/durable.ts"
 import type { Reference } from "./index.ts"
 import { handler, runtime, type Host } from "./runtime.ts"
 
 type Target = Reference<unknown[], unknown> | string
 type Info = { readonly id: number, readonly name: string }
-type Fixture<A extends unknown[], O> = O | Error | ((...args: [...A, info: Info]) => O | PromiseLike<O>)
+type AttemptInfo = Info & { readonly attempt: number, readonly elapsedMs: number }
+type Fixture<A extends unknown[], O> = O | Error | ((...args: [...A, info: AttemptInfo]) => O | PromiseLike<O>)
 
 export type Override = {
   readonly handler: string
-  readonly run: (args: unknown[], info: Info) => unknown
+  readonly run: (args: unknown[], info: AttemptInfo) => unknown
 }
 
 function nameOf(target: Target) {
@@ -42,7 +44,7 @@ export type Invocation = Info & {
 }
 
 type Payload<A extends unknown[]> = A extends [] ? null : A extends [infer I] ? I : A
-export type Call<I, O, A extends unknown[] = Args<I>> = Info & { readonly args: A, readonly input: I } & (
+export type Call<I, O, A extends unknown[] = Args<I>> = AttemptInfo & { readonly args: A, readonly input: I } & (
   | { readonly status: "passed", readonly output: O, readonly error?: never }
   | { readonly status: "failed", readonly error: unknown, readonly output?: never }
 )
@@ -64,6 +66,8 @@ runtime.current = () => context.getStore()?.host
 
 type Request = {
   row: Invocation
+  attempt: number
+  retry?: Retry
   payload: string
   arity: number
   resolve: (output: string) => void
@@ -74,24 +78,33 @@ type Outcome<T> = { status: "passed", output: T } | { status: "failed", error: u
 
 // Record in dispatch order, but deliver each result when its handler finishes.
 // Keep call history separate from mutable fixture and pipeline values.
-async function invoke({ row, payload, arity, resolve, reject }: Request, run: Override["run"], history: History) {
+async function invoke(request: Request, run: Override["run"], history: History, elapsedMs: number) {
+  const { row, payload, arity, resolve, reject, retry } = request
   const { handler, name, id } = row
   let records = history.get(handler)
   if (!records) history.set(handler, records = [])
   const index = records.length++
   const args = (value: unknown) => arity === 0 ? [] : arity === 1 ? [value] : value as unknown[]
   const input = JSON.parse(payload)
-  const call = { id, name, input, args: args(input) }
+  const info = { id, name, attempt: ++request.attempt, elapsedMs }
+  const call = { ...info, input, args: args(input) }
+  let eligible = true
   try {
-    const value = await run(args(JSON.parse(payload)), { id, name })
+    const value = await run(args(JSON.parse(payload)), info)
+    eligible = false
     const result = JSON.stringify(value ?? null)
     if (result === undefined) throw new TypeError("Expected a JSON result")
     records[index] = { ...call, status: "passed", output: JSON.parse(result) }
     row.status = "passed"
     resolve(result)
   } catch (error) {
-    row.status = "failed"
     records[index] = { ...call, status: "failed", error }
+    const canceled = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)
+    if (eligible && !canceled && retry && info.attempt < retry.attempts) {
+      const multiplier = retry.exponential ? 2 ** (info.attempt - 1) : 1
+      return Math.min(retry.delayMs * multiplier, retry.maxDelayMs)
+    }
+    row.status = "failed"
     reject(error instanceof Error ? error.message : String(error))
   }
 }
@@ -107,6 +120,7 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
   const trace: Invocation[] = []
   const history: History = new Map()
   const queue: Request[] = []
+  const policies = new Map<number, Retry>()
   let closed = false
   const host: Host = {
     tasks: new WeakMap(),
@@ -124,9 +138,13 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
     settle(id, status) {
       if (!closed) trace[id - 1].status = status
     },
+    retry(id, policy) {
+      policies.set(id, policy)
+    },
     request(id, payload, arity) {
       return new Promise((resolve, reject) => {
-        queue.push({ row: trace[id - 1], payload, arity, resolve, reject })
+        queue.push({ row: trace[id - 1], payload, arity, resolve, reject, retry: policies.get(id), attempt: 0 })
+        policies.delete(id)
       })
     },
   }
@@ -143,15 +161,38 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
     setImmediate(advance)
   }
 
+  // Fire the next virtual deadline only after the current turn drains. A
+  // retry reuses both the original JSON payload and the pending resolver.
+  const timers: { at: number, request: Request }[] = []
+  let elapsedMs = 0
+  let ordered = true
+
+  function defer(request: Request, delay: number) {
+    timers.push({ at: elapsedMs + delay, request })
+    ordered = false
+  }
+
+  function dispatch(request: Request) {
+    active++
+    void invoke(request, handlers.get(request.row.handler)!, history, elapsedMs).then(delay => {
+      active--
+      if (delay !== undefined && outcome?.status !== "failed") {
+        defer(request, delay)
+      }
+      scheduleTurn()
+    })
+  }
+
   function advance() {
     scheduled = false
-    // Validate the whole turn before invoking a mock. Configuration errors
-    // must not enter a pipeline's catch block as ordinary step failures.
+    // Validate the entire turn before invoking any mock. Configuration
+    // errors must not reach orchestration as ordinary step failures.
     if (outcome?.status === "passed" && queue.length) {
       outcome = { status: "failed", error: new Error("pipeline returned with unjoined work") }
     }
     if (!outcome) {
       for (const { row } of queue) {
+        if (row.kind === "timer") continue
         if (!handlers.has(row.handler)) {
           outcome = { status: "failed", error: new Error(`No mock for "${row.handler}" (step "${row.name}")`) }
           break
@@ -166,23 +207,41 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
           }
         }
       }
-      if (!queue.length && !active) {
+      if (!queue.length && !active && !timers.length) {
         outcome = { status: "failed", error: new Error("pipeline stalled: pending promise with no ready steps") }
       }
     }
-    if (outcome) {
-      // A race or early rejection can leave mocks in flight.
+    if (outcome?.status === "failed" || (outcome && !timers.length)) {
       if (!active) done.resolve(outcome)
       return
     }
-    active += queue.length
-    for (const request of queue) {
-      void invoke(request, handlers.get(request.row.handler)!, history).then(() => {
-        active--
-        scheduleTurn()
-      })
+
+    if (queue.length) {
+      for (const request of queue) {
+        if (request.row.kind === "timer") {
+          defer(request, Number(request.payload))
+        } else {
+          dispatch(request)
+        }
+      }
+      queue.length = 0
+    } else if (timers.length) {
+      if (!ordered) {
+        timers.sort((a, b) => b.at - a.at || b.request.row.id - a.request.row.id)
+        ordered = true
+      }
+      const { at, request } = timers.pop()!
+      elapsedMs = at
+      if (request.row.kind === "timer") {
+        request.row.status = "passed"
+        request.resolve("null")
+      } else {
+        dispatch(request)
+      }
+      scheduleTurn()
+      return
     }
-    queue.length = 0
+    if (timers.length) scheduleTurn()
   }
 
   void context.run({ host, parent: 0 }, async () => {
@@ -201,5 +260,5 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
   if (result.status === "failed") {
     for (const row of trace) if (row.status === "pending") row.status = "blocked"
   }
-  return { ...result, trace, calls: callsFor(history) }
+  return { ...result, elapsedMs, trace, calls: callsFor(history) }
 }

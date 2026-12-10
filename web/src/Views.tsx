@@ -1,25 +1,29 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
-import { ChevronDown, ChevronUp, FileBox, Search, X } from "lucide-solid"
-import { Artifact, CopyButton, Detail, duration, elapsed, label, Log, Selection, size, Status, Step, StepIcon, stepType, time, Values } from "./model"
+import { ChevronDown, ChevronUp, Clock3, FileBox, Search, X } from "lucide-solid"
+import { Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, Selection, size, Status, Step, StepIcon, stepType, time, Values } from "./model"
 
 export function Timeline(p: Selection & { run: Detail }) {
   const start = () => p.run.startedAt || 0
   const length = () => Math.max(1, (p.run.endedAt || p.now) - start())
   const offset = (at?: number) => `${100 * ((at || start()) - start()) / length()}%`
-  const timed = () => p.nodes.filter(n => n.kind === "step")
   return <div class="scroll timeline">
-    <Show when={start() && timed().length} fallback={<div class="blank">No step timings were recorded.</div>}>
+    <Show when={start() && p.nodes.length} fallback={<div class="blank">No step timings were recorded.</div>}>
       <div class="time-grid">
         <div class="axis"><span>Step</span>
           <div><For each={[0, .25, .5, .75, 1]}>{part => <span>{duration(Math.round(part * length()))}</span>}</For></div>
           <span>Duration</span>
         </div>
-        <For each={timed()}>{node => {
-          const end = () => node.endedAt || p.run.endedAt || (p.run.status === "running" ? p.now : node.queuedAt)
+        <For each={p.nodes}>{node => {
+          const end = () => node.endedAt || p.run.endedAt || (["running", "waiting"].includes(p.run.status) ? p.now : node.queuedAt)
           return <button aria-pressed={p.selected === node.id} onClick={() => p.select(node.id)}>
             <span><Status value={node.status} /><strong>{node.name}</strong></span>
             <div class="track">
+              <For each={node.history?.filter(a => a.number < (node.attempts || 0))}>{attempt =>
+                <i class={`bar ${attempt.status}`} title={`Attempt ${attempt.number} · ${elapsed(attempt, p.now)}`} style={{
+                  left: offset(attempt.startedAt), right: `calc(100% - ${offset(attempt.endedAt)})`,
+                }} />
+              }</For>
               <Show when={node.queuedAt}>
                 <i class="queue" title={`Queued ${duration(node.queueUs ?? (end()! - node.queuedAt!))}`} style={{
                   left: offset(node.queuedAt), right: `calc(100% - ${offset(node.startedAt || end())})`,
@@ -67,6 +71,7 @@ export function Logs(p: { logs: Log[]; nodes?: Step[] }) {
         {log => <div class="line">
           <time>{time(log.at)}.{String(Math.floor(log.at / 1000) % 1000).padStart(3, "0")}</time>
           <Show when={p.nodes}><b>{p.nodes?.[log.id - 1]?.name}</b></Show>
+          <Show when={log.attempt}><span class="attempt">#{log.attempt}</span></Show>
           <span class={log.stream}>{log.stream}</span>
           <code>{log.text.replace(/\x1b\[[\d;]*m/g, "").replace(/\r?\n$/, "")}</code>
         </div>}
@@ -84,7 +89,7 @@ export function artifacts(nodes: Step[], run: Detail) {
 
 export function Artifacts(p: { items: ReturnType<typeof artifacts> }) {
   return <div class="scroll artifacts">
-    <For each={p.items} fallback={<div class="blank">No artifacts recorded</div>}>
+    <For each={p.items} fallback={<div class="blank">No artifact previews. Use --previews when recording a build.</div>}>
       {({ node, ref }) => <article>
         <span class="step-icon"><FileBox /></span>
         <div><strong>{node.name}</strong><small>Tree · {size(ref.size)}</small><code>{ref.digest}</code></div>
@@ -131,7 +136,26 @@ export function Inspector(p: {
       </div>
     </div>
     <Tabs.Content value="Overview" class="scroll">
-      <Show when={p.node.error}>
+      <Show when={p.node.deadline}>{deadline =>
+        <div class="deadline"><Clock3 />
+          {p.node.kind === "timer" ? "Deadline" : `Retry ${1 + (p.node.attempts || 0)} due`} · {dateTime(deadline())}
+        </div>
+      }</Show>
+      <Show when={p.node.history?.length}>
+        <div class="attempts">
+          <For each={p.node.history}>{attempt =>
+            <div>
+              <Status value={attempt.status} /><strong>Attempt {attempt.number}</strong>
+              <span>{attempt.startedAt ? time(attempt.startedAt) : "—"} · {elapsed(attempt, p.now)}</span>
+              <Show when={attempt.error}><span>{attempt.failure?.kind} {attempt.failure?.exitCode} · {attempt.error}</span></Show>
+              <Show when={attempt.retryAt}>{at =>
+                <span>Retry scheduled for {dateTime(at())}</span>
+              }</Show>
+            </div>
+          }</For>
+        </div>
+      </Show>
+      <Show when={p.node.error && !p.node.history?.length}>
         <div class="error">{p.node.failure && <strong>{label(p.node.failure!.kind)} {p.node.failure?.exitCode} · </strong>}{p.node.error}</div>
       </Show>
       <Show when={command()}>{argv =>
@@ -140,8 +164,10 @@ export function Inspector(p: {
       <dl>
         <div><dt>Handler</dt><dd>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</dd></div>
         <div><dt>Started</dt><dd>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
-        <div><dt>Queue time</dt><dd>{p.node.startedAt ? duration(p.node.queueUs || 0) : "—"}</dd></div>
-        <div><dt>Attempts</dt><dd>{p.node.attempts || 0}</dd></div>
+        <Show when={p.node.kind === "step"}>
+          <div><dt>Queue time</dt><dd>{p.node.startedAt ? duration(p.node.queueUs || 0) : "—"}</dd></div>
+          <div><dt>Attempts</dt><dd>{p.node.attempts || 0}{p.node.retry && ` / ${p.node.retry.attempts}`}</dd></div>
+        </Show>
         <div><dt>Dependencies</dt><dd>
           <For each={deps()} fallback="None">{id =>
             <button class="link" onClick={() => p.select(id)}>{p.nodes[id - 1]?.name}</button>
@@ -157,7 +183,7 @@ export function Inspector(p: {
       <Payload value={p.values?.input} fallback={p.values ? `Only the input digest was recorded: sha256:${p.values.inputHash}` : "No handler input."} />
     </Tabs.Content>
     <Tabs.Content value="Output" class="scroll">
-      <Payload value={p.values?.output} fallback={p.values?.size ? `Output is too large to preview (${size(p.values.size)}).` : "No output recorded."} />
+      <Payload value={p.values?.output} fallback={p.values?.size ? `Output preview unavailable (${size(p.values.size)}).` : "No output recorded."} />
     </Tabs.Content>
   </Tabs.Root>
 }
