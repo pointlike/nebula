@@ -119,12 +119,19 @@ func TestBuildExportAndResume(t *testing.T) {
 	var snapshots, compiles int
 	for _, node := range trace.Nodes {
 		switch node.Name {
-		case "source":
+		case "snapshot":
+			if node.Handler != "source" {
+				t.Fatalf("snapshot should use the existing source grant: %+v", node)
+			}
 			snapshots++
 		case "build-debug", "build-release":
 			compiles++
-			if len(node.Data) != 1 || trace.Nodes[node.Data[0]-1].Name != "source" {
-				t.Fatalf("missing source dependency: %+v", node)
+			if node.Parent == 0 {
+				t.Fatalf("missing build pipeline: %+v", node)
+			}
+			parent := trace.Nodes[node.Parent-1]
+			if parent.Name != "build-and-check" || len(parent.Data) != 1 || trace.Nodes[parent.Data[0]-1].Name != "snapshot" {
+				t.Fatalf("missing source dependency: %+v", parent)
 			}
 			if node.Cache == nil || node.Cache.Status != "miss" || node.Cache.Key == "" {
 				t.Fatalf("expected cold compilation: %+v", node.Cache)

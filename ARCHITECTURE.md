@@ -77,26 +77,51 @@ one” without moving that control flow into a special scheduler operation.
 | Pipeline body | Compute with small values, branch, loop, compose pipelines and request named steps. |
 | Step handler | Use the capabilities granted by the host, including file access, commands or service clients. Return a result or failure. |
 
-`step<Input, Output>("name")` is a typed reference. Only an entry in the
-run's Go registry makes the step available. For example, `--file` installs
-`readText` with a path selected by the operator. Pipeline code cannot choose
-another path. Separate registries let tests substitute fixtures.
+`step<Input, Output>("name")` and `step<(a: A, b: B) => Output>("name")`
+are typed references. Only an entry in the run's Go registry makes a step
+available. For example, `--file` installs `readText` with a path selected
+by the operator. Pipeline code cannot choose another path. Separate
+registries let tests substitute fixtures.
 
 The embedded VM has no Node module loader, filesystem, network, process or
 timer APIs. We remove `Date` and `Math.random`; future time and randomness
 requests should return recorded values. Direct I/O in orchestration would run
 again on replay, possibly duplicating a write or choosing a different branch.
 
-The first resolver accepts only `@nebula/sdk`. Next, allow local helpers and
-pinned, bundleable libraries that work with the same restricted globals.
-Installing a package must never grant it host APIs. For libraries that need
-Node or I/O, a future executor can launch a separate Node step with its own
-dependencies and permissions. Keep heavy computations in steps as well.
+### Local modules and positional arguments
+
+The compiler bundles the entry and its static imports before starting the VM.
+`CompileFS` receives a filesystem and a root-relative entry name. The CLI
+confines reads to the entry directory or an explicit `--module-root`. Relative
+`.ts` and `.js` paths are resolved from the importing file. Symlinks and
+`node_modules` paths are rejected. Normalized paths identify modules, so two
+imports of the same module share module-level task handles. `Compile` still
+accepts an isolated source string.
+
+The compiler supplies `@nebula/sdk` and `@nebula/sdk/build`. It has no fallback
+to Node package resolution. Neither module loading nor a `--source` grant
+gives the VM a filesystem API. A future executor can launch a separate Node
+step for handlers that need npm dependencies or direct I/O.
+
+Step and pipeline calls have positional arguments. The resolver schedules
+every direct task argument before waiting for any result. It preserves
+positions even when handlers finish out of order or the same handle occurs
+twice. A rejected argument blocks the consumer. Nested objects and arrays
+are values, not additional graphs to traverse.
+
+Pipeline bodies receive ordinary arguments in the VM. Step handlers receive
+one JSON payload per invocation: `null` for no arguments, the value for one
+argument, or an array for multiple arguments. A single array and multiple
+arguments can have identical wire representations. The registered handler
+defines how to decode its payload; the scheduler doesn't interpret arity.
+`engine.Step` decodes one value and `engine.Step2` decodes an exact pair.
+Use a raw handler for other shapes. Fixed-arity step signatures keep the
+wire format and the position of mock metadata predictable.
 
 ### How the Go CLI executes a pipeline today
 
-1. [Compile](internal/orchestration/compile.go) bundles one `.ts` or `.js`
-   entry with the [embedded SDK](internal/orchestration/sdk.ts) using esbuild's
+1. [Compile](internal/orchestration/compile.go) bundles a `.ts` or `.js`
+   project with the [embedded SDK](internal/orchestration/sdk.ts) using esbuild's
    Go API. It emits a script so the engine does not depend on Sobek's experimental
    ESM loader. Check types separately with `tsc --noEmit`.
 2. [Run](internal/orchestration/run.go) creates a fresh Sobek VM and invokes
@@ -135,9 +160,8 @@ The [Node entry point](sdk/index.ts) and the CLI use the same [task resolver
 and definitions](internal/orchestration/sdk.ts). The resolver owns lazy demand,
 sharing, dependency edges and promise resolution. The host supplies the
 current pipeline scope, records graph changes and handles JSON requests.
-In Sobek a fresh VM owns the resolver and Go provides these hooks. The
-compiler omits the lines marked `// @node` so the existing `sobek-v1` bundle
-fingerprint stays stable. `@nebula/sdk/testing` is available only in Node.
+In Sobek a fresh VM owns the resolver and Go provides these hooks.
+`@nebula/sdk/testing` is available only in Node.
 
 The [test adapter](sdk/testing.ts) gives each `simulate` call a fresh resolver,
 mock registry and call history. `AsyncLocalStorage` tracks the run and parent
@@ -148,9 +172,10 @@ handle across tests cannot carry a previous mock's result into the next test.
 After promise continuations drain, the adapter checks all requested handlers
 before invoking any of them. Missing mocks are configuration errors. Mock
 failures reach the pipeline through the usual rejection path, so `catch` and
-`all` behave as they do with Go handlers. Calls record JSON snapshots in
-dispatch order. Tests inspect these separately from graph nodes: a blocked
-consumer appears in the trace but has no handler call.
+`all` behave as they do with Go handlers. The test adapter retains argument
+boundaries alongside the payload, so a mock for a single array argument
+receives one array. Calls record JSON snapshots of the typed `args` tuple
+in dispatch order. A blocked consumer appears in the trace but has no call.
 
 This tests orchestration in a trusted Node process. The Go integration tests
 cover the VM's import restrictions, worker limits, cancellation and SQLite
@@ -277,10 +302,15 @@ same prefix cannot both claim the next dispatch. No transaction stays open
 while handlers run. A completion can cover a subset of a dispatch, and new
 dispatches can overlap earlier ones. Unnamed runs skip storage and input hashing.
 
-`resume` takes the original code, input and grant again. It verifies the
-fingerprint, then compares each decision with recorded names, IDs, dependency
-edges, settlements and attempt input hashes. Each `completed` event supplies
-one group of results, including failures, without calling handlers. Older
+`resume` takes the original code, input and grant again. The fingerprint
+includes the compiled output of transitive imports. Edits that leave the
+bundle identical, such as a change to an erased type, keep the same digest.
+The CLI checks the history version before compiling: `sobek-v2` bundles local
+modules, while `sobek-v1` uses the [frozen SDK](internal/orchestration/sdk-v1.ts)
+and the original entry path spelling. Replay verifies the fingerprint, then
+compares each decision with recorded names, IDs, dependency edges, settlements
+and attempt input hashes. Each `completed` event supplies one group of
+results, including failures, without calling handlers. Older
 events without result IDs use the preceding dispatch's request order. Only
 new decisions are appended. A mismatch stops the run before new effects.
 The CLI pins the absolute file, source and artifact paths and the host process
@@ -412,7 +442,9 @@ The [build pipeline](examples/build.ts) demonstrates the same layout needed
 for two configurations of a kernel checkout:
 
 ```ts
-const tree = source()
+import { exec, snapshot } from "@nebula/sdk/build"
+
+const tree = snapshot()
 const compile = (mode: string) => exec(`build-${mode}`, {
   input: tree,
   argv: ["make", `MODE=${mode}`],
@@ -422,8 +454,11 @@ const compile = (mode: string) => exec(`build-${mode}`, {
 await all([compile("debug"), compile("release")])
 ```
 
-`source()` snapshots only the directory granted by `--source`. The two named
-invocations target the same `exec` handler, available only with `--allow-exec`.
+The [build helpers](internal/orchestration/build.ts) share the core task
+resolver. `snapshot()` captures only the directory granted by `--source`.
+It keeps the `source` handler identity for existing registries and mocks.
+Both named invocations target the same `exec` handler, available only with
+`--allow-exec`.
 Invocation names and handler identities are both checked during replay.
 
 1. The [artifact store](internal/artifact/store.go) streams a sorted tree into
@@ -456,7 +491,7 @@ affinity, serialized mutations and recovery from a snapshot or clean rebuild.
 invocation already finished. A cache lookup asks whether a *different*
 invocation produced a reusable result. For local builds, `cache` declares an
 output-producing `exec` to be a reusable transformation. Other commands run
-normally. `source()` still snapshots the checkout on each new run; changes
+normally. `snapshot()` still reads the checkout on each new run; changes
 invalidate consumers at **whole input tree** granularity.
 
 The [local cache](internal/local/cache.go) belongs to the executor. The engine

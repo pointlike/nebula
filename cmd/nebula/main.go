@@ -51,10 +51,11 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	id := flags.String("id", "", "unique run ID within the history file")
 	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: GOMAXPROCS, minimum 2)")
 	input := flags.String("input", "null", "JSON pipeline input")
+	moduleRoot := flags.String("module-root", "", "root for local pipeline imports (default: pipeline directory)")
 	file := flags.String("file", "", "grant readText access to one UTF-8 file (up to 1 MiB)")
 	var build buildOptions
 	flags.StringVar(&build.artifacts, "artifacts", "", "directory for immutable build snapshots and workspaces")
-	flags.StringVar(&build.source, "source", "", "grant source access to a directory tree")
+	flags.StringVar(&build.source, "source", "", "grant snapshot() access to a directory tree")
 	flags.BoolVar(&build.allowExec, "allow-exec", false, "allow trusted pipelines to run host processes")
 	flags.BoolVar(&build.noCache, "no-cache", false, "skip cache reads and writes for new build commands")
 	timeout := flags.Duration("timeout", 30*time.Second, "execution timeout")
@@ -108,14 +109,6 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if err := build.configure(&execution, logs, flags.Arg(0)); err != nil {
 		return err
 	}
-	source, err := os.ReadFile(flags.Arg(0))
-	if err != nil {
-		return err
-	}
-	program, err := orchestration.Compile(flags.Arg(0), string(source))
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	if service.Store != nil {
@@ -127,7 +120,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			}
 		}()
 	}
-	result, err := program.Execute(ctx, json.RawMessage(*input), execution)
+	result, err := orchestration.ExecuteFile(ctx, flags.Arg(0), *moduleRoot, json.RawMessage(*input), execution)
 	if err != nil {
 		return err
 	}

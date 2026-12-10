@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./sdk/index.ts",
+    "./build": "./sdk/build.ts",
     "./testing": "./sdk/testing.ts"
   },
   "engines": { "node": ">=22.18" },

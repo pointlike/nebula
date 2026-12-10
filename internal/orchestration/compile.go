@@ -4,64 +4,101 @@ package orchestration
 
 import (
 	"crypto/sha256"
-	_ "embed"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/grafana/sobek"
 	"github.com/grafana/sobek/parser"
 )
 
-//go:embed sdk.ts
-var sdkSource string
-
-// Each VM already has its own global hooks and resolver. Elide the Node
-// import and factory wrapper so v1 histories keep the same script digest.
-var sdk = func() string {
-	var body strings.Builder
-	for line := range strings.Lines(sdkSource) {
-		if !strings.HasSuffix(strings.TrimSpace(line), "// @node") {
-			body.WriteString(line)
-		}
-	}
-	return body.String()
-}()
+const currentVersion = "sobek-v2"
 
 type Program struct {
 	code   *sobek.Program
 	digest [sha256.Size]byte
+
+	// v1 pinned the exact entry spelling and used a single source file.
+	filename, source string
 }
 
-// Compile takes the entry source as data. There is deliberately no filesystem
-// or npm fallback for the resolver, including for transitive imports.
+// Compile takes the entry as data. It cannot resolve local imports.
 func Compile(filename, source string) (*Program, error) {
-	loader := api.LoaderTS
-	switch filepath.Ext(filename) {
-	case ".js":
-		loader = api.LoaderJS
-	case ".ts":
-	default:
+	if ext := filepath.Ext(filename); ext != ".ts" && ext != ".js" {
 		return nil, errors.New("expected a .ts or .js pipeline")
 	}
-	modules := api.Plugin{Name: "nebula", Setup: func(build api.PluginBuild) {
-		build.OnResolve(api.OnResolveOptions{Filter: ".*"}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-			if args.Path != "@nebula/sdk" {
-				return api.OnResolveResult{}, fmt.Errorf("import %q is unavailable in orchestration; only @nebula/sdk is supported", args.Path)
-			}
-			return api.OnResolveResult{Path: args.Path, Namespace: "nebula"}, nil
-		})
-		build.OnLoad(api.OnLoadOptions{Filter: ".*", Namespace: "nebula"}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
-			return api.OnLoadResult{Contents: &sdk, Loader: api.LoaderTS}, nil
-		})
-	}}
-	bundle := api.Build(api.BuildOptions{
-		Stdin:  &api.StdinOptions{Contents: source, Sourcefile: filename, Loader: loader},
-		Bundle: true, Plugins: []api.Plugin{modules}, Platform: api.PlatformNeutral,
-		Format: api.FormatIIFE, GlobalName: "__entry", Target: api.ES2017,
+	return compile(nil, filepath.Base(filename), filename, source)
+}
+
+// compileFile confines the entry and all imports to root, defaulting to the
+// entry's directory. The open root protects reads even during a symlink swap.
+func compileFile(filename, root, version string) (*Program, error) {
+	abs, err := filepath.Abs(filename)
+	if err != nil {
+		return nil, err
+	}
+	if root == "" {
+		root = filepath.Dir(abs)
+	} else if root, err = filepath.Abs(root); err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("pipeline %q is outside --module-root %q", filename, root)
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return compileFS(dir.FS(), filepath.ToSlash(rel), filename, version)
+}
+
+// CompileFS uses slash-separated names relative to the supplied filesystem.
+// Use os.Root.FS for mutable directories; fs.FS defines the trust boundary.
+func CompileFS(modules fs.FS, entry string) (*Program, error) {
+	return compileFS(modules, entry, entry, currentVersion)
+}
+
+func compileFS(modules fs.FS, entry, filename, version string) (*Program, error) {
+	name, err := modulePath(".", entry)
+	if err != nil {
+		return nil, err
+	}
+	source, err := readModule(modules, name)
+	if err != nil {
+		return nil, err
+	}
+	if version == legacyVersion {
+		return compileV1(filename, source)
+	}
+	return compile(modules, name, filename, source)
+}
+
+func compile(fsys fs.FS, entry, filename, source string) (*Program, error) {
+	modules := moduleLoader{fsys, entry, source}
+	plugin := api.Plugin{Name: "nebula", Setup: modules.setup}
+	// A fixed virtual entry keeps esbuild from probing the user's entry path
+	// as a file or glob. All module identities are relative to the granted FS.
+	p, err := buildProgram(entry, api.BuildOptions{
+		EntryPoints: []string{"entry"}, Plugins: []api.Plugin{plugin},
+		TsconfigRaw: `{"compilerOptions":{"verbatimModuleSyntax":true}}`,
+		LogOverride: importErrors,
 	})
+	if err != nil {
+		return nil, err
+	}
+	p.filename, p.source = filename, source
+	return p, nil
+}
+
+func buildProgram(filename string, options api.BuildOptions) (*Program, error) {
+	options.Bundle, options.Platform = true, api.PlatformNeutral
+	options.Format, options.GlobalName, options.Target = api.FormatIIFE, "__entry", api.ES2017
+	bundle := api.Build(options)
 	if len(bundle.Errors) > 0 {
 		return nil, errors.New(api.FormatMessages(bundle.Errors, api.FormatMessagesOptions{Kind: api.ErrorMessage})[0])
 	}

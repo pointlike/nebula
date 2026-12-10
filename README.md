@@ -35,17 +35,62 @@ export default pipeline("inspect", async () => {
 })
 ```
 
-Calling a step or pipeline creates a lazy `Task<T>`. Pass it to another step
+Calling a step or pipeline creates a lazy `Task<T>`. Pass it as an argument
 to declare a dependency, or `await` it to get the result. Consumers of the
-same handle share one invocation. `step<Input, Output>(name)` references a
-[Go handler](cmd/nebula/main.go) by name. Use one JSON value for input and
-output; use an object for multiple fields.
+same handle share one invocation. A step references a [Go handler](cmd/nebula/main.go)
+by name.
 
 The CLI provides `sha256`, `lineCount` and `log`. `--file` adds `readText`
 for one host-selected UTF-8 file up to 1 MiB. Without that flag the example
-fails with `step "readText" is not registered for this run`. The VM supports
-only the embedded `@nebula/sdk` import. It has no Node APIs, `fetch`, timers,
-`Date` or `Math.random`. Use trusted pipelines: the VM runs in the CLI process.
+fails with `step "readText" is not registered for this run`. The VM has no
+Node APIs, `fetch`, timers, `Date` or `Math.random`. Use trusted pipelines:
+the VM runs in the CLI process.
+
+## Compose pipelines across files
+
+Pipelines infer their parameters from the body. In the [C example](examples/build.ts),
+both builds share one snapshot and call the same [helper](examples/compile.ts):
+
+```ts
+import { all, pipeline } from "@nebula/sdk"
+import { snapshot } from "@nebula/sdk/build"
+import { buildAndCheck } from "./compile.ts"
+
+export default pipeline("build", async () => {
+  const tree = snapshot()
+  const [debug, release] = await all([
+    buildAndCheck(tree, "debug"),
+    buildAndCheck(tree, "release"),
+  ])
+  return { debug, release }
+})
+```
+
+For a step backed by a registered Go handler, declare its function signature:
+
+```ts
+import { step } from "@nebula/sdk"
+import type { Artifact } from "@nebula/sdk/build"
+
+type Mode = "debug" | "release"
+const compile = step<(tree: Artifact, mode: Mode) => Artifact>("compile")
+```
+
+Each argument accepts a value or a task. Nebula starts independent dependencies
+together and passes their results in argument order. If a dependency fails, the
+consumer is blocked. Only direct arguments resolve automatically; use `all`
+to collect tasks into an array. Step signatures have a fixed number of arguments.
+Use an array for a variable-length list or an options object for optional fields.
+`step<Input, Output>(name)` still works for single inputs, including arrays.
+The CLI passes one JSON value to the default export via `--input`.
+
+The CLI bundles static relative imports and re-exports with explicit `.ts` or
+`.js` extensions, plus `@nebula/sdk` and `@nebula/sdk/build`. The entry file's
+directory is the default module root. Use `--module-root .` to share helpers
+under the current directory. Module paths cannot traverse symlinks or
+`node_modules`. The module root controls which files can be bundled;
+`--source` separately grants a directory to `snapshot()`. Node built-ins,
+npm packages, `require()` and dynamic imports are unavailable in orchestration.
 
 ## Test a pipeline in TypeScript
 
@@ -67,7 +112,7 @@ without a compiler, checkout or artifact store:
 ```ts
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { exec, source } from "@nebula/sdk"
+import { exec, snapshot } from "@nebula/sdk/build"
 import { mock, simulate } from "@nebula/sdk/testing"
 import build from "./build.ts"
 
@@ -75,7 +120,7 @@ test("both builds share one source snapshot", async () => {
   const tree = { kind: "tree", digest: "fixture", size: 10 } as const
   const result = await simulate(build(), {
     overrides: [
-      mock(source, tree),
+      mock(snapshot, tree),
       mock(exec, (command, { name }) => {
         if (command.outputs) return { ...tree, digest: name }
       }),
@@ -83,18 +128,22 @@ test("both builds share one source snapshot", async () => {
   })
 
   assert.equal(result.status, "passed")
-  assert.equal(result.calls(source).length, 1)
+  assert.equal(result.calls(snapshot).length, 1)
   assert.equal(result.output.release.digest, "build-release")
 })
 ```
 
 - `mock(stepReference, fixture)` accepts a typed value, an `Error`, or a sync
   or async function. Use a registry name such as `mock("readText", "hello")`
-  for a private step. A missing mock fails the simulation. `exec` and `source`
+  for a private step. A missing mock fails the simulation. `exec` and `snapshot`
   have no real implementations in tests.
+- Mock functions receive the resolved arguments, then invocation metadata.
+  For example, `mock(compile, (tree, mode) => ({ ...tree, digest: mode }))`
+  infers both parameters from the step signature.
 - `result.calls(stepReference)` lists actual calls in dispatch order, with
-  inputs, outputs or errors. `result.trace` also shows pipelines, joins and
-  blocked steps. On failure, check `result.error` and the calls that ran.
+  arguments, outputs or errors. `result.calls(compile)[0].args` is a typed
+  `[Artifact, Mode]` tuple. Single-input calls also expose `.input`.
+  `result.trace` includes pipelines, joins and blocked steps.
 - Each simulation has its own mocks and task results. You can reuse the same
   lazy task in concurrent tests. Node runs the pipeline and mock code directly;
   use the CLI to check VM restrictions, process execution and recovery.
@@ -147,25 +196,22 @@ go run ./cmd/nebula run --allow-exec --source examples/hello \
   --artifacts ./objects --jobs 2 examples/build.ts
 ```
 
-```ts
-import { all, exec, pipeline, source } from "@nebula/sdk"
+The [build helper](examples/compile.ts) uses `exec` from `@nebula/sdk/build`:
 
-export default pipeline("build", async () => {
-  const tree = source()
-  const compile = (mode: string) => exec(`build-${mode}`, {
-    input: tree,
-    argv: ["make", `MODE=${mode}`],
-    outputs: ["bin/hello"],
-    cache: { tools: ["cc"] },
-  })
-  return await all([compile("debug"), compile("release")])
+```ts
+const binary = exec(`build-${mode}`, {
+  input: tree,
+  argv: ["make", `MODE=${mode}`],
+  outputs: ["bin/hello"],
+  cache: { tools: ["cc"] },
 })
+await exec(`check-${mode}`, { input: binary, argv: ["./bin/hello", mode] })
 ```
 
 Both builds consume one snapshot of [the source directory](examples/hello/Makefile).
 Each can write `config.h` and `bin/hello` without touching the checkout or the
-other build. The runnable example also executes each binary in a fresh workspace
-and checks its mode. Process output goes to stderr. Stdout contains two small
+other build. Each check executes the binary in a fresh workspace and verifies
+its mode. Process output goes to stderr. Stdout contains two small
 artifact references named `debug` and `release`.
 
 To try the release binary, substitute its `sha256:…` digest and choose a new
@@ -176,7 +222,7 @@ go run ./cmd/nebula export --artifacts ./objects sha256:… ./release
 ./release/bin/hello release
 ```
 
-- `--source DIR` grants `source()` access to one tree. Put the artifact store
+- `--source DIR` grants `snapshot()` access to one tree. Put the artifact store
   and any SQLite database outside it. Snapshots support regular files and
   directories, including executable files and empty directories.
 - `--allow-exec` enables host commands **for trusted pipelines and sources**.
@@ -188,6 +234,9 @@ go run ./cmd/nebula export --artifacts ./objects sha256:… ./release
   check with no artifact. A nonzero exit or missing output fails the step.
 - `--artifacts DIR` is required for either grant. Use `--timeout 30m` for long
   builds; the default run timeout is 30 seconds.
+
+Existing pipelines can still import `source` and `exec` from `@nebula/sdk`.
+`source()` is the original name for `snapshot()`.
 
 ## Reuse unchanged builds
 
@@ -229,9 +278,10 @@ microseconds. Here, `sha256` and `lineCount` both consume the result of `readTex
 
 `resume` reruns the control flow with recorded results. On a completed run it
 returns the original result without reading the granted file or logging again.
-Supply the same pipeline, JSON input, grants and artifact store. Resume verifies
-recorded artifacts and stops if one is missing or corrupt. Use a new ID to
-rerun the work, for example after editing source files.
+Supply the same pipeline, JSON input, grants and artifact store. The fingerprint
+covers the compiled bundle, including imported helpers. Changing executable
+code in a helper can invalidate replay. Resume also verifies recorded artifacts
+and stops if one is missing or corrupt. Use a new ID to rerun the work.
 
 Independent branches can advance as soon as their inputs are ready and a
 worker is available. For example, the debug check in [build.ts](examples/build.ts)

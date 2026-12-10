@@ -1,19 +1,12 @@
-import { all, exec, pipeline, source } from "@nebula/sdk"
+import { all, pipeline } from "@nebula/sdk"
+import { snapshot } from "@nebula/sdk/build"
+import { buildAndCheck } from "./compile.ts"
 
 export default pipeline("build", async () => {
-  const tree = source()
-  const compile = (mode: "debug" | "release") => exec(`build-${mode}`, {
-    input: tree,
-    argv: ["make", `MODE=${mode}`],
-    outputs: ["bin/hello"],
-    cache: { tools: ["cc"] },
-  })
-
-  const debug = compile("debug")
-  const release = compile("release")
-  await all([
-    exec("check-debug", { input: debug, argv: ["./bin/hello", "debug"] }),
-    exec("check-release", { input: release, argv: ["./bin/hello", "release"] }),
+  const tree = snapshot()
+  const [debug, release] = await all([
+    buildAndCheck(tree, "debug"),
+    buildAndCheck(tree, "release"),
   ])
-  return { debug: await debug, release: await release }
+  return { debug, release }
 })

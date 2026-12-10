@@ -29,14 +29,40 @@ func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.R
 	return p.Execute(ctx, input, engine.Run{Steps: steps})
 }
 
-// Execute owns one VM on one goroutine. Workers never settle JS promises.
-// The caller's definition identifies its handler version and granted profile.
+// ExecuteFile selects the recorded compiler before loading imports. A valid
+// v1 entry need not pass the v2 compiler's module checks.
+func ExecuteFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
+	return execute(ctx, input, run, func(version string) (*Program, error) {
+		return compileFile(filename, root, version)
+	})
+}
+
+// Execute reuses a compiled program. A v1 history needs the original single
+// source instead of its v2 bundle.
 func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
+	return execute(ctx, input, run, func(version string) (*Program, error) {
+		if version == legacyVersion {
+			return compileV1(p.filename, p.source)
+		}
+		return p, nil
+	})
+}
+
+// One goroutine owns the VM. Workers never settle JS promises.
+func execute(ctx context.Context, input json.RawMessage, run engine.Run, prepare func(string) (*Program, error)) (json.RawMessage, error) {
 	if !json.Valid(input) {
 		return nil, errors.New("expected a JSON pipeline input")
 	}
+	version, err := versionForRun(ctx, &run)
+	if err != nil {
+		return nil, err
+	}
+	p, err := prepare(version)
+	if err != nil {
+		return nil, err
+	}
 	if run.History != nil {
-		run.Definition = fmt.Sprintf("sobek-v1:%x:%x:%x", p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
+		run.Definition = fmt.Sprintf("%s:%x:%x:%x", version, p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
 	}
 	vm := sobek.New()
 	vm.SetParserOptions(parser.WithDisableSourceMaps)

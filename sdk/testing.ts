@@ -1,32 +1,33 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { createResolver, type Kind, type Task } from "../internal/orchestration/sdk.ts"
-import type { Handler } from "./index.ts"
+import { createResolver, type Args, type Kind, type Task } from "../internal/orchestration/sdk.ts"
+import type { Reference } from "./index.ts"
 import { handler, runtime, type Host } from "./runtime.ts"
 
-type Target<I, O> = Handler<I, O> | string
+type Target = Reference<unknown[], unknown> | string
 type Info = { readonly id: number, readonly name: string }
-type Fixture<I, O> = O | Error | ((input: I, info: Info) => O | PromiseLike<O>)
+type Fixture<A extends unknown[], O> = O | Error | ((...args: [...A, info: Info]) => O | PromiseLike<O>)
 
 export type Override = {
   readonly handler: string
-  readonly run: (input: unknown, info: Info) => unknown
+  readonly run: (args: unknown[], info: Info) => unknown
 }
 
-function nameOf<I, O>(target: Target<I, O>) {
+function nameOf(target: Target) {
   return typeof target === "string" ? target : target[handler]
 }
 
 /** Replace a registered handler with a function, a JSON fixture or a failure. */
-export function mock<I, O>(target: Handler<I, O>, fixture: Fixture<NoInfer<I>, NoInfer<O>>): Override
-export function mock<I, O>(target: string, fixture: Fixture<I, O>): Override
-export function mock(target: Target<unknown, unknown>, fixture: unknown): Override {
+export function mock<A extends unknown[], O>(target: Reference<A, O>, fixture: NoInfer<Fixture<A, O>>): Override
+export function mock<I, O>(target: string, fixture: Fixture<[I], O>): Override
+export function mock<A extends unknown[], O>(target: string, fixture: (...args: A) => O): Override
+export function mock(target: Target, fixture: unknown): Override {
   const name = nameOf(target)
-  if (!name) throw new TypeError("Expected a step, source, exec or a handler name")
+  if (!name) throw new TypeError("Expected a step, snapshot, exec or a handler name")
   return {
     handler: name,
-    run(input, info) {
+    run(args, info) {
       if (fixture instanceof Error) throw fixture
-      return typeof fixture === "function" ? fixture(input, info) : fixture
+      return typeof fixture === "function" ? fixture(...args, info) : fixture
     },
   }
 }
@@ -40,30 +41,31 @@ export type Invocation = Info & {
   status: "pending" | "passed" | "failed" | "blocked"
 }
 
-export type Call<I, O> = Info & { readonly input: I } & (
+type Payload<A extends unknown[]> = A extends [] ? null : A extends [infer I] ? I : A
+export type Call<I, O, A extends unknown[] = Args<I>> = Info & { readonly args: A, readonly input: I } & (
   | { readonly status: "passed", readonly output: O, readonly error?: never }
   | { readonly status: "failed", readonly error: unknown, readonly output?: never }
 )
 
-type History = Map<string, Call<unknown, unknown>[]>
+type History = Map<string, Call<unknown, unknown, unknown[]>[]>
 
 // Keep only the history alive when the caller retains a simulation result.
 function callsFor(history: History) {
-  return function calls<I, O>(target: Target<I, O>): readonly Call<I, O>[] {
-    return (history.get(nameOf(target)) ?? []) as Call<I, O>[]
+  function calls<A extends unknown[], O>(target: Reference<A, O>): readonly Call<Payload<A>, O, A>[]
+  function calls<I = unknown, O = unknown>(target: string): readonly Call<I, O, unknown[]>[]
+  function calls(target: Target) {
+    return history.get(nameOf(target)) ?? []
   }
+  return calls
 }
 
 const context = new AsyncLocalStorage<{ host: Host, parent: number }>()
-runtime.current = () => {
-  const scope = context.getStore()
-  if (!scope) throw new Error("Resolve a task inside simulate()")
-  return scope.host
-}
+runtime.current = () => context.getStore()?.host
 
 type Request = {
   row: Invocation
   payload: string
+  arity: number
   resolve: (output: string) => void
   reject: (reason: string) => void
 }
@@ -72,14 +74,16 @@ type Outcome<T> = { status: "passed", output: T } | { status: "failed", error: u
 
 // Record in dispatch order, but deliver each result when its handler finishes.
 // Keep call history separate from mutable fixture and pipeline values.
-async function invoke({ row, payload, resolve, reject }: Request, run: Override["run"], history: History) {
+async function invoke({ row, payload, arity, resolve, reject }: Request, run: Override["run"], history: History) {
   const { handler, name, id } = row
   let records = history.get(handler)
   if (!records) history.set(handler, records = [])
   const index = records.length++
-  const call = { id, name, input: JSON.parse(payload) }
+  const args = (value: unknown) => arity === 0 ? [] : arity === 1 ? [value] : value as unknown[]
+  const input = JSON.parse(payload)
+  const call = { id, name, input, args: args(input) }
   try {
-    const value = await run(JSON.parse(payload), { id, name })
+    const value = await run(args(JSON.parse(payload)), { id, name })
     const result = JSON.stringify(value ?? null)
     if (result === undefined) throw new TypeError("Expected a JSON result")
     records[index] = { ...call, status: "passed", output: JSON.parse(result) }
@@ -105,7 +109,6 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
   const queue: Request[] = []
   let closed = false
   const host: Host = {
-    root,
     tasks: new WeakMap(),
     resolve: createResolver(),
     scope(next) {
@@ -121,9 +124,9 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
     settle(id, status) {
       if (!closed) trace[id - 1].status = status
     },
-    request(id, payload) {
+    request(id, payload, arity) {
       return new Promise((resolve, reject) => {
-        queue.push({ row: trace[id - 1], payload, resolve, reject })
+        queue.push({ row: trace[id - 1], payload, arity, resolve, reject })
       })
     },
   }

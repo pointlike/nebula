@@ -23,13 +23,34 @@ func Step[I, O any](fn func(context.Context, I) (O, error)) Handler {
 		if err := json.Unmarshal(payload, &input); err != nil {
 			return Result{}, fmt.Errorf("decode input: %w", err)
 		}
-		output, err := fn(ctx, input)
-		if err != nil {
-			return Result{}, err
-		}
-		data, err := json.Marshal(output)
-		return Result{Output: data}, err
+		return encode(fn(ctx, input))
 	}
+}
+
+// Step2 decodes a two-element JSON array into positional arguments.
+func Step2[A, B, O any](fn func(context.Context, A, B) (O, error)) Handler {
+	return func(ctx context.Context, payload json.RawMessage) (Result, error) {
+		var a A
+		var b B
+		// Decode directly into the two destinations. A fixed-size array
+		// would silently accept missing or extra arguments.
+		args := []any{&a, &b}
+		if err := json.Unmarshal(payload, &args); err != nil {
+			return Result{}, fmt.Errorf("decode input: %w", err)
+		}
+		if len(args) != 2 {
+			return Result{}, errors.New("expected two step arguments")
+		}
+		return encode(fn(ctx, a, b))
+	}
+}
+
+func encode[O any](output O, err error) (Result, error) {
+	if err != nil {
+		return Result{}, err
+	}
+	data, err := json.Marshal(output)
+	return Result{Output: data}, err
 }
 
 type Command struct {

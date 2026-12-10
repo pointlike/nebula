@@ -195,6 +195,18 @@ func TestAmbiguousEffectAndDivergentReplay(t *testing.T) {
 	}
 }
 
+func TestStep2RejectsMalformedInputs(t *testing.T) {
+	handler := engine.Step2(func(context.Context, string, int) (bool, error) {
+		t.Fatal("invalid input reached the handler")
+		return false, nil
+	})
+	for _, input := range []string{`null`, `{}`, `[]`, `["x"]`, `["x",1,2]`, `[1,"x"]`} {
+		if _, err := handler(t.Context(), json.RawMessage(input)); err == nil {
+			t.Errorf("accepted %s", input)
+		}
+	}
+}
+
 func BenchmarkExecute(b *testing.B) {
 	for _, size := range []int{1, 64} {
 		for _, durable := range []bool{false, true} {

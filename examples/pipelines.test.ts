@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { exec, source, type Artifact } from "@nebula/sdk"
+import { exec, snapshot, type Artifact } from "@nebula/sdk/build"
 import { mock, simulate } from "@nebula/sdk/testing"
 import build from "./build.ts"
 import manifest from "./manifest.ts"
@@ -9,7 +9,7 @@ test("build uses one source tree and checks each compiled binary", async () => {
   const tree: Artifact = { kind: "tree", digest: "source", size: 10 }
   const result = await simulate(build(), {
     overrides: [
-      mock(source, tree),
+      mock(snapshot, tree),
       mock(exec, (command, { name }) => {
         if (command.outputs) return { ...tree, digest: name }
       }),
@@ -17,7 +17,7 @@ test("build uses one source tree and checks each compiled binary", async () => {
   })
 
   assert.equal(result.status, "passed")
-  assert.equal(result.calls(source).length, 1)
+  assert.equal(result.calls(snapshot).length, 1)
   const commands = result.calls(exec)
   assert.equal(commands.length, 4)
   for (const mode of ["debug", "release"] as const) {
