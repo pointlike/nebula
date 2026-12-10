@@ -51,9 +51,11 @@ func (r *recorder) Append(ctx context.Context, id string, version int, e engine.
 		r.started = true
 		r.wg.Go(r.monitor)
 	}
-	if e.Kind == engine.Completed {
+	if len(e.Results) != 0 {
 		r.mu.Lock()
-		clear(r.progress)
+		for _, result := range e.Results {
+			delete(r.progress, result.Invocation)
+		}
 		r.changed = true
 		r.mu.Unlock()
 	}

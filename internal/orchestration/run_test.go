@@ -136,6 +136,25 @@ func TestMissingGrantRejectsBatchBeforeEffects(t *testing.T) {
 	}
 }
 
+func TestUnjoinedRequestDoesNotStart(t *testing.T) {
+	p := compile(t, `
+		import { step } from "@nebula/sdk"
+		export default () => {
+			void Promise.resolve(step("orphan")())
+			return "done"
+		}
+	`)
+	_, err := p.Run(t.Context(), json.RawMessage("null"), engine.Registry{
+		"orphan": engine.Step(func(context.Context, any) (any, error) {
+			t.Error("unjoined step ran")
+			return nil, nil
+		}),
+	})
+	if err == nil || !strings.Contains(err.Error(), "unjoined work") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestStalledPromise(t *testing.T) {
 	p := compile(t, `export default () => new Promise(() => {})`)
 	_, err := p.Run(t.Context(), json.RawMessage("null"), nil)

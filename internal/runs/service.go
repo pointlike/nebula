@@ -119,25 +119,18 @@ func (s Service) Inspect(ctx context.Context, id string, values bool) (Detail, e
 	detail := Detail{Trace: trace}
 	if values {
 		detail.Values = make(map[engine.ID]Values)
-		var batch []engine.Attempt
-		for _, e := range events {
-			if e.Kind == engine.Dispatched {
-				batch = e.Attempts
-				for _, a := range batch {
-					detail.Values[a.Invocation] = Values{InputHash: a.InputHash, Input: a.Input}
-				}
+		for i := range events {
+			e := engine.EventAt(events, i)
+			for _, a := range e.Attempts {
+				detail.Values[a.Invocation] = Values{InputHash: a.InputHash, Input: a.Input}
 			}
-			if e.Kind != engine.Completed && e.Kind != engine.Canceled {
-				continue
-			}
-			for i, result := range e.Results {
-				key := batch[i].Invocation
-				v := detail.Values[key]
+			for _, result := range e.Results {
+				v := detail.Values[result.Invocation]
 				v.Size = len(result.Output)
 				if v.Size <= engine.PreviewLimit {
 					v.Output = result.Output
 				}
-				detail.Values[key] = v
+				detail.Values[result.Invocation] = v
 			}
 		}
 	}

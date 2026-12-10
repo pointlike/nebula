@@ -17,7 +17,7 @@ type Trace struct {
 	EndedAt    int64    `json:"endedAt,omitempty"`
 	DurationUs int64    `json:"durationUs,omitempty"`
 
-	pending []Attempt
+	pending int
 }
 
 type Node struct {
@@ -35,8 +35,8 @@ type Node struct {
 
 func Inspect(events []Event) (Trace, error) {
 	var t Trace
-	for i, event := range events {
-		if err := t.apply(event); err != nil {
+	for i := range events {
+		if err := t.apply(EventAt(events, i)); err != nil {
 			return Trace{}, fmt.Errorf("event %d: %w", i+1, err)
 		}
 	}
@@ -55,46 +55,46 @@ func (t *Trace) apply(e Event) error {
 	if t.Status != "running" {
 		return fmt.Errorf("unexpected %s event", e.Kind)
 	}
-	if e.Kind == Finished || e.Kind == Canceled {
-		t.EndedAt, t.Failure = e.At, e.Issue
-		if t.StartedAt != 0 {
-			t.DurationUs = max(0, e.At-t.StartedAt)
+	switch e.Kind {
+	case Completed:
+		if len(e.Results) == 0 {
+			return errors.New("empty completion")
 		}
-	}
-	if e.Kind == Canceled {
-		if len(e.Results) != len(t.pending) {
-			return errors.New("mismatched cancellation results")
+		return t.complete(e.Results)
+	case Dispatched:
+		if err := t.update(e.Changes); err != nil {
+			return err
+		}
+		return t.dispatch(e.Attempts, e.At)
+	case Advanced:
+		if t.pending == 0 || (len(e.Invocations) == 0 && len(e.Settled) == 0) {
+			return errors.New("unexpected orchestration changes")
+		}
+		return t.update(e.Changes)
+	case Finished, Canceled:
+		if len(e.Results) != t.pending || (e.Kind == Finished && e.Failure == "" && t.pending != 0) {
+			return errors.New("missing or mismatched attempt results")
 		}
 		if err := t.complete(e.Results); err != nil {
 			return err
 		}
-		t.Status, t.Error = Canceled, e.Failure
-		for i := range t.Nodes {
-			if t.Nodes[i].Status == "pending" {
-				t.Nodes[i].Status = Canceled
-			}
+		if err := t.update(e.Changes); err != nil {
+			return err
 		}
-		return nil
-	}
-	if len(t.pending) > 0 {
-		if e.Kind != Completed || len(e.Results) != len(t.pending) {
-			return errors.New("missing or mismatched attempt results")
+		t.EndedAt, t.Failure = e.At, e.Issue
+		if t.StartedAt != 0 {
+			t.DurationUs = max(0, e.At-t.StartedAt)
 		}
-		return t.complete(e.Results)
-	}
-	if err := t.update(e.Changes); err != nil {
-		return err
-	}
-	switch e.Kind {
-	case Dispatched:
-		return t.dispatch(e.Attempts, e.At)
-	case Finished:
 		t.Status = "passed"
-		if e.Failure != "" {
+		if e.Kind == Canceled || e.Failure != "" {
+			status := "blocked"
 			t.Status, t.Error = "failed", e.Failure
+			if e.Kind == Canceled {
+				t.Status, status = Canceled, Canceled
+			}
 			for i := range t.Nodes {
 				if t.Nodes[i].Status == "pending" {
-					t.Nodes[i].Status = "blocked"
+					t.Nodes[i].Status = status
 				}
 			}
 		}
@@ -165,13 +165,17 @@ func (t *Trace) dispatch(attempts []Attempt, at int64) error {
 		n.Status, n.Attempts = "dispatched", a.Number
 		n.QueuedAt = at
 	}
-	t.pending = attempts
+	t.pending += len(attempts)
 	return nil
 }
 
 func (t *Trace) complete(results []Result) error {
-	for i, result := range results {
-		node := &t.Nodes[t.pending[i].Invocation-1]
+	for _, result := range results {
+		id := result.Invocation
+		if id <= 0 || int(id) > len(t.Nodes) || t.Nodes[id-1].Status != "dispatched" {
+			return fmt.Errorf("unexpected result for invocation %d", id)
+		}
+		node := &t.Nodes[id-1]
 		node.Cache = result.Cache
 		node.Timing, node.Failure = result.Timing, result.Failure
 		if result.Timing != nil {
@@ -190,6 +194,6 @@ func (t *Trace) complete(results []Result) error {
 			return fmt.Errorf("step %q: invalid recorded result", node.Name)
 		}
 	}
-	t.pending = nil
+	t.pending -= len(results)
 	return nil
 }

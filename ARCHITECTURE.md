@@ -4,8 +4,8 @@
 pipelines with local process execution, filesystem artifacts and optional
 SQLite history and replay. It uses
 [Sobek](https://github.com/grafana/sobek) for orchestration and a registry of
-Go handlers for work.
-Worker processes and the UI are design targets.
+Go handlers for work. Authors can import the same pipeline in a Node.js test
+and substitute handlers in memory.
 
 Nebula should make a notification as simple as `await notify(message)` and let a
 kernel build share gigabytes of source without copying them through the scheduler.
@@ -104,13 +104,18 @@ dependencies and permissions. Keep heavy computations in steps as well.
    demand. A step request queues a name and a JSON payload, returning a pending
    promise to the SDK. No live JS objects cross into handlers.
 3. The [engine](internal/engine/engine.go) validates the graph, grants and JSON
-   inputs before dispatch. At most `--jobs` handlers run concurrently, defaulting
-   to `max(2, GOMAXPROCS)`. Only the VM's owning goroutine resolves promises.
-   Each delivery drains promise continuations, which can request new work
-   while unrelated handlers are still running.
-4. A final JSON value ends the run. Returning with queued work, an unhandled
-   rejection or a pending root promise with no ready work fails the run.
-   The CLI writes JSON to stdout and logs to stderr.
+   inputs before dispatch. A lone command runs inline. Overlapping dispatches
+   share a [FIFO queue](internal/engine/workers.go) with at most `--jobs` active
+   handlers, defaulting to `max(2, GOMAXPROCS)`. The VM's owning goroutine takes
+   the available results together and resolves promises by invocation ID. Each
+   delivery drains promise continuations, which can request new work while
+   unrelated handlers are still running.
+4. A successful root waits for already dispatched siblings, including after a
+   `Promise.race` or a caught `Promise.all` rejection. Returning with new,
+   unjoined requests fails before those commands start. An uncaught failure
+   stops the queue and cancels outstanding handlers. A pending root with no
+   ready or outstanding work fails as stalled. The CLI writes JSON to stdout
+   and logs to stderr.
 
 For example, `Promise.all` preserves the order of its returned array, but the
 second branch can reach its next `await` first. That can change which invocation
@@ -126,7 +131,7 @@ isolation for untrusted code.
 
 ## Task semantics
 
-The Go CLI supports lazy calls, per-handle memoization, callable
+The CLI and SDK tests share lazy calls, per-handle memoization, callable
 pipelines, explicit dependency edges and collect-mode joins.
 
 - **Demand starts work.** Awaiting a task or resolving a dependent task requests
@@ -235,7 +240,8 @@ applies the same transitions during execution and `inspect`:
 | `started` | Fingerprint of the compiled script including SDK, input bytes and host profile | Once per run ID |
 | `dispatched` | New invocations, orchestration settlements, ordered attempt IDs, input hashes and small input previews | Before any handler in the dispatch can run |
 | `completed` | Invocation IDs, JSON outputs or structured failures, handler timings and cache decisions in delivery order | Before those results reach the VM |
-| `finished` | Remaining graph changes and final output hash or failure | Before returning to the caller |
+| `advanced` | Graph changes without new commands, such as a child pipeline settling | While other attempts are outstanding, before the next delivery |
+| `finished` | Remaining graph changes and final output hash or failure, including undelivered outcomes on failure | Before returning to the caller |
 | `canceled` | Cancellation or deadline, including available outcomes and commands that never started | When a writer observes cooperative cancellation after its workers stop |
 
 SQLite uses WAL with full synchronization. A single conditional insert checks
@@ -246,13 +252,14 @@ dispatches can overlap earlier ones. Unnamed runs skip storage and input hashing
 
 `resume` takes the original code, input and grant again. It verifies the
 fingerprint, then compares each decision with recorded names, IDs, dependency
-edges, settlements and attempt input hashes. Completions supply recorded
-results, including failures, without calling handlers. Only new decisions are
-appended. A mismatch stops the run before new effects. The CLI pins the
-absolute file, source and artifact paths and the host process grant. It does
-not hash the live checkout on resume. Recorded artifacts are verified by the
-host before their references reach the VM. The database stores step results,
-not the pipeline bundle or the files inside artifacts.
+edges, settlements and attempt input hashes. Each `completed` event supplies
+one group of results, including failures, without calling handlers. Older
+events without result IDs use the preceding dispatch's request order. Only
+new decisions are appended. A mismatch stops the run before new effects.
+The CLI pins the absolute file, source and artifact paths and the host process
+grant. It does not hash the live checkout on resume. The host verifies recorded
+artifacts before their references reach the VM. The database stores step
+results, not the pipeline bundle or the files inside artifacts.
 
 After a crash, a dispatched attempt without a recorded outcome might already
 have produced an external effect. Even if other branches have committed results,

@@ -26,15 +26,27 @@ func batch(size int) engine.Turn {
 }
 
 func once(turn engine.Turn) engine.Advance {
+	var remaining int
+	var output json.RawMessage
 	return func(results []engine.Result) (engine.Turn, error) {
 		if results == nil {
+			remaining = len(turn.Commands)
 			return turn, nil
 		}
-		return engine.Turn{Output: results[0].Output}, nil
+		for _, result := range results {
+			if result.Invocation == turn.Commands[0].ID {
+				output = result.Output
+			}
+		}
+		remaining -= len(results)
+		if remaining != 0 {
+			return engine.Turn{}, nil
+		}
+		return engine.Turn{Output: output}, nil
 	}
 }
 
-func TestBoundedDispatchInRequestOrder(t *testing.T) {
+func TestBoundedDispatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	turn := batch(50)
@@ -57,19 +69,66 @@ func TestBoundedDispatchInRequestOrder(t *testing.T) {
 			return i, nil
 		}),
 	}}
+	seen := map[engine.ID]bool{}
 	_, err := run.Execute(ctx, func(results []engine.Result) (engine.Turn, error) {
 		if results == nil {
 			return turn, nil
 		}
-		for i, result := range results {
-			if string(result.Output) != strconv.Itoa(i) {
-				t.Fatalf("result %d: %+v", i, result)
+		for _, result := range results {
+			if seen[result.Invocation] || string(result.Output) != strconv.Itoa(int(result.Invocation)-1) {
+				t.Fatalf("duplicate or misdirected result: %+v", result)
 			}
+			seen[result.Invocation] = true
+		}
+		if len(seen) < len(turn.Commands) {
+			return engine.Turn{}, nil
 		}
 		return engine.Turn{Output: json.RawMessage("null")}, nil
 	})
 	if err != nil || started.Load() != 50 {
 		t.Fatalf("started = %d, error = %v", started.Load(), err)
+	}
+}
+
+func TestCommitFailureStopsOutstandingWorkers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	db, err := history.Open(ctx, filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	started, stopped := make(chan struct{}), make(chan struct{})
+	run := engine.Run{
+		ID: "test", Definition: "v1", History: failCompletion{db}, Parallelism: 2,
+		Steps: engine.Registry{"echo": engine.Step(func(ctx context.Context, i int) (int, error) {
+			if i == 0 {
+				close(started)
+				<-ctx.Done()
+				close(stopped)
+				return 0, ctx.Err()
+			}
+			select {
+			case <-started:
+				return i, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		})},
+	}
+	_, err = run.Execute(ctx, func(results []engine.Result) (engine.Turn, error) {
+		if results != nil {
+			t.Fatal("delivered an uncommitted outcome")
+		}
+		return batch(2), nil
+	})
+	if !errors.Is(err, diskError) || ctx.Err() != nil {
+		t.Fatalf("expected prompt commit failure, got %v", err)
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("worker outlived Execute")
 	}
 }
 

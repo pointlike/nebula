@@ -1,4 +1,4 @@
-// Package engine runs batches of ready commands. It has no dependency on a
+// Package engine schedules ready commands. It has no dependency on a
 // particular language runtime, filesystem or module loader.
 package engine
 
@@ -10,9 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
-	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -43,11 +40,13 @@ type Command struct {
 const PreviewLimit = 16 << 10
 
 type Result struct {
-	Output  json.RawMessage `json:"output,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Cache   *CacheInfo      `json:"cache,omitempty"`
-	Timing  *Timing         `json:"timing,omitempty"`
-	Failure *Failure        `json:"failure,omitempty"`
+	// Set by the engine, regardless of what the handler returns.
+	Invocation ID              `json:"invocation,omitempty"`
+	Output     json.RawMessage `json:"output,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	Cache      *CacheInfo      `json:"cache,omitempty"`
+	Timing     *Timing         `json:"timing,omitempty"`
+	Failure    *Failure        `json:"failure,omitempty"`
 }
 
 // CacheInfo is execution metadata. Only Output or Error reaches orchestration.
@@ -57,13 +56,15 @@ type CacheInfo struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// A turn ends with either a final JSON value or a batch of ready commands.
+// A turn may return no commands while previously dispatched work is pending.
 type Turn struct {
 	Changes
 	Commands []Command
 	Output   json.RawMessage
 }
 
+// Advance is called first with nil, then with one or more newly completed
+// results in delivery order, identified by invocation rather than position.
 type Advance func([]Result) (Turn, error)
 
 // Run describes a single execution. Definition pins the code, input and
@@ -85,8 +86,9 @@ func digest(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Execute advances orchestration on the calling goroutine. A batch has two
-// commit points: before effects start, and before results reach orchestration.
+// Execute advances orchestration only on the calling goroutine. Each dispatch
+// is committed before the workers see it; each delivery is committed before
+// next sees it. Neither waits for unrelated outstanding attempts.
 func (r Run) Execute(ctx context.Context, next Advance) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -95,33 +97,90 @@ func (r Run) Execute(ctx context.Context, next Advance) (json.RawMessage, error)
 	if err != nil {
 		return nil, err
 	}
+	var pool *workers
 	var results []Result
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, j.cancel(ctx, nil)
-		}
+	for ctx.Err() == nil {
 		turn, err := next(results)
 		if ctx.Err() != nil {
-			return nil, j.cancel(ctx, nil)
+			break
 		}
 		if err == nil {
 			err = r.validate(j, turn)
 		}
 		if err != nil || turn.Output != nil {
-			return j.finish(ctx, turn, err)
+			// A rejected root (e.g. Promise.all) can leave other attempts
+			// outstanding. Record their outcomes without resuming the VM.
+			remaining := pool.drain()
+			if ctx.Err() != nil {
+				return nil, j.cancel(ctx, remaining)
+			}
+			return j.finish(ctx, turn, err, remaining)
 		}
-		results, err = r.dispatch(ctx, j, turn)
-		if err != nil {
+
+		if len(turn.Commands) != 0 {
+			if err := j.dispatch(ctx, turn); err != nil {
+				return nil, err
+			}
+		} else if len(turn.Invocations) != 0 || len(turn.Settled) != 0 {
+			// A branch can settle without making another request.
+			if err := j.commit(ctx, Event{Kind: Advanced, Changes: turn.Changes}); err != nil {
+				return nil, err
+			}
+		}
+		if j.replaying() {
+			results, err = r.replay(ctx, j)
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+
+		if len(turn.Commands) == 1 && j.trace.pending == 1 {
+			// No other work can make progress. Keep serial pipelines inline.
+			cmd := turn.Commands[0]
+			results = []Result{r.work(ctx, cmd, r.Steps[j.trace.Nodes[cmd.ID-1].target()])}
+		} else {
+			if pool == nil {
+				pool = newWorkers(ctx, r)
+				defer pool.stop()
+			}
+			pool.submit(turn.Commands, j.trace.Nodes)
+			results = pool.take()
+		}
+		if ctx.Err() != nil {
+			return nil, j.cancel(ctx, append(results, pool.drain()...))
+		}
+		if err := j.commit(ctx, Event{Kind: Completed, Results: results}); err != nil {
 			return nil, err
 		}
 	}
+	return nil, j.cancel(ctx, pool.drain())
+}
+
+func (r Run) replay(ctx context.Context, j *journal) ([]Result, error) {
+	results := EventAt(j.past, j.version).Results
+	if err := j.commit(ctx, Event{Kind: Completed}); err != nil {
+		return nil, err
+	}
+	if r.Verify != nil {
+		for _, result := range results {
+			if result.Error != "" {
+				continue
+			}
+			node := j.trace.Nodes[result.Invocation-1]
+			if err := r.Verify(ctx, node.target(), result.Output); err != nil {
+				return nil, fmt.Errorf("recover %s (%d): %w", node.Name, node.ID, err)
+			}
+		}
+	}
+	return results, nil
 }
 
 func (r Run) validate(j *journal, turn Turn) error {
 	switch {
-	case turn.Output != nil && len(turn.Commands) != 0:
+	case turn.Output != nil && (len(turn.Commands) != 0 || j.trace.pending != 0):
 		return errors.New("pipeline returned with unjoined work")
-	case turn.Output == nil && len(turn.Commands) == 0:
+	case turn.Output == nil && len(turn.Commands) == 0 && j.trace.pending == 0:
 		return errors.New("pipeline stalled: pending promise with no ready steps")
 	case turn.Output != nil && !json.Valid(turn.Output):
 		return errors.New("pipeline did not return JSON")
@@ -152,7 +211,7 @@ func (r Run) validate(j *journal, turn Turn) error {
 	return nil
 }
 
-func (r Run) dispatch(ctx context.Context, j *journal, turn Turn) ([]Result, error) {
+func (j *journal) dispatch(ctx context.Context, turn Turn) error {
 	attempts := make([]Attempt, len(turn.Commands))
 	replay := j.replaying()
 	for i, cmd := range turn.Commands {
@@ -164,30 +223,7 @@ func (r Run) dispatch(ctx context.Context, j *journal, turn Turn) ([]Result, err
 			}
 		}
 	}
-	if err := j.commit(ctx, Event{Kind: Dispatched, Changes: turn.Changes, Attempts: attempts}); err != nil {
-		return nil, err
-	}
-	if replay {
-		results, err := j.results()
-		if err != nil || r.Verify == nil {
-			return results, err
-		}
-		for i, result := range results {
-			if result.Error != "" {
-				continue
-			}
-			node := j.trace.Nodes[turn.Commands[i].ID-1]
-			if err := r.Verify(ctx, node.target(), result.Output); err != nil {
-				return nil, fmt.Errorf("recover %s (%d): %w", node.Name, node.ID, err)
-			}
-		}
-		return results, nil
-	}
-	results := r.executeBatch(ctx, j.trace.Nodes, turn.Commands)
-	if err := ctx.Err(); err != nil {
-		return nil, j.cancel(ctx, results)
-	}
-	return results, j.commit(ctx, Event{Kind: Completed, Results: results})
+	return j.commit(ctx, Event{Kind: Dispatched, Changes: turn.Changes, Attempts: attempts})
 }
 
 func execute(ctx context.Context, handler Handler, input json.RawMessage) Result {
@@ -202,60 +238,34 @@ func execute(ctx context.Context, handler Handler, input json.RawMessage) Result
 	}
 }
 
-// A single command stays on the caller. For fan-out use at most one worker
-// per slot, writing directly into the result's position in request order.
-func (r Run) executeBatch(ctx context.Context, nodes []Node, commands []Command) []Result {
-	results := make([]Result, len(commands))
-	work := func(i int) {
-		cmd := commands[i]
-		handler := r.Steps[nodes[cmd.ID-1].target()]
-		if r.History == nil && r.Observe == nil {
-			results[i] = execute(ctx, handler, cmd.Input)
-			return
-		}
-		start := time.Now().UnixMicro()
-		stepCtx := ctx
-		if r.Observe != nil {
-			r.Observe(Observation{ID: cmd.ID, At: start, Status: "running"})
-			stepCtx = context.WithValue(ctx, observerKey{}, observer{cmd.ID, r.Observe})
-		}
-		result := execute(stepCtx, handler, cmd.Input)
-		result.Timing = &Timing{StartedAt: start, EndedAt: time.Now().UnixMicro()}
-		results[i] = result
-		if r.Observe != nil {
-			status := "passed"
-			if result.Error != "" {
-				status = "failed"
-			}
-			r.Observe(Observation{ID: cmd.ID, At: result.Timing.EndedAt, Status: status})
-		}
+func notStarted(id ID, err error) Result {
+	return Result{Invocation: id, Error: err.Error(), Failure: classify(err)}
+}
+
+func (r Run) work(ctx context.Context, cmd Command, handler Handler) Result {
+	if err := ctx.Err(); err != nil {
+		return notStarted(cmd.ID, err)
 	}
-	if len(commands) == 1 || r.Parallelism == 1 {
-		for i := range commands {
-			if ctx.Err() != nil {
-				break
-			}
-			work(i)
+	var timing *Timing
+	if r.History != nil || r.Observe != nil {
+		timing = &Timing{StartedAt: time.Now().UnixMicro()}
+	}
+	if r.Observe != nil {
+		r.Observe(Observation{ID: cmd.ID, At: timing.StartedAt, Status: "running"})
+		ctx = context.WithValue(ctx, observerKey{}, observer{cmd.ID, r.Observe})
+	}
+	result := execute(ctx, handler, cmd.Input)
+	result.Invocation = cmd.ID
+	if timing != nil {
+		timing.EndedAt = time.Now().UnixMicro()
+		result.Timing = timing
+	}
+	if r.Observe != nil {
+		status := "passed"
+		if result.Error != "" {
+			status = "failed"
 		}
-		return results
+		r.Observe(Observation{ID: cmd.ID, At: timing.EndedAt, Status: status})
 	}
-	limit := r.Parallelism
-	if limit <= 0 {
-		limit = max(2, runtime.GOMAXPROCS(0))
-	}
-	var cursor atomic.Int64
-	var wg sync.WaitGroup
-	for range min(limit, len(commands)) {
-		wg.Go(func() {
-			for ctx.Err() == nil {
-				i := int(cursor.Add(1)) - 1
-				if i >= len(commands) {
-					return
-				}
-				work(i)
-			}
-		})
-	}
-	wg.Wait()
-	return results
+	return result
 }

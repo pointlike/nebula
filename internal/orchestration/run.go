@@ -73,7 +73,7 @@ func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine
 
 	var turn engine.Turn
 	var lastID engine.ID
-	var pending []reply
+	pending := make(map[engine.ID]reply)
 	if err := vm.Set("__nebulaScope", func(call sobek.FunctionCall) sobek.Value {
 		if len(call.Arguments) != 0 {
 			scope.current = engine.ID(call.Arguments[0].ToInteger())
@@ -99,7 +99,7 @@ func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine
 	err = vm.Set("__nebulaRequest", func(id engine.ID, payload string) *sobek.Promise {
 		promise, resolve, reject := vm.NewPromise()
 		turn.Commands = append(turn.Commands, engine.Command{ID: id, Input: json.RawMessage(payload)})
-		pending = append(pending, reply{resolve, reject})
+		pending[id] = reply{resolve, reject}
 		return promise
 	})
 	if err != nil {
@@ -117,10 +117,12 @@ func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine
 			root = value.Export().(*sobek.Promise)
 		} else {
 			// Each resolution drains JS microtasks, possibly requesting more work.
-			batch := pending
-			pending = nil
-			for i, result := range results {
-				call := batch[i]
+			for _, result := range results {
+				call, ok := pending[result.Invocation]
+				if !ok {
+					return turn, fmt.Errorf("no pending request for invocation %d", result.Invocation)
+				}
+				delete(pending, result.Invocation)
 				var err error
 				if result.Error != "" {
 					err = call.reject(result.Error)
@@ -143,6 +145,13 @@ func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine
 			return turn, errors.New("unhandled promise rejection in pipeline")
 		}
 		if root.State() == sobek.PromiseStateFulfilled {
+			// A race winner or a caught Promise.all rejection can settle the
+			// root before its siblings. Let already dispatched work finish.
+			// Return output alongside any *new* requests so the engine still
+			// rejects unjoined work before starting it.
+			if len(pending) != 0 && len(turn.Commands) == 0 {
+				return turn, nil
+			}
 			if !sobek.IsString(root.Result()) {
 				return turn, errors.New("pipeline did not return JSON")
 			}

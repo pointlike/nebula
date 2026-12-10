@@ -66,20 +66,47 @@ type Event struct {
 	At         int64  `json:"at,omitempty"`
 	Definition string `json:"definition,omitempty"`
 	Changes
-	Attempts   []Attempt `json:"attempts,omitempty"`
-	Results    []Result  `json:"results,omitempty"`
-	OutputHash string    `json:"outputHash,omitempty"`
-	Failure    string    `json:"failure,omitempty"`
-	Issue      *Failure  `json:"issue,omitempty"`
+	Attempts []Attempt `json:"attempts,omitempty"`
+	// Completed contains one ordered delivery. Terminal events may contain
+	// undelivered outcomes collected while stopping the remaining workers.
+	Results    []Result `json:"results,omitempty"`
+	OutputHash string   `json:"outputHash,omitempty"`
+	Failure    string   `json:"failure,omitempty"`
+	Issue      *Failure `json:"issue,omitempty"`
 }
 
 const (
 	Started    = "started"
 	Dispatched = "dispatched"
+	Advanced   = "advanced"
 	Completed  = "completed"
 	Finished   = "finished"
 	Canceled   = "canceled"
 )
+
+// EventAt reads one event without changing the stored history. Old completed
+// and canceled events had no invocation IDs and covered the entire preceding
+// dispatch in request order. Preserve that as a single delivery on replay.
+func EventAt(events []Event, i int) Event {
+	e := events[i]
+	if i == 0 || (e.Kind != Completed && e.Kind != Canceled) || len(e.Results) == 0 || e.Results[0].Invocation != 0 {
+		return e
+	}
+	prev := events[i-1]
+	if prev.Kind != Dispatched || len(prev.Attempts) != len(e.Results) {
+		return e
+	}
+	for _, result := range e.Results {
+		if result.Invocation != 0 {
+			return e // Mixed formats are invalid; the trace will reject this.
+		}
+	}
+	e.Results = slices.Clone(e.Results)
+	for i, a := range prev.Attempts {
+		e.Results[i].Invocation = a.Invocation
+	}
+	return e
+}
 
 // A replay consumes the existing prefix without writing it again. Only the
 // first new decision can extend history.
@@ -119,7 +146,7 @@ func (j *journal) replaying() bool { return j.version < len(j.past) }
 
 func (j *journal) commit(ctx context.Context, event Event) error {
 	if j.replaying() {
-		want := j.past[j.version]
+		want := EventAt(j.past, j.version)
 		if want.Kind != event.Kind || want.Definition != event.Definition ||
 			want.OutputHash != event.OutputHash || want.Failure != event.Failure ||
 			!slices.EqualFunc(want.Attempts, event.Attempts, sameAttempt) || !slices.Equal(want.Settled, event.Settled) ||
@@ -146,6 +173,11 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 		}
 	}
 	j.version++
+	// A recorded prefix is safe to extend only after *all* outstanding
+	// attempts have outcomes, even when it ends in a partial completion.
+	if j.version == len(j.past) && j.trace.pending != 0 {
+		return ErrIndeterminate
+	}
 	return nil
 }
 
@@ -156,12 +188,6 @@ func (j *journal) cancel(ctx context.Context, results []Result) error {
 		return ctx.Err()
 	}
 	event := Event{Kind: Canceled, Results: results, Failure: ctx.Err().Error(), Issue: classify(ctx.Err())}
-	for i := range event.Results {
-		if event.Results[i].Timing == nil {
-			// A dispatched command that never acquired a worker.
-			event.Results[i] = Result{Error: event.Failure, Failure: event.Issue}
-		}
-	}
 	return errors.Join(ctx.Err(), j.commit(ctx, event))
 }
 
@@ -176,23 +202,8 @@ func sameInvocation(a, b Invocation) bool {
 		slices.Equal(a.Data, b.Data) && slices.Equal(a.Control, b.Control)
 }
 
-func (j *journal) results() ([]Result, error) {
-	if j.version == len(j.past) {
-		return nil, ErrIndeterminate
-	}
-	event := j.past[j.version]
-	if event.Kind != Completed {
-		return nil, fmt.Errorf("expected completed event at %d", j.version+1)
-	}
-	if err := j.trace.apply(event); err != nil {
-		return nil, err
-	}
-	j.version++
-	return event.Results, nil
-}
-
-func (j *journal) finish(ctx context.Context, turn Turn, failure error) (json.RawMessage, error) {
-	event := Event{Kind: Finished, Changes: turn.Changes}
+func (j *journal) finish(ctx context.Context, turn Turn, failure error, remaining []Result) (json.RawMessage, error) {
+	event := Event{Kind: Finished, Changes: turn.Changes, Results: remaining}
 	if failure != nil {
 		event.Failure = cmp.Or(failure.Error(), "pipeline failed")
 		event.Issue = &Failure{Kind: "pipeline"}
