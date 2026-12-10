@@ -30,9 +30,10 @@ type buildOptions struct {
 	source    string
 	artifacts string
 	allowExec bool
+	noCache   bool
 }
 
-func (b buildOptions) configure(run *engine.Run, logs io.Writer) error {
+func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string) error {
 	if !b.allowExec && b.source == "" {
 		return nil
 	}
@@ -63,7 +64,11 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer) error {
 	}
 	if b.allowExec {
 		runner := local.Runner{Store: store, TempDir: dir, Logs: logs}
-		run.Steps["exec"] = engine.Step(runner.Exec)
+		project, err := filepath.Abs(filepath.Dir(pipeline))
+		if err != nil {
+			return err
+		}
+		run.Steps["exec"] = runner.Handler(project, b.noCache)
 	}
 	run.Definition += fmt.Sprintf("\x00local-v1\x00%s\x00%s\x00%t", dir, b.source, b.allowExec)
 	run.Verify = func(ctx context.Context, handler string, output json.RawMessage) error {

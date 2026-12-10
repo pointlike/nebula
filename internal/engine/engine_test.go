@@ -75,9 +75,9 @@ func TestBoundedDispatchInRequestOrder(t *testing.T) {
 
 func TestPrematureDispatchRejectsEntireBatch(t *testing.T) {
 	run := engine.Run{Steps: engine.Registry{
-		"echo": func(context.Context, json.RawMessage) (json.RawMessage, error) {
+		"echo": func(context.Context, json.RawMessage) (engine.Result, error) {
 			t.Error("handler ran before its input was ready")
-			return nil, errors.New("unexpected invocation")
+			return engine.Result{}, errors.New("unexpected invocation")
 		},
 	}}
 	turn := batch(2)
@@ -142,8 +142,8 @@ func BenchmarkExecute(b *testing.B) {
 			b.Run(fmt.Sprintf("steps=%d/sqlite=%t", size, durable), func(b *testing.B) {
 				advance := once(batch(size))
 				run := engine.Run{Parallelism: 4, Definition: "bench", Steps: engine.Registry{
-					"echo": func(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
-						return input, nil
+					"echo": func(_ context.Context, input json.RawMessage) (engine.Result, error) {
+						return engine.Result{Output: input}, nil
 					},
 				}}
 				if durable {

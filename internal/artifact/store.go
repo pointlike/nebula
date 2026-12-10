@@ -30,6 +30,8 @@ type Store struct {
 	dir string
 }
 
+var errCorrupt = errors.New("corrupt artifact")
+
 func Open(dir string) (*Store, error) {
 	dir = filepath.Join(dir, "sha256")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -62,8 +64,8 @@ func Validate(paths []string) error {
 	return nil
 }
 
-// Snapshot streams into a temporary file on the same filesystem. Publishing
-// with a hard link is atomic and never replaces an existing object.
+// Snapshot publishes only complete objects. A fresh snapshot can repair a
+// damaged object if it independently reproduced the exact expected digest.
 func (s *Store) Snapshot(ctx context.Context, dir string, paths []string) (Ref, error) {
 	if err := Validate(paths); err != nil {
 		return Ref{}, err
@@ -82,9 +84,6 @@ func (s *Store) Snapshot(ctx context.Context, dir string, paths []string) (Ref, 
 	if err := buf.Flush(); err != nil {
 		return Ref{}, err
 	}
-	if err := tmp.Sync(); err != nil {
-		return Ref{}, err
-	}
 	info, err := tmp.Stat()
 	if err != nil {
 		return Ref{}, err
@@ -94,13 +93,20 @@ func (s *Store) Snapshot(ctx context.Context, dir string, paths []string) (Ref, 
 	if err := ctx.Err(); err != nil {
 		return Ref{}, err
 	}
-	if err := os.Link(tmp.Name(), filepath.Join(s.dir, sum+".tar")); err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			return Ref{}, err
-		}
-		if err := s.Verify(ctx, ref); err != nil {
-			return Ref{}, err
-		}
+	// Avoid syncing a redundant temporary archive on unchanged checkouts.
+	err = s.Verify(ctx, ref)
+	if err == nil {
+		return ref, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errCorrupt) {
+		return Ref{}, err
+	}
+	if err := tmp.Sync(); err != nil {
+		return Ref{}, err
+	}
+	// Racing producers can only publish bytes with the same digest.
+	if err := os.Rename(tmp.Name(), filepath.Join(s.dir, sum+".tar")); err != nil {
+		return Ref{}, err
 	}
 	// Flush the directory entry before SQLite can commit a reference to it.
 	if runtime.GOOS != "windows" {
@@ -214,8 +220,11 @@ func (s *Store) read(ctx context.Context, digest string, size int64, dest *os.Ro
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || (size >= 0 && info.Size() != size) {
-		return fmt.Errorf("invalid artifact size or type: %s", digest)
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a regular artifact file: %s", digest)
+	}
+	if size >= 0 && info.Size() != size {
+		return fmt.Errorf("%w: invalid size for %s", errCorrupt, digest)
 	}
 	hash := sha256.New()
 	buf := bufio.NewReaderSize(io.TeeReader(reader{ctx, f}, hash), 128<<10)
@@ -229,7 +238,7 @@ func (s *Store) read(ctx context.Context, digest string, size int64, dest *os.Ro
 		return err
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != sum {
-		return fmt.Errorf("artifact digest mismatch: %s", digest)
+		return fmt.Errorf("%w: digest mismatch for %s", errCorrupt, digest)
 	}
 	return nil
 }

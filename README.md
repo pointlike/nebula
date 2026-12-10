@@ -68,6 +68,7 @@ export default pipeline("build", async () => {
     input: tree,
     argv: ["make", `MODE=${mode}`],
     outputs: ["bin/hello"],
+    cache: { tools: ["cc"] },
   })
   return await all([compile("debug"), compile("release")])
 })
@@ -99,6 +100,29 @@ go run ./cmd/nebula export --artifacts ./objects sha256:… ./release
   check with no artifact. A nonzero exit or missing output fails the step.
 - `--artifacts DIR` is required for either grant. Use `--timeout 30m` for long
   builds; the default run timeout is 30 seconds.
+
+## Reuse unchanged builds
+
+Run the C example twice with the same artifact store. On the second run, both
+compilations report `cache hit` on stderr. The two executable checks still run.
+This works with or without SQLite.
+
+Caching is **opt-in per output-producing command**. Use `cache: {}` when the
+command and declared inputs fully determine its outputs. Nebula fingerprints
+the program in `argv[0]` automatically. Here `make` also calls `cc`, so the
+example declares `tools: ["cc"]`. Use `cache.version` to pin other dependencies
+such as an external SDK or system header set. Leave `cache` off for side effects
+or inputs you cannot pin.
+
+- Changing the input tree, arguments, declared environment, outputs, tools or
+  version invalidates the affected build. Touching a file without changing
+  its contents or executable bit does not. Reuse is scoped to the pipeline
+  directory and artifact store.
+- `--no-cache` runs new commands without reading or updating the cache index.
+  Remove `objects/cache` to discard the example's index while keeping artifacts.
+- For named runs, `inspect` includes the cache key and `hit`, `miss` or `bypass`
+  decision, with a reason for misses and bypasses. Use a fresh ID for a new
+  build. `resume` uses recorded results regardless of the current cache.
 
 ## Record, inspect and resume
 

@@ -15,21 +15,22 @@ import (
 	"sync/atomic"
 )
 
-type Handler func(context.Context, json.RawMessage) (json.RawMessage, error)
+type Handler func(context.Context, json.RawMessage) (Result, error)
 type Registry map[string]Handler
 
 // Step decodes a single JSON input. Use a struct for multiple named fields.
 func Step[I, O any](fn func(context.Context, I) (O, error)) Handler {
-	return func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+	return func(ctx context.Context, payload json.RawMessage) (Result, error) {
 		var input I
 		if err := json.Unmarshal(payload, &input); err != nil {
-			return nil, fmt.Errorf("decode input: %w", err)
+			return Result{}, fmt.Errorf("decode input: %w", err)
 		}
 		output, err := fn(ctx, input)
 		if err != nil {
-			return nil, err
+			return Result{}, err
 		}
-		return json.Marshal(output)
+		data, err := json.Marshal(output)
+		return Result{Output: data}, err
 	}
 }
 
@@ -41,6 +42,14 @@ type Command struct {
 type Result struct {
 	Output json.RawMessage `json:"output,omitempty"`
 	Error  string          `json:"error,omitempty"`
+	Cache  *CacheInfo      `json:"cache,omitempty"`
+}
+
+// CacheInfo is execution metadata. Only Output or Error reaches orchestration.
+type CacheInfo struct {
+	Status string `json:"status"`
+	Key    string `json:"key,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // A turn ends with either a final JSON value or a batch of ready commands.
@@ -173,14 +182,14 @@ func (r Run) dispatch(ctx context.Context, j *journal, turn Turn) ([]Result, err
 }
 
 func execute(ctx context.Context, handler Handler, input json.RawMessage) Result {
-	out, err := handler(ctx, input)
+	result, err := handler(ctx, input)
 	switch {
 	case err != nil:
-		return Result{Error: cmp.Or(err.Error(), "step failed")}
-	case !json.Valid(out):
-		return Result{Error: "invalid JSON result"}
+		return Result{Error: cmp.Or(err.Error(), "step failed"), Cache: result.Cache}
+	case !json.Valid(result.Output):
+		return Result{Error: "invalid JSON result", Cache: result.Cache}
 	default:
-		return Result{Output: out}
+		return result
 	}
 }
 

@@ -1,5 +1,5 @@
 MODE ?= release
-FLAGS_debug = -O0 -g
+FLAGS_debug = -O0 -g '-fdebug-prefix-map=$(CURDIR)=.'
 FLAGS_release = -O2
 
 bin/hello: hello.c

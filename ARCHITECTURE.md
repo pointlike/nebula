@@ -353,6 +353,7 @@ const compile = (mode: string) => exec(`build-${mode}`, {
   input: tree,
   argv: ["make", `MODE=${mode}`],
   outputs: ["bin/hello"],
+  cache: { tools: ["cc"] },
 })
 await all([compile("debug"), compile("release")])
 ```
@@ -364,9 +365,10 @@ Invocation names and handler identities are both checked during replay.
 1. The [artifact store](internal/artifact/store.go) streams a sorted tree into
    an uncompressed tar archive while hashing it. Normalized headers preserve
    names, regular file contents, executable bits and directories. Symlinks and
-   special files are unsupported. The store syncs and atomically links the
-   completed object under its SHA-256 digest. Concurrent identical snapshots
-   share one object. The reference contains `kind`, `digest` and archive `size`.
+   special files are unsupported. The store reuses a verified existing object
+   or syncs and atomically renames the new archive under its SHA-256 digest.
+   Concurrent identical snapshots share one object. The reference contains
+   `kind`, `digest` and archive `size`.
 2. The [local runner](internal/local/runner.go) creates a workspace per attempt,
    extracting and verifying the input in one pass. Consumers share no writable
    files. The child receives a literal argument vector, the host `PATH`, private
@@ -384,22 +386,42 @@ For kernel-scale trees, reflinks or OverlayFS could reduce copying without
 changing this contract. A shared mutable workspace would require worker
 affinity, serialized mutations and recovery from a snapshot or clean rebuild.
 
-### Caching (design target)
+### Incremental builds
 
 **Replay and caching solve different problems.** Replay asks whether this exact
 invocation already finished. A cache lookup asks whether a *different*
-invocation produced a reusable result. Only transformations opt into the latter.
+invocation produced a reusable result. For local builds, `cache` declares an
+output-producing `exec` to be a reusable transformation. Other commands run
+normally. `source()` still snapshots the checkout on each new run; changes
+invalidate consumers at **whole input tree** granularity.
 
-Compute a transformation key from the handler and dependency digests, canonical
-input values, artifact digests, toolchain or image digest, target platform and
-declared environment inputs. Resolve mutable source tags to immutable content
-before caching downstream builds. If relevant inputs cannot be pinned, skip
-reuse. Scope entries by project, verify referenced artifacts still exist, and
-record hit or miss reasons for inspection.
+The [local cache](internal/local/cache.go) belongs to the executor. The engine
+checks the `exec` grant and records the handler dispatch as usual. On a hit,
+the handler returns a verified reference before creating a workspace or
+launching a process. The handler's cache decision is part of the `completed`
+event and the inspection trace, separate from the value seen by JavaScript.
+Replay consumes the recorded outcome without consulting the index.
 
-Keep artifacts referenced by resumable runs even if their cache entries expire.
-A missing cached output is a cache miss. A missing recorded output required to
-resume a run is a recovery error: never silently repeat the producing operation.
+The SHA-256 key covers the execution contract version, absolute pipeline
+directory, OS and architecture, host `PATH`, input artifact reference, ordered
+argument vector, sorted environment keys and output paths, and optional
+`cache.version`. It also covers resolved paths and content digests of the
+program and `cache.tools`. Workspace-local tools are covered by the input
+tree. Host executables are fingerprinted once per run and must stay stable
+during it. An unresolved tool or overridden `PATH` bypasses reuse. The host
+runner cannot discover every dependency; pin libraries, headers and other
+external inputs via `version` or opt out.
+
+Each key maps to a small JSON reference under `--artifacts DIR/cache`.
+Equivalent concurrent requests within a run serialize lookup through
+publication per key. Independent processes may both build a cold key; atomic
+rename prevents readers from seeing a partial mapping. Only a successful
+command with collected outputs and a cleaned workspace can publish a mapping.
+Index writes are best effort and the entire index is disposable.
+
+Missing or corrupt cached output causes a miss. A fresh build can repair a
+damaged object only by producing bytes with the same digest. Missing or
+corrupt **recorded** output stops resume; recovery never rebuilds it silently.
 
 ## Delivery and verification
 

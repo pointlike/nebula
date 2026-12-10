@@ -69,6 +69,9 @@ func TestBuildExportAndResume(t *testing.T) {
 			if len(node.Data) != 1 || trace.Nodes[node.Data[0]-1].Name != "source" {
 				t.Fatalf("missing source dependency: %+v", node)
 			}
+			if node.Cache == nil || node.Cache.Status != "miss" || node.Cache.Key == "" {
+				t.Fatalf("expected cold compilation: %+v", node.Cache)
+			}
 		}
 	}
 	if snapshots != 1 || compiles != 2 {
@@ -85,6 +88,37 @@ func TestBuildExportAndResume(t *testing.T) {
 		if err := exec.CommandContext(ctx, filepath.Join(dest, "bin", "hello"), mode).Run(); err != nil {
 			t.Fatalf("%s executable: %v", mode, err)
 		}
+	}
+	// A fresh run reuses only the builds. The checks must still run.
+	warm := []string{"--db", named[1], "--id", "warm"}
+	if err := invoke(append(append([]string{"run", "--allow-exec"}, warm...), build...)...); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != want || strings.Contains(logs.String(), "cc -") ||
+		!strings.Contains(logs.String(), "Hello from debug!") || !strings.Contains(logs.String(), "Hello from release!") {
+		t.Fatalf("warm result = %s, logs = %s", out.String(), logs.String())
+	}
+	if err := invoke(append([]string{"inspect"}, warm...)...); err != nil {
+		t.Fatal(err)
+	}
+	var reused engine.Trace
+	if err := json.Unmarshal(out.Bytes(), &reused); err != nil {
+		t.Fatal(err)
+	}
+	for i, node := range reused.Nodes {
+		cold := trace.Nodes[i].Cache
+		if cold == nil && node.Cache != nil || cold != nil && (node.Cache == nil || node.Cache.Status != "hit" || node.Cache.Key != cold.Key) {
+			t.Fatalf("unexpected cache decision for %s: %+v", node.Name, node.Cache)
+		}
+	}
+	if err := invoke(append([]string{"run", "--allow-exec", "--no-cache"}, build...)...); err != nil || !strings.Contains(logs.String(), "cc -") {
+		t.Fatalf("forced build: %v, logs = %s", err, logs.String())
+	}
+	if err := os.WriteFile(filepath.Join(src, "new-file"), []byte("changed"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := invoke(append([]string{"run", "--allow-exec"}, build...)...); err != nil || strings.Count(logs.String(), "cc -") != 2 {
+		t.Fatalf("changed checkout: %v, logs = %s", err, logs.String())
 	}
 	if err := os.RemoveAll(src); err != nil {
 		t.Fatal(err)

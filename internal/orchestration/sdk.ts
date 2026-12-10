@@ -104,8 +104,14 @@ type Command = {
   env?: Readonly<Record<string, string>>
 }
 
-export function exec(name: string, options: Command & { outputs: readonly [string, ...string[]] }): Task<Artifact>
-export function exec(name: string, options: Command & { outputs?: never }): Task<void>
+type Build = Command & {
+  outputs: readonly [string, ...string[]]
+  // Opt in only when the declared inputs determine the entire output tree.
+  cache?: { tools?: readonly string[], version?: string }
+}
+
+export function exec(name: string, options: Build): Task<Artifact>
+export function exec(name: string, options: Command & { outputs?: never, cache?: never }): Task<void>
 export function exec(name: string, { input: tree, ...command }: Command & { outputs?: readonly string[] }) {
   return lazy<Artifact | void>("step", name, [tree], async (id, values) => {
     const ref = await input(id, values)

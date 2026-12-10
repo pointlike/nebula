@@ -51,6 +51,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	flags.StringVar(&build.artifacts, "artifacts", "", "directory for immutable build snapshots and workspaces")
 	flags.StringVar(&build.source, "source", "", "grant source access to a directory tree")
 	flags.BoolVar(&build.allowExec, "allow-exec", false, "allow trusted pipelines to run host processes")
+	flags.BoolVar(&build.noCache, "no-cache", false, "skip cache reads and writes for new build commands")
 	timeout := flags.Duration("timeout", 30*time.Second, "execution timeout")
 	if len(args) == 0 || (args[0] != "run" && args[0] != "resume" && args[0] != "inspect") {
 		flags.Usage()
@@ -105,7 +106,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	execution.Definition = "cli-v1:" + *file
 	logs = &lockedWriter{out: logs}
 	execution.Steps = registry(*file, logs)
-	if err := build.configure(&execution, logs); err != nil {
+	if err := build.configure(&execution, logs, flags.Arg(0)); err != nil {
 		return err
 	}
 	source, err := os.ReadFile(flags.Arg(0))

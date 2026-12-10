@@ -18,9 +18,10 @@ type Trace struct {
 
 type Node struct {
 	Invocation
-	Status   string `json:"status"`
-	Attempts int    `json:"attempts,omitempty"`
-	Error    string `json:"error,omitempty"`
+	Status   string     `json:"status"`
+	Attempts int        `json:"attempts,omitempty"`
+	Error    string     `json:"error,omitempty"`
+	Cache    *CacheInfo `json:"cache,omitempty"`
 }
 
 func Inspect(events []Event) (Trace, error) {
@@ -139,6 +140,7 @@ func (t *Trace) dispatch(attempts []Attempt) error {
 func (t *Trace) complete(results []Result) error {
 	for i, result := range results {
 		node := &t.Nodes[t.pending[i].Invocation-1]
+		node.Cache = result.Cache
 		switch {
 		case result.Error != "" && len(result.Output) == 0:
 			node.Status, node.Error = "failed", result.Error

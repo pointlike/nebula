@@ -6,6 +6,7 @@ export default pipeline("build", async () => {
     input: tree,
     argv: ["make", `MODE=${mode}`],
     outputs: ["bin/hello"],
+    cache: { tools: ["cc"] },
   })
 
   const debug = compile("debug")
