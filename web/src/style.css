@@ -310,6 +310,9 @@ dd .icon { height: 16px }
   dl { grid-template-columns: 1fr 1fr }
 }
 @media (max-width: 450px) {
+  header > svg, header code { display: none }
+  header code + .icon { margin-left: 0 }
+  .connection { font-size: 0; gap: 0; padding-right: 12px }
   .workspace > [data-part=list] { justify-content: space-between; gap: 8px }
   .workspace > [data-part=list] svg { display: none }
 }

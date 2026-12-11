@@ -6,6 +6,7 @@ import {
 
 export type Times = { startedAt?: number; endedAt?: number; status: string }
 export type Run = Times & {
+  project?: string; pipeline?: string; revision?: string
   id: string; name: string; wakeAt?: number; heartbeat?: number; canceling?: boolean
   version: number; logCursor: number
 }

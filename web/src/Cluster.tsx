@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { Cpu, Layers3, ListOrdered, Workflow } from "lucide-solid"
 import { duration, label, request } from "./model"
+import { priorities } from "./catalog"
 
 type Resources = { cpuMillis: number, memory: number, disk: number }
 type Agent = {
@@ -17,7 +18,6 @@ type Work = {
   options: { resources: Resources; preferredCPUMillis?: number; concurrency?: { group?: string } }
 }
 type State = { agents: Agent[]; queues: Queue[]; runs: Live[]; waiting: Work[]; active: Work[]; total?: number }
-const priorities = ["critical", "high", "normal", "low", "idle"]
 const cores = (r?: Resources) => (r?.cpuMillis || 0) / 1000
 const gib = (n: number) => +(n / 2 ** 30).toFixed(2)
 const link = (id: string) => `#${encodeURIComponent(id)}`

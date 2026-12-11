@@ -45,6 +45,9 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(logs, "Watching %s for waiting runs\n", *path)
+	if len(options.projects) > 0 && options.listen == "" {
+		options.listen = "127.0.0.1:7331"
+	}
 	if options.listen != "" {
 		return coordinate(ctx, options, store, *path, host, profile, *timeout, logs)
 	}

@@ -64,9 +64,25 @@ func (g grants) configureRun(execution *engine.Run, logs io.Writer, pipeline str
 	return nil
 }
 
+func inputFlag(f *flag.FlagSet) *string {
+	var input string
+	f.Func("input", "JSON pipeline input (default: schema defaults or null)", func(raw string) error {
+		if !json.Valid([]byte(raw)) {
+			return errors.New("expected a JSON pipeline input")
+		}
+		input = raw
+		return nil
+	})
+	return &input
+}
+
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "publish":
+			return publish(ctx, args[1:], out, logs)
+		case "pipelines", "launch":
+			return launchCommand(ctx, args, out, logs)
 		case "agent":
 			return agentCommand(ctx, args[1:], logs)
 		case "cluster", "priority", "drain", "undrain", "pause", "unpause", "explain", "cancel", "preempt":
@@ -88,7 +104,9 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")
-		fmt.Fprintln(logs, "       nebula serve [--listen HOST:PORT] [--db PATH] [grants]")
+		fmt.Fprintln(logs, "       nebula serve [--project DIR] [--listen HOST:PORT] [--db PATH] [grants]")
+		fmt.Fprintln(logs, "       nebula publish [DIR] | publish --project NAME pipeline.ts")
+		fmt.Fprintln(logs, "       nebula pipelines | launch [flags] PROJECT/PIPELINE")
 		fmt.Fprintln(logs, "       nebula agent --connect URL [--name NAME] [--allow-exec]")
 		fmt.Fprintln(logs, "       nebula cluster | explain RUN | priority RUN LEVEL | drain AGENT | pause QUEUE")
 		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT]")
@@ -99,7 +117,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	id := flags.String("id", "", "unique run ID within the history file")
 	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: GOMAXPROCS, minimum 2)")
 	previews := flags.Bool("previews", false, "store small step inputs and outputs for the dashboard")
-	input := flags.String("input", "null", "JSON pipeline input")
+	input := inputFlag(flags)
 	moduleRoot := flags.String("module-root", "", "root for local pipeline imports (default: pipeline directory)")
 	remote := flags.Bool("remote", false, "submit the module closure to the coordinator")
 	server := flags.String("server", defaultServer(), "coordinator URL")

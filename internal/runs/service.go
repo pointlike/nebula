@@ -17,6 +17,7 @@ var ErrNotFound = errors.New("run not found")
 type Store interface {
 	engine.History
 	InspectEvents(context.Context, string, bool) ([]engine.Event, error)
+	LaunchFailure(context.Context, string) (Detail, error)
 	List(context.Context) ([]Summary, error)
 	Revision(context.Context) (int64, error)
 	Activity(context.Context, string) (Activity, error)
@@ -30,6 +31,9 @@ type Store interface {
 type Service struct{ Store Store }
 
 type Summary struct {
+	Project   string `json:"project,omitempty"`
+	Pipeline  string `json:"pipeline,omitempty"`
+	Revision  string `json:"revision,omitempty"`
 	WakeAt    int64  `json:"wakeAt,omitempty"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -104,7 +108,7 @@ func (s Service) Inspect(ctx context.Context, id string, values bool) (Detail, e
 		return Detail{}, err
 	}
 	if len(events) == 0 {
-		return Detail{}, ErrNotFound
+		return s.Store.LaunchFailure(ctx, id)
 	}
 	trace, err := engine.Inspect(events)
 	if err != nil {

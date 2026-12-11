@@ -67,14 +67,14 @@ func client(ctx context.Context, server, path string, body any, out io.Writer) e
 	return err
 }
 func submit(ctx context.Context, server, id, entry, root, input, priority, queue string, jobs int, timeout time.Duration, previews, detach bool, out io.Writer) error {
-	p, err := orchestration.Capture(entry, root)
+	p, err := orchestration.CaptureSubmission(ctx, entry, root, input)
 	if err != nil {
 		return err
 	}
 	if id == "" {
 		id = "run-" + strings.ToLower(rand.Text()[:12])
 	}
-	p.Input, p.Jobs, p.Timeout, p.Previews = input, jobs, timeout, previews
+	p.Jobs, p.Timeout, p.Previews = jobs, timeout, previews
 	p.Queue, p.Priority = queue, priority
 	return client(ctx, server, "/api/submit", submission{id, p, detach}, out)
 }

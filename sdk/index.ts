@@ -4,6 +4,7 @@ import { handler } from "./runtime.ts"
 
 export { sleep, type Duration, type StepOptions } from "../internal/orchestration/durable.ts"
 export { all, type Task } from "../internal/orchestration/sdk.ts"
+export { input } from "../internal/orchestration/inputs.ts"
 export { pipeline, map, type Resources, type Scheduling, type Requirements, type PipelineOptions, type Priority } from "../internal/orchestration/scheduling.ts"
 // Compatibility exports. New pipelines import build operations from @nebula/sdk/build.
 export { snapshot as source, exec, type Artifact, type ExecInput } from "./build.ts"

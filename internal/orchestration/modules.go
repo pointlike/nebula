@@ -28,6 +28,12 @@ var workspaceSource string
 //go:embed scheduling.ts
 var schedulingSource string
 
+//go:embed inputs.ts
+var inputsSource string
+
+//go:embed v3/scheduling.ts
+var previousScheduling string
+
 // Preserve the exact compiler inputs for histories made before scheduling.
 //
 //go:embed v2/durable.ts
@@ -44,26 +50,42 @@ var previousWorkspace string
 const originalSDK = `export { step, pipeline, all } from "./sdk.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
 
 const previousSDK = `export { pipeline, all } from "./sdk.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
+const schedulingSDK = `export { all } from "./sdk.ts"; export { pipeline, map } from "./scheduling.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
 const exportWorkspace = `export { __nebulaWorkspace as workspace } from "./workspace.ts"`
 
-var sdkModules = map[string]string{
-	"@nebula/sdk":          `export { all } from "./sdk.ts"; export { pipeline, map } from "./scheduling.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`,
-	"./scheduling.ts":      schedulingSource,
-	"./durable.ts":         durableSource,
-	"@nebula/sdk/build":    buildSource + exportWorkspace,
-	"./workspace.ts":       workspaceSource,
-	"./sdk.ts":             sdkSource,
-	"../../sdk/runtime.ts": `export const hooks = globalThis; export const bindTasks = (_, create) => create()`,
+// Newest first. Each older generation overrides only the modules that
+// changed. Normal compilations need a single lookup; only replay walks back.
+var sdkGenerations = [...]map[string]string{
+	{
+		"@nebula/sdk":          schedulingSDK + `; export { input } from "./inputs.ts"`,
+		"./inputs.ts":          inputsSource,
+		"./scheduling.ts":      schedulingSource,
+		"./durable.ts":         durableSource,
+		"@nebula/sdk/build":    buildSource + exportWorkspace,
+		"./workspace.ts":       workspaceSource,
+		"./sdk.ts":             sdkSource,
+		"../../sdk/runtime.ts": `export const hooks = globalThis; export const bindTasks = (_, create) => create()`,
+	},
+	{
+		"@nebula/sdk":     schedulingSDK,
+		"./scheduling.ts": previousScheduling,
+	},
+	{
+		"@nebula/sdk":       previousSDK,
+		"./durable.ts":      previousDurable,
+		"./workspace.ts":    previousWorkspace,
+		"@nebula/sdk/build": previousBuild + exportWorkspace,
+	},
+	{"@nebula/sdk": originalSDK},
+	{"@nebula/sdk/build": previousBuild},
 }
 
 type moduleLoader struct {
 	fsys          fs.FS
 	entry, source string
-	imports       *sync.Map // module name -> source; esbuild can load concurrently
-	cached        bool
-	previous      bool
-	originalBuild bool
-	originalSDK   bool
+	imports       *sync.Map         // module name -> source; esbuild can load concurrently
+	sources       map[string]string // portable closure or a prior compilation
+	sdk           int
 }
 
 func (m moduleLoader) setup(build api.PluginBuild) {
@@ -81,7 +103,7 @@ func (m moduleLoader) resolve(a api.OnResolveArgs) (api.OnResolveResult, error) 
 	if a.Namespace == "sdk" || a.Path == "@nebula/sdk" || a.Path == "@nebula/sdk/build" {
 		return api.OnResolveResult{Namespace: "sdk", Path: a.Path}, nil
 	}
-	if (m.fsys == nil && !m.cached) || !(strings.HasPrefix(a.Path, "./") || strings.HasPrefix(a.Path, "../")) {
+	if (m.fsys == nil && m.sources == nil) || !(strings.HasPrefix(a.Path, "./") || strings.HasPrefix(a.Path, "../")) {
 		return api.OnResolveResult{}, fmt.Errorf("import %q is unavailable in orchestration", a.Path)
 	}
 	name, err := modulePath(path.Dir(a.Importer), a.Path)
@@ -135,43 +157,28 @@ func readModule(fsys fs.FS, name string) (string, error) {
 
 func (m moduleLoader) load(a api.OnLoadArgs) (api.OnLoadResult, error) {
 	if a.Namespace == "sdk" {
-		if text, ok := sdkModules[a.Path]; ok {
-			if m.previous {
-				switch a.Path {
-				case "@nebula/sdk":
-					text = previousSDK
-				case "./durable.ts":
-					text = previousDurable
-				case "./workspace.ts":
-					text = previousWorkspace
-				case "@nebula/sdk/build":
-					text = previousBuild + exportWorkspace
-				}
+		for i := m.sdk; i >= 0; i-- {
+			if text, ok := sdkGenerations[i][a.Path]; ok {
+				return api.OnLoadResult{Contents: &text, Loader: api.LoaderTS}, nil
 			}
-			if m.originalSDK && a.Path == "@nebula/sdk" {
-				text = originalSDK
-			}
-			if m.originalBuild && a.Path == "@nebula/sdk/build" {
-				text = previousBuild
-			}
-			return api.OnLoadResult{Contents: &text, Loader: api.LoaderTS}, nil
 		}
 	}
 	if a.Namespace != "pipeline" {
 		return api.OnLoadResult{}, fmt.Errorf("cannot load %q in orchestration", a.Path)
 	}
 	text := m.source
-	if a.Path != m.entry && m.cached {
-		cached, ok := m.imports.Load(a.Path)
-		if !ok {
-			return api.OnLoadResult{}, fmt.Errorf("unknown module %q", a.Path)
-		}
-		text = cached.(string)
-	} else if a.Path != m.entry {
-		var err error
-		text, err = readModule(m.fsys, a.Path)
-		if err != nil {
-			return api.OnLoadResult{}, err
+	if a.Path != m.entry {
+		if m.sources != nil {
+			var ok bool
+			if text, ok = m.sources[a.Path]; !ok {
+				return api.OnLoadResult{}, fmt.Errorf("unknown module %q", a.Path)
+			}
+		} else {
+			var err error
+			text, err = readModule(m.fsys, a.Path)
+			if err != nil {
+				return api.OnLoadResult{}, err
+			}
 		}
 		m.imports.Store(a.Path, text)
 	}

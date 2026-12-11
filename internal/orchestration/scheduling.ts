@@ -1,5 +1,6 @@
 import { hooks } from "../../sdk/runtime.ts"
 import { pipeline as compose, type Args, type Inputs, type Task } from "./sdk.ts"
+import { schema, validate, type Arguments, type Params, type Schema } from "./inputs.ts"
 
 export type Priority = "critical" | "high" | "normal" | "low" | "idle"
 type Bytes = number | `${number}${"KiB" | "MiB" | "GiB" | "TiB"}`
@@ -16,6 +17,8 @@ export type Scheduling<A extends unknown[] = []> = {
   preemption?: "never" | "restart"
 }
 export type PipelineOptions<A extends unknown[] = []> = {
+  title?: string
+  description?: string
   priority?: Priority
   queue?: string
   concurrency?: {
@@ -23,6 +26,7 @@ export type PipelineOptions<A extends unknown[] = []> = {
     policy?: "queue" | "reject" | "latest" | "cancel-previous"
   }
 }
+type Untyped<A extends unknown[]> = PipelineOptions<A> & { inputs?: never }
 
 function positive(value: number, name: string) {
   if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`Invalid ${name}`)
@@ -68,19 +72,38 @@ export function configure<A extends unknown[]>(id: number, options: Scheduling<A
   }
 }
 
-export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: PipelineOptions<A>): (...args: Inputs<A>) => Task<O>
-export function pipeline<I, O = void>(name: string, body: (input: I) => O | PromiseLike<O>, options?: PipelineOptions<Args<I>>): (...args: Inputs<Args<I>>) => Task<O>
-export function pipeline<O>(name: string, body: (...args: unknown[]) => O | PromiseLike<O>, options?: PipelineOptions<unknown[]>) {
-  if (!options) return compose(name, body)
-  return compose(name, (...args: unknown[]) => {
+export function pipeline<S extends Schema, O>(
+  name: string, body: (params: Params<S>) => O | PromiseLike<O>,
+  options: PipelineOptions<[Params<S>]> & { inputs: S },
+): (...args: Inputs<Arguments<S>>) => Task<O>
+export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: Untyped<A>): (...args: Inputs<A>) => Task<O>
+export function pipeline<I, O = void>(name: string, body: (input: I) => O | PromiseLike<O>, options?: Untyped<Args<I>>): (...args: Inputs<Args<I>>) => Task<O>
+export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: PipelineOptions<A> & { inputs?: Schema }) {
+  if (typeof name !== "string" || !name.trim() || typeof body !== "function") throw new TypeError("Expected a pipeline name and body")
+  const { title, description, priority, queue, concurrency } = options ?? {}
+  if (title !== undefined && typeof title !== "string") throw new TypeError("Expected a pipeline title")
+  if (description !== undefined && typeof description !== "string") throw new TypeError("Expected a pipeline description")
+  if (queue !== undefined && (typeof queue !== "string" || !queue.trim())) throw new TypeError("Invalid run queue")
+  if (priority !== undefined && !["critical", "high", "normal", "low", "idle"].includes(priority)) throw new RangeError("Invalid run priority")
+  if (concurrency?.policy !== undefined && !["queue", "reject", "latest", "cancel-previous"].includes(concurrency.policy)) throw new RangeError("Invalid run policy")
+  if (concurrency && typeof concurrency.group !== "function") group(concurrency.group, [])
+  const inputs = options?.inputs === undefined ? undefined : schema(options.inputs)
+  const invoke = compose(name, options ? (...args: A) => {
+    if (inputs) {
+      if (args.length > 1) throw new TypeError("Expected one pipeline input object")
+      args = [validate(inputs, args[0])] as A
+    }
+    // Both the group selector and the body see the same validated defaults.
     // Nested pipelines inherit their owning run's scheduling policy.
     if (hooks.__nebulaScope() === 1) {
-      const { concurrency, priority, queue } = options
-      if (priority && !["critical", "high", "normal", "low", "idle"].includes(priority)) throw new RangeError("Invalid run priority")
-      if (concurrency?.policy && !["queue", "reject", "latest", "cancel-previous"].includes(concurrency.policy)) throw new RangeError("Invalid run policy")
       hooks.__nebulaPolicy(JSON.stringify({ priority, queue, group: concurrency && group(concurrency.group, args), policy: concurrency?.policy }))
     }
     return body(...args)
+  } : body)
+  // Discovery reads only the default export, even in a module that defines
+  // several pipelines. Keep executable options out of the descriptor.
+  return Object.defineProperty(invoke, "__nebulaMetadata", {
+    value: Object.freeze({ name, title, description, queue, priority, inputs }),
   })
 }
 

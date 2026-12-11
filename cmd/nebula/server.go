@@ -18,21 +18,31 @@ import (
 
 	"nebula/internal/artifact"
 	"nebula/internal/cluster"
-	"nebula/internal/dashboard"
 	"nebula/internal/engine"
 	"nebula/internal/history"
 	"nebula/internal/local"
-	"nebula/internal/runs"
 	"nebula/internal/scheduler"
 )
 
 type serverOptions struct {
+	projects                         []string
 	listen, configuration, cert, key string
 	capacity                         capacityFlags
 	noLocal                          bool
 }
 
 func (s *serverOptions) flags(f *flag.FlagSet) {
+	f.Func("project", "watch a local project directory with nebula.json (repeatable)", func(dir string) error {
+		info, err := os.Stat(dir)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return errors.New("expected a project directory")
+		}
+		s.projects = append(s.projects, dir)
+		return nil
+	})
 	f.StringVar(&s.listen, "listen", "", "enable coordinator API, dashboard and agents on HOST:PORT")
 	f.StringVar(&s.configuration, "config", "", "JSON scheduler configuration")
 	f.StringVar(&s.cert, "tls-cert", "", "TLS certificate for remote connections")
@@ -47,6 +57,10 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		return err
 	}
 	admin := os.Getenv("NEBULA_TOKEN")
+	runner := os.Getenv("NEBULA_RUN_TOKEN")
+	if runner != "" && (admin == "" || admin == runner) {
+		return errors.New("NEBULA_RUN_TOKEN requires a distinct NEBULA_TOKEN")
+	}
 	if !cluster.Loopback(options.listen) && (admin == "" || options.cert == "" || options.key == "") {
 		return errors.New("remote coordinator requires NEBULA_TOKEN, --tls-cert and --tls-key")
 	}
@@ -96,8 +110,14 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	c := &coordinator{ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout,
 		live: map[string]*running{}, groups: map[string][]*running{}, wake: make(chan struct{}, 1)}
 	defer func() { cancel(); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
-	mux := http.NewServeMux()
-	mux.Handle("/", dashboard.CoordinatorHandler(runs.Service{Store: store}, path))
+	catalog := newCatalogAPI(c, options.projects)
+	mux := catalog.routes(path, true)
+	// A separate handler set keeps runner credentials away from all existing
+	// and future administrative operations, including arbitrary source upload.
+	var restricted *http.ServeMux
+	if runner != "" {
+		restricted = catalog.routes(path, false)
+	}
 	mux.HandleFunc("GET /api/cluster", c.snapshot)
 	mux.HandleFunc("POST /api/submit", c.submission)
 	mux.HandleFunc("POST /api/control", func(w http.ResponseWriter, r *http.Request) {
@@ -145,9 +165,12 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 			agents.ServeHTTP(w, r)
 			return
 		}
+		target := mux
 		if admin != "" {
 			_, pw, _ := r.BasicAuth()
-			if !check(admin, key) && !check(admin, pw) {
+			if check(runner, key) || check(runner, pw) {
+				target = restricted
+			} else if !check(admin, key) && !check(admin, pw) {
 				w.Header().Set("WWW-Authenticate", `Basic realm="Nebula"`)
 				http.Error(w, "coordinator authentication required", 401)
 				return
@@ -160,11 +183,17 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 			http.Error(w, "missing action header", 403)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		target.ServeHTTP(w, r)
 	})
 	server := http.Server{Handler: router, ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
 	if err := c.recover(); err != nil {
 		return err
+	}
+	if len(options.projects) > 0 {
+		catalog.refresh()
+		c.wg.Go(catalog.watch)
 	}
 	result := make(chan error, 2)
 	go func() { result <- c.watch() }()
@@ -221,7 +250,7 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	done, err := c.launch(b.ID, b.Program, false, 0, true)
+	done, err := c.launch(b.ID, b.Program, admission{fresh: true})
 	if err != nil {
 		http.Error(w, err.Error(), 409)
 		return

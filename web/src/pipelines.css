@@ -1,0 +1,101 @@
+.catalog { flex: 1; background: var(--side); padding: 32px var(--pad) 56px; container-type: inline-size }
+.catalog-body { margin: auto; max-width: 1180px; overflow-wrap: anywhere }
+.catalog-title, .catalog h2, .catalog-tools, .subnav, .form-end, .run-actions, .command, .current {
+  display: flex; align-items: center; gap: 12px;
+}
+.catalog-title, .catalog-tools, .command { justify-content: space-between }
+.catalog-title { position: relative; flex-wrap: wrap; margin-bottom: 8px }
+.catalog h2 { font-size: 16px; margin: 30px 0 12px; letter-spacing: -.3px; gap: 9px }
+.catalog h2 a:last-child { margin-left: auto; font-size: 13px; font-weight: 500; display: flex; gap: 6px }
+.catalog h2 svg, .eyebrow, .subnav a[aria-current], .hash svg, .run-actions a:first-child, .catalog summary, .catalog h2 a:last-child { color: var(--accent) }
+.catalog p, .catalog time, .catalog .hint { line-height: 1.55; color: var(--secondary); font-size: 13px; font-weight: 400 }
+.catalog .hint { font-size: 12px }
+.catalog summary { cursor: pointer; font-size: 13px; font-weight: 550 }
+.eyebrow { font-size: 13px; margin-bottom: 10px; font-weight: 550 }
+.catalog .sheet { background: var(--paper); border: 1px solid var(--edge); border-radius: 12px; padding: 22px; box-shadow: 0 2px 3px #11102a03 }
+.catalog .howto .sheet { position: absolute; z-index: 1; top: calc(100% + 10px); right: 0; width: min(100%, 430px); box-shadow: var(--shadow) }
+.howto p { margin-top: 6px }
+.command { margin: 14px 0; font-size: 12px; padding: 6px 6px 6px 12px; border-radius: 6px; background: var(--side) }
+.catalog-tools { margin-top: 22px }
+.catalog-tools .search { max-width: 440px; font-size: 14px }
+.catalog select, .catalog-tools .search { height: 38px; padding: 0 10px }
+.catalog .rows { padding: 0; overflow: hidden }
+.rows > * + * { border-top: 1px solid var(--edge) }
+.pipeline-row, .run-row, .revision-row { display: grid; align-items: center; gap: 16px; padding: 17px 20px; font-size: 13px }
+.pipeline-row { grid-template-columns: minmax(160px, 1fr) 135px 185px 86px }
+.pipeline-row > :last-child { justify-self: end }
+.pipe-label, .hash, .primary, .launch-link, .run-actions a { display: inline-flex; gap: 8px; align-items: center }
+.pipe-label { gap: 14px; min-width: 0 }
+.pipe-label strong { font-size: 15px; letter-spacing: -.3px }
+.pipe-label p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 3px }
+.glyph { background: var(--tint); color: var(--accent); display: grid; place-items: center; border-radius: 10px; width: 40px; height: 40px; flex: none }
+.glyph svg { width: 21px; height: 21px }
+.hash { color: var(--secondary); font: 12px var(--mono); gap: 6px }
+.last-run { display: grid; gap: 5px; justify-items: start }
+.last-run time, .run-row time { color: var(--mute); font-size: 12px }
+.catalog .primary, .launch-link { width: fit-content; color: var(--accent); padding: 0 13px; border-radius: 8px; border: 1px solid var(--ring); height: 34px; font-weight: 550; white-space: nowrap }
+.launch-link:hover { background: var(--tint) }
+.catalog .primary { color: #fff; background: #6747e8; border-color: #5836dc; height: 38px; padding-inline: 16px }
+.catalog .primary:hover { color: white; background: #5735d2 }
+.primary svg, .launch-link svg { width: 14px; height: 14px; fill: currentColor }
+.run-actions { margin-top: 14px; flex-wrap: wrap; font-size: 13px; font-weight: 500; gap: 10px 20px }
+.run-actions code { color: var(--secondary); margin-left: -10px }
+.run-actions svg { width: 14px; height: 14px }
+.subnav { margin: 14px 0 24px; border-bottom: 1px solid var(--edge); gap: 24px; overflow-x: auto }
+.subnav a { font-size: 13px; font-weight: 560; padding-block: 16px; border-bottom: 2px solid transparent }
+.subnav a[aria-current] { border-color: var(--accent) }
+.stats { display: grid; grid-template-columns: repeat(4,1fr); gap: 24px }
+.stats strong, .stats .hash { display: block; font-size: 20px; margin-top: 5px }
+.stats .hash { font-size: 17px; padding-top: 3px }
+.run-row { grid-template-columns: 108px minmax(120px,1fr) 100px 175px 76px 17px }
+.run-row:hover { background: var(--side) }
+.run-row code { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+.rows .state { width: fit-content }
+.revision-row { display: flex; flex-wrap: wrap }
+.revision-row > div { margin-right: auto }
+.current { gap: 6px; color: var(--green-ink); font-weight: 550 }
+.form-shell { width: min(100%,640px); margin: 0 auto }
+.form-shell > h1 { margin-bottom: 8px; white-space: normal; font-size: 26px }
+.form-shell form { margin-top: 22px }
+.form-shell > p[role="status"] { background: var(--tint); border-radius: 7px; padding: 10px 12px; margin-top: 12px }
+.form-shell > p[role="status"] a { font-weight: 600; color: var(--accent) }
+.catalog form, .catalog form label { display: grid; gap: 18px; font-weight: 520; font-size: 13px }
+.catalog form { grid-template-columns: minmax(0,1fr) }
+.catalog form label { gap: 7px; grid-template-columns: minmax(0,1fr) }
+.catalog form h3 { font-size: 15px; border-top: 1px solid var(--edge); padding-top: 18px; letter-spacing: -.2px }
+.catalog form h3:first-child { border-top: 0; padding-top: 0 }
+.form-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-width: 0 }
+.form-pair > * { min-width: 0 }
+.catalog form input:not([type="checkbox"]), .catalog form textarea, .catalog form select {
+  background: var(--paper); color: var(--text); border-radius: 7px; border: 1px solid var(--edge);
+  font: 400 14px Inter,sans-serif; padding: 10px; width: 100%; height: auto; min-width: 0;
+}
+.catalog form input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px; margin: 0 }
+.catalog form .inline, .catalog form label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.catalog form label:has(> input[type="checkbox"]) .hint { order: 2; width: 100% }
+.catalog form textarea { resize: vertical; font: 13px/1.5 var(--mono) }
+.catalog form details > * + * { margin-top: 14px }
+.form-end { justify-content: flex-end; gap: 20px; border-top: 1px solid var(--edge); padding-top: 18px }
+.catalog .compare, .compare details { margin-top: 18px }
+.compare pre { padding: 12px; background: var(--side); font-size: 12px; line-height: 1.6; overflow: auto; max-height: 480px; margin-top: 12px }
+.catalog .error { white-space: pre-wrap; margin: 0 0 20px }
+@container (max-width: 795px) {
+  .pipeline-row { grid-template-columns: minmax(150px,1fr) 150px 82px }
+  .pipeline-row .hash, .run-row .hash { display: none }
+  .run-row { grid-template-columns: 108px 1fr 150px 72px 17px }
+  .stats { grid-template-columns: 1fr 1fr }
+}
+@container (max-width: 560px) {
+  .pipeline-row, .run-row { grid-template-columns: 1fr auto; gap: 12px; padding: 16px }
+  .run-row svg:last-child, .pipeline-row > p, .last-run time { display: none }
+  .pipeline-row > :last-child { grid-column: 2; grid-row: 1 }
+  .last-run { grid-column: 1/-1 }
+  .pipe-label { gap: 8px }
+  .pipe-label .glyph { display: none }
+  .subnav { gap: 15px }
+  .form-pair { grid-template-columns: 1fr }
+  .catalog-tools { flex-direction: column; align-items: stretch }
+  .catalog-tools .search { flex: auto; max-width: initial }
+  .catalog form { padding: 16px }
+  .run-row code { max-width: 42cqw }
+}

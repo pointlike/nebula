@@ -405,6 +405,45 @@ next firing by appending a terminal event and deleting the wake-up in one
 transaction. The dashboard never executes pipeline code or resolves artifact
 paths.
 
+### Projects, revisions and catalog launches
+
+A project groups explicitly named entry points. Its identity is independent
+of a checkout path. A pipeline is `(project, key)`; a revision is immutable;
+a run is one execution. Ordinary `run` and `run --remote` do not require
+registration. [Project loading](internal/project/project.go) tracks only the
+manifest and the transitive static imports, using one confined root. A local
+watcher and remote `publish` feed the same [catalog](internal/catalog/).
+The watcher checks file identity, size and timestamps once per second and
+never requests execution.
+
+Publication validates the complete batch before starting a write transaction.
+The coordinator recompiles the exact submitted closure without a filesystem,
+checks the compiler/SDK digest and evaluates declarations under an interrupt
+deadline with no handler hooks. It reads [metadata](internal/orchestration/metadata.go)
+from the default export without invoking the pipeline or its group selector.
+The [input schema](internal/orchestration/inputs.ts) is copied and frozen at
+definition time. Untyped and explicitly empty schemas remain distinct.
+
+SQLite deduplicates bundles by SHA-256 over the pinned snapshot and public
+metadata. Revision membership is scoped to the pipeline. Current revision,
+lifecycle state, runner authorization and queue/priority defaults are mutable
+and versioned together. A failed publish cannot advance any entry. A valid
+publish only updates entries in the batch; archiving is explicit. SSE carries
+a change counter so clients need not fetch source or the full catalog for
+each heartbeat.
+
+The [launch endpoint](cmd/nebula/catalog.go) resolves a member revision,
+verifies its digest and validates inputs against stored metadata without
+starting a VM. An optional runner credential has a separate route set and
+can only launch enabled current revisions with operator-approved settings.
+No launch request grants host capabilities. The ordinary coordinator inbox
+transaction also verifies the pipeline version and stores the revision and
+private parameters for reruns. This fences concurrent edits, revocations and
+disables. If initialization fails before the first event, the inbox retires
+atomically with a failure projection; there is no invented replay history.
+An interrupted run can resume only with its original retained submission,
+matching execution profile and unchanged prefix. Unknown effects remain fenced.
+
 ## Shared scheduling and leased execution
 
 The [per-run engine](internal/engine/scheduler.go) owns graph transitions,
@@ -669,11 +708,11 @@ The [dashboard integration test](internal/dashboard/server_test.go) uses
 separate writer and reader connections to observe logs before completion and
 cancel a live run with queued work.
 
-For development, a file watcher can recheck code and preview the known graph.
-Changes should never replace the bundle of a running pipeline. Start a fresh
-run on explicit request; reuse eligible transformations through the normal
-cache rules. Keep embedding optional: an SDK may eventually manage the local
-process without requiring a second implementation of orchestration.
+The [catalog integration tests](cmd/nebula/catalog_test.go) publish and launch
+over HTTP, check runner permissions, race a launch plan against revocation,
+exercise reruns after source removal and distinguish recoverable prefixes
+from authorized effects. Embedding remains optional: an SDK may eventually
+manage the local process without a second implementation of orchestration.
 
 The [durability tests](internal/orchestration/durable_test.go) advance a
 virtual clock across restarts, exercise parallel timers and reject retries
@@ -687,8 +726,9 @@ exercise interrupted authorizations, concurrent writers and recovery alongside
 queued siblings. [Receipt tests](internal/cluster/recovery_test.go) cover
 expiration, duplicates and incorrect agent identity.
 
-**Next:** add an event inbox and explicit idempotency and recovery policies
-for interrupted attempts.
+**Next:** add schedules and webhook triggers that submit catalog runs through
+the same admission path. Follow with an event inbox for signals and approvals,
+then explicit idempotency and recovery policies for interrupted attempts.
 
 **Later:** support container executors, PostgreSQL coordination and
 S3-compatible artifact storage behind the same contracts. Profiles bind resources

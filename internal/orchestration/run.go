@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/grafana/sobek"
 	"github.com/grafana/sobek/parser"
@@ -33,7 +34,7 @@ func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.R
 // ExecuteFile selects the recorded compiler before loading imports. A valid
 // v1 entry need not pass the v2 compiler's module checks.
 func ExecuteFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
-	return execute(ctx, input, run, func(version string) (*Program, error) {
+	return execute(ctx, input, run, 0, func(version string) (*Program, error) {
 		return compileFile(filename, root, version)
 	})
 }
@@ -41,7 +42,7 @@ func ExecuteFile(ctx context.Context, filename, root string, input json.RawMessa
 // Execute reuses a compiled program. A v1 history needs the original single
 // source instead of its v2 bundle.
 func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
-	return execute(ctx, input, run, func(version string) (*Program, error) {
+	return execute(ctx, input, run, 0, func(version string) (*Program, error) {
 		if version == legacyVersion {
 			return compileV1(p.filename, p.modules.source)
 		}
@@ -49,9 +50,28 @@ func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine
 	})
 }
 
+// Module initialization and discovery use the same restricted runtime. The
+// execution bridge is installed only after initialization has succeeded.
+func newVM(ctx context.Context) (*sobek.Runtime, map[*sobek.Promise]bool, func() bool) {
+	vm := sobek.New()
+	vm.SetParserOptions(parser.WithDisableSourceMaps)
+	vm.SetMaxCallStackSize(1024)
+	unhandled := make(map[*sobek.Promise]bool)
+	vm.SetPromiseRejectionTracker(func(p *sobek.Promise, op sobek.PromiseRejectionOperation) {
+		if op == sobek.PromiseRejectionReject {
+			unhandled[p] = true
+		} else {
+			delete(unhandled, p)
+		}
+	})
+	return vm, unhandled, context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
+}
+
+var typedEntry = sobek.MustCompile("input", `Object.getOwnPropertyDescriptor(__entry.default, "__nebulaMetadata")?.value?.inputs !== undefined`, true)
+
 // One goroutine owns the VM. Workers never settle JS promises.
-func execute(ctx context.Context, input json.RawMessage, run engine.Run, prepare func(string) (*Program, error)) (json.RawMessage, error) {
-	if !json.Valid(input) {
+func execute(ctx context.Context, input json.RawMessage, run engine.Run, portableTimeout time.Duration, prepare func(string) (*Program, error)) (json.RawMessage, error) {
+	if (len(input) != 0 || run.ExpectedVersion != 0) && !json.Valid(input) {
 		return nil, errors.New("expected a JSON pipeline input")
 	}
 	version, err := versionForRun(ctx, &run)
@@ -62,46 +82,61 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, prepare
 	if err != nil {
 		return nil, err
 	}
+	if portableTimeout > 0 && p.modules.imports != nil {
+		// Record exactly the input used for the fingerprint, even when the
+		// CLI omitted --input. Serialize only if the run actually suspends.
+		original := p
+		run.ResumeData = func() ([]byte, error) {
+			s := original.snapshot()
+			s.Input, s.Jobs, s.Timeout, s.Previews = string(input), run.Parallelism, portableTimeout, !run.Private
+			return json.Marshal(s)
+		}
+	}
+	fingerprint := func() string {
+		return fmt.Sprintf("%s:%x:%x:%x", version, p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
+	}
 	if run.History != nil {
 		if h, ok := run.History.(loadedHistory); ok && version == currentVersion {
 			p = h.compatibleBuild(p)
 		}
-		run.Definition = fmt.Sprintf("%s:%x:%x:%x", version, p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
 		// Check a saved wake-up before evaluating any module code.
 		if run.ExpectedVersion != 0 {
 			h, ok := run.History.(loadedHistory)
 			if !ok || len(h.events) != run.ExpectedVersion || h.events[len(h.events)-1].Kind != engine.Waiting {
 				return nil, engine.ErrConflict
 			}
-			if h.events[0].Definition != run.Definition {
+			if h.events[0].Definition != fingerprint() {
 				return nil, engine.ErrDiverged
 			}
 		}
 	}
-	vm := sobek.New()
-	vm.SetParserOptions(parser.WithDisableSourceMaps)
-	vm.SetMaxCallStackSize(1024)
+	vm, unhandled, stop := newVM(ctx)
+	defer stop()
 	var scope scopes
 	vm.SetAsyncContextTracker(&scope)
 	// String conversion can itself execute JS and throw. Keep it inside the VM.
 	describe, _ := sobek.AssertFunction(vm.Get("String"))
-	stop := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
-	defer stop()
-
-	unhandled := make(map[*sobek.Promise]bool)
-	vm.SetPromiseRejectionTracker(func(p *sobek.Promise, op sobek.PromiseRejectionOperation) {
-		if op == sobek.PromiseRejectionReject {
-			unhandled[p] = true
-		} else {
-			delete(unhandled, p)
-		}
-	})
 	entry, err := vm.RunProgram(p.code)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Reuse the initialized VM. An absent input and an explicit JSON null
+	// are distinct for pipelines that declare an object schema.
+	if len(input) == 0 {
+		typed, err := vm.RunProgram(typedEntry)
+		if err != nil {
+			return nil, err
+		}
+		input = json.RawMessage("null")
+		if typed.ToBoolean() {
+			input = json.RawMessage("{}")
+		}
+	}
+	if run.History != nil {
+		run.Definition = fingerprint()
 	}
 	if len(unhandled) != 0 {
 		return nil, errors.New("unhandled promise rejection during pipeline definition")

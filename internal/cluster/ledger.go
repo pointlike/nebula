@@ -8,12 +8,16 @@ import (
 	"path/filepath"
 	"time"
 
+	"nebula/internal/catalog"
 	"nebula/internal/engine"
 )
 
 // The journal remains authoritative. This small, private index binds opaque
 // tokens to their durable attempt identities for acknowledgement recovery.
-type Ledger struct{ db *sql.DB }
+type Ledger struct {
+	db      *sql.DB
+	Catalog *catalog.Store
+}
 
 func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 	abs, err := filepath.Abs(path)
@@ -40,7 +44,12 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Ledger{db}, nil
+	pipelines, err := catalog.Open(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Ledger{db, pipelines}, nil
 }
 func (l *Ledger) Close() error { return l.db.Close() }
 func (l *Ledger) authorize(ctx context.Context, id, generation string, a engine.Assignment) error {
@@ -70,16 +79,27 @@ func (l *Ledger) acknowledged(ctx context.Context, agent, token string, h engine
 
 // A submit is accepted only once. Interrupted orchestration can reconstruct
 // its exact source closure and input without trusting grants from the client.
-func (l *Ledger) Submit(ctx context.Context, run, profile string, data []byte, priority string) error {
-	res, err := l.db.ExecContext(ctx, `INSERT OR IGNORE INTO submissions(run,profile,payload,priority,created)
- SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM events WHERE run=?1)`, run, profile, data, priority, time.Now().UnixMicro())
+func (l *Ledger) Submit(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch) error {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO submissions(run,profile,payload,priority,created)
+ SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM events WHERE run=?1)
+ AND NOT EXISTS (SELECT 1 FROM pipeline_runs WHERE run=?1)`, run, profile, data, priority, time.Now().UnixMicro())
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errors.New("run ID already exists")
 	}
-	return nil
+	if launch != nil {
+		if err := launch.Record(ctx, tx, run); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 func (l *Ledger) Priority(ctx context.Context, id, priority string) error {
 	_, err := l.db.ExecContext(ctx, `UPDATE submissions SET priority=? WHERE run=?`, priority, id)
@@ -90,9 +110,49 @@ func (l *Ledger) Forget(ctx context.Context, id string) error {
 	return err
 }
 
+// A timeout or initialization error can precede the first engine commit.
+// Retire the submission and expose the failure in the same transaction.
+func (l *Ledger) Fail(ctx context.Context, id string, cause error) error {
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	message := "Pipeline initialization failed. See the coordinator log."
+	if errors.Is(cause, context.DeadlineExceeded) {
+		message = "Execution timed out before the pipeline started."
+	} else if errors.Is(cause, context.Canceled) {
+		message = "Execution was canceled before the pipeline started."
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO launch_failures(run,accepted,ended,message)
+		SELECT run,created,?,? FROM submissions JOIN pipeline_runs USING(run)
+		WHERE run=? AND NOT EXISTS (SELECT 1 FROM events WHERE run=?)`, time.Now().UnixMicro(), message, id, id)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM submissions WHERE run=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 type Saved struct {
 	ID, Priority, Kind string
 	Data               []byte
+}
+
+// Interrupted reads a single retained submission. Re-check the operator's
+// observed prefix under coordinator admission; never claim a durable timer.
+func (l *Ledger) Interrupted(ctx context.Context, profile, id string, version int) (Saved, error) {
+	s := Saved{ID: id}
+	err := l.db.QueryRowContext(ctx, `SELECT payload,priority,json_extract(CAST(body AS TEXT),'$.kind')
+		FROM submissions JOIN events USING(run)
+		WHERE run=?1 AND profile=?2 AND seq=?3 AND seq=(SELECT max(seq) FROM events WHERE run=?1)`,
+		id, profile, version).Scan(&s.Data, &s.Priority, &s.Kind)
+	if errors.Is(err, sql.ErrNoRows) || s.Kind == engine.Waiting || s.Kind == engine.Canceled || s.Kind == engine.Finished {
+		return Saved{}, engine.ErrConflict
+	}
+	return s, err
 }
 
 func (l *Ledger) Saved(ctx context.Context, profile string) ([]Saved, error) {

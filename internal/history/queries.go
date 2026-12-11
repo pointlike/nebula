@@ -31,13 +31,20 @@ func (s *SQLite) List(ctx context.Context) ([]runs.Summary, error) {
 			json_type(CAST(last.body AS TEXT), '$.failure') IS NOT NULL,
 			coalesce(a.at, 0), coalesce(a.cancel, 0),
 			coalesce(json_extract(CAST(last.body AS TEXT), '$.wakeAt'), 0),
-			coalesce((SELECT max(seq) FROM logs WHERE run = first.run), 0)
+			coalesce((SELECT max(seq) FROM logs WHERE run = first.run), 0),
+			coalesce(p.project,''), coalesce(p.pipeline,''), coalesce(p.revision,'')
 		FROM events first
 		LEFT JOIN events root ON root.run = first.run AND root.seq = 2
 		JOIN events last ON last.run = first.run AND last.seq =
 			(SELECT max(seq) FROM events WHERE run = first.run)
 		LEFT JOIN activity a ON a.run = first.run
-		WHERE first.seq = 1 ORDER BY started DESC, first.run DESC`)
+		LEFT JOIN pipeline_runs p ON p.run = first.run
+		WHERE first.seq = 1
+		UNION ALL
+		SELECT f.run, p.pipeline, f.accepted, 0, 'finished', f.ended, 1, 0, 0, 0, 0,
+			p.project, p.pipeline, p.revision
+		FROM launch_failures f JOIN pipeline_runs p USING(run)
+		ORDER BY started DESC, 1 DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +56,8 @@ func (s *SQLite) List(ctx context.Context) ([]runs.Summary, error) {
 		var at int64
 		var failed bool
 		if err := rows.Scan(&run.ID, &run.Name, &run.StartedAt, &run.Version, &kind,
-			&at, &failed, &run.Heartbeat, &run.Canceling, &run.WakeAt, &run.LogCursor); err != nil {
+			&at, &failed, &run.Heartbeat, &run.Canceling, &run.WakeAt, &run.LogCursor,
+			&run.Project, &run.Pipeline, &run.Revision); err != nil {
 			return nil, err
 		}
 		switch kind {
@@ -69,6 +77,20 @@ func (s *SQLite) List(ctx context.Context) ([]runs.Summary, error) {
 		list = append(list, run)
 	}
 	return list, rows.Err()
+}
+
+// A rejected launch never entered the engine. Expose its status for
+// inspection without manufacturing any replayable journal decisions.
+func (s *SQLite) LaunchFailure(ctx context.Context, id string) (runs.Detail, error) {
+	var d runs.Detail
+	err := s.db.QueryRowContext(ctx, `SELECT accepted,ended,message FROM launch_failures WHERE run=?`, id).
+		Scan(&d.StartedAt, &d.EndedAt, &d.Error)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, runs.ErrNotFound
+	}
+	d.Status = "failed"
+	d.DurationUs = d.EndedAt - d.StartedAt
+	return d, err
 }
 
 func (s *SQLite) Heartbeat(ctx context.Context, id string, progress []runs.Progress) (bool, error) {

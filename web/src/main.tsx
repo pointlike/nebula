@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, onCleanup, onMount, Show } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore, reconcile } from "solid-js/store"
 import { Tabs } from "@ark-ui/solid/tabs"
@@ -9,6 +9,9 @@ import {
 import { CopyButton, dateTime, Detail, elapsed, label, Log, request, Run, Status, Step, time } from "./model"
 import { Graph } from "./Graph"
 import { Cluster } from "./Cluster"
+import { Pipelines } from "./Pipelines"
+import { RunActions } from "./Launch"
+import { post, type Catalog } from "./catalog"
 import { artifacts, Artifacts, Inspector, Logs, Timeline } from "./Views"
 import "./style.css"
 
@@ -26,7 +29,7 @@ function Sidebar(p: { runs: Run[]; current?: string; db: string; now: number; cl
   const [query, setQuery] = createSignal("")
   const [status, setStatus] = createSignal("")
   const visible = createMemo(() => p.runs.filter(run =>
-    (!status() || run.status === status()) && `${run.id} ${run.name}`.toLowerCase().includes(query().trim().toLowerCase())))
+    (!status() || run.status === status()) && `${run.id} ${run.name} ${run.project || ""}/${run.pipeline || ""}`.toLowerCase().includes(query().trim().toLowerCase())))
   return <aside>
     <div class="brand"><img src="/nebula.svg" alt="" />Nebula
       <button class="icon" title="Hide run history" onClick={p.close}><PanelLeft /></button>
@@ -62,13 +65,14 @@ function Sidebar(p: { runs: Run[]; current?: string; db: string; now: number; cl
   </aside>
 }
 
-function RunView(p: { id: string; run: Run; now: number }) {
+function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; runner?: boolean }) {
   const [detail, setDetail] = createStore<Detail>({ status: "", invocations: [] })
   const [logs, setLogs] = createSignal<Log[]>([])
   const [error, setError] = createSignal("")
   const [tab, setTab] = createSignal("Graph")
   const [selected, select] = createSignal<number>()
   const [canceling, setCanceling] = createSignal(false)
+  const [resuming, setResuming] = createSignal(false)
   const id = encodeURIComponent(p.id)
   const nodes = () => detail.invocations || []
   const graphNodes = createMemo(() => nodes().filter(n => n.kind !== "pipeline" || n.parent))
@@ -117,16 +121,28 @@ function RunView(p: { id: string; run: Run; now: number }) {
       setCanceling(false)
     }
   }
+  async function resume() {
+    setResuming(true)
+    try {
+      await post("/api/resume", {id: p.id, version: p.run.version})
+    } catch (e) {
+      setError((e as Error).message)
+    } finally { setResuming(false) }
+  }
   return <>
     <section class="summary">
       <div class="title">
         <h1>{p.run.name || p.run.id}</h1><Status value={p.run.status} badge />
-        <Show when={p.run.status === "waiting" || (p.run.status === "running" && p.run.heartbeat)}>
+        <Show when={p.coordinator && !p.runner && p.run.status === "interrupted"}>
+          <button disabled={resuming()} onClick={resume}>Resume</button>
+        </Show>
+        <Show when={!p.runner && (p.run.status === "waiting" || (p.run.status === "running" && p.run.heartbeat))}>
           <button class="cancel" disabled={p.run.canceling || canceling()} onClick={cancel}>
             {p.run.canceling || canceling() ? "Canceling…" : "Cancel run"}
           </button>
         </Show>
       </div>
+      <Show when={p.coordinator && p.run.revision}><RunActions run={p.run} admin={!p.runner} /></Show>
       <div class="metrics">
         <Show when={p.run.wakeAt}>{at =>
           <span><Clock3 />{at() <= p.now ? "Due since" : "Next wake"} {dateTime(at())}</span>
@@ -177,17 +193,20 @@ function Empty(p: { db: string; coordinator?: boolean }) {
 }
 
 function App() {
-  const [data, setData] = createStore<{ runs: Run[]; database: string; coordinator?: boolean }>({ runs: [], database: "" })
+  const [data, setData] = createStore<{ runs: Run[]; database: string; coordinator?: boolean; catalog?: number; runner?: boolean }>({ runs: [], database: "" })
   const [connected, setConnected] = createSignal(false)
   const [open, setOpen] = createSignal(!matchMedia("(max-width: 760px)").matches)
   const [dark, setDark] = createSignal(localStorage.theme === "dark")
   const [hash, setHash] = createSignal(location.hash.slice(1))
-  const cluster = () => data.coordinator && hash() === "@cluster"
+  const [catalog, { refetch }] = createResource(() => data.catalog, () => request<Catalog>("/api/pipelines"))
+  const cluster = () => data.coordinator && !data.runner && hash() === "@cluster"
+  const pipelines = () => data.coordinator && (!hash() || hash() === "@pipelines" || hash().startsWith("@pipelines/"))
+  const atRuns = () => !cluster() && !pipelines()
   const [now, setNow] = createSignal(Date.now() * 1000)
-  const current = createMemo(() => data.runs.find(r => encodeURIComponent(r.id) === hash()) || data.runs[0])
+  const current = createMemo(() => !hash() || hash() === "@runs" ? data.runs[0] : data.runs.find(r => encodeURIComponent(r.id) === hash()))
   createEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
-    document.title = `${cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
+    document.title = `${pipelines() ? "Pipelines" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
   })
   onMount(() => {
     const feed = new EventSource("/api/events")
@@ -212,16 +231,17 @@ function App() {
   return <>
     <Show when={open()}>
       <button class="scrim" aria-label="Dismiss run history" onClick={() => setOpen(false)} />
-      <Sidebar runs={data.runs} current={cluster() ? undefined : current()?.id} now={now()} db={data.database} close={() => setOpen(false)} />
+      <Sidebar runs={data.runs} current={atRuns() ? current()?.id : undefined} now={now()} db={data.database} close={() => setOpen(false)} />
     </Show>
     <main>
       <header>
         <Show when={!open()}>
           <button class="icon" title="Show run history" onClick={() => setOpen(true)}><PanelLeft /></button>
         </Show>
-        <a href="#">Runs</a>
-        <Show when={data.coordinator}><a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a></Show>
-        <Show when={!cluster() && current()}>{run => <>
+        <Show when={data.coordinator}><a href="#@pipelines" aria-current={pipelines() ? "page" : undefined}>Pipelines</a></Show>
+        <a href="#@runs" aria-current={atRuns() ? "page" : undefined}>Runs</a>
+        <Show when={data.coordinator && !data.runner}><a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a></Show>
+        <Show when={atRuns() && current()}>{run => <>
           <ChevronRight /><code title={run().id}>{run().id}</code><CopyButton what="run ID" value={run().id} />
         </>}</Show>
         <span class="connection" classList={{ offline: !connected() }}>{connected() ? "Live" : "Connecting…"}</span>
@@ -229,12 +249,22 @@ function App() {
           <Show when={dark()} fallback={<Moon />}><Sun /></Show>
         </button>
       </header>
+      <Show when={!pipelines()} fallback={
+        <ErrorBoundary fallback={(err,reset) => <div class="error">{err.message} <button onClick={() => {void refetch();reset()}}>Retry</button></div>}>
+          <Show when={catalog()} fallback={<div class="blank">Loading pipelines…</div>}>{result =>
+            <Pipelines catalog={result()} runs={data.runs} now={now()} hash={hash()} admin={!data.runner} refresh={() => void refetch()} />
+          }</Show>
+        </ErrorBoundary>
+      }>
       <Show when={!cluster()} fallback={<Cluster />}>
       <Show when={current()?.id} keyed fallback={
         <Show when={data.database} fallback={<div class="blank">Connecting to run history…</div>}>
-          <Empty db={data.database} coordinator={data.coordinator} />
+          <Show when={!hash() || hash()==="@runs"} fallback={<div class="blank">Waiting for run history… <a href="#@runs">View all runs</a></div>}>
+            <Empty db={data.database} coordinator={data.coordinator} />
+          </Show>
         </Show>
-      }>{id => <RunView id={id} run={current()!} now={now()} />}</Show>
+      }>{id => <RunView id={id} run={current()!} now={now()} coordinator={data.coordinator} runner={data.runner} />}</Show>
+      </Show>
       </Show>
     </main>
   </>

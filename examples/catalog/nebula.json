@@ -1,0 +1,6 @@
+{
+  "name": "catalog",
+  "pipelines": {
+    "release": "release.ts"
+  }
+}

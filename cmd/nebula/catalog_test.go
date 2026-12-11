@@ -1,0 +1,301 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"nebula/internal/catalog"
+	"nebula/internal/cluster"
+	"nebula/internal/engine"
+	"nebula/internal/history"
+	"nebula/internal/orchestration"
+	"nebula/internal/project"
+	"nebula/internal/runs"
+)
+
+const catalogEntry = `
+import { pipeline, step, input } from "@nebula/sdk"
+const hash = step<string, string>("sha256")
+export default pipeline("digest", async p => hash(p.text), {
+  title: "Make digest", inputs: { text: input.string({default: "hello"}) }, priority: "low"
+})`
+
+func TestCatalogSubmissionFence(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "runs.db")
+	store, err := history.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ledger, err := cluster.OpenLedger(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	c := ledger.Catalog
+	project := project.Project{Name: "demo", Pipelines: map[string]orchestration.Snapshot{
+		"test": {Entry: "a.ts", Sources: map[string]string{"a.ts": catalogEntry}},
+	}}
+	refs, err := c.Publish(ctx, project, "published")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.Pipelines["test"].Sources["a.ts"] += "\n// changed"
+	project.Pipelines["z"] = orchestration.Snapshot{Entry: "broken.ts", Sources: map[string]string{"broken.ts": "export default"}}
+	if _, err := c.Publish(ctx, project, "published"); err == nil {
+		t.Fatal("accepted invalid sibling")
+	}
+	items, err := c.List(ctx)
+	if err != nil || len(items) != 1 || items[0].Current != refs["test"] {
+		t.Fatalf("partial publish: %+v %v", items, err)
+	}
+	cfg := items[0].Settings
+	cfg.AllowRun = true
+	if err := c.Update(ctx, "demo", "test", cfg); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := c.Prepare(ctx, "demo", "test", catalog.Parameters{Input: json.RawMessage(`{}`)}, false, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Version++
+	cfg.State = "disabled"
+	if err := c.Update(ctx, "demo", "test", cfg); err != nil {
+		t.Fatal(err)
+	}
+	err = ledger.Submit(ctx, "id", "profile", []byte("body"), "low", plan)
+	if !errors.Is(err, catalog.ErrConflict) {
+		t.Fatalf("stale plan: %v", err)
+	}
+	if saved, err := ledger.Saved(ctx, "profile"); err != nil || len(saved) != 0 {
+		t.Fatalf("stale inbox: %+v %v", saved, err)
+	}
+	cfg.Version++
+	cfg.State = "active"
+	if err := c.Update(ctx, "demo", "test", cfg); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = c.Prepare(ctx, "demo", "test", catalog.Parameters{}, false, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Submit(ctx, "id", "profile", []byte("body"), "low", plan); err != nil {
+		t.Fatal(err)
+	}
+	// A pre-start timeout must be visible and terminal, without inventing
+	// engine events or allowing another submission to repurpose its ID.
+	if err := ledger.Fail(ctx, "id", context.DeadlineExceeded); err != nil {
+		t.Fatal(err)
+	}
+	service := runs.Service{Store: store}
+	detail, err := service.Inspect(ctx, "id", true)
+	if err != nil || detail.Status != "failed" || !strings.Contains(detail.Error, "timed out") {
+		t.Fatalf("inspect: %+v, %v", detail, err)
+	}
+	if list, err := service.List(ctx); err != nil || len(list) != 1 || list[0].Revision != refs["test"] || list[0].Version != 0 {
+		t.Fatalf("launch failure: %+v %v", list, err)
+	}
+	if err := store.Append(ctx, "id", 0, engine.Event{Kind: engine.Started}); !errors.Is(err, engine.ErrConflict) {
+		t.Fatalf("reused failed launch ID: %v", err)
+	}
+}
+
+func TestStandaloneSchemaDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path, entry := filepath.Join(dir, "runs.db"), filepath.Join(dir, "job.ts")
+	if err := os.WriteFile(entry, []byte(catalogEntry), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"run", "resume"} {
+		var out bytes.Buffer
+		if err := run(t.Context(), []string{command, "--db", path, "--id", "defaults", entry}, &out, io.Discard); err != nil || !strings.Contains(out.String(), "2cf24dba5fb0") {
+			t.Fatalf("%s: %s %v", command, out.String(), err)
+		}
+	}
+	if err := run(t.Context(), []string{"run", "--input", "null", entry}, io.Discard, io.Discard); err == nil {
+		t.Fatal("treated explicit null as an omitted object")
+	}
+}
+
+func TestPublishLaunchAndRerun(t *testing.T) {
+	t.Setenv("NEBULA_TOKEN", "admin")
+	t.Setenv("NEBULA_RUN_TOKEN", "runner")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "runs.db")
+	write := func(name, source string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("main.ts", catalogEntry)
+	write("nebula.json", `{"name":"demo","pipelines":{"test":"main.ts"}}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
+	log := notices{make(chan string, 32)}
+	wg.Go(func() {
+		if err := serve(ctx, []string{"--listen", "127.0.0.1:0", "--db", path}, log); err != nil && ctx.Err() == nil {
+			t.Error(err)
+		}
+	})
+	base := log.expect(t, "Nebula coordinator: ")
+	const target = "/api/pipelines/demo/test"
+	query := func(want int, credential, url, body string) string {
+		t.Helper()
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		req, err := http.NewRequestWithContext(ctx, method, base+url, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+credential)
+		req.Header.Set("X-Nebula-Action", "schedule")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("%s %s: %d %q %v", credential, url, res.StatusCode, b, err)
+		}
+		return string(b)
+	}
+	publishProject := func() string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(ctx, []string{"publish", "--server", base, dir}, &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		var result struct{ Revisions map[string]string }
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil || len(result.Revisions["test"]) != 64 {
+			t.Fatal(out.String())
+		}
+		return result.Revisions["test"]
+	}
+	first := publishProject()
+	if first != publishProject() {
+		t.Fatal("identical publish changed revision")
+	}
+	if items := query(200, "runner", "/api/pipelines", ""); strings.Contains(items, "import ") || !strings.Contains(items, "Make digest") {
+		t.Fatal(items)
+	}
+	query(401, "other", target, "")
+	query(405, "runner", "/api/publish", "{}")
+	query(405, "runner", "/api/submit", "{}")
+	query(405, "runner", target+"/settings", "{}")
+	query(404, "runner", target+"/sources", "")
+	query(403, "runner", target+"/run", "{}")
+	query(400, "admin", target+"/run", `null`)
+	query(400, "admin", target+"/run", `{"input":{"text":true}}`)
+	query(400, "admin", target+"/run", `{"input":{"extra":true}}`)
+	config := `{"version":1,"allowRun":true,"priority":"high","state":"active","current":"` + first + `"}`
+	query(200, "admin", target+"/settings", config)
+	query(409, "admin", target+"/settings", config)
+	query(403, "runner", target+"/run", `{"priority":"critical"}`)
+	query(403, "runner", target+"/run", `{"previews":true}`)
+	query(403, "runner", target+"/run", `{"id":"collision"}`)
+	var accepted struct{ ID string }
+	if err := json.Unmarshal([]byte(query(202, "runner", target+"/run", `{"input":{}}`)), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	log.expect(t, `run "`+accepted.ID+`" finished`)
+	query(404, "runner", target+"/parameters?run="+accepted.ID, "")
+	params := query(200, "admin", target+"/parameters?run="+accepted.ID, "")
+	if !strings.Contains(params, `"text":"hello"`) || !strings.Contains(params, `"priority":"high"`) {
+		t.Fatal(params)
+	}
+	write("main.ts", strings.Replace(catalogEntry, `"hello"`, `"world"`, 1))
+	second := publishProject()
+	if first == second {
+		t.Fatal("new source must create a revision")
+	}
+	query(403, "runner", target+"/run", `{"revision":"`+first+`"}`)
+	query(403, "runner", target+"/run", `{"from":"`+accepted.ID+`"}`)
+	if err := os.Remove(filepath.Join(dir, "main.ts")); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ id, rev, opts string }{
+		{"repeat", first, ""}, {"new", second, `,"latest":true`},
+	} {
+		query(202, "admin", target+"/run", `{"id":"`+test.id+`","from":"`+accepted.ID+`"`+test.opts+`}`)
+		log.expect(t, `run "`+test.id+`" finished`)
+		got := query(200, "admin", target+"/parameters?run="+test.id, "")
+		if got != strings.Replace(params, first, test.rev, 1) {
+			t.Fatalf("unexpected rerun parameters: %s", got)
+		}
+		query(409, "admin", target+"/run", `{"id":"`+test.id+`"}`)
+	}
+	cfg := `{"version":3,"state":"archived","current":"` + first + `"}`
+	query(200, "admin", target+"/settings", cfg)
+	query(409, "admin", target+"/run", `{}`)
+	store, err := history.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	list, err := store.List(ctx)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("runs: %v %v", list, err)
+	}
+	for _, r := range list {
+		if r.Project != "demo" || r.Pipeline != "test" || r.Status != "passed" || (r.Revision == second) != (r.ID == "new") {
+			t.Fatalf("unexpected summary: %+v", r)
+		}
+	}
+	t.Run("resume observes authorization and version fences", func(t *testing.T) {
+		ledger, err := cluster.OpenLedger(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ledger.Close()
+		if err := ledger.Catalog.Update(ctx, "demo", "test", catalog.Settings{Version: 4, State: "active", Current: first}); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := ledger.Catalog.Prepare(ctx, "demo", "test", catalog.Parameters{Priority: "high"}, true, 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := json.Marshal(plan.Program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := store.Load(ctx, accepted.ID)
+		if err != nil || len(events) < 3 || events[1].Kind != engine.Ready || events[2].Kind != engine.Authorized {
+			t.Fatalf("unexpected prefix: %v %v", events, err)
+		}
+		for id, n := range map[string]int{"ready": 2, "authorized": 3} {
+			if err := ledger.Submit(ctx, id, "cluster-v1:", saved, "high", plan); err != nil {
+				t.Fatal(err)
+			}
+			for i, e := range events[:n] {
+				e.At = 1
+				if err := store.Append(ctx, id, i, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		query(405, "runner", "/api/resume", `{"id":"ready","version":2}`)
+		query(409, "admin", "/api/resume", `{"id":"ready","version":1}`)
+		if msg := query(409, "admin", "/api/resume", `{"id":"authorized","version":3}`); !strings.Contains(msg, "refusing to repeat") {
+			t.Fatal(msg)
+		}
+		query(202, "admin", "/api/resume", `{"id":"ready","version":2}`)
+		log.expect(t, `run "ready" finished`)
+		query(409, "admin", "/api/resume", `{"id":"ready","version":2}`)
+	})
+}

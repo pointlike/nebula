@@ -36,6 +36,14 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		PRIMARY KEY (run, seq)
 	) WITHOUT ROWID;
 	CREATE INDEX IF NOT EXISTS starts ON events(run) WHERE seq = 1;
+	CREATE TABLE IF NOT EXISTS pipeline_runs (
+		run TEXT PRIMARY KEY, project TEXT NOT NULL, pipeline TEXT NOT NULL,
+		revision TEXT NOT NULL, parameters BLOB NOT NULL
+	) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS launch_failures (
+		run TEXT PRIMARY KEY, accepted INTEGER NOT NULL, ended INTEGER NOT NULL,
+		message TEXT NOT NULL
+	) WITHOUT ROWID;
 	CREATE TABLE IF NOT EXISTS checkpoints (
 		run TEXT NOT NULL, seq INTEGER NOT NULL, value BLOB NOT NULL,
 		PRIMARY KEY(run,seq)
@@ -74,9 +82,12 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 	if err != nil {
 		return err
 	}
-	const insert = `INSERT INTO events(run, seq, body)
+	insert := `INSERT INTO events(run, seq, body)
 		SELECT ?1, ?2 + 1, ?3
 		WHERE ?2 = (SELECT COALESCE(MAX(seq), 0) FROM events WHERE run = ?1)`
+	if version == 0 {
+		insert += ` AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run = ?1)`
+	}
 	index := event.Kind == engine.Authorized || event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled
 	if !index && values.checkpoint == nil && values.preview == nil {
 		res, err := s.db.ExecContext(ctx, insert, id, version, body)

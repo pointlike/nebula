@@ -79,18 +79,25 @@ func (h loadedHistory) compatibleBuild(p *Program) *Program {
 	if len(h.events) == 0 {
 		return p
 	}
-	matches := func(p *Program) bool {
-		return strings.HasPrefix(h.events[0].Definition, fmt.Sprintf("%s:%x:", currentVersion, p.digest))
+	version, rest, _ := strings.Cut(h.events[0].Definition, ":")
+	digest, _, ok := strings.Cut(rest, ":")
+	if !ok || version != currentVersion {
+		return p
 	}
-	if !matches(p) {
-		modules := p.modules
-		modules.cached, modules.previous = true, true
-		for version := range 3 {
-			modules.originalSDK = version >= 1
-			modules.originalBuild = version >= 2
-			if old, err := modules.bundle(); err == nil && matches(old) {
-				return old
-			}
+	return p.matchingBuild(digest)
+}
+
+func (p *Program) matchingBuild(digest string) *Program {
+	if len(digest) != len(p.digest)*2 || digest == fmt.Sprintf("%x", p.digest) {
+		return p
+	}
+	modules := p.modules
+	modules.sources = p.snapshot().Sources
+	for modules.sdk = 1; modules.sdk < len(sdkGenerations); modules.sdk++ {
+		if old, err := modules.bundle(); err == nil && fmt.Sprintf("%x", old.digest) == digest {
+			modules.sources = nil
+			old.modules, old.filename = modules, p.filename
+			return old
 		}
 	}
 	return p

@@ -20,20 +20,20 @@ import (
 var assets embed.FS
 
 func Handler(service runs.Service, database string) http.Handler {
-	return handler(service, database, true)
+	return handler(service, database, nil, false)
 }
 
 // CoordinatorHandler is mounted behind the coordinator's host and credential checks.
-func CoordinatorHandler(service runs.Service, database string) http.Handler {
-	return handler(service, database, false)
+func CoordinatorHandler(service runs.Service, database string, catalogVersion func() uint64, runner bool) http.Handler {
+	return handler(service, database, catalogVersion, runner)
 }
 
-func handler(service runs.Service, database string, local bool) http.Handler {
+func handler(service runs.Service, database string, catalogVersion func() uint64, runner bool) http.Handler {
 	mux := http.NewServeMux()
 	files, _ := fs.Sub(assets, "dist")
 	mux.Handle("/", http.FileServerFS(files))
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
-		stream(r.Context(), w, service, database, !local)
+		stream(r.Context(), w, service, database, catalogVersion, runner)
 	})
 	mux.HandleFunc("GET /api/run", func(w http.ResponseWriter, r *http.Request) {
 		detail, err := service.Inspect(r.Context(), r.URL.Query().Get("id"), true)
@@ -71,7 +71,7 @@ func handler(service runs.Service, database string, local bool) http.Handler {
 		if err != nil {
 			host = r.Host
 		}
-		if local && host != "localhost" && host != "127.0.0.1" {
+		if catalogVersion == nil && host != "localhost" && host != "127.0.0.1" {
 			http.Error(w, "expected a local host", http.StatusForbidden)
 			return
 		}
@@ -95,24 +95,29 @@ func respond(w http.ResponseWriter, body any, err error) {
 
 // Send an initial snapshot on every (re)connect. Poll a single SQLite counter
 // while idle, refreshing active runs on heartbeat expiry even after a crash.
-func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, database string, coordinator bool) {
+func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, database string, catalogVersion func() uint64, runner bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	controller := http.NewResponseController(w)
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
 	var previous int64 = -1
+	var current, previousCatalog uint64
 	var check time.Time
 	for {
 		version, err := service.Store.Revision(ctx)
 		if err != nil {
 			return
 		}
-		if version != previous || (!check.IsZero() && time.Now().After(check)) {
+		if catalogVersion != nil {
+			current = catalogVersion()
+		}
+		if current != previousCatalog || version != previous || (!check.IsZero() && time.Now().After(check)) {
 			list, err := service.List(ctx)
 			if err != nil {
 				return
 			}
 			previous, check = version, time.Time{}
+			previousCatalog = current
 			for _, run := range list {
 				if run.Status == "running" {
 					check = time.Now().Add(time.Second)
@@ -123,7 +128,9 @@ func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, da
 				Database    string         `json:"database"`
 				Runs        []runs.Summary `json:"runs"`
 				Coordinator bool           `json:"coordinator,omitempty"`
-			}{database, list, coordinator})
+				Catalog     uint64         `json:"catalog,omitempty"`
+				Runner      bool           `json:"runner"`
+			}{database, list, catalogVersion != nil, current, runner})
 			if err != nil {
 				return
 			}

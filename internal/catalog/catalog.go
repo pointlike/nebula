@@ -1,0 +1,229 @@
+// Package catalog manages immutable pipeline definitions and mutable launch
+// defaults. A catalog launch still goes through ordinary coordinator admission.
+package catalog
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"nebula/internal/orchestration"
+	"nebula/internal/project"
+)
+
+var (
+	ErrConflict  = errors.New("pipeline changed; refresh and try again")
+	ErrDisabled  = errors.New("pipeline is disabled or archived")
+	ErrForbidden = errors.New("launch not permitted")
+)
+
+type Store struct {
+	db      *sql.DB
+	version atomic.Uint64
+}
+
+func Open(ctx context.Context, db *sql.DB) (*Store, error) {
+	_, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS bundles (
+		digest TEXT PRIMARY KEY, code BLOB NOT NULL, metadata BLOB NOT NULL, entry TEXT NOT NULL
+	) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS pipeline_revisions (
+		project TEXT NOT NULL, pipeline TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
+		source TEXT NOT NULL, PRIMARY KEY(project,pipeline,digest)
+	) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS pipelines (
+		project TEXT NOT NULL, pipeline TEXT NOT NULL, current TEXT NOT NULL,
+		state TEXT NOT NULL DEFAULT 'active', queue TEXT NOT NULL DEFAULT '',
+		priority TEXT NOT NULL DEFAULT '', allow_run INTEGER NOT NULL DEFAULT 0,
+		version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(project,pipeline)
+	) WITHOUT ROWID`)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Version() uint64 { return s.version.Load() }
+
+type Settings struct {
+	Version  int64  `json:"version"`
+	State    string `json:"state"`
+	Queue    string `json:"queue"`
+	Priority string `json:"priority"`
+	AllowRun bool   `json:"allowRun"`
+	Current  string `json:"current"`
+}
+
+type Revision struct {
+	Digest   string                 `json:"digest"`
+	Created  int64                  `json:"created"`
+	Source   string                 `json:"source"`
+	Entry    string                 `json:"entry"`
+	Metadata orchestration.Metadata `json:"metadata"`
+}
+
+type Pipeline struct {
+	Project  string `json:"project"`
+	Pipeline string `json:"pipeline"`
+	Settings
+	Revision
+}
+
+type bundle struct {
+	key, digest, entry string
+	code, metadata     []byte
+}
+
+func digest(code, meta []byte) string {
+	h := sha256.New()
+	h.Write(code)
+	h.Write([]byte{0})
+	h.Write(meta)
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// Validate the full project before taking SQLite's write lock. Only source
+// and metadata belong to a revision, never per-execution flags or grants.
+func (s *Store) Publish(ctx context.Context, p project.Project, source string) (map[string]string, error) {
+	if !project.ValidID(p.Name) || len(p.Pipelines) == 0 || len(p.Pipelines) > project.MaxPipelines {
+		return nil, fmt.Errorf("expected a valid project name and 1–%d pipeline entries", project.MaxPipelines)
+	}
+	var batch []bundle
+	refs := make(map[string]string, len(p.Pipelines))
+	for _, key := range slices.Sorted(maps.Keys(p.Pipelines)) {
+		program := p.Pipelines[key]
+		if !project.ValidID(key) || program.Jobs != 0 || program.Timeout != 0 || program.Input != "" || program.Queue != "" || program.Priority != "" || program.Previews {
+			return nil, fmt.Errorf("invalid pipeline definition %q", key)
+		}
+		meta, err := program.Pin(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		code, err := json.Marshal(program)
+		if err != nil {
+			return nil, err
+		}
+		data, err := json.Marshal(meta)
+		if err != nil {
+			return nil, err
+		}
+		id := digest(code, data)
+		refs[key] = id
+		batch = append(batch, bundle{key, id, program.Entry, code, data})
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixMicro()
+	changed := false
+	for _, b := range batch {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO bundles(digest,code,metadata,entry) VALUES(?,?,?,?)`, b.digest, b.code, b.metadata, b.entry); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO pipeline_revisions(project,pipeline,digest,created,source)
+			VALUES(?,?,?,?,?)`, p.Name, b.key, b.digest, now, source); err != nil {
+			return nil, err
+		}
+		// Republish never re-enables a pipeline or overwrites operator defaults.
+		res, err := tx.ExecContext(ctx, `INSERT INTO pipelines(project,pipeline,current) VALUES(?,?,?)
+			ON CONFLICT(project,pipeline) DO UPDATE SET current=excluded.current,version=version+1
+			WHERE current<>excluded.current`, p.Name, b.key, b.digest)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n != 0 {
+			changed = true
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if changed {
+		s.version.Add(1)
+	}
+	return refs, nil
+}
+
+func (s *Store) List(ctx context.Context) ([]Pipeline, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.project,p.pipeline,p.version,p.state,p.queue,p.priority,p.allow_run,
+		p.current,r.created,r.source,b.entry,b.metadata FROM pipelines p
+		JOIN pipeline_revisions r ON r.project=p.project AND r.pipeline=p.pipeline AND r.digest=p.current
+		JOIN bundles b ON b.digest=p.current ORDER BY p.project,p.pipeline`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Pipeline{}
+	for rows.Next() {
+		var p Pipeline
+		var meta []byte
+		if err := rows.Scan(&p.Project, &p.Pipeline, &p.Version, &p.State, &p.Queue, &p.Priority, &p.AllowRun,
+			&p.Current, &p.Created, &p.Source, &p.Entry, &meta); err != nil {
+			return nil, err
+		}
+		p.Digest = p.Current
+		if err := json.Unmarshal(meta, &p.Metadata); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Revisions(ctx context.Context, project, key string) ([]Revision, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.digest,r.created,r.source,b.entry,b.metadata
+		FROM pipeline_revisions r JOIN bundles b USING(digest)
+		WHERE project=? AND pipeline=? ORDER BY created DESC,digest`, project, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Revision
+	for rows.Next() {
+		var r Revision
+		var meta []byte
+		if err := rows.Scan(&r.Digest, &r.Created, &r.Source, &r.Entry, &meta); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(meta, &r.Metadata); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, sql.ErrNoRows
+	}
+	return out, nil
+}
+
+// Versions protect both settings and promotion from stale browser tabs.
+func (s *Store) Update(ctx context.Context, project, key string, cfg Settings) error {
+	switch cfg.State {
+	case "active", "disabled", "archived":
+	default:
+		return errors.New("invalid pipeline state")
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE pipelines SET state=?,queue=?,priority=?,allow_run=?,current=?,version=version+1
+		WHERE project=? AND pipeline=? AND version=? AND EXISTS
+		(SELECT 1 FROM pipeline_revisions r WHERE r.project=pipelines.project AND r.pipeline=pipelines.pipeline AND r.digest=?)`,
+		cfg.State, cfg.Queue, cfg.Priority, cfg.AllowRun, cfg.Current, project, key, cfg.Version, cfg.Current)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return ErrConflict
+	}
+	s.version.Add(1)
+	return nil
+}

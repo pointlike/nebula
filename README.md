@@ -5,6 +5,7 @@ control flow in TypeScript or JavaScript. Go runs it in an embedded Sobek VM
 and dispatches named steps. Only the steps have access to host I/O.
 
 **Status: early implementation.** Run local builds in private workspaces,
+[publish and launch pipelines from a browser](#manage-pipelines-from-the-dashboard),
 resume workflows across restarts and schedule work across agents. See the
 [architecture](ARCHITECTURE.md) for the execution model.
 
@@ -45,6 +46,121 @@ for one host-selected UTF-8 file up to 1 MiB. Without that flag the example
 fails with `step "readText" is not registered for this run`. The VM has no
 Node APIs, `fetch`, `setTimeout`, `Date` or `Math.random`. Use trusted pipelines:
 the VM runs in the CLI process.
+
+## Manage pipelines from the dashboard
+
+Start a coordinator with the [example project](examples/catalog/nebula.json):
+
+```sh
+go run ./cmd/nebula serve --project examples/catalog --db catalog.db
+```
+
+Open [127.0.0.1:7331](http://127.0.0.1:7331), select **Plan a release**,
+then **Run pipeline**. Try changing `arch` to `arm64`. The form submits to the
+same scheduler as the CLI and opens the live run. This example computes a tag
+and logs a plan; it needs no filesystem or process grants.
+
+### Register a local project
+
+`--project DIR` reads `DIR/nebula.json`. Repeat the flag for multiple projects.
+It enables the coordinator on loopback unless you specify `--listen`. A project
+lists its entry points explicitly:
+
+```json
+{
+  "name": "catalog",
+  "pipelines": { "release": "release.ts" }
+}
+```
+
+Use letters or digits followed by letters, digits, `.`, `_` or `-` for names
+and keys (100 characters maximum). Paths and relative imports stay inside the
+project; symlinks are rejected. Nebula watches the manifest and imported
+files, reports errors in the dashboard and keeps the last good revision.
+Edits never start a run. Removing an entry stops watching it; use **Settings**
+to disable or archive its published pipeline.
+
+### Define the run form
+
+The optional `inputs` declaration infers the TypeScript parameter, validates
+values and generates the browser form. For example:
+
+```ts
+import { input, pipeline } from "@nebula/sdk"
+
+export default pipeline("plan", async params => {
+  const { revision, arch, debug, rollout } = params
+  return { revision, arch, debug, rollout }
+}, {
+  title: "Plan a release",
+  inputs: {
+    revision: input.string({ default: "main", description: "Branch, tag or commit" }),
+    arch: input.enum(["x86_64", "arm64"], { default: "x86_64" }),
+    debug: input.boolean({ default: false }),
+    rollout: input.number({ default: 10, min: 0, max: 100 }),
+  },
+})
+```
+
+Fields are required unless they have a default or `optional: true`. Omitted
+optional fields without defaults stay absent. Unknown keys, wrong types,
+out-of-range numbers and explicit `null` are rejected. Default values apply
+before the concurrency group and pipeline body, including in `simulate()`.
+See the [typed tests](sdk/inputs.test.ts). Pipelines without a schema still
+accept arbitrary JSON through the editor and default to `null`.
+
+### Publish and launch from the CLI
+
+A coordinator started with `serve --listen 127.0.0.1:7331 --db catalog.db`
+can store definitions without a watched directory. From a second terminal:
+
+```sh
+go run ./cmd/nebula publish examples/catalog
+go run ./cmd/nebula publish --project tools --name checks examples/scheduling.ts
+go run ./cmd/nebula pipelines
+go run ./cmd/nebula launch --input '{"arch":"arm64","rollout":25}' catalog/release
+```
+
+Use `--server URL` or `NEBULA_SERVER` for a different coordinator. `publish`
+defaults to the current directory. For a single file, `--module-root` can
+widen its import root. `launch` returns the accepted run ID; use `--revision`
+with a full digest from **Revisions** to select older code. The coordinator
+stores the orchestration source closure, not the application checkout. A
+pipeline revision pins the workflow code; `snapshot()` still reads the
+coordinator's `--source` grant. Pass an immutable source reference when the
+build must use exactly the same application inputs.
+
+### Operate a pipeline
+
+- **Overview** and **Runs** show history for the selected project and pipeline.
+  **Revisions** compares changed source files, runs a particular revision or
+  makes it current. Publishing again moves the current pointer and retains
+  operator settings. A watched directory also publishes on service startup.
+- **Run again** creates a fresh run with the recorded revision, inputs and
+  execution settings. **Run with changes** opens an editable copy. **Run
+  latest** revalidates the recorded inputs against the current revision.
+  These actions can repeat effects. **Resume** uses the original run ID and
+  checks the retained coordinator submission, history version, grants and
+  outstanding authorizations. Waiting runs wake automatically.
+- **Settings** overrides the queue and priority declared in code. An explicit
+  administrator launch override takes precedence. Disabling or archiving a
+  pipeline blocks new launches and leaves existing runs intact.
+- By default only administrators can launch. To share the dashboard with
+  runners, configure distinct `NEBULA_TOKEN` (admin) and `NEBULA_RUN_TOKEN`
+  (runner) values on the coordinator. Use the appropriate token as the HTTP
+  Basic password, or as `NEBULA_TOKEN` on a CLI client. Enable runner launches
+  per pipeline in **Settings**. Runners can view the catalog, runs, logs and
+  enabled previews across this coordinator and supply inputs to enabled
+  current revisions. Publishing, arbitrary code submission, source comparison,
+  stored run parameters, overrides and operator controls require admin access.
+  This is a shared trust domain. Launch parameters are retained in SQLite for
+  reruns even without previews.
+
+The HTTP equivalents are `GET /api/pipelines`, `GET /api/pipelines/{project}/{key}`
+and `POST /api/pipelines/{project}/{key}/run`. Send `X-Nebula-Action: schedule`
+on writes, a JSON object such as `{"input":{"arch":"arm64"}}`, and a bearer
+token when authentication is enabled. A successful launch returns HTTP 202.
+For unregistered one-offs, `nebula run pipeline.ts` still needs no service.
 
 ## Compose pipelines across files
 

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"nebula/internal/catalog"
 	"nebula/internal/cluster"
 	"nebula/internal/engine"
 	"nebula/internal/history"
@@ -54,14 +55,25 @@ type reply struct {
 	err error
 }
 
+type admission struct {
+	fresh   bool
+	resume  bool
+	version int
+	launch  *catalog.Launch
+}
+
 // Admission is serialized only while reserving a run ID. SQLite is the durable
 // submission inbox; its identity survives a suspension and wake-up.
-func (c *coordinator) launch(id string, s orchestration.Snapshot, resume bool, version int, fresh bool) (<-chan reply, error) {
+func (c *coordinator) launch(id string, s orchestration.Snapshot, a admission) (<-chan reply, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.launchLocked(id, s, a)
+}
+
+func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admission) (<-chan reply, error) {
 	if id == "" || len(id) > 256 || s.Timeout <= 0 || s.Jobs < 0 || !json.Valid([]byte(s.Input)) {
 		return nil, errors.New("invalid submission")
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.ctx.Err() != nil {
 		return nil, c.ctx.Err()
 	}
@@ -75,10 +87,10 @@ func (c *coordinator) launch(id string, s orchestration.Snapshot, resume bool, v
 	if err := c.scheduler.Begin(id, policy); err != nil {
 		return nil, err
 	}
-	if fresh {
+	if a.fresh {
 		data, err := json.Marshal(s)
 		if err == nil {
-			err = c.ledger.Submit(c.ctx, id, c.profile.ResumeKey, data, s.Priority)
+			err = c.ledger.Submit(c.ctx, id, c.profile.ResumeKey, data, s.Priority, a.launch)
 		}
 		if err != nil {
 			c.scheduler.End(id)
@@ -96,14 +108,47 @@ func (c *coordinator) launch(id string, s orchestration.Snapshot, resume bool, v
 	done := make(chan reply, 1)
 	c.wg.Go(func() {
 		defer cancel()
-		res := c.execute(ctx, r, s, resume, version)
-		if resume && version == 0 {
+		res := c.execute(ctx, r, s, a.resume, a.version)
+		if a.resume && a.version == 0 {
 			c.hub.EndRecovery(id)
 		}
 		res.err = c.finish(ctx, r, res.err)
 		done <- res
 	})
 	return done, nil
+}
+
+// Manual recovery reuses the saved coordinator submission verbatim. Only
+// startup can reconcile an outstanding authorization with agent receipts.
+func (c *coordinator) resumeInterrupted(ctx context.Context, id string, version int) error {
+	detail, err := (runs.Service{Store: c.store}).Inspect(ctx, id, false)
+	if err != nil {
+		return err
+	}
+	if detail.Status != "interrupted" {
+		return engine.ErrConflict
+	}
+	for _, n := range detail.Nodes {
+		if n.Status == engine.Dispatched {
+			return engine.ErrIndeterminate
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.live[id] != nil {
+		return engine.ErrConflict
+	}
+	item, err := c.ledger.Interrupted(ctx, c.profile.ResumeKey, id, version)
+	if err != nil {
+		return err
+	}
+	var program orchestration.Snapshot
+	if err := json.Unmarshal(item.Data, &program); err != nil {
+		return err
+	}
+	program.Priority = item.Priority
+	_, err = c.launchLocked(id, program, admission{resume: true})
+	return err
 }
 
 // Compilation is parallel. Only group admission must observe submission
@@ -243,12 +288,17 @@ func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
 		}
 		return err
 	}
-	if err == nil || errors.Is(err, engine.ErrCanceled) {
-		c.ledger.Forget(c.ctx, r.ID)
+	if err == nil {
+		return c.ledger.Forget(c.ctx, r.ID)
+	} else if errors.Is(err, engine.ErrCanceled) {
+		return errors.Join(err, c.ledger.Fail(c.ctx, r.ID, err))
 	} else if c.ctx.Err() == nil {
 		events, e := c.store.InspectEvents(c.ctx, r.ID, false)
-		if e == nil && (len(events) == 0 || events[len(events)-1].Kind == engine.Finished || events[len(events)-1].Kind == engine.Canceled) {
-			c.ledger.Forget(c.ctx, r.ID)
+		if e == nil && len(events) == 0 {
+			return errors.Join(err, c.ledger.Fail(c.ctx, r.ID, err))
+		}
+		if e == nil && (events[len(events)-1].Kind == engine.Finished || events[len(events)-1].Kind == engine.Canceled) {
+			return errors.Join(err, c.ledger.Forget(c.ctx, r.ID))
 		}
 	}
 	return err
@@ -399,7 +449,7 @@ func (c *coordinator) recover() error {
 			return err
 		}
 		s.Priority = item.Priority
-		if _, err := c.launch(item.ID, s, item.Kind != "", 0, false); err != nil {
+		if _, err := c.launch(item.ID, s, admission{resume: item.Kind != ""}); err != nil {
 			return err
 		}
 	}
@@ -417,7 +467,7 @@ func (c *coordinator) watch() error {
 			var s orchestration.Snapshot
 			err = json.Unmarshal(w.Metadata, &s)
 			if err == nil {
-				_, err = c.launch(w.ID, s, true, w.Version, false)
+				_, err = c.launch(w.ID, s, admission{resume: true, version: w.Version})
 			}
 			// The firing deletes this version. Delay stale candidates without
 			// blocking an unrelated run behind a slow worker.
