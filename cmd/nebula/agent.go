@@ -69,16 +69,17 @@ type agentGrant struct {
 	TokenEnv string `json:"tokenEnv"`
 }
 type serverConfig struct {
-	PreemptForCritical bool                       `json:"preemptForCritical"`
-	Queues             map[string]scheduler.Queue `json:"queues"`
-	Agents             map[string]agentGrant      `json:"agents"`
-	MaxReady           int                        `json:"maxReady"`
-	MaxRuns            int                        `json:"maxRuns"`
-	LocalPool          string                     `json:"localPool"`
+	PreemptForCritical    bool                       `json:"preemptForCritical"`
+	Queues                map[string]scheduler.Queue `json:"queues"`
+	Agents                map[string]agentGrant      `json:"agents"`
+	MaxReady              int                        `json:"maxReady"`
+	MaxRuns               int                        `json:"maxRuns"`
+	DeliveryRetentionDays int                        `json:"deliveryRetentionDays"`
+	LocalPool             string                     `json:"localPool"`
 }
 
 func config(path string) (serverConfig, error) {
-	cfg := serverConfig{MaxRuns: 128, MaxReady: 100000, LocalPool: "general"}
+	cfg := serverConfig{MaxRuns: 128, MaxReady: 100000, LocalPool: "general", DeliveryRetentionDays: 30}
 	if path != "" {
 		f, err := os.Open(path)
 		if err != nil {
@@ -93,6 +94,9 @@ func config(path string) (serverConfig, error) {
 	}
 	if cfg.MaxRuns < 1 || cfg.MaxReady < 1 {
 		return cfg, errors.New("maxRuns and maxReady must be positive")
+	}
+	if cfg.DeliveryRetentionDays < 1 || cfg.DeliveryRetentionDays > 3650 {
+		return cfg, errors.New("deliveryRetentionDays must be 1–3650")
 	}
 	for name, q := range cfg.Queues {
 		if q.Weight < 1 || q.MaxConcurrentRuns < 0 || name == "" {

@@ -118,16 +118,8 @@ func (s *Snapshot) Pin(ctx context.Context) (Metadata, error) {
 	if err := ctx.Err(); err != nil {
 		return Metadata{}, err
 	}
-	// Bound work before entering the compiler, which has no VM interrupt.
-	remaining := 16 << 20
-	for name, source := range s.Sources {
-		remaining -= len(name) + len(source)
-		if remaining < 0 || len(s.Sources) > 4096 {
-			return Metadata{}, errors.New("pipeline definition too large")
-		}
-		if !utf8.ValidString(source) {
-			return Metadata{}, fmt.Errorf("invalid UTF-8 in %q", name)
-		}
+	if err := s.checkSources(); err != nil {
+		return Metadata{}, err
 	}
 	p, err := s.compileDefinition(false)
 	if ctx.Err() != nil {
@@ -147,6 +139,21 @@ func (s *Snapshot) Pin(ctx context.Context) (Metadata, error) {
 	return m, nil
 }
 
+// Bound work before entering the compiler, which has no VM interrupt.
+func (s Snapshot) checkSources() error {
+	remaining := 16 << 20
+	for name, source := range s.Sources {
+		remaining -= len(name) + len(source)
+		if remaining < 0 || len(s.Sources) > 4096 {
+			return errors.New("pipeline definition too large")
+		}
+		if !utf8.ValidString(source) {
+			return fmt.Errorf("invalid UTF-8 in %q", name)
+		}
+	}
+	return nil
+}
+
 // Read the descriptor's data value, without invoking an arbitrary accessor
 // on an ordinary function export or calling the bundled start function.
 var descriptor = sobek.MustCompile("metadata", `JSON.stringify(Object.getOwnPropertyDescriptor(__entry.default, "__nebulaMetadata")?.value)`, true)
@@ -164,16 +171,7 @@ func (p *Program) describe(ctx context.Context) (Metadata, error) {
 		return Metadata{}, ctx.Err()
 	}
 	if err != nil {
-		// Exception.Error() can itself call user JS. Convert under the same
-		// interrupt and stack limits, before discarding the VM.
-		if ex, ok := err.(*sobek.Exception); ok {
-			message, failed := text(sobek.Undefined(), ex.Value())
-			if failed != nil {
-				return Metadata{}, errors.New("pipeline definition threw an unprintable exception")
-			}
-			return Metadata{}, errors.New(message.String())
-		}
-		return Metadata{}, err
+		return Metadata{}, definitionError(text, err)
 	}
 	if len(unhandled) != 0 {
 		return Metadata{}, errors.New("unhandled promise rejection during pipeline definition")
@@ -190,4 +188,17 @@ func (p *Program) describe(ctx context.Context) (Metadata, error) {
 		return Metadata{}, errors.New("invalid pipeline metadata")
 	}
 	return m, nil
+}
+
+// Exception.Error() can itself call user JS. Convert under the same interrupt
+// and stack limits, before discarding the VM.
+func definitionError(text sobek.Callable, err error) error {
+	if ex, ok := err.(*sobek.Exception); ok {
+		message, failed := text(sobek.Undefined(), ex.Value())
+		if failed != nil {
+			return errors.New("definition threw an unprintable exception")
+		}
+		return errors.New(message.String())
+	}
+	return err
 }

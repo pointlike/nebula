@@ -42,7 +42,7 @@
 .run-actions code { color: var(--secondary); margin-left: -10px }
 .run-actions svg { width: 14px; height: 14px }
 .subnav { margin: 14px 0 24px; border-bottom: 1px solid var(--edge); gap: 24px; overflow-x: auto }
-.subnav a { font-size: 13px; font-weight: 560; padding-block: 16px; border-bottom: 2px solid transparent }
+.subnav a { font-size: 13px; font-weight: 560; padding-block: 16px; border-bottom: 2px solid transparent; white-space: nowrap }
 .subnav a[aria-current] { border-color: var(--accent) }
 .stats { display: grid; grid-template-columns: repeat(4,1fr); gap: 24px }
 .stats strong, .stats .hash { display: block; font-size: 20px; margin-top: 5px }

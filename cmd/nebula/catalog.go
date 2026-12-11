@@ -21,6 +21,7 @@ import (
 	"nebula/internal/engine"
 	"nebula/internal/project"
 	"nebula/internal/runs"
+	"nebula/internal/trigger"
 )
 
 type catalogAPI struct {
@@ -59,7 +60,9 @@ func (a *catalogAPI) refresh() {
 	for _, dir := range a.dirs {
 		last, ok := a.loaded[dir]
 		if ok && !names[last.Name] && !last.Changed(dir) {
-			names[last.Name] = true
+			if last.Name != "" {
+				names[last.Name] = true
+			}
 			if last.issue != "" {
 				issues = append(issues, last.issue)
 			}
@@ -67,20 +70,20 @@ func (a *catalogAPI) refresh() {
 		}
 		p, err := project.Load(dir)
 		if err == nil && names[p.Name] {
-			err = fmt.Errorf("duplicate local project %q", p.Name)
-		}
-		if err != nil {
-			issues = append(issues, fmt.Sprintf("%s: %v", dir, err))
+			issues = append(issues, fmt.Sprintf("%s: duplicate local project %q", dir, p.Name))
 			delete(a.loaded, dir)
 			continue
 		}
-		names[p.Name] = true
-		ctx, cancel := context.WithTimeout(a.c.ctx, 10*time.Second)
-		_, err = a.store.Publish(ctx, p, "local")
-		cancel()
+		if err == nil {
+			names[p.Name] = true
+			ctx, cancel := context.WithTimeout(a.c.ctx, 10*time.Second)
+			_, err = a.store.Publish(ctx, p, "local")
+			cancel()
+		}
 		// Keep just the watched file identities. A faulty initializer must
 		// not consume another VM timeout every second while the files sit idle.
 		p.Pipelines = nil
+		p.Config = nil
 		watch := watchedProject{Project: p}
 		if err != nil {
 			watch.issue = fmt.Sprintf("%s: %v", dir, err)
@@ -131,10 +134,10 @@ func catalogResponse(w http.ResponseWriter, status int, data any, err error) {
 	if err != nil {
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			http.Error(w, "pipeline, revision or run not found", http.StatusNotFound)
-		case errors.Is(err, catalog.ErrForbidden):
+			http.Error(w, "pipeline, revision, run or trigger not found", http.StatusNotFound)
+		case errors.Is(err, catalog.ErrForbidden), errors.Is(err, trigger.ErrOwner):
 			http.Error(w, err.Error(), http.StatusForbidden)
-		case errors.Is(err, catalog.ErrConflict), errors.Is(err, catalog.ErrDisabled), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrIndeterminate):
+		case errors.Is(err, trigger.ErrConflict), errors.Is(err, catalog.ErrConflict), errors.Is(err, catalog.ErrDisabled), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrIndeterminate):
 			http.Error(w, err.Error(), http.StatusConflict)
 		default:
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -266,7 +269,7 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 		return
 	}
 	if req.ID == "" {
-		req.ID = "run-" + strings.ToLower(rand.Text()[:12])
+		req.ID = newRunID()
 	}
 	if _, err := a.c.launch(req.ID, launch.Program, admission{fresh: true, launch: launch}); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -274,3 +277,5 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 	}
 	catalogResponse(w, http.StatusAccepted, map[string]string{"id": req.ID, "status": "accepted"}, nil)
 }
+
+func newRunID() string { return "run-" + strings.ToLower(rand.Text()[:12]) }

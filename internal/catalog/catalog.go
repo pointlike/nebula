@@ -16,6 +16,7 @@ import (
 
 	"nebula/internal/orchestration"
 	"nebula/internal/project"
+	"nebula/internal/trigger"
 )
 
 var (
@@ -25,8 +26,9 @@ var (
 )
 
 type Store struct {
-	db      *sql.DB
-	version atomic.Uint64
+	db       *sql.DB
+	version  atomic.Uint64
+	Triggers *trigger.Store
 }
 
 func Open(ctx context.Context, db *sql.DB) (*Store, error) {
@@ -46,7 +48,11 @@ func Open(ctx context.Context, db *sql.DB) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	triggers, err := trigger.Open(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{db: db, Triggers: triggers}, nil
 }
 
 func (s *Store) Version() uint64 { return s.version.Load() }
@@ -93,6 +99,17 @@ func digest(code, meta []byte) string {
 func (s *Store) Publish(ctx context.Context, p project.Project, source string) (map[string]string, error) {
 	if !project.ValidID(p.Name) || len(p.Pipelines) == 0 || len(p.Pipelines) > project.MaxPipelines {
 		return nil, fmt.Errorf("expected a valid project name and 1–%d pipeline entries", project.MaxPipelines)
+	}
+	specs, err := p.Triggers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var config []byte
+	if p.Config != nil {
+		config, err = json.Marshal(p.Config)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var batch []bundle
 	refs := make(map[string]string, len(p.Pipelines))
@@ -143,8 +160,16 @@ func (s *Store) Publish(ctx context.Context, p project.Project, source string) (
 			changed = true
 		}
 	}
+	if p.Config != nil {
+		if err := trigger.Reconcile(ctx, tx, p.Name, specs, config, time.UnixMicro(now)); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	if p.Config != nil {
+		s.Triggers.Changed()
 	}
 	if changed {
 		s.version.Add(1)

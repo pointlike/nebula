@@ -316,6 +316,11 @@ dd .icon { height: 16px }
   .workspace > [data-part=list] { justify-content: space-between; gap: 8px }
   .workspace > [data-part=list] svg { display: none }
 }
+@media (max-width: 380px) {
+  header { gap: 5px; padding: 0 7px; font-size: 12px }
+  header code + .icon { display: none }
+  .connection { padding-right: 5px; border: 0 }
+}
 
 .cluster { padding: 26px var(--pad) 48px; background: var(--side); flex: 1 }
 .cluster h2 { display: flex; align-items: center; gap: 9px; font-size: 15px; margin: 28px 0 12px }

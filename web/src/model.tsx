@@ -31,7 +31,7 @@ export type Selection = { nodes: Step[]; selected?: number; select: (id: number)
 
 export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options)
-  if (!res.ok) throw new Error(await res.text())
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).trim() || res.statusText}`)
   return res.json()
 }
 

@@ -105,24 +105,38 @@ func (modules moduleLoader) bundle() (*Program, error) {
 }
 
 func buildProgram(filename string, options api.BuildOptions) (*Program, error) {
-	options.Bundle, options.Platform = true, api.PlatformNeutral
-	options.Format, options.GlobalName, options.Target = api.FormatIIFE, "__entry", api.ES2017
-	bundle := api.Build(options)
-	if len(bundle.Errors) > 0 {
-		return nil, errors.New(api.FormatMessages(bundle.Errors, api.FormatMessagesOptions{Kind: api.ErrorMessage})[0])
+	bundle, err := buildBundle(options)
+	if err != nil {
+		return nil, err
 	}
 	// Sobek's native module loader isn't needed. The bundle exports one callable
 	// default value. Keep host inputs and outputs on the JSON boundary.
-	script := `
-		"use strict";
-		delete globalThis.Date;
-		delete Math.random;
-	` + string(bundle.OutputFiles[0].Contents) + `
+	script := restrictedRuntime + bundle + `
 		if (typeof __entry.default !== "function") {
 			throw new Error("Expected export default pipeline(...)");
 		}
 		(async input => JSON.stringify((await __entry.default(JSON.parse(input))) ?? null))
 	`
+	return compileScript(filename, script)
+}
+
+const restrictedRuntime = `
+		"use strict";
+		delete globalThis.Date;
+		delete Math.random;
+	`
+
+func buildBundle(options api.BuildOptions) (string, error) {
+	options.Bundle, options.Platform = true, api.PlatformNeutral
+	options.Format, options.GlobalName, options.Target = api.FormatIIFE, "__entry", api.ES2017
+	bundle := api.Build(options)
+	if len(bundle.Errors) > 0 {
+		return "", errors.New(api.FormatMessages(bundle.Errors, api.FormatMessagesOptions{Kind: api.ErrorMessage})[0])
+	}
+	return string(bundle.OutputFiles[0].Contents), nil
+}
+
+func compileScript(filename, script string) (*Program, error) {
 	ast, err := sobek.Parse(filename, script, parser.WithDisableSourceMaps)
 	if err != nil {
 		return nil, err

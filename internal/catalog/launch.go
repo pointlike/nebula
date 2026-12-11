@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"nebula/internal/orchestration"
+	"nebula/internal/trigger"
 )
 
 // Parameters are retained privately to reproduce a launch after its inbox
@@ -29,6 +30,7 @@ func (p Parameters) OverridesExecution() bool {
 
 type Launch struct {
 	Program      orchestration.Snapshot
+	Delivery     *trigger.Work
 	project, key string
 	version      int64
 	params       Parameters
@@ -103,7 +105,7 @@ func (s *Store) Prepare(ctx context.Context, project, key string, params Paramet
 		program.Timeout = min(timeout, time.Duration(params.TimeoutMs)*time.Millisecond)
 	}
 	params.TimeoutMs = program.Timeout.Milliseconds()
-	return &Launch{program, project, key, cfg.Version, params}, nil
+	return &Launch{Program: program, project: project, key: key, version: cfg.Version, params: params}, nil
 }
 
 // Record must commit atomically with the coordinator inbox. A concurrent
@@ -122,6 +124,9 @@ func (l *Launch) Record(ctx context.Context, tx *sql.Tx, id string) error {
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrConflict
+	}
+	if l.Delivery != nil {
+		return l.Delivery.Finish(ctx, tx, "submitted", id, "")
 	}
 	return nil
 }

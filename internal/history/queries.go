@@ -126,7 +126,8 @@ func (s *SQLite) RequestCancel(ctx context.Context, id string, cutoff int64) (bo
 		return false, err
 	}
 	defer tx.Rollback()
-	body, err := json.Marshal(engine.Event{Kind: engine.Canceled, At: time.Now().UnixMicro(), Failure: "context canceled", Issue: &engine.Failure{Kind: engine.Canceled}})
+	end := engine.Event{Kind: engine.Canceled, At: time.Now().UnixMicro(), Failure: "context canceled", Issue: &engine.Failure{Kind: engine.Canceled}}
+	body, err := json.Marshal(end)
 	if err != nil {
 		return false, err
 	}
@@ -141,6 +142,9 @@ func (s *SQLite) RequestCancel(ctx context.Context, id string, cutoff int64) (bo
 		return false, err
 	}
 	if n == 1 {
+		if err := recordEnd(ctx, tx, id, end); err != nil {
+			return false, err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM wakeups WHERE run=?`, id); err != nil {
 			return false, err
 		}

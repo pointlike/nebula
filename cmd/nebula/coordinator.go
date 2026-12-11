@@ -62,6 +62,8 @@ type admission struct {
 	launch  *catalog.Launch
 }
 
+var errCapacity = errors.New("active run admission limit reached")
+
 // Admission is serialized only while reserving a run ID. SQLite is the durable
 // submission inbox; its identity survives a suspension and wake-up.
 func (c *coordinator) launch(id string, s orchestration.Snapshot, a admission) (<-chan reply, error) {
@@ -81,7 +83,7 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 		return nil, engine.ErrConflict
 	}
 	if len(c.live) >= c.cfg.MaxRuns {
-		return nil, errors.New("active run admission limit reached")
+		return nil, errCapacity
 	}
 	policy := scheduler.Policy{Queue: s.Queue, Priority: s.Priority}
 	if err := c.scheduler.Begin(id, policy); err != nil {
@@ -245,6 +247,7 @@ func (c *coordinator) policy(ctx context.Context, r *running, raw string) error 
 func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.ledger.Catalog.Triggers.Wake()
 	c.admitted(r) // failed compilation, initialization or cancellation
 	c.scheduler.End(r.ID)
 	delete(c.live, r.ID)

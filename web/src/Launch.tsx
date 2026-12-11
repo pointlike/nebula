@@ -70,7 +70,21 @@ function Parameter(p: { name: string; field: Field; value: unknown }) {
   </label>
 }
 
-function parseInput(data: FormData, fields?: Record<string, Field>) {
+export function Parameters(p: { fields?: Record<string, Field>; input?: unknown }) {
+  const fieldValue = (name: string) => {
+    const values = p.input as Record<string, unknown> | undefined
+    return values && Object.hasOwn(values, name) ? values[name] : undefined
+  }
+  return <Show when={p.fields} fallback={<label>JSON input
+    <textarea name="json" rows="6" spellcheck={false} required value={JSON.stringify(p.input ?? null, null, 2)} />
+  </label>}>{inputs =>
+    <For each={Object.entries(inputs())} fallback={<p>No parameters required.</p>}>{([name, field]) =>
+      <Parameter name={name} field={field} value={fieldValue(name)} />
+    }</For>
+  }</Show>
+}
+
+export function parseInput(data: FormData, fields?: Record<string, Field>) {
   if (!fields) return JSON.parse(String(data.get("json")))
   const input: Record<string, unknown> = Object.create(null)
   for (const [name, field] of Object.entries(fields)) {
@@ -94,10 +108,6 @@ export function LaunchForm(p: {
   const revision = () => p.revisions.find(r => r.digest === digest())
   const stale = () => digest() !== p.pipe.current && !p.revisions.some(r => r.digest === p.pipe.current)
   const defaults = () => previous()?.revision === digest() ? previous() : undefined
-  const fieldValue = (name: string) => {
-    const values = defaults()?.input as Record<string,unknown> | undefined
-    return values && Object.hasOwn(values, name) ? values[name] : undefined
-  }
   if (from) {
     request<Launch>(`${api(p.pipe)}/parameters?run=${encodeURIComponent(from)}`).then(params => {
       select(params.revision)
@@ -138,13 +148,7 @@ export function LaunchForm(p: {
         </label>
         <Show when={revision()} keyed fallback={<p>Revision unavailable.</p>}>{rev => <>
           <h3>Parameters</h3>
-          <Show when={rev.metadata.inputs} fallback={<label>JSON input
-            <textarea name="json" rows="6" spellcheck={false} required value={JSON.stringify(defaults()?.input ?? null, null, 2)} />
-          </label>}>{inputs =>
-            <For each={Object.entries(inputs())} fallback={<p>No parameters required.</p>}>{([name, field]) =>
-              <Parameter name={name} field={field} value={fieldValue(name)} />
-            }</For>
-          }</Show>
+          <Parameters fields={rev.metadata.inputs} input={defaults()?.input} />
           <h3>Execution</h3>
           <Show when={p.admin} fallback={<p>{p.pipe.queue || rev.metadata.queue || "default"} · {label(p.pipe.priority || rev.metadata.priority || "normal")} priority</p>}>
             <ExecutionDefaults entry={rev} settings={p.pipe} queues={p.catalog.queues} queue={defaults()?.queue} priority={defaults()?.priority} />

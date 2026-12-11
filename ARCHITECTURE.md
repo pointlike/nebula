@@ -416,7 +416,7 @@ watcher and remote `publish` feed the same [catalog](internal/catalog/).
 The watcher checks file identity, size and timestamps once per second and
 never requests execution.
 
-Publication validates the complete batch before starting a write transaction.
+Publication compiles the complete batch before starting a write transaction.
 The coordinator recompiles the exact submitted closure without a filesystem,
 checks the compiler/SDK digest and evaluates declarations under an interrupt
 deadline with no handler hooks. It reads [metadata](internal/orchestration/metadata.go)
@@ -443,6 +443,57 @@ disables. If initialization fails before the first event, the inbox retires
 atomically with a failure projection; there is no invented replay history.
 An interrupted run can resume only with its original retained submission,
 matching execution profile and unchanged prefix. Unknown effects remain fenced.
+
+### Triggers and durable delivery
+
+The [trigger store](internal/trigger/) sits above the run scheduler. A trigger
+creates **a new run**, even when the event is another run's completion. It
+doesn't consume a worker permit, resume a waiting VM or introduce a new engine
+event. A project may declare triggers in `nebula.ts`. The coordinator derives
+the declarations from the submitted project closure, validates targets and
+static inputs, and reconciles code-owned names in the same transaction that
+publishes the project's pipelines. Dashboard definitions are independent.
+The mutable identity owns pause state, version and next occurrence. Immutable
+configuration snapshots refer to a shared, pinned project program only when
+they require a JavaScript callback.
+
+Three producers write the same [delivery inbox](internal/trigger/delivery.go):
+
+- One timer sleeps until the earliest `next_at` in a partial index. An edit
+  wakes it. A bounded batch computes due slots outside the write transaction;
+  each update compares both the configuration version and the old deadline.
+  The new deadline and all selected occurrences commit together. The original
+  interval anchor survives delayed processing and restarts.
+- A [webhook](cmd/nebula/triggers.go) authenticates the exact request bytes
+  before parsing JSON. Git adapters normalize payloads locally. Admission
+  verifies that the authenticated trigger version is still active, resolves
+  a member revision and records the event before replying. Concurrent retries
+  with a shared key only increment a duplicate count.
+- A terminal journal append projects a catalog run's ID, status and end time.
+  A [SQLite trigger](internal/trigger/schema.go) matches completion subscriptions
+  and inserts downstream deliveries in that transaction. This also covers
+  cancellation of a sleeper and failed initialization before the first event.
+  Checking the project graph on edits, including paused edges, rejects cycles.
+
+Each delivery pins its configuration and target revision at receipt. A single
+[dispatcher](cmd/nebula/automation.go) reads pending work in order, skipping
+paused triggers. It evaluates filters and inputs outside the transaction,
+without handlers or host grants. Static mappings need no VM. A dry run performs
+the same preparation without inserting anything. Invalid or filtered events
+receive a terminal diagnostic. At capacity, requests remain durable until a
+slot opens. Submission uses the existing catalog launch path, including current
+operator policy and the pipeline version fence. It transitions `pending` to
+`submitted` **in the transaction that creates the coordinator submission and
+records the run parameters**. A concurrent pause or competing admission rolls
+the transaction back. A crash before commit leaves a pending request; after
+commit the coordinator recovers its saved submission.
+
+This gives one run per matched delivery within the retained deduplication
+window. It says nothing about exactly-once external effects. Explicit replay
+creates a fresh delivery using the old configuration, payload and revision.
+Only pending work requires raw event data; retaining it for later replay is
+opt-in. A periodic sweep removes expired terminal deliveries and unreachable
+configuration snapshots. Run history has its own lifecycle.
 
 ## Shared scheduling and leased execution
 
@@ -726,9 +777,13 @@ exercise interrupted authorizations, concurrent writers and recovery alongside
 queued siblings. [Receipt tests](internal/cluster/recovery_test.go) cover
 expiration, duplicates and incorrect agent identity.
 
-**Next:** add schedules and webhook triggers that submit catalog runs through
-the same admission path. Follow with an event inbox for signals and approvals,
-then explicit idempotency and recovery policies for interrupted attempts.
+[Delivery tests](internal/trigger/delivery_test.go) cover bounded catch-up,
+revision pinning, transactional admission, downstream completion and retention.
+[Hook tests](cmd/nebula/triggers_test.go) exercise authentication, provider
+filtering and concurrent retries.
+
+**Next:** add an event inbox for signals and approvals that continue existing
+runs, then explicit idempotency and recovery policies for interrupted attempts.
 
 **Later:** support container executors, PostgreSQL coordination and
 S3-compatible artifact storage behind the same contracts. Profiles bind resources

@@ -9,6 +9,6 @@
     "strict": true,
     "noEmit": true
   },
-  "include": ["*.ts", "catalog/*.ts"],
+  "include": ["*.ts", "catalog/*.ts", "automation/*.ts"],
   "exclude": ["*.test.ts"]
 }

@@ -32,7 +32,7 @@ type serverOptions struct {
 }
 
 func (s *serverOptions) flags(f *flag.FlagSet) {
-	f.Func("project", "watch a local project directory with nebula.json (repeatable)", func(dir string) error {
+	f.Func("project", "watch a local project directory with nebula.json or nebula.ts (repeatable)", func(dir string) error {
 		info, err := os.Stat(dir)
 		if err != nil {
 			return err
@@ -112,6 +112,9 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	defer func() { cancel(); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
 	catalog := newCatalogAPI(c, options.projects)
 	mux := catalog.routes(path, true)
+	c.triggerRoutes(mux)
+	hooks := http.NewServeMux()
+	hooks.HandleFunc("POST /hooks/{id}", c.hook)
 	// A separate handler set keeps runner credentials away from all existing
 	// and future administrative operations, including arbitrary source upload.
 	var restricted *http.ServeMux
@@ -144,6 +147,10 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		return expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(got)) == 1
 	}
 	router := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/hooks/") {
+			hooks.ServeHTTP(w, r)
+			return
+		}
 		key, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !bearer {
 			key = ""
@@ -195,6 +202,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		catalog.refresh()
 		c.wg.Go(catalog.watch)
 	}
+	c.wg.Go(c.schedules)
+	c.wg.Go(c.deliveries)
 	result := make(chan error, 2)
 	go func() { result <- c.watch() }()
 	go func() {

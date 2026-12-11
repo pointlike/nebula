@@ -199,14 +199,16 @@ function App() {
   const [dark, setDark] = createSignal(localStorage.theme === "dark")
   const [hash, setHash] = createSignal(location.hash.slice(1))
   const [catalog, { refetch }] = createResource(() => data.catalog, () => request<Catalog>("/api/pipelines"))
-  const cluster = () => data.coordinator && !data.runner && hash() === "@cluster"
+  const admin = () => data.coordinator && !data.runner
+  const cluster = () => admin() && hash() === "@cluster"
+  const triggers = () => admin() && (hash() === "@triggers" || hash().startsWith("@triggers?"))
   const pipelines = () => data.coordinator && (!hash() || hash() === "@pipelines" || hash().startsWith("@pipelines/"))
-  const atRuns = () => !cluster() && !pipelines()
+  const atRuns = () => !cluster() && !pipelines() && !triggers()
   const [now, setNow] = createSignal(Date.now() * 1000)
   const current = createMemo(() => !hash() || hash() === "@runs" ? data.runs[0] : data.runs.find(r => encodeURIComponent(r.id) === hash()))
   createEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
-    document.title = `${pipelines() ? "Pipelines" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
+    document.title = `${pipelines() ? "Pipelines" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
   })
   onMount(() => {
     const feed = new EventSource("/api/events")
@@ -240,7 +242,10 @@ function App() {
         </Show>
         <Show when={data.coordinator}><a href="#@pipelines" aria-current={pipelines() ? "page" : undefined}>Pipelines</a></Show>
         <a href="#@runs" aria-current={atRuns() ? "page" : undefined}>Runs</a>
-        <Show when={data.coordinator && !data.runner}><a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a></Show>
+        <Show when={admin()}>
+          <a href="#@triggers" aria-current={triggers() ? "page" : undefined}>Triggers</a>
+          <a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a>
+        </Show>
         <Show when={atRuns() && current()}>{run => <>
           <ChevronRight /><code title={run().id}>{run().id}</code><CopyButton what="run ID" value={run().id} />
         </>}</Show>
@@ -249,7 +254,7 @@ function App() {
           <Show when={dark()} fallback={<Moon />}><Sun /></Show>
         </button>
       </header>
-      <Show when={!pipelines()} fallback={
+      <Show when={!pipelines() && !triggers()} fallback={
         <ErrorBoundary fallback={(err,reset) => <div class="error">{err.message} <button onClick={() => {void refetch();reset()}}>Retry</button></div>}>
           <Show when={catalog()} fallback={<div class="blank">Loading pipelines…</div>}>{result =>
             <Pipelines catalog={result()} runs={data.runs} now={now()} hash={hash()} admin={!data.runner} refresh={() => void refetch()} />

@@ -62,7 +62,8 @@ and logs a plan; it needs no filesystem or process grants.
 
 ### Register a local project
 
-`--project DIR` reads `DIR/nebula.json`. Repeat the flag for multiple projects.
+`--project DIR` reads `DIR/nebula.json` or [a TypeScript project](#automation-as-code).
+Repeat the flag for multiple projects.
 It enables the coordinator on loopback unless you specify `--listen`. A project
 lists its entry points explicitly:
 
@@ -77,7 +78,8 @@ Use letters or digits followed by letters, digits, `.`, `_` or `-` for names
 and keys (100 characters maximum). Paths and relative imports stay inside the
 project; symlinks are rejected. Nebula watches the manifest and imported
 files, reports errors in the dashboard and keeps the last good revision.
-Edits never start a run. Removing an entry stops watching it; use **Settings**
+An edit publishes definitions; runs require a launch or a matching trigger.
+Removing an entry stops watching it; use **Settings**
 to disable or archive its published pipeline.
 
 ### Define the run form
@@ -161,6 +163,147 @@ and `POST /api/pipelines/{project}/{key}/run`. Send `X-Nebula-Action: schedule`
 on writes, a JSON object such as `{"input":{"arch":"arm64"}}`, and a bearer
 token when authentication is enabled. A successful launch returns HTTP 202.
 For unregistered one-offs, `nebula run pipeline.ts` still needs no service.
+
+## Automate a pipeline
+
+Start the coordinator with `serve --project examples/catalog --db catalog.db`.
+As an administrator, open **Triggers** and create an interval for
+`catalog/release`. Set it to `1m`, enter the release parameters and check the
+preview. The trigger's delivery history links to the runs it creates. Pause
+the trigger to stop automatic launches. Definitions, next occurrences and
+deliveries survive a coordinator restart with the same database.
+
+All triggers can follow the **current** pipeline revision or pin an explicit
+revision. Each delivery resolves its target when received. A later update
+cannot change pending work. Triggered runs use the pipeline's normal queue,
+priority, concurrency policy and host grants. A dry run checks mapping and
+validation without submitting a run. Trigger administration, testing and
+delivery history are unavailable to runner credentials.
+
+### Schedules
+
+- Cron uses five fields: minute, hour, day of month, month and day of week.
+  Lists, ranges, steps, three-letter month/weekday names and Sunday `0` or `7`
+  are supported. Two restricted day fields match if either matches.
+  Supply an IANA timezone such as `Europe/Warsaw` or use UTC. A skipped local
+  minute never fires; a repeated one fires twice at separate instants. Intervals use
+  elapsed time, for example `15m` or `1d`, anchored to activation rather than
+  the last run's completion. The interval must be between `1s` and `36500d`
+  and resolve to a whole number of milliseconds.
+- When offline, **latest** (default) submits just the latest missed occurrence.
+  **All** submits the most recent bounded batch in chronological order
+  (default 10, maximum 100). **Skip** only submits the most recent slot if
+  it is at most one second late.
+- Pausing stops new events and defers pending deliveries. Resuming schedules
+  from now, without catching up the paused period. Changing a schedule's
+  timing resets its anchor; changing only its inputs preserves the next slot.
+  Removing a trigger cancels unsubmitted deliveries. Already submitted runs
+  continue independently.
+
+### Webhooks and Git events
+
+Set a dedicated secret in the **coordinator** environment before starting it,
+for example `RELEASE_KEY`. Enter the variable name in the trigger, never the
+secret value. Copy the `/hooks/{id}` URL from its details. For a bearer
+webhook using the JSON body as pipeline input:
+
+```sh
+curl "$HOOK_URL" -H "Authorization: Bearer $RELEASE_KEY" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: release-123' \
+  -d '{"revision":"v1.2.3","arch":"arm64"}'
+```
+
+For HMAC, send `X-Nebula-Signature: sha256=<hex>` computed with HMAC-SHA256
+over the exact request bytes. A hook accepts up to 1 MiB of UTF-8 JSON.
+HTTP 202 returns a `deliveryId` after the SQLite commit. Reusing an
+`Idempotency-Key` on the same trigger returns the original ID and increments
+the duplicate count. Without a key, each generic request is a new delivery.
+
+GitHub uses `X-Hub-Signature-256` and `X-GitHub-Delivery`. GitLab uses
+`X-Gitlab-Token` and `Idempotency-Key` or `X-Gitlab-Event-UUID`. Push, tag and
+pull/merge request events support repository and branch or tag filters;
+`*` matches across `/`. Pull requests match the target branch. Deleted refs
+and unrelated events are filtered. The adapters expose normalized fields and
+the original body to code-defined mappings. Receiving a Git event neither
+publishes definitions from that repository nor checks out application source.
+
+### Automation as code
+
+Use `nebula.ts` instead of `nebula.json` to publish triggers alongside
+pipelines. Each pipeline must be a unique default export imported directly
+from its entry file. For example, in a directory containing a copy of
+[`release.ts`](examples/catalog/release.ts):
+
+```ts
+import { project, schedule, git } from "@nebula/sdk/project"
+import release from "./release.ts"
+
+export default project({
+  name: "catalog",
+  pipelines: { release },
+  triggers: {
+    nightly: schedule("0 2 * * *", release, {
+      timezone: "Europe/Warsaw", input: { revision: "main", arch: "arm64" },
+    }),
+    tag: git.tag(release, {
+      provider: "github", secretEnv: "RELEASE_KEY", repository: "org/repo",
+      tags: ["v*"], input: event => ({ revision: event.commit.sha }),
+    }),
+  },
+})
+```
+
+Run `nebula publish DIR` or watch the directory with `serve --project DIR`.
+Only `nebula.ts` reconciles code-owned triggers. Remove a declaration and
+republish to delete it. Pause state survives publication. Dashboard-defined
+triggers are edited separately. Trigger names are unique within each project.
+
+Try `go run ./cmd/nebula serve --project examples/automation --db automation.db`
+for a [complete example](examples/automation/nebula.ts). Its scheduled
+jobs need no grants. To receive hooks set the corresponding `RELEASE_KEY`,
+`GH_KEY` or `GL_KEY` environment variable before starting the coordinator.
+`when` and `input` callbacks must be synchronous and have no access to
+handlers or the host. You can exercise them directly in a Node test:
+
+```ts
+import { previewSchedule, simulateTrigger } from "@nebula/sdk/testing"
+import automation from "./examples/automation/nebula.ts"
+
+const { publish, nightly } = automation.triggers
+const result = simulateTrigger(publish, {
+  body: { action: "publish", revision: "v1.2.3" },
+})
+// { status: "matched", input: { revision: "v1.2.3" } }
+const slots = previewSchedule(nightly, { from: "2027-01-01T00:00:00Z", count: 5 })
+```
+
+`simulateTrigger` uses the locally imported pipeline's schema. To check a
+trigger pinned to a different revision, use **Dry run** on the coordinator;
+it validates mapped inputs and applies defaults from that revision.
+`previewSchedule` returns `Date` instances strictly after `from`. The Node
+preview and Go scheduler share [calendar test vectors](internal/schedule/testdata/slots.json);
+their IANA timezone data versions may differ.
+
+`onSuccess(source, target, options)` and `onCompletion(source, target, options)`
+start independent runs in the same project. Completion events include
+`run.id`, `project`, `pipeline`, `revision` and `status` (`passed`, `failed`
+or `canceled`) under `event.run`. Cycles are rejected even through paused
+triggers. To share typed outputs and a single history, compose pipelines
+with `await` instead.
+
+### Delivery history and retention
+
+A delivery stays `pending` while capacity is full. `filtered` means no match;
+`invalid` includes a diagnostic. `submitted` links to the new run, whose
+execution may still fail. Manual replay creates a new delivery with the
+original configuration and revision and can repeat effects. Schedules are
+replayable; for other events opt in with `keepPayload: true`. By default raw
+payloads are cleared once processed. Resulting pipeline inputs are still
+stored privately with the run as for a manual launch.
+
+`deliveryRetentionDays` in the coordinator's `--config` JSON sets the retention
+and deduplication window (default 30 days, range 1–3650). The hourly sweep
+excludes pending requests. After expiry the same key can create a new run.
 
 ## Compose pipelines across files
 

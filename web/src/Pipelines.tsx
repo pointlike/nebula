@@ -1,14 +1,16 @@
-import { createMemo, createResource, createSignal, For, Show, Switch, Match } from "solid-js"
+import { createMemo, createResource, createSignal, For, lazy, Show, Switch, Match } from "solid-js"
 import { ArrowRight, ChevronRight, CircleCheck, Folder, GitCommitHorizontal, Play, Search, Workflow } from "lucide-solid"
 import { api, href, key, post, short, title, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { CopyButton, dateTime, duration, elapsed, label, request, Status, type Run } from "./model"
 import { ExecutionDefaults, LaunchForm } from "./Launch"
 import "./pipelines.css"
 
+const Triggers = lazy(() => import("./Triggers"))
+
 type Props = {
   catalog: Catalog; runs: Run[]; admin: boolean; hash: string; now: number; refresh: () => void
 }
-type Selected = Props & { pipe: Pipeline; history: Run[] }
+type Selected = Props & { pipe: Pipeline }
 const canRun = (p: Pipeline, admin: boolean) => p.state === "active" && (admin || p.allowRun)
 const runURL = (r: Run) => `#${encodeURIComponent(r.id)}`
 
@@ -22,7 +24,7 @@ function Start(p: { pipe: Pipeline; admin: boolean; compact?: boolean }) {
   </Show>
 }
 
-function Index(p: Props) {
+function PipelineIndex(p: Props) {
   const [query, search] = createSignal("")
   const [filter, setFilter] = createSignal("all")
   const projectName = () => p.hash.split("/")[1]
@@ -89,8 +91,10 @@ function Index(p: Props) {
 }
 
 function History(p: Selected & { overview: boolean }) {
+  const pipeline = key(p.pipe)
+  const history = createMemo(() => p.runs.filter(r => r.project && key(r) === pipeline))
   const stats = createMemo(() => {
-    const completed = p.history.filter(r => r.status === "passed" || r.status === "failed")
+    const completed = history().filter(r => r.status === "passed" || r.status === "failed")
     const times = completed.map(r => (r.endedAt || 0) - (r.startedAt || 0)).filter(t => t >= 0).sort((a,b) => a-b)
     const middle = Math.floor(times.length / 2)
     return {
@@ -101,17 +105,17 @@ function History(p: Selected & { overview: boolean }) {
   return <>
     <Show when={p.overview}>
       <div class="sheet stats">
-        <div><p>Total runs</p><strong>{p.history.length}</strong></div>
+        <div><p>Total runs</p><strong>{history().length}</strong></div>
         <div><p>Success rate</p><strong>{stats().rate}</strong></div>
         <div><p>Median duration</p><strong>{stats().median}</strong></div>
         <div><p>Current revision</p><a class="hash" href={href(p.pipe)+"/revisions"}>{short(p.pipe.current)}</a></div>
       </div>
     </Show>
     <h2>{p.overview ? "Recent runs" : "Run history"}
-      <Show when={p.overview && p.history.length > 8}><a href={href(p.pipe)+"/runs"}>View all <ArrowRight /></a></Show>
+      <Show when={p.overview && history().length > 8}><a href={href(p.pipe)+"/runs"}>View all <ArrowRight /></a></Show>
     </h2>
     <div class="sheet rows">
-      <For each={p.overview ? p.history.slice(0,8) : p.history} fallback={<p class="missing">This pipeline has no runs yet.</p>}>
+      <For each={p.overview ? history().slice(0,8) : history()} fallback={<p class="missing">This pipeline has no runs yet.</p>}>
         {r => <a class="run-row" href={runURL(r)}>
           <Status value={r.status} badge /><code>{r.id}</code>
           <span class="hash">{short(r.revision!)}</span><time>{r.startedAt && dateTime(r.startedAt)}</time>
@@ -222,11 +226,12 @@ function Details(p: Selected) {
     <div class="catalog-title"><h1>{title(p.pipe)}</h1><Start pipe={p.pipe} admin={p.admin} /></div>
     <p>{p.pipe.metadata.description || p.pipe.entry}</p>
     <div class="subnav">
-      <For each={["overview","runs","revisions",...p.admin ? ["settings"] : []]}>{tab =>
+      <For each={["overview","runs","revisions",...p.admin ? ["triggers","settings"] : []]}>{tab =>
         <a href={`${href(p.pipe)}/${tab}`} aria-current={page()===tab ? "page" : undefined}>{label(tab)}</a>
       }</For>
     </div>
     <Switch fallback={<History {...p} overview={page()!=="runs"} />}>
+      <Match when={page()==="triggers" && p.admin}><Triggers catalog={p.catalog} hash={p.hash} pipe={p.pipe} /></Match>
       <Match when={page()==="settings" && p.admin}><Settings {...p} /></Match>
       <Match when={page()==="revisions"}><Show when={entries()}>{list => <Revisions {...p} entries={list()} />}</Show></Match>
     </Switch>
@@ -234,18 +239,20 @@ function Details(p: Selected) {
 }
 
 export function Pipelines(p: Props) {
-  const selection = () => {
+  const selection = createMemo(() => {
     const [,project,pipe] = p.hash.split("/")
     return pipe ? `${project}/${pipe}` : ""
-  }
+  })
   const pipe = createMemo(() => p.catalog.pipelines.find(item => key(item)===selection()))
-  const history = createMemo(() => p.runs.filter(r => r.project && key(r)===selection()))
   return <div class="catalog scroll"><div class="catalog-body">
     <For each={p.catalog.diagnostics}>{message => <div class="error">{message}</div>}</For>
-    <Show when={selection()} fallback={<Index {...p} />}>
-      <Show when={pipe() && selection()} keyed fallback={<p>Pipeline not found. <a href="#@pipelines">Browse pipelines</a></p>}>{_id =>
-        <Details {...p} pipe={pipe()!} history={history()} />
-      }</Show>
-    </Show>
+    <Switch fallback={<PipelineIndex {...p} />}>
+      <Match when={p.admin && p.hash.split("?")[0] === "@triggers"}><Triggers catalog={p.catalog} hash={p.hash} /></Match>
+      <Match when={selection()}>
+        <Show when={pipe() && selection()} keyed fallback={<p>Pipeline not found. <a href="#@pipelines">Browse pipelines</a></p>}>{_id =>
+          <Details {...p} pipe={pipe()!} />
+        }</Show>
+      </Match>
+    </Switch>
   </div></div>
 }

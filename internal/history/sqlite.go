@@ -44,6 +44,9 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		run TEXT PRIMARY KEY, accepted INTEGER NOT NULL, ended INTEGER NOT NULL,
 		message TEXT NOT NULL
 	) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS run_endings (
+		run TEXT PRIMARY KEY, status TEXT NOT NULL, ended INTEGER NOT NULL
+	) WITHOUT ROWID;
 	CREATE TABLE IF NOT EXISTS checkpoints (
 		run TEXT NOT NULL, seq INTEGER NOT NULL, value BLOB NOT NULL,
 		PRIMARY KEY(run,seq)
@@ -88,7 +91,7 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 	if version == 0 {
 		insert += ` AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run = ?1)`
 	}
-	index := event.Kind == engine.Authorized || event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled
+	index := event.Kind == engine.Authorized || event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled || event.Kind == engine.Finished
 	if !index && values.checkpoint == nil && values.preview == nil {
 		res, err := s.db.ExecContext(ctx, insert, id, version, body)
 		return appended(res, err)
@@ -140,7 +143,26 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 	if err != nil {
 		return err
 	}
+	if event.Kind == engine.Finished || event.Kind == engine.Canceled {
+		if err := recordEnd(ctx, tx, id, event); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// Only catalog runs have a published identity. Keep their terminal projection
+// atomic with history without decoding events or scanning the journal later.
+func recordEnd(ctx context.Context, tx *sql.Tx, id string, event engine.Event) error {
+	status := "passed"
+	if event.Kind == engine.Canceled {
+		status = "canceled"
+	} else if event.Failure != "" {
+		status = "failed"
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO run_endings(run,status,ended)
+		SELECT run,?,? FROM pipeline_runs WHERE run=?`, status, event.At, id)
+	return err
 }
 
 func appended(result sql.Result, err error) error {
