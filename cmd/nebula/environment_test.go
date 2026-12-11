@@ -30,7 +30,8 @@ func TestEnvironmentDiscoveryAndGrants(t *testing.T) {
 		export const tools = environment("tools", {image:"registry.example:5000/org/tools:1"})
 		export const tests = environment("tests", {image:"alpine", network:"bridge"})`)
 	pipeline := write("main.ts", `
-		import { pipeline, exec } from "@nebula/sdk"
+		import { pipeline } from "@nebula/sdk"
+		import { exec } from "@nebula/sdk/build"
 		import { tools, tests } from "./environments.ts"
 		export default pipeline("example", () =>
 		  exec("probe", { environment: tests, argv: ["must-never-start"] }))`)
@@ -82,7 +83,8 @@ func TestHostOverridePinnedAndExplicit(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "build.ts")
 	if err := os.WriteFile(file, []byte(`
-		import { environment, exec, pipeline } from "@nebula/sdk"
+		import { environment, pipeline } from "@nebula/sdk"
+		import { exec } from "@nebula/sdk/build"
 		const tool = environment("tool", { image: "example.invalid/compiler:1" })
 		export default pipeline("build", () =>
 		  exec("compile", { environment: tool, argv: ["sh", "-c", "echo on-host"] }))`), 0600); err != nil {

@@ -11,6 +11,11 @@ resume workflows across restarts, schedule work across agents and
 [compare run performance locally](#inspect-performance-and-telemetry). See the
 [architecture](ARCHITECTURE.md) for the execution model.
 
+During early development, each build supports one SDK and one storage format.
+Use the same build to resume a run. After a breaking change, start with a
+fresh database and republish projects from source. There are no migrations
+between development builds.
+
 ## Run a pipeline
 
 From the repository root with Go 1.26+:
@@ -409,7 +414,7 @@ import app from "./examples/sources/nebula.ts"
 const fixture = { type: "release.published", data: { version: "6.17" } }
 const decoded = simulateSource(app.sources.releases, fixture)
 const routed = simulateEvent(app, "releases", fixture)
-if (routed.status === "accepted") console.log(routed.triggers)
+if (routed.status === "accepted") console.log(routed.triggers, routed.signals)
 ```
 
 #### Producer protocol v1
@@ -1271,9 +1276,6 @@ go run ./cmd/nebula export --artifacts ./objects sha256:… ./release
 - `--artifacts DIR` is required for either grant. Use `--timeout 30m` for long
   builds; the default run timeout is 30 seconds.
 
-Existing pipelines can still import `source` and `exec` from `@nebula/sdk`.
-`source()` is the original name for `snapshot()`.
-
 ## Pin a toolchain
 
 Define an environment in the pipeline or import it like any other TypeScript
@@ -1487,7 +1489,7 @@ plus the module sources and input of suspended runs. `--previews` opts into
 showing small inputs, outputs and failure messages (up to 16 KiB each),
 including command arguments. Logs remain visible without previews. Each
 execution captures up to 1 MiB or 8,192 log writes, whichever comes first. A local terminal still
-receives all output; remote log streaming is best effort. Older histories retain their original recorded values.
+receives all output; remote log streaming is best effort.
 
 Omit `--db` and `--id` for an in-memory run. Use `--jobs N` to cap simultaneous
 handlers or `--jobs 1` for serial execution.

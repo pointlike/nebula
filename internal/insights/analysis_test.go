@@ -22,7 +22,7 @@ func analyzeEvents(t *testing.T, events ...engine.Event) Analysis {
 
 func delivery(id engine.ID, start, end int64) engine.Event {
 	return engine.Event{Kind: engine.Completed, At: end, Results: []engine.Result{{
-		Invocation: id, Timing: &engine.Timing{StartedAt: start, EndedAt: end}, Output: []byte("null"),
+		Invocation: id, Attempt: 1, Timing: &engine.Timing{StartedAt: start, EndedAt: end}, Output: []byte("null"),
 	}}}
 }
 
@@ -50,7 +50,7 @@ func TestCriticalPathThroughNestedJoinAndRecovery(t *testing.T) {
 			Invocations: []engine.Invocation{{ID: 8, Kind: "step", Name: "report", Parent: 3, Control: []engine.ID{7}}},
 		}, Attempts: []engine.Attempt{{Invocation: 8, Number: 1}}},
 		engine.Event{Kind: engine.Completed, At: 107, Results: []engine.Result{{
-			Invocation: 8, Error: "offline", Timing: &engine.Timing{StartedAt: 102, EndedAt: 107},
+			Invocation: 8, Attempt: 1, Error: "offline", Timing: &engine.Timing{StartedAt: 102, EndedAt: 107},
 		}}},
 		engine.Event{Kind: engine.Dispatched, At: 108, Changes: engine.Changes{Invocations: []engine.Invocation{
 			{ID: 9, Kind: "step", Name: "recover", Parent: 3, Control: []engine.ID{8}},
@@ -131,13 +131,13 @@ func TestAttemptAccountingIncludesInterruptedBackoff(t *testing.T) {
 		{Kind: engine.Dispatched, At: 10, Attempts: attempt(1),
 			Changes: engine.Changes{Invocations: []engine.Invocation{{ID: 1, Kind: "step", Name: "build"}}}},
 		{Kind: engine.Completed, At: 30, Results: []engine.Result{{
-			Invocation: 1, Timing: &engine.Timing{StartedAt: 11, EndedAt: 21},
+			Invocation: 1, Attempt: 1, Timing: &engine.Timing{StartedAt: 11, EndedAt: 21},
 			Failure: &engine.Failure{Kind: "preempted"}, Error: "preempted", RetryAt: 30,
 			Usage: &resource.Usage{CPUUs: 6, CPUSource: "rusage", PeakMemoryBytes: 900, PeakMemorySource: "rusage"},
 		}}},
 		fire(30, 2),
 		{Kind: engine.Completed, At: 60, Results: []engine.Result{{
-			Invocation: 1, Timing: &engine.Timing{StartedAt: 32, EndedAt: 52},
+			Invocation: 1, Attempt: 2, Timing: &engine.Timing{StartedAt: 32, EndedAt: 52},
 			Failure: &engine.Failure{Kind: "handler"}, Error: "transient", RetryAt: 60,
 			Usage: &resource.Usage{CPUUs: 7, CPUSource: "rusage", IOSource: "procfs", WrittenBytes: 100},
 		}}},
@@ -148,6 +148,7 @@ func TestAttemptAccountingIncludesInterruptedBackoff(t *testing.T) {
 		t.Fatalf("canceled: %+v", canceled)
 	}
 	result := delivery(1, 63, 93)
+	result.Results[0].Attempt = 3
 	result.Results[0].Usage = &resource.Usage{CPUSource: "rusage", CPUUs: 8, PeakMemorySource: "rusage", PeakMemoryBytes: 800}
 	a := analyzeEvents(t, append(events, fire(60, 3), result, engine.Event{Kind: engine.Finished, At: 100})...)
 	if a.Retries != 1 || a.Preemptions != 1 || a.ExecutionUs != 60 || a.QueueUs != 6 || a.Steps[0].Attempts != 3 ||

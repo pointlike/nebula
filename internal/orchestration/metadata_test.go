@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -13,30 +12,6 @@ import (
 
 	"nebula/internal/engine"
 )
-
-func TestSchedulingSDKReplay(t *testing.T) {
-	p, err := Compile("scheduled.ts", `import * as sdk from "@nebula/sdk"
-		export default sdk.pipeline("job", () => Object.keys(sdk), {priority:"high"})`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const recorded = "a6cce3b80a4753d545b7abe5d0407bcebb3225d3bd8445a10b8ab40aee841d60"
-	h := loadedHistory{events: []engine.Event{{Kind: engine.Started, Definition: currentVersion + ":" + recorded + ":"}}}
-	if got := fmt.Sprintf("%x", h.compatibleBuild(p).digest); got != recorded {
-		t.Fatalf("scheduling fingerprint changed: %s", got)
-	}
-	// A persisted pin must also select the exact old SDK before any run
-	// history exists. New publications require the current SDK.
-	s := p.snapshot()
-	s.Digest, s.Input, s.Timeout = recorded, "null", time.Minute
-	old, err := s.Compile()
-	if err != nil || fmt.Sprintf("%x", old.digest) != recorded {
-		t.Fatalf("saved revision: %v", err)
-	}
-	if _, err := s.Describe(t.Context()); err == nil {
-		t.Fatal("published outdated metadata")
-	}
-}
 
 func TestDiscoverAndValidateInputs(t *testing.T) {
 	s := Snapshot{Entry: "main.ts", Sources: map[string]string{
@@ -200,6 +175,11 @@ func TestPortableClosureIsExactAndPinned(t *testing.T) {
 	}
 	if _, err := s.Describe(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	unpinned := s
+	unpinned.Input, unpinned.Timeout, unpinned.Digest = "null", time.Second, ""
+	if _, err := unpinned.Compile(); err == nil {
+		t.Fatal("executed an unpinned snapshot")
 	}
 	for _, change := range []func(*Snapshot){
 		func(s *Snapshot) { s.Sources["job.js"] = `export default () => 2` },

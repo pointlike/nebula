@@ -1,5 +1,5 @@
 import { snapshot as capture, exec as command, type Artifact, type Build } from "../internal/orchestration/build.ts"
-import { __nebulaWorkspace as scoped, type WorkspaceExec, type WorkspaceSnapshot } from "../internal/orchestration/workspace.ts"
+import { workspace as scoped, type WorkspaceExec, type WorkspaceSnapshot } from "../internal/orchestration/workspace.ts"
 import type { Handler } from "./index.ts"
 import { handler } from "./runtime.ts"
 
@@ -10,7 +10,7 @@ export type ExecInput = Omit<Build, "input" | "outputs" | "recovery" | "environm
   outputs?: Build["outputs"]
 }
 
-export const snapshot = Object.assign(capture, { [handler]: "source" } as Handler<void, Artifact>)
+export const snapshot = Object.assign(capture, { [handler]: "snapshot" } as Handler<void, Artifact>)
 export const exec = Object.assign(command, { [handler]: "exec" } as Handler<ExecInput, Artifact | void>)
 
 // Test references for the two operations, independent of any live scope.

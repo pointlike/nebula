@@ -29,14 +29,6 @@ func (read readSignal) NextSignal(ctx context.Context, run string, through int64
 	return read(ctx, run, through)
 }
 
-// Expose the journal alone: a completed replay must not need a live inbox.
-type signalPrefix []engine.Event
-
-func (p signalPrefix) Load(context.Context, string) ([]engine.Event, error) { return p, nil }
-func (signalPrefix) Append(context.Context, string, int, engine.Event) error {
-	return errors.New("unexpected append during replay")
-}
-
 func TestSignalCommitAndRecovery(t *testing.T) {
 	ctx := t.Context()
 	db := journal(t)
@@ -95,7 +87,8 @@ func TestSignalCommitAndRecovery(t *testing.T) {
 	if b, err := json.Marshal([]any{events, trace}); err != nil || strings.Contains(string(b), "private") {
 		t.Fatalf("leaked signal in JSON: %s (%v)", b, err)
 	}
-	run.History = signalPrefix(events)
+	// A completed replay must not need a live inbox.
+	run.History = replayHistory(events)
 	if got, err := run.Execute(ctx, once(turn)); err != nil || string(got) != string(out) {
 		t.Fatalf("terminal replay: %s %v", got, err)
 	}
@@ -119,7 +112,7 @@ func TestSignalCommitAndRecovery(t *testing.T) {
 		r := *events[i].Signal
 		damaged[i].Signal = &r
 		damage(&damaged[i])
-		run.History = signalPrefix(damaged)
+		run.History = replayHistory(damaged)
 		if _, err := run.Execute(ctx, beforeCommit); err == nil {
 			t.Errorf("accepted %s", name)
 		}

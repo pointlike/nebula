@@ -605,11 +605,9 @@ export function simulateSource<S extends Stream>(stream: S, fixture: unknown): S
 }
 
 type SourceProject = Project & { sources: Record<string, Stream> }
-type Routes<T extends Project> = {
-  [K in keyof T["triggers"]]?: T["triggers"][K] extends Trigger<infer P> ? TriggerResult<Input<P>> : never
-}
 type RoutedSignal<D = unknown> = SignalEvent<D> & { pipeline: string, signal: string }
-type SignalResults<T extends Project> = keyof T["signals"] extends never ? {} : {
+type Routes<T extends Project> = {
+  triggers: { [K in keyof T["triggers"]]?: T["triggers"][K] extends Trigger<infer P> ? TriggerResult<Input<P>> : never }
   signals: { [K in keyof T["signals"]]?: T["signals"][K] extends SignalRoute<infer D> ? RoutedSignal<D> : never }
 }
 
@@ -631,10 +629,10 @@ function signalEvent(value: SignalEvent) {
  * on independent copies. Simulation does not look up the destination run. */
 export function simulateEvent<T extends SourceProject, K extends Names<T["sources"]>>(
   definition: T, name: K, fixture: unknown,
-): SourceResult<SourceEvents<T["sources"][K]>, { triggers: Routes<T> } & SignalResults<T>>
+): SourceResult<SourceEvents<T["sources"][K]>, Routes<T>>
 export function simulateEvent(
   definition: Project, name: string, fixture: unknown,
-): SourceResult<Record<string, unknown>, { triggers: object, signals?: object }> {
+): SourceResult<Record<string, unknown>, { triggers: object, signals: object }> {
   const config = projects.get(definition)
   const stream = config?.sources.get(name)
   if (!config || !stream) return { status: "invalid", error: `Unknown source "${name}"` }
@@ -656,7 +654,7 @@ export function simulateEvent(
       triggers[key] = simulateTrigger(rule, result.event)
     }
   }
-  return config.signals.size ? { ...result, triggers, signals } : { ...result, triggers }
+  return { ...result, triggers, signals }
 }
 
 // Private compiler adapter. Only direct imports of nebula.ts are registered.
@@ -671,14 +669,13 @@ export function openProject(definition: Project) {
   const config = projects.get(definition)
   if (!config) throw new TypeError("Expected export default project(...)")
   const { name, pipelines, sources, names, signals, triggers } = config
-  return (key: string, event: string) => {
-    if (key.startsWith("@")) {
-      const name = key.slice(1)
-      const stream = sources.get(name)
-      if (!stream) throw new TypeError(`Unknown source "${name}"`)
+  return (kind: "definition" | "source" | "trigger", key: string, event: string) => {
+    if (kind === "source") {
+      const stream = sources.get(key)
+      if (!stream) throw new TypeError(`Unknown source "${key}"`)
       return JSON.stringify(stream[adapter].normalize(JSON.parse(event)), jsonValue)
     }
-    if (key) {
+    if (kind === "trigger") {
       const rule = triggers.get(key)
       if (!rule) throw new TypeError(`Unknown trigger "${key}"`)
       const result = mapEvent(rule, JSON.parse(event))

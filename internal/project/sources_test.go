@@ -188,12 +188,9 @@ func TestInvalidSourceConfig(t *testing.T) {
 	}
 }
 
-func TestSavedProjectMapper(t *testing.T) {
-	// Pinned by the project SDK before shared sources. Pending deliveries
-	// and replays must still run this exact version of the mapper.
+func TestTriggerCannotActAsSource(t *testing.T) {
 	s := orchestration.Snapshot{
-		Entry:  "nebula.ts",
-		Digest: "584cbd583f7f1f64817b3b86d49ce94a28513a3d7cf8d3d38f8678d5df52651e",
+		Entry: "nebula.ts",
 		Sources: map[string]string{
 			"nebula.ts": `import { project, webhook } from "@nebula/sdk/project"
 import build from "./build.ts"
@@ -204,11 +201,14 @@ export default project({name:"app",pipelines:{build},triggers:{
 export default pipeline("build", () => {})`,
 		},
 	}
+	if _, err := s.PinProject(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	got, matched, err := s.EvaluateTrigger(t.Context(), "hook", json.RawMessage(`{"body":{"ref":"abc"}}`))
 	if err != nil || !matched || string(got) != `"abc"` {
 		t.Fatalf("saved mapper: %s %v %v", got, matched, err)
 	}
 	if _, err := s.NormalizeSource(t.Context(), "hook", json.RawMessage(`{"body":{"ref":"abc"}}`)); err == nil {
-		t.Fatal("legacy trigger used as a source")
+		t.Fatal("trigger used as a source")
 	}
 }

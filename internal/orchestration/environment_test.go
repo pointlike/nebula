@@ -6,12 +6,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"testing/fstest"
-	"time"
 
 	"nebula/internal/engine"
 	"nebula/internal/environment"
-	"nebula/internal/orchestration"
 	"nebula/internal/scheduler"
 )
 
@@ -102,71 +99,5 @@ func TestExecutionEnvironmentValidationInVM(t *testing.T) {
 		if _, err := p.Run(t.Context(), nil, nil); err == nil || !strings.Contains(err.Error(), invalid.message) {
 			t.Errorf("%s: %v, expected %q", invalid.expr, err, invalid.message)
 		}
-	}
-}
-
-// The SDKs immediately before and after environments shared the original
-// promise resolver. Projects and standalone pipelines pin different bundles.
-func TestPreEnvironmentBundleDigests(t *testing.T) {
-	checkSavedSDK(t, "72a737dd7b269b9bb50c43f12a8fa0a2603e26f5cd2b95acd03d734c0473933f",
-		"494e3f5619a9ed47049fb9d9991c8e440af8f0f2c1d52eb228e6344b92f97846", "false")
-}
-
-func TestPreResolverBundleDigests(t *testing.T) {
-	checkSavedSDK(t, "8377ab0f81235dac511d4229755b7345dccc1a0062f129e7b0191a547156a239",
-		"699bf68964911483741a97cac133140274d3aee86961c8745280ed2315c04ef1", "true")
-}
-
-func checkSavedSDK(t *testing.T, projectDigest, entryDigest, want string) {
-	t.Helper()
-	ctx := t.Context()
-	files := fstest.MapFS{
-		"nebula.ts": {Data: []byte(`import { project } from "@nebula/sdk/project"
-			import build from "./build.ts"
-			export default project({ name:"app", pipelines:{build} })`)},
-		"build.ts": {Data: []byte(`import * as sdk from "@nebula/sdk"
-			import { workspace } from "@nebula/sdk/build"
-			export default sdk.pipeline("build", async ref => {
-				if (ref) return workspace({}, ws => ws.exec("write", ["make"]))
-				await sdk.exec("check", {argv:["test"], recovery:"repeat", resources:{cpu:0.25}})
-				return Object.keys(sdk).includes("environment")
-			})`)},
-	}
-	project, _, err := orchestration.CaptureProject(ctx, files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry, err := project.CaptureEntry("build.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project.Digest, entry.Digest = projectDigest, entryDigest
-	if _, err := project.PinProject(ctx); err != nil {
-		t.Fatal(err)
-	}
-	entry.Input, entry.Timeout = "null", time.Minute
-	p, err := entry.Compile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := signalStore(t)
-	run := engine.Run{ID: "saved", History: store, Steps: engine.Registry{
-		"exec": engine.Step(func(context.Context, any) (any, error) { return nil, nil }),
-	}}
-	out, err := p.Execute(ctx, json.RawMessage(entry.Input), run)
-	if err != nil || string(out) != want {
-		t.Fatalf("saved pipeline: %s, %v", out, err)
-	}
-	if nodes := inspect(t, store, run.ID).Nodes; len(nodes) != 2 || nodes[1].Recovery != "repeat" {
-		t.Fatalf("lost recovery policy on saved command: %+v", nodes)
-	}
-	current, err := orchestration.CompileFS(files, entry.Entry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run.Steps, run.Resume = nil, true
-	replay, err := current.Execute(ctx, json.RawMessage(entry.Input), run)
-	if err != nil || string(replay) != string(out) {
-		t.Fatalf("history replay: %s, %v", replay, err)
 	}
 }

@@ -6,11 +6,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"testing/fstest"
-	"time"
 
 	"nebula/internal/engine"
-	"nebula/internal/orchestration"
 )
 
 func TestRecoveryPolicyBridge(t *testing.T) {
@@ -81,70 +78,5 @@ func TestRecoveryValidationInVM(t *testing.T) {
 		if _, err := p.Run(t.Context(), nil, nil); err == nil || !strings.Contains(err.Error(), "recovery") {
 			t.Errorf("%s: %v", invalid, err)
 		}
-	}
-}
-
-// The project callback bundle also includes pipeline modules. A saved decoder,
-// subscription and standalone pipeline must all use the same pre-recovery SDK.
-func TestPreRecoveryBundleDigests(t *testing.T) {
-	ctx := t.Context()
-	files := fstest.MapFS{
-		"nebula.ts": {Data: []byte(`import { project, source } from "@nebula/sdk/project"
-			import publish from "./publish.ts"
-			const feed = source({secretEnv:"KEY", events:{push:raw=>({ref:raw.branch})}})
-			export default project({name:"app",pipelines:{publish},sources:{feed},triggers:{
-				hook:feed.on("push",publish,{input:e=>e.ref})
-			}})`)},
-		"publish.ts": {Data: []byte(`import { pipeline, step } from "@nebula/sdk"
-			import { exec, workspace } from "@nebula/sdk/build"
-			import { run } from "@nebula/sdk/events"
-			const log = step("log", {retry:{attempts:2}})
-			export default pipeline("publish", async ref => {
-				await log(ref)
-				if (ref === "local") return workspace({}, ws=>ws.exec("test", ["check"]))
-				await exec("push", {argv:["push", ref]})
-				return [run.id, typeof globalThis.__nebulaRecovery, globalThis.__nebulaRequest.length]
-			})`)},
-	}
-	project, _, err := orchestration.CaptureProject(ctx, files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry, err := project.CaptureEntry("publish.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project.Digest = "0070a4c2a2bc4b986af1eee830f60a4cb0812e5d83493b9e5a611d05798287a4"
-	entry.Digest = "4acd0c6dad041c664a7ddc7226bb7d2461cdf940fd0dddc627fcca47ae61e256"
-	if _, err := project.PinProject(ctx); err != nil {
-		t.Fatal(err)
-	}
-	event, err := project.NormalizeSource(ctx, "feed", json.RawMessage(`{"type":"push","data":{"branch":"main"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	input, matched, err := project.EvaluateTrigger(ctx, "hook", event)
-	if err != nil || !matched || string(input) != `"main"` {
-		t.Fatalf("trigger: %s %t %v", input, matched, err)
-	}
-	entry.Input, entry.Timeout = string(input), time.Minute
-	p, err := entry.Compile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ok := engine.Step(func(context.Context, any) (any, error) { return nil, nil })
-	run := engine.Run{ID: "saved", History: signalStore(t), Steps: engine.Registry{"log": ok, "exec": ok}}
-	out, err := p.Execute(ctx, input, run)
-	if err != nil || string(out) != `["saved","undefined",2]` {
-		t.Fatalf("saved pipeline: %s, %v", out, err)
-	}
-	current, err := orchestration.CompileFS(files, entry.Entry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run.Steps, run.Resume = nil, true
-	replay, err := current.Execute(ctx, input, run)
-	if err != nil || string(replay) != string(out) {
-		t.Fatalf("history replay: %s, %v", replay, err)
 	}
 }

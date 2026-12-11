@@ -87,8 +87,8 @@ type Result struct {
 	RetryAt    int64       `json:"retryAt,omitempty"`
 	Checkpoint *Checkpoint `json:"checkpoint,omitempty"`
 	// Set by the engine, regardless of what the handler returns.
-	Invocation ID              `json:"invocation,omitempty"`
-	Output     json.RawMessage `json:"output,omitempty"`
+	Invocation ID              `json:"invocation"`
+	Output     json.RawMessage `json:"-"` // stored separately in the checkpoint
 	Error      string          `json:"error,omitempty"`
 	Cache      *CacheInfo      `json:"cache,omitempty"`
 	Usage      *resource.Usage `json:"usage,omitempty"`

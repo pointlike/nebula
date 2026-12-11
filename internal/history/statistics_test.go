@@ -63,7 +63,7 @@ func TestExecutionStatsBackfillAndRestart(t *testing.T) {
 		}, Attempts: []engine.Attempt{{Number: 1, Invocation: 2, Input: []byte(`"private"`)}}},
 		engine.Event{Kind: engine.Authorized, At: 111, Authorizations: []engine.Authorization{{Number: 1, Invocation: 2, Agent: "worker"}}},
 		engine.Event{Kind: engine.Completed, At: 134, Results: []engine.Result{{
-			Invocation: 2, Output: []byte(`"private"`), Timing: &engine.Timing{StartedAt: 112, EndedAt: 132},
+			Invocation: 2, Attempt: 1, Output: []byte(`"private"`), Timing: &engine.Timing{StartedAt: 112, EndedAt: 132},
 			Usage: &resource.Usage{CPUSource: "rusage", CPUUs: 14, PeakMemorySource: "rusage", PeakMemoryBytes: 512},
 		}}},
 		engine.Event{Kind: engine.Finished, At: 140, Changes: engine.Changes{
@@ -76,9 +76,8 @@ func TestExecutionStatsBackfillAndRestart(t *testing.T) {
 		engine.Event{Kind: engine.Dispatched, At: 151, Changes: engine.Changes{
 			Invocations: []engine.Invocation{{ID: 1, Kind: "step", Name: "local"}},
 		}, Attempts: []engine.Attempt{{Invocation: 1, Number: 1}}},
-		// Older deliveries used dispatch order in place of invocation IDs.
 		engine.Event{Kind: engine.Completed, At: 172, Results: []engine.Result{{
-			Output: []byte("null"), Timing: &engine.Timing{StartedAt: 152, EndedAt: 170},
+			Invocation: 1, Attempt: 1, Output: []byte("null"), Timing: &engine.Timing{StartedAt: 152, EndedAt: 170},
 		}}},
 		engine.Event{Kind: engine.Finished, At: 180},
 	)

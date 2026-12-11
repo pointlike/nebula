@@ -13,7 +13,6 @@ import (
 
 	"nebula/internal/engine"
 	"nebula/internal/history"
-	"nebula/internal/orchestration"
 	"nebula/internal/runs"
 )
 
@@ -237,48 +236,6 @@ func TestAmbiguousRetryCannotRunAgain(t *testing.T) {
 		})
 		if err == nil || calls != 1 {
 			t.Fatalf("retried %v: got %d calls, error %v", failure, calls, err)
-		}
-	}
-}
-
-// Captured from the pre-timer CLI. Both namespace export lists are
-// observable, so merely replaying the old invocation IDs is insufficient.
-func TestPreTimerNamespaceReplay(t *testing.T) {
-	const source = `import * as sdk from "@nebula/sdk"
-import * as build from "@nebula/sdk/build"
-const log = sdk.step("log")
-export default sdk.pipeline("old", async () => {
-  await log("legacy")
-  return [Object.keys(sdk), Object.keys(build)]
-})
-`
-	ctx := t.Context()
-	store, err := history.Open(ctx, filepath.Join(t.TempDir(), "history.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	p, err := orchestration.Compile("pre6.ts", source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const definition = "sobek-v2:9863e51d6a0a83e95a451f8ff563a23e50dd303842a6b05c99ba8ab034b0cbfb:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b:da7b1dfb7ca6770b8986ea2f51035e52c122a622d2ada6ecd8d22bcd872af8f4"
-	events := []engine.Event{
-		{Kind: engine.Started, Definition: definition},
-		{Kind: engine.Dispatched, Changes: engine.Changes{Invocations: []engine.Invocation{
-			{ID: 1, Kind: "pipeline", Name: "old"}, {ID: 2, Kind: "step", Name: "log", Parent: 1},
-		}}, Attempts: []engine.Attempt{{Invocation: 2, Number: 1, InputHash: "e4c13c4401d43136853edf41d4fa114389d5228b7f01ca06038e4ec9b73796ea"}}},
-		{Kind: engine.Completed, Results: []engine.Result{{Invocation: 2, Output: json.RawMessage("null")}}},
-	}
-	for i, e := range events {
-		if err := store.Append(ctx, "old", i, e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for range 2 {
-		out, err := p.Execute(ctx, json.RawMessage("null"), engine.Run{ID: "old", Definition: "cli-v1:", Resume: true, History: store})
-		if err != nil || string(out) != `[["all","exec","pipeline","source","step"],["exec","snapshot","workspace"]]` {
-			t.Fatalf("replayed exports %s, error %v", out, err)
 		}
 	}
 }

@@ -80,7 +80,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	if err != nil {
 		return err
 	}
-	handlers := slices.DeleteFunc(slices.Clone(embedded.Handlers), func(name string) bool { return name == "readText" || name == "source" })
+	handlers := slices.DeleteFunc(slices.Clone(embedded.Handlers), func(name string) bool { return name == "readText" || name == "snapshot" })
 	if options.noLocal {
 		embedded.Handlers = slices.DeleteFunc(embedded.Handlers, func(name string) bool { return name == "exec" || strings.HasPrefix(name, "workspace.") })
 		embedded.Container, embedded.Network, embedded.ContainerOnly = false, false, false

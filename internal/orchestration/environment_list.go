@@ -25,7 +25,10 @@ func Environments(ctx context.Context, entry, root string) ([]environment.Spec, 
 	// A definitions module need not export a default pipeline. Use the
 	// ordinary confined import path from an unaddressable virtual entry.
 	path, _ := json.Marshal("./" + rel)
-	p, err := compile(dir.FS(), ":environments.ts", entry, `import `+string(path)+`; export default () => {}`)
+	p, err := moduleLoader{
+		fsys: dir.FS(), entry: ":environments.ts",
+		source: `import ` + string(path) + `; export default () => {}`,
+	}.bundle()
 	if err != nil {
 		return nil, err
 	}

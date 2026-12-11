@@ -151,7 +151,6 @@ func (l *link) writeLoop() {
 			case m = <-l.control:
 			case m = <-l.logs:
 			case m.Reports = <-l.reports:
-				// Optional heartbeat data is ignored by older coordinators.
 				m.Type = "heartbeat"
 			case <-tick.C:
 				m.Type = "heartbeat"

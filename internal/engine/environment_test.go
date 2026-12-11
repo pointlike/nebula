@@ -122,7 +122,7 @@ func TestEnvironmentPinnedOnceAcrossSuspension(t *testing.T) {
 	}
 	opt.Requires.Arch = runtime.GOARCH
 	events[1].Attempts[1].Options.Environment.Pin.Image = "docker.io/library/tools@sha256:" + strings.Repeat("b", 64)
-	run.History = signalPrefix(events)
+	run.History = replayHistory(events)
 	if _, err := run.Execute(t.Context(), advance()); err == nil {
 		t.Fatal("accepted inconsistent pins for a single name")
 	}

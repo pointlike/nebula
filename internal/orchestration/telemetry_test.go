@@ -9,50 +9,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"nebula/internal/engine"
 	"nebula/internal/history"
 	"nebula/internal/orchestration"
 )
-
-// Existing publications pin both bundles, including namespace exports and
-// even esbuild's spelling of locals. Only an explicit import opts into telemetry.
-func TestPreTelemetryBundleDigests(t *testing.T) {
-	files := fstest.MapFS{
-		"nebula.ts": {Data: []byte(`import { project } from "@nebula/sdk/project"
-			import job from "./job.ts"
-			export default project({name:"old", pipelines:{job}})`)},
-		"job.ts": {Data: []byte(`import * as sdk from "@nebula/sdk"
-			export default sdk.pipeline("job", () => {
-				const counter = Object.keys(sdk)
-				return [counter, typeof globalThis.__nebulaObserve]
-			})`)},
-	}
-	project, _, err := orchestration.CaptureProject(t.Context(), files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry, err := project.CaptureEntry("job.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project.Digest = "4546ecea43531049110d2a906c7ea0319cb968f1b1ad16712fcee847fa6c5e0b"
-	if _, err := project.PinProject(t.Context()); err != nil {
-		t.Fatalf("pre-telemetry project: %v", err)
-	}
-	entry.Digest = "e7649642281dbc88584802bf24f9f60bfd957008ce1a48d9987bf6666a10c904"
-	entry.Input, entry.Timeout = "null", time.Minute
-	p, err := entry.Compile()
-	if err != nil {
-		t.Fatalf("pre-telemetry pipeline: %v", err)
-	}
-	out, err := p.Run(t.Context(), nil, nil)
-	if err != nil || !strings.HasSuffix(string(out), `,"undefined"]`) {
-		t.Fatalf("unexpected runtime: %s, %v", out, err)
-	}
-}
 
 func TestTelemetryProject(t *testing.T) {
 	ctx := t.Context()

@@ -2,15 +2,16 @@ import { input, lazy, recoveryPolicy, request, type RecoveryOptions, type Task }
 import { configure, type Scheduling } from "./scheduling.ts"
 import { checkEnvironment, type Environment } from "./environment.ts"
 
+export { workspace } from "./workspace.ts"
+
 export type Artifact = {
   readonly kind: "tree"
   readonly digest: string
   readonly size: number
 }
 
-// Keep the original handler name for existing registries and overrides.
 export function snapshot(): Task<Artifact> {
-  return lazy("step", "snapshot", [], id => request<Artifact>(id, "snapshot", null, 0), "source")
+  return lazy("step", "snapshot", [], id => request<Artifact>(id, "snapshot", null, 0))
 }
 
 type Command = Scheduling & RecoveryOptions & {

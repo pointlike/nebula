@@ -98,7 +98,7 @@ func TestWorkspaceBuildAndReplay(t *testing.T) {
 			continue
 		}
 		parent := trace.Nodes[node.Parent-1]
-		if parent.Handler != "workspace" || len(parent.Data) != 1 || trace.Nodes[parent.Data[0]-1].Handler != "source" ||
+		if parent.Handler != "workspace" || len(parent.Data) != 1 || trace.Nodes[parent.Data[0]-1].Name != "snapshot" ||
 			node.Timing == nil || node.Attempts != 1 || node.Cache != nil || node.Status != "passed" {
 			t.Fatalf("bad scoped invocation: %+v (%+v)", node, parent)
 		}
@@ -156,7 +156,7 @@ func TestWorkspaceGrantsAndLifetime(t *testing.T) {
 	}{
 		{"exec grant", `return workspace(snapshot(), ws => ws.exec("x", ["true"]))`, `"workspace.exec" is not registered`, source},
 		{"snapshot grant", `return workspace(snapshot(), ws => ws.snapshot(["."]))`, `"workspace.snapshot" is not registered`, source},
-		{"source grant", `return workspace(snapshot(), ws => ws.exec("x", ["true"]))`, `"source" is not registered`, []string{"--allow-exec"}},
+		{"source grant", `return workspace(snapshot(), ws => ws.exec("x", ["true"]))`, `"snapshot" is not registered`, []string{"--allow-exec"}},
 		{"outside", `return step("workspace.exec")({argv: ["true"]})`, "not registered", enabled},
 		{"escape", `let handle; await workspace(snapshot(), ws => { handle = ws }); return handle.exec("x", ["true"])`, "escape", enabled},
 		{"task", `let task; await workspace(snapshot(), ws => { task = ws.exec("x", ["true"]) }); return task`, "escape", enabled},

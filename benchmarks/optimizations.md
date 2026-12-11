@@ -138,9 +138,10 @@ Tradeoffs:
 The [resolver](../internal/orchestration/sdk.ts) reuses one settled promise
 and hoists the ordinary step callback to declaration time. The extra `await`
 boundaries preserve the scheduling and adoption order, including immediate
-serialization failures. The previous SDK remains available for pinned
-projects and replay. Changing that code changes newly compiled bundle
-digests; historical compatibility adds a resolver generation to maintain.
+serialization failures. Changing the resolver can change compiled bundle
+digests. The measured 13B build also shipped the previous resolver for
+replay. The subsequent single-SDK cleanup is outside these measurements
+and line counts.
 
 | Shape | Steps | Live | Allocated per step, live | Replay |
 |---|---:|---:|---:|---:|
@@ -228,8 +229,8 @@ dashboard grew from 359,300 to 364,591 bytes (+5,291 bytes uncompressed).
 
 The two adapters' tests exercise
 the shared writer, including queued cancellation, version conflicts,
-rollback and deferred commit failure. Other checks cover legacy pins and
-replay, scheduler aging and backfill, rooted extraction, tied timestamps,
+rollback and deferred commit failure. Other 13B checks covered pinned
+bundles and replay, scheduler aging and backfill, rooted extraction, tied timestamps,
 live deltas, reconnects and off-page recovery decisions.
 
 Validation included `go test -p 2 -race -count=1 -timeout 60s ./...`,

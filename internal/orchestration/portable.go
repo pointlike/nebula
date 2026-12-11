@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"sync"
 	"time"
 
 	"nebula/internal/engine"
@@ -19,8 +18,7 @@ import (
 type Snapshot struct {
 	Entry   string            `json:"entry"`
 	Sources map[string]string `json:"sources"`
-	// Digest pins the compiler's output, including the embedded SDK. Older
-	// saved wake-ups used only the digest in the run history.
+	// Digest pins the compiler's output, including the embedded SDK.
 	Digest   string        `json:"digest,omitempty"`
 	Input    string        `json:"input"`
 	Jobs     int           `json:"jobs"`
@@ -33,7 +31,7 @@ type Snapshot struct {
 // Capture bundles only the static module closure; a submitter never grants
 // the coordinator access to a path on the submitting computer.
 func Capture(filename, root string) (Snapshot, error) {
-	p, err := compileFile(filename, root, currentVersion)
+	p, err := compileFile(filename, root)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -43,7 +41,7 @@ func Capture(filename, root string) (Snapshot, error) {
 // CaptureSubmission supplies the same omitted-input semantics as a local run.
 // The coordinator receives concrete JSON even when no --input was given.
 func CaptureSubmission(ctx context.Context, filename, root, input string) (Snapshot, error) {
-	p, err := compileFile(filename, root, currentVersion)
+	p, err := compileFile(filename, root)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -83,21 +81,23 @@ func (p *Program) snapshot() Snapshot {
 }
 
 func ExecutePortableFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run, timeout time.Duration) (json.RawMessage, error) {
-	return execute(ctx, input, run, timeout, func(version string) (*Program, error) {
-		return compileFile(filename, root, version)
-	})
+	p, err := compileFile(filename, root)
+	if err != nil {
+		return nil, err
+	}
+	return p.execute(ctx, input, run, timeout)
 }
 
 // Compile from memory only. Resolving a missing import must never fall back
 // to the service's filesystem, even if the database has been edited.
 func (s Snapshot) Compile() (*Program, error) {
-	if s.Jobs < 0 || s.Timeout <= 0 || !json.Valid([]byte(s.Input)) {
+	if s.Digest == "" || s.Jobs < 0 || s.Timeout <= 0 || !json.Valid([]byte(s.Input)) {
 		return nil, errors.New("invalid wake-up metadata")
 	}
-	return s.compileDefinition(true)
+	return s.compileDefinition()
 }
 
-func (s Snapshot) compileDefinition(allowPriorSDK bool) (*Program, error) {
+func (s Snapshot) compileDefinition() (*Program, error) {
 	entry, err := modulePath(".", s.Entry)
 	if err != nil {
 		return nil, err
@@ -106,25 +106,17 @@ func (s Snapshot) compileDefinition(allowPriorSDK bool) (*Program, error) {
 	if !ok || entry != s.Entry {
 		return nil, fmt.Errorf("invalid or missing entry %q", s.Entry)
 	}
-	m := moduleLoader{entry: entry, source: source, imports: new(sync.Map), sources: s.Sources}
-	p, err := m.bundle()
+	p, err := moduleLoader{entry: entry, source: source, sources: s.Sources}.bundle()
 	if err != nil {
 		return nil, err
 	}
 	for name := range s.Sources {
-		if _, loaded := m.imports.Load(name); name != entry && !loaded {
+		if _, loaded := p.modules.imports.Load(name); name != entry && !loaded {
 			return nil, fmt.Errorf("unreferenced module %q", name)
 		}
 	}
-	m.sources = nil
-	p.filename, p.modules = entry, m
 	if s.Digest != "" && s.Digest != hex.EncodeToString(p.digest[:]) {
-		if allowPriorSDK {
-			p = p.matchingBuild(s.Digest)
-		}
-		if s.Digest != hex.EncodeToString(p.digest[:]) {
-			return nil, errors.New("pipeline digest mismatch: sources, compiler or SDK changed")
-		}
+		return nil, errors.New("pipeline digest mismatch: sources, compiler or SDK changed")
 	}
 	return p, nil
 }

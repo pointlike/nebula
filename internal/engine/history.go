@@ -52,7 +52,7 @@ type Attempt struct {
 	Recovery   string             `json:"recovery,omitempty"`
 	Number     int                `json:"number"`
 	InputHash  string             `json:"inputHash"`
-	Input      json.RawMessage    `json:"input,omitempty"`
+	Input      json.RawMessage    `json:"-"` // optional preview, never in the journal
 }
 
 // Authorization is the durable point after which missing results are
@@ -91,7 +91,7 @@ type Changes struct {
 
 type Event struct {
 	Kind       string `json:"kind"`
-	At         int64  `json:"at,omitempty"`
+	At         int64  `json:"at"`
 	Definition string `json:"definition,omitempty"`
 	Changes
 	Authorizations []Authorization   `json:"authorizations,omitempty"`
@@ -129,30 +129,6 @@ const (
 	Finished   = "finished"
 	Canceled   = "canceled"
 )
-
-// EventAt reads one event without changing the stored history. Old completed
-// and canceled events had no invocation IDs and covered the entire preceding
-// dispatch in request order. Preserve that as a single delivery on replay.
-func EventAt(events []Event, i int) Event {
-	e := events[i]
-	if i == 0 || (e.Kind != Completed && e.Kind != Canceled) || len(e.Results) == 0 || e.Results[0].Invocation != 0 {
-		return e
-	}
-	prev := events[i-1]
-	if prev.Kind != Dispatched || len(prev.Attempts) != len(e.Results) {
-		return e
-	}
-	for _, result := range e.Results {
-		if result.Invocation != 0 {
-			return e // Mixed formats are invalid; the trace will reject this.
-		}
-	}
-	e.Results = slices.Clone(e.Results)
-	for i, a := range prev.Attempts {
-		e.Results[i].Invocation = a.Invocation
-	}
-	return e
-}
 
 // A replay consumes the existing prefix without writing it again. Only the
 // first new decision can extend history.
@@ -198,7 +174,7 @@ func (j *journal) replaying() bool { return j.version < len(j.past) }
 
 func (j *journal) commit(ctx context.Context, event Event) error {
 	if j.replaying() {
-		want := EventAt(j.past, j.version)
+		want := j.past[j.version]
 		if want.Kind != event.Kind || want.Definition != event.Definition || want.Joined != event.Joined ||
 			want.Queued != event.Queued || !slices.Equal(want.Authorizations, event.Authorizations) ||
 			want.WakeAt != event.WakeAt || !slices.Equal(want.Timers, event.Timers) || !slices.Equal(want.Signals, event.Signals) ||

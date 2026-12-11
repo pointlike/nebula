@@ -20,7 +20,8 @@ func TestProcessDiagnostics(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "check.ts")
 	const source = `
-		import { pipeline, all, exec } from "@nebula/sdk"
+		import { pipeline, all } from "@nebula/sdk"
+		import { exec } from "@nebula/sdk/build"
 		export default pipeline("checks", async () => all([
 			exec("ok", { argv: ["sh", "-c", "echo ready"] }),
 			exec("bad", { argv: ["sh", "-c", "echo broken >&2; exit 7"] }),
@@ -151,9 +152,6 @@ func TestBuildExportAndResume(t *testing.T) {
 	for _, node := range trace.Nodes {
 		switch node.Name {
 		case "snapshot":
-			if node.Handler != "source" {
-				t.Fatalf("snapshot should use the existing source grant: %+v", node)
-			}
 			snapshots++
 		case "build-debug", "build-release":
 			compiles++

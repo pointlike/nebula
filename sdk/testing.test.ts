@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
-import { all, exec, pipeline, source, step, type Task } from "@nebula/sdk"
+import { all, pipeline, step, type Task } from "@nebula/sdk"
+import { exec, snapshot } from "@nebula/sdk/build"
 import { mock, simulate } from "@nebula/sdk/testing"
 
 const checkout = step<string, string>("checkout")
@@ -160,11 +161,11 @@ test("the same pipeline invocation decodes a fresh JSON input on every run", asy
 
 test("missing and duplicate handlers fail explicitly; no handler is implicit", async () => {
   const recover = pipeline("recover", async () => {
-    try { return await source() } catch { return null }
+    try { return await snapshot() } catch { return null }
   })
   const missing = await simulate(recover())
   assert.equal(missing.status, "failed")
-  assert.match(String(missing.error), /No mock for "source"/)
+  assert.match(String(missing.error), /No mock for "snapshot"/)
   const check = await simulate(exec("check", { argv: ["make"] }))
   assert.equal(check.status, "failed")
   assert.match(String(check.error), /No mock for "exec".*check/)
@@ -214,7 +215,7 @@ function verifyTypes() {
   // @ts-expect-error the handler must return a string
   mock(checkout, async () => 1)
   // @ts-expect-error wrong fixture type
-  mock(source, "tree")
+  mock(snapshot, "tree")
   // @ts-expect-error exec sees an artifact, not a task
   mock(exec, command => command.input?.then)
   return task

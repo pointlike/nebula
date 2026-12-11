@@ -25,47 +25,6 @@ func signalStore(t *testing.T) *history.SQLite {
 	return store
 }
 
-// Pinned before @nebula/sdk/events. Namespace exports, esbuild's local
-// names, and the VM globals visible to these pipelines are all observable.
-func TestPreEventsBundleDigests(t *testing.T) {
-	files := fstest.MapFS{
-		"nebula.ts": {Data: []byte(`import { project } from "@nebula/sdk/project"
-			import job from "./job.ts"
-			export default project({name:"old", pipelines:{job}})`)},
-		"job.ts": {Data: []byte(`import * as sdk from "@nebula/sdk"
-			import * as telemetry from "@nebula/sdk/telemetry"
-			const signal = Object.keys(sdk), run = Object.keys(telemetry)
-			export default sdk.pipeline("job", async () => {
-				const milliseconds = 0
-				await sdk.sleep(milliseconds)
-				return [signal, run, typeof globalThis.__nebulaRunID]
-			})`)},
-	}
-	ctx := t.Context()
-	project, _, err := orchestration.CaptureProject(ctx, files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry, err := project.CaptureEntry("job.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project.Digest = "d4c48378116f2d23386e99bdf2991416a90775fdf6de5e9fa7e06f640da9cfa1"
-	if _, err := project.PinProject(ctx); err != nil {
-		t.Fatalf("pre-events project: %v", err)
-	}
-	entry.Digest = "7614a122f6a7e95df828d93a2c0536b17df33da11b6a06c3becc419c0c532c38"
-	entry.Input, entry.Timeout = "null", time.Minute
-	p, err := entry.Compile()
-	if err != nil {
-		t.Fatalf("pre-events pipeline: %v", err)
-	}
-	out, err := p.Execute(ctx, nil, engine.Run{ID: "named", History: signalStore(t)})
-	if err != nil || !strings.HasSuffix(string(out), `,"undefined"]`) {
-		t.Fatalf("unexpected runtime: %s, %v", out, err)
-	}
-}
-
 func TestSignalWaitAndReplay(t *testing.T) {
 	files := fstest.MapFS{
 		"events.ts": {Data: []byte(`
@@ -120,6 +79,20 @@ func TestSignalWaitAndReplay(t *testing.T) {
 	if _, err := p.Execute(ctx, json.RawMessage(snapshot.Input), run); !errors.As(err, &wait) {
 		t.Fatalf("expected suspension: %v", err)
 	}
+	prefix, err := store.InspectEvents(ctx, run.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A stale wake or changed definition must fail before module initialization.
+	changed := compile(t, `throw Error("module ran"); export default () => null`)
+	run.Resume, run.Steps, run.ExpectedVersion = true, nil, len(prefix)+1
+	if _, err := changed.Execute(ctx, json.RawMessage(snapshot.Input), run); !errors.Is(err, engine.ErrConflict) {
+		t.Fatalf("stale wake: %v", err)
+	}
+	run.ExpectedVersion = len(prefix)
+	if _, err := changed.Execute(ctx, json.RawMessage(snapshot.Input), run); !errors.Is(err, engine.ErrDiverged) {
+		t.Fatalf("changed program: %v", err)
+	}
 	// Deliver one receipt before its wait has even been demanded.
 	for _, m := range []history.Signal{
 		{Run: run.ID, Name: "tests.finished", Key: "invalid", ID: "first", Data: json.RawMessage(`null`)},
@@ -129,16 +102,21 @@ func TestSignalWaitAndReplay(t *testing.T) {
 			t.Fatalf("delivery: duplicate=%t, %v", duplicate, err)
 		}
 	}
-	run.Resume, run.Steps = true, nil
+	// Wake through the store's signal reader, then replay without a wake claim.
 	for range 2 {
 		out, err := p.Execute(ctx, json.RawMessage(snapshot.Input), run)
 		if err != nil || string(out) != `[{"status":"received","data":42},true,{"status":"timeout"},"Error: expected count",2]` {
 			t.Fatalf("resume: %s, %v", out, err)
 		}
+		run.ExpectedVersion = 0
 	}
 	events, err := store.Load(ctx, run.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	run.ExpectedVersion = len(events)
+	if _, err := changed.Execute(ctx, json.RawMessage(snapshot.Input), run); !errors.Is(err, engine.ErrConflict) {
+		t.Fatalf("wake after completion: %v", err)
 	}
 	trace, err := engine.Inspect(events)
 	if err != nil {

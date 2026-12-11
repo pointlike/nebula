@@ -59,11 +59,11 @@ test("only the configured source and normalized type can route a webhook", () =>
   })
   const fixture = { event: "v2", body: "run2" }
   const event = { type: "finished", data: { runId: "run2", key: "v2", data: null } }
-  const expected = { status: "accepted", event, triggers: {} }
+  const expected = { status: "accepted", event, triggers: {}, signals: {} }
   assert.deepEqual(simulateEvent(definition, "hooks", fixture), {
     ...expected, signals: { tests: { pipeline: "release", signal: "tests.completed", ...event.data } },
   })
-  assert.deepEqual(simulateEvent(definition, "backup", fixture), { ...expected, signals: {} })
+  assert.deepEqual(simulateEvent(definition, "backup", fixture), expected)
   assert.deepEqual(simulateEvent(definition, "hooks", { ...fixture, event: "ping" }), { status: "ignored" })
   const plain = project({ ...app, sources: { hooks } })
   assert.deepEqual(simulateEvent(plain, "hooks", fixture), expected)

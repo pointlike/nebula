@@ -127,7 +127,7 @@ func (s *execution) complete(ctx context.Context, results []Result, joined bool)
 		return results, s.trace.complete(e)
 	}
 	if s.replaying() {
-		results = EventAt(s.past, s.version).Results
+		results = s.past[s.version].Results
 	} else if len(s.retries) != 0 {
 		e.At = s.timestamp()
 		for i := range results {

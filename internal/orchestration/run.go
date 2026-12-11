@@ -31,23 +31,12 @@ func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.R
 	return p.Execute(ctx, input, engine.Run{Steps: steps})
 }
 
-// ExecuteFile selects the recorded compiler before loading imports. A valid
-// v1 entry need not pass the v2 compiler's module checks.
 func ExecuteFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
-	return execute(ctx, input, run, 0, func(version string) (*Program, error) {
-		return compileFile(filename, root, version)
-	})
+	return ExecutePortableFile(ctx, filename, root, input, run, 0)
 }
 
-// Execute reuses a compiled program. A v1 history needs the original single
-// source instead of its v2 bundle.
 func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
-	return execute(ctx, input, run, 0, func(version string) (*Program, error) {
-		if version == legacyVersion {
-			return compileV1(p.filename, p.modules.source)
-		}
-		return p, nil
-	})
+	return p.execute(ctx, input, run, 0)
 }
 
 // Module initialization and discovery use the same restricted runtime. The
@@ -69,46 +58,53 @@ func newVM(ctx context.Context) (*sobek.Runtime, map[*sobek.Promise]bool, func()
 
 var typedEntry = sobek.MustCompile("input", `Object.getOwnPropertyDescriptor(__entry.default, "__nebulaMetadata")?.value?.inputs !== undefined`, true)
 
+// Automatic wakes must validate the waiting prefix before module evaluation.
+// Hand that same prefix to the engine without loading checkpoints twice.
+type wakeHistory struct {
+	engine.History
+	events []engine.Event
+}
+
+func (h wakeHistory) Load(context.Context, string) ([]engine.Event, error) {
+	return h.events, nil
+}
+
 // One goroutine owns the VM. Workers never settle JS promises.
-func execute(ctx context.Context, input json.RawMessage, run engine.Run, portableTimeout time.Duration, prepare func(string) (*Program, error)) (json.RawMessage, error) {
+func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine.Run, portableTimeout time.Duration) (json.RawMessage, error) {
 	if (len(input) != 0 || run.ExpectedVersion != 0) && !json.Valid(input) {
 		return nil, errors.New("expected a JSON pipeline input")
 	}
-	version, err := versionForRun(ctx, &run)
-	if err != nil {
-		return nil, err
-	}
-	p, err := prepare(version)
-	if err != nil {
-		return nil, err
-	}
-	if portableTimeout > 0 && p.modules.imports != nil {
+	if portableTimeout > 0 {
 		// Record exactly the input used for the fingerprint, even when the
 		// CLI omitted --input. Serialize only if the run actually suspends.
-		original := p
 		run.ResumeData = func() ([]byte, error) {
-			s := original.snapshot()
+			s := p.snapshot()
 			s.Input, s.Jobs, s.Timeout, s.Previews = string(input), run.Parallelism, portableTimeout, !run.Private
 			return json.Marshal(s)
 		}
 	}
 	fingerprint := func() string {
-		return fmt.Sprintf("%s:%x:%x:%x", version, p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
+		return fmt.Sprintf("sobek:%x:%x:%x", p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
 	}
-	if run.History != nil {
-		if h, ok := run.History.(loadedHistory); ok && version == currentVersion {
-			p = h.compatibleBuild(p)
+	if run.ExpectedVersion != 0 {
+		if !run.Resume || run.History == nil {
+			return nil, engine.ErrConflict
 		}
-		// Check a saved wake-up before evaluating any module code.
-		if run.ExpectedVersion != 0 {
-			h, ok := run.History.(loadedHistory)
-			if !ok || len(h.events) != run.ExpectedVersion || h.events[len(h.events)-1].Kind != engine.Waiting {
-				return nil, engine.ErrConflict
-			}
-			if h.events[0].Definition != fingerprint() {
-				return nil, engine.ErrDiverged
-			}
+		events, err := run.History.Load(ctx, run.ID)
+		if err != nil {
+			return nil, err
 		}
+		if len(events) != run.ExpectedVersion || events[len(events)-1].Kind != engine.Waiting {
+			return nil, engine.ErrConflict
+		}
+		run.Definition = fingerprint()
+		if events[0].Definition != run.Definition {
+			return nil, engine.ErrDiverged
+		}
+		if run.Signals == nil {
+			run.Signals, _ = run.History.(engine.SignalReader)
+		}
+		run.History = wakeHistory{run.History, events}
 	}
 	vm, unhandled, stop := newVM(ctx)
 	defer stop()
@@ -135,7 +131,7 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, portabl
 			input = json.RawMessage("{}")
 		}
 	}
-	if run.History != nil {
+	if run.History != nil && run.ExpectedVersion == 0 {
 		run.Definition = fingerprint()
 	}
 	if len(unhandled) != 0 {
@@ -222,17 +218,11 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, portabl
 	}); err != nil {
 		return nil, err
 	}
-	// Pass recovery alongside the request. No extra hook, VM round trip or
-	// per-invocation policy map is needed. Old SDKs ignored all trailing args.
-	acceptRecovery := version == currentVersion && p.modules.sdk <= sdkV7
-	request := vm.ToValue(func(call sobek.FunctionCall) sobek.Value {
+	if err := vm.Set("__nebulaRequest", func(call sobek.FunctionCall) sobek.Value {
 		id := engine.ID(call.Argument(0).ToInteger())
 		cmd := engine.Command{
 			ID: id, Input: json.RawMessage(call.Argument(1).String()),
-			Retry: policies[id], Options: scheduling[id],
-		}
-		if acceptRecovery && len(call.Arguments) > 3 {
-			cmd.Recovery = call.Arguments[3].String()
+			Retry: policies[id], Options: scheduling[id], Recovery: call.Argument(3).String(),
 		}
 		promise, resolve, reject := vm.NewPromise()
 		turn.Commands = append(turn.Commands, cmd)
@@ -240,13 +230,7 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, portabl
 		delete(policies, id)
 		pending[id] = reply{resolve, reject}
 		return vm.ToValue(promise)
-	}).ToObject(vm)
-	// Function.length is observable even in bundles where the SDK request
-	// function is tree-shaken and the digest is unchanged.
-	if err := request.DefineDataProperty("length", vm.ToValue(2), sobek.FLAG_FALSE, sobek.FLAG_TRUE, sobek.FLAG_FALSE); err != nil {
-		return nil, err
-	}
-	if err := vm.Set("__nebulaRequest", request); err != nil {
+	}); err != nil {
 		return nil, err
 	}
 

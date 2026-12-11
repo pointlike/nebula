@@ -48,7 +48,7 @@ type Summary struct {
 }
 
 // PageQuery requires a positive limit. Pages are newest first, breaking ties
-// by descending run ID. Before is exclusive even for untimed legacy runs.
+// by descending run ID. Before is exclusive.
 type PageQuery struct {
 	Limit              int
 	Before             *Cursor
@@ -243,7 +243,7 @@ func (s Service) inspect(ctx context.Context, id string, values bool, offset, li
 		}
 		detail.Values = make(map[engine.ID]Values)
 		for i := range events {
-			e := engine.EventAt(events, i)
+			e := &events[i]
 			for _, a := range e.Attempts {
 				if a.Number == 1 && visible(a.Invocation) {
 					detail.Values[a.Invocation] = Values{InputHash: a.InputHash, Input: a.Input}
@@ -275,7 +275,7 @@ func applyProgress(nodes []engine.Node, updates []Progress) {
 			continue
 		}
 		n := &nodes[update.ID-1]
-		if n.Status != "dispatched" || (update.Attempt != 0 && update.Attempt != n.Attempts) {
+		if n.Status != "dispatched" || update.Attempt != n.Attempts {
 			continue
 		}
 		n.Timing, n.Status = &update.Timing, update.Status

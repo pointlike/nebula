@@ -166,7 +166,7 @@ func (r *rollup) add(p Projection) {
 	}
 	r.trends[key].add(p.Run)
 	for _, d := range []*Distribution{&r.totals, bucket, pipeline} {
-		d.record(p.Status, p.Work, p.DurationUs, p.StartedAt != 0)
+		d.record(p.Status, p.Work, p.DurationUs, true)
 	}
 	for name, step := range p.Steps {
 		group(r.steps, name).merge(step)

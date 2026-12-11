@@ -44,129 +44,33 @@ var eventsSource string
 
 const eventsModule = "@nebula/sdk/events"
 
-// Exact compiler inputs before execution environments. The request bridge
-// already accepted recovery in this generation.
-//
-//go:embed v7/durable.ts
-var durableSourceV7 string
-
-//go:embed v7/build.ts
-var buildSourceV7 string
-
-//go:embed v7/workspace.ts
-var workspaceSourceV7 string
-
-//go:embed v7/scheduling.ts
-var schedulingSourceV7 string
-
-// Exact compiler inputs before recovery became part of the request bridge.
-//
-//go:embed v6/sdk.ts
-var sdkSourceV6 string
-
-// v7 and v8 shared v6's resolver. Reconstruct their three recovery edits
-// from the frozen source, independent of changes to the current SDK.
-var sdkSourceV8 = strings.NewReplacer(
-	`export function createResolver`, `export function recoveryPolicy(recovery) {
-  if (recovery === undefined || recovery === "stop") return ""
-  if (recovery !== "repeat") throw new RangeError("recovery must be stop or repeat")
-  return recovery
-}
-export function createResolver`,
-	`arity = 1)`, `arity = 1, recovery = "")`,
-	`id, payload, arity)`, `id, payload, arity, recovery)`,
-).Replace(sdkSourceV6)
-
-//go:embed v6/durable.ts
-var durableSourceV6 string
-
-//go:embed v6/build.ts
-var buildSourceV6 string
-
-//go:embed v6/workspace.ts
-var workspaceSourceV6 string
-
-//go:embed v3/scheduling.ts
-var previousScheduling string
-
-// Preserve the exact compiler inputs for histories made before scheduling.
-//
-//go:embed v2/durable.ts
-var previousDurable string
-
-//go:embed v2/build.ts
-var previousBuild string
-
-//go:embed v2/workspace.ts
-var previousWorkspace string
-
 // The public entry points share a single resolver, including its private
 // scheduling symbol. The Node adapter is replaced at the module boundary.
-const originalSDK = `export { step, pipeline, all } from "./sdk.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
-
-const previousSDK = `export { pipeline, all } from "./sdk.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
-const schedulingSDK = `export { all } from "./sdk.ts"; export { pipeline, map } from "./scheduling.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
-const inputsSDK = schedulingSDK + `; export { input } from "./inputs.ts"`
-const exportWorkspace = `export { __nebulaWorkspace as workspace } from "./workspace.ts"`
-
-const (
-	sdkCurrent = iota
-	sdkV8
-	sdkV7
-	sdkV6
-)
-
-// Newest first. Each older generation overrides only the modules that
-// changed. Normal compilations need a single lookup; only replay walks back.
-var sdkGenerations = [...]map[string]string{
-	sdkCurrent: {
-		"@nebula/sdk":          inputsSDK + `; export { environment } from "./environment.ts"`,
-		"./environment.ts":     environmentSource,
-		telemetryModule:        telemetrySource,
-		eventsModule:           `export { signal, run } from "./events.ts"`,
-		"./events.ts":          eventsSource,
-		"./inputs.ts":          inputsSource,
-		"./scheduling.ts":      schedulingSource,
-		"./durable.ts":         durableSource,
-		"@nebula/sdk/build":    buildSource + exportWorkspace,
-		"./workspace.ts":       workspaceSource,
-		"./sdk.ts":             sdkSource,
-		"../../sdk/runtime.ts": `export const hooks = globalThis; export const bindTasks = (_, create) => create()`,
-	},
-	sdkV8: {"./sdk.ts": sdkSourceV8},
-	sdkV7: {
-		"@nebula/sdk":       inputsSDK,
-		"./scheduling.ts":   schedulingSourceV7,
-		"./durable.ts":      durableSourceV7,
-		"@nebula/sdk/build": buildSourceV7 + exportWorkspace,
-		"./workspace.ts":    workspaceSourceV7,
-	},
-	sdkV6: {
-		"./sdk.ts":          sdkSourceV6,
-		"./durable.ts":      durableSourceV6,
-		"@nebula/sdk/build": buildSourceV6 + exportWorkspace,
-		"./workspace.ts":    workspaceSourceV6,
-	},
-	{
-		"@nebula/sdk":     schedulingSDK,
-		"./scheduling.ts": previousScheduling,
-	},
-	{
-		"@nebula/sdk":       previousSDK,
-		"./durable.ts":      previousDurable,
-		"./workspace.ts":    previousWorkspace,
-		"@nebula/sdk/build": previousBuild + exportWorkspace,
-	},
-	{"@nebula/sdk": originalSDK},
-	{"@nebula/sdk/build": previousBuild},
+var sdkModules = map[string]string{
+	"@nebula/sdk": `
+		export { all } from "./sdk.ts"
+		export { pipeline, map } from "./scheduling.ts"
+		export { defineStep as step, sleep } from "./durable.ts"
+		export { input } from "./inputs.ts"
+		export { environment } from "./environment.ts"`,
+	"@nebula/sdk/build":    buildSource,
+	telemetryModule:        telemetrySource,
+	eventsModule:           `export { signal, run } from "./events.ts"`,
+	"./events.ts":          eventsSource,
+	"./environment.ts":     environmentSource,
+	"./inputs.ts":          inputsSource,
+	"./scheduling.ts":      schedulingSource,
+	"./durable.ts":         durableSource,
+	"./workspace.ts":       workspaceSource,
+	"./sdk.ts":             sdkSource,
+	"../../sdk/runtime.ts": `export const hooks = globalThis; export const bindTasks = (_, create) => create()`,
 }
 
 type moduleLoader struct {
 	fsys          fs.FS
 	entry, source string
 	imports       *sync.Map         // module name -> source; esbuild can load concurrently
-	sources       map[string]string // portable closure or a prior compilation
-	sdk           int
+	sources       map[string]string // portable closure
 }
 
 func (m moduleLoader) resolve(a api.OnResolveArgs) (api.OnResolveResult, error) {
@@ -233,10 +137,8 @@ func readModule(fsys fs.FS, name string) (string, error) {
 
 func (m moduleLoader) load(a api.OnLoadArgs) (api.OnLoadResult, error) {
 	if a.Namespace == "sdk" {
-		for i := m.sdk; i >= 0; i-- {
-			if text, ok := sdkGenerations[i][a.Path]; ok {
-				return api.OnLoadResult{Contents: &text, Loader: api.LoaderTS}, nil
-			}
+		if text, ok := sdkModules[a.Path]; ok {
+			return api.OnLoadResult{Contents: &text, Loader: api.LoaderTS}, nil
 		}
 	}
 	if a.Namespace != "pipeline" {

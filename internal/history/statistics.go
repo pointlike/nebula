@@ -86,8 +86,8 @@ type statsCursor struct {
 }
 
 // Both source tables are WITHOUT ROWID. A timestamp watermark would miss
-// late completions, clock changes, and older databases. Page their existing
-// run keys instead. Even when all keys are projected, one poll visits at most
+// late completions and clock changes. Page the run keys instead.
+// Even when all keys are projected, one poll visits at most
 // this many keys and touches no event bodies for already indexed runs.
 const statsPage = 1024
 

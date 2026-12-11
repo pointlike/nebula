@@ -46,6 +46,39 @@ func once(turn engine.Turn) engine.Advance {
 	}
 }
 
+type replayHistory []engine.Event
+
+func (h replayHistory) Load(context.Context, string) ([]engine.Event, error) { return h, nil }
+func (replayHistory) Append(context.Context, string, int, engine.Event) error {
+	return errors.New("unexpected append during replay")
+}
+
+func TestResultRequiresInvocationAndAttempt(t *testing.T) {
+	db := journal(t)
+	run := engine.Run{ID: "job", Definition: "test", History: db, Steps: engine.Registry{
+		"echo": engine.Step(func(_ context.Context, i int) (int, error) { return i, nil }),
+	}}
+	turn := batch(1)
+	if _, err := run.Execute(t.Context(), once(turn)); err != nil {
+		t.Fatal(err)
+	}
+	events := load(t, db)
+	run.Resume, run.History, run.Steps = true, replayHistory(events), nil
+	r := &events[2].Results[0]
+	for _, id := range []struct {
+		invocation engine.ID
+		attempt    int
+	}{{0, 1}, {1, 0}, {1, 2}} {
+		r.Invocation, r.Attempt = id.invocation, id.attempt
+		if _, err := engine.Inspect(events); err == nil {
+			t.Errorf("inspected invalid result %+v", id)
+		}
+		if _, err := run.Execute(t.Context(), once(turn)); err == nil {
+			t.Errorf("replayed invalid result %+v", id)
+		}
+	}
+}
+
 func TestBoundedDispatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

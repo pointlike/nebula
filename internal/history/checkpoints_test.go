@@ -18,7 +18,7 @@ func TestCheckpointsAreAtomicAndIndependentOfPreviews(t *testing.T) {
 	}
 	defer store.Close()
 	const output = `{ "value": "private <&>" }`
-	event := engine.Event{Kind: engine.Completed, Results: []engine.Result{{Invocation: 1, Output: json.RawMessage(output)}}}
+	event := engine.Event{Kind: engine.Completed, Results: []engine.Result{{Invocation: 1, Attempt: 1, Output: json.RawMessage(output)}}}
 	// Inject a failure after the version has been claimed.
 	if _, err := store.db.Exec(`CREATE TRIGGER broken BEFORE INSERT ON checkpoints BEGIN SELECT RAISE(FAIL,'no space'); END`); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestCheckpointsAreAtomicAndIndependentOfPreviews(t *testing.T) {
 
 	// The actual error may equal the public placeholder. Still require
 	// the checkpoint row, rather than hashing the placeholder on recovery.
-	failure := engine.Event{Kind: engine.Completed, Private: true, Results: []engine.Result{{Invocation: 1, Error: "step failed"}}}
+	failure := engine.Event{Kind: engine.Completed, Private: true, Results: []engine.Result{{Invocation: 1, Attempt: 1, Error: "step failed"}}}
 	if err := store.Append(ctx, "failed", 0, failure); err != nil {
 		t.Fatal(err)
 	}
@@ -81,9 +81,9 @@ func TestMixedDeliveryKeepsErrorsOutOfTheJournal(t *testing.T) {
 	const message = "private: failed\n\x00"
 	large := strings.Repeat("x", engine.PreviewLimit+1)
 	e := engine.Event{Kind: engine.Finished, Failure: message, Results: []engine.Result{
-		{Invocation: 4, Error: message},
-		{Invocation: 3, Error: large},
-		{Invocation: 2, Output: json.RawMessage(output)},
+		{Invocation: 4, Attempt: 1, Error: message},
+		{Invocation: 3, Attempt: 1, Error: large},
+		{Invocation: 2, Attempt: 1, Output: json.RawMessage(output)},
 	}}
 	if err := store.Append(ctx, "run", 0, e); err != nil {
 		t.Fatal(err)

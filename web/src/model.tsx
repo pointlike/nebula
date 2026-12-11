@@ -167,7 +167,7 @@ export function Status(p: { value: string; badge?: boolean }) {
 export function stepType(node: Step) {
   if (node.kind === "signal") return "signal"
   if (node.handler === "workspace.exec") return "exec"
-  if (node.handler === "workspace.snapshot") return "source"
+  if (node.handler === "workspace.snapshot") return "snapshot"
   return node.handler || node.name
 }
 
@@ -179,7 +179,7 @@ export function StepIcon(p: { node: Step }) {
       <Match when={p.node.kind === "timer"}><Clock3 /></Match>
       <Match when={p.node.kind === "join"}><GitMerge /></Match>
       <Match when={p.node.kind === "pipeline"}><Workflow /></Match>
-      <Match when={target() === "source" || target() === "readText"}><Folder /></Match>
+      <Match when={target() === "snapshot" || target() === "readText"}><Folder /></Match>
       <Match when={target() === "exec"}><Terminal /></Match>
       <Match when={target() === "sha256"}><Package /></Match>
     </Switch>

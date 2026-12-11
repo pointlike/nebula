@@ -2,10 +2,8 @@ package runs_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -81,12 +79,12 @@ func TestBoundedCaptureAndReplay(t *testing.T) {
 	}
 }
 
-func TestLegacyAndInterruptedRuns(t *testing.T) {
+func TestFailedAndInterruptedRuns(t *testing.T) {
 	s := service(t)
 	ctx := t.Context()
 	for id, events := range map[string][]engine.Event{
-		"old":     {{Kind: engine.Started}, {Kind: engine.Finished, Failure: "failed"}},
-		"stalled": {{Kind: engine.Started, At: 1}},
+		"failure": {{Kind: engine.Started, At: 1}, {Kind: engine.Finished, At: 1, Failure: "failed"}},
+		"stalled": {{Kind: engine.Started, At: 2}},
 	} {
 		for i, e := range events {
 			if err := s.Store.Append(ctx, id, i, e); err != nil {
@@ -183,50 +181,5 @@ func TestPartialCompletionProgressAndCancellation(t *testing.T) {
 		detail.Nodes[2].Status != "canceled" || detail.Nodes[3].Status != "canceled" || detail.Nodes[3].Timing != nil ||
 		string(detail.Values[2].Output) != "2" {
 		t.Fatalf("canceled trace: %+v", detail)
-	}
-}
-
-func TestLegacyPositionalResults(t *testing.T) {
-	s := service(t)
-	ctx := t.Context()
-	digest := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
-	turn := engine.Turn{
-		Changes: engine.Changes{Invocations: []engine.Invocation{
-			{ID: 1, Name: "first", Kind: "step"}, {ID: 2, Name: "second", Kind: "step"},
-		}},
-		Commands: []engine.Command{{ID: 2, Input: json.RawMessage("20")}, {ID: 1, Input: json.RawMessage("10")}},
-	}
-	// The old engine used dispatch order (not invocation order) and wrote
-	// neither result IDs nor delivery metadata.
-	events := []engine.Event{
-		{Kind: engine.Started, Definition: "old"},
-		{Kind: engine.Dispatched, Changes: turn.Changes, Attempts: []engine.Attempt{
-			{Invocation: 2, Number: 1, InputHash: digest("20")},
-			{Invocation: 1, Number: 1, InputHash: digest("10")},
-		}},
-		{Kind: engine.Completed, Results: []engine.Result{{Output: json.RawMessage("21")}, {Output: json.RawMessage("11")}}},
-		{Kind: engine.Finished, OutputHash: digest("21")},
-	}
-	run := engine.Run{ID: "legacy", History: s.Store, Resume: true, Definition: "old"}
-	for i, e := range events {
-		if err := s.Store.Append(ctx, run.ID, i, e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, err := run.Execute(ctx, func(results []engine.Result) (engine.Turn, error) {
-		if results == nil {
-			return turn, nil
-		}
-		if len(results) != 2 || results[0].Invocation != 2 || results[1].Invocation != 1 {
-			t.Fatalf("unexpected delivery: %+v", results)
-		}
-		return engine.Turn{Output: results[0].Output}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	detail, err := s.Inspect(ctx, run.ID, true)
-	if err != nil || detail.Status != "passed" || string(detail.Values[1].Output) != "11" || string(detail.Values[2].Output) != "21" {
-		t.Fatalf("inspect: %+v, %v", detail, err)
 	}
 }

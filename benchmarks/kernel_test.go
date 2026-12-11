@@ -2,6 +2,7 @@ package benchmarks
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -164,7 +165,7 @@ func (k kernelTree) nebula(b *testing.B) {
 		run := engine.Run{
 			ID: strconv.Itoa(i), History: db, Private: true,
 			Steps: engine.Registry{
-				"source": engine.Step(func(ctx context.Context, _ any) (artifact.Ref, error) {
+				"snapshot": engine.Step(func(ctx context.Context, _ any) (artifact.Ref, error) {
 					return store.Snapshot(ctx, k.src, []string{"."})
 				}),
 			},
@@ -208,8 +209,8 @@ func (times kernelTimes) record(b *testing.B, db *history.SQLite, id string) {
 	var sources, workspaces, snapshots int
 	processes := make(map[string]int)
 	for _, node := range trace.Nodes {
-		switch node.Handler {
-		case "source":
+		switch cmp.Or(node.Handler, node.Name) {
+		case "snapshot":
 			sources++
 			times["snapshots"] += time.Duration(node.DurationUs) * time.Microsecond
 		case "workspace":

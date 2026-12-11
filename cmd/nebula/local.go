@@ -67,7 +67,7 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 		return err
 	}
 	if b.source != "" {
-		run.Steps["source"] = engine.Step(func(ctx context.Context, _ any) (artifact.Ref, error) {
+		run.Steps["snapshot"] = engine.Step(func(ctx context.Context, _ any) (artifact.Ref, error) {
 			return store.Snapshot(ctx, b.source, []string{"."})
 		})
 	}
@@ -92,7 +92,7 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 		run.Definition += fmt.Sprintf("\x00env-v1\x00%t\x00%t\x00%s", containers, b.network, strings.Join(names, ","))
 	}
 	run.Verify = func(ctx context.Context, handler string, output json.RawMessage) error {
-		if handler != "exec" && handler != "source" && handler != "workspace.snapshot" {
+		if handler != "exec" && handler != "snapshot" && handler != "workspace.snapshot" {
 			return nil
 		}
 		var ref *artifact.Ref

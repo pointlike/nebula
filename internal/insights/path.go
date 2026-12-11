@@ -69,7 +69,7 @@ func (a *Analysis) criticalPath(nodes []engine.Node, events []engine.Event, obse
 		best = best.longer(p)
 	}
 	for i := range events {
-		e := engine.EventAt(events, i)
+		e := &events[i]
 		if observations {
 			for _, record := range e.Observations {
 				a.Observations = append(a.Observations, Observation{e.At, record})

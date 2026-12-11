@@ -17,17 +17,12 @@ import (
 	"github.com/grafana/sobek/parser"
 )
 
-const currentVersion = "sobek-v2"
-
 type Program struct {
 	code      *sobek.Program
 	digest    [sha256.Size]byte
 	telemetry bool
 	events    bool
-
-	// v1 pinned the exact entry spelling and used a single source file.
-	filename string
-	modules  moduleLoader
+	modules   moduleLoader
 }
 
 // Compile takes the entry as data. It cannot resolve local imports.
@@ -35,7 +30,7 @@ func Compile(filename, source string) (*Program, error) {
 	if ext := filepath.Ext(filename); ext != ".ts" && ext != ".js" {
 		return nil, errors.New("expected a .ts or .js pipeline")
 	}
-	return compile(nil, filepath.Base(filename), filename, source)
+	return moduleLoader{entry: filepath.Base(filename), source: source}.bundle()
 }
 
 // openEntry confines the entry and all imports to root, defaulting to the
@@ -58,22 +53,18 @@ func openEntry(filename, root string) (*os.Root, string, error) {
 	return dir, filepath.ToSlash(rel), err
 }
 
-func compileFile(filename, root, version string) (*Program, error) {
+func compileFile(filename, root string) (*Program, error) {
 	dir, entry, err := openEntry(filename, root)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
-	return compileFS(dir.FS(), entry, filename, version)
+	return CompileFS(dir.FS(), entry)
 }
 
 // CompileFS uses slash-separated names relative to the supplied filesystem.
 // Use os.Root.FS for mutable directories; fs.FS defines the trust boundary.
 func CompileFS(modules fs.FS, entry string) (*Program, error) {
-	return compileFS(modules, entry, entry, currentVersion)
-}
-
-func compileFS(modules fs.FS, entry, filename, version string) (*Program, error) {
 	name, err := modulePath(".", entry)
 	if err != nil {
 		return nil, err
@@ -82,28 +73,12 @@ func compileFS(modules fs.FS, entry, filename, version string) (*Program, error)
 	if err != nil {
 		return nil, err
 	}
-	if version == legacyVersion {
-		return compileV1(filename, source)
-	}
-	return compile(modules, name, filename, source)
-}
-
-func compile(fsys fs.FS, entry, filename, source string) (*Program, error) {
-	modules := moduleLoader{fsys: fsys, entry: entry, source: source, imports: new(sync.Map)}
-	p, err := modules.bundle()
-	if err != nil {
-		return nil, err
-	}
-	// Retain the exact source graph for compatibility, never its filesystem
-	// grant. A reusable Program can outlive an open module root.
-	modules.fsys = nil
-	p.filename, p.modules = filename, modules
-	return p, nil
+	return moduleLoader{fsys: modules, entry: name, source: source}.bundle()
 }
 
 func (modules moduleLoader) bundle() (*Program, error) {
-	// Keep the runtime globals of existing pipelines unchanged as well as
-	// their bundle bytes. esbuild can load transitive imports concurrently.
+	// esbuild can load transitive imports concurrently.
+	modules.imports = new(sync.Map)
 	var telemetry, events atomic.Bool
 	plugin := api.Plugin{Name: "nebula", Setup: func(build api.PluginBuild) {
 		build.OnResolve(api.OnResolveOptions{Filter: ".*"}, modules.resolve)
@@ -121,21 +96,11 @@ func (modules moduleLoader) bundle() (*Program, error) {
 	}}
 	// A fixed virtual entry keeps esbuild from probing the user's entry path
 	// as a file or glob. All module identities are relative to the granted FS.
-	p, err := buildProgram(modules.entry, api.BuildOptions{
+	bundle, err := buildBundle(api.BuildOptions{
 		EntryPoints: []string{"entry"}, Plugins: []api.Plugin{plugin},
 		TsconfigRaw: `{"compilerOptions":{"verbatimModuleSyntax":true}}`,
 		LogOverride: importErrors,
 	})
-	if err != nil {
-		return nil, err
-	}
-	p.telemetry = telemetry.Load()
-	p.events = events.Load()
-	return p, nil
-}
-
-func buildProgram(filename string, options api.BuildOptions) (*Program, error) {
-	bundle, err := buildBundle(options)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +112,16 @@ func buildProgram(filename string, options api.BuildOptions) (*Program, error) {
 		}
 		(async input => JSON.stringify((await __entry.default(JSON.parse(input))) ?? null))
 	`
-	return compileScript(filename, script)
+	p, err := compileScript(modules.entry, script)
+	if err != nil {
+		return nil, err
+	}
+	// Capture only the resolved imports, never a filesystem grant or
+	// unrelated sources from the enclosing project.
+	modules.fsys, modules.sources = nil, nil
+	p.modules = modules
+	p.telemetry, p.events = telemetry.Load(), events.Load()
+	return p, nil
 }
 
 const restrictedRuntime = `

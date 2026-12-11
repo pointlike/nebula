@@ -318,21 +318,20 @@ payloads in one row per delivery in the same transaction as the journal
 entry. The journal records each result's length and SHA-256 digest so recovery
 can split the row and verify every result before use. Failure text is also
 checkpointed. Inspection reads the journal and optional previews without
-loading checkpoints. Existing histories with inline results remain readable.
+loading checkpoints.
 
-`resume` takes the original code, input and grant again. The fingerprint
-includes the compiled output of transitive imports. Edits that leave the
-bundle identical, such as a change to an erased type, keep the same digest.
-The CLI checks the history version before compiling: `sobek-v2` bundles local
-modules, while `sobek-v1` uses the [frozen SDK](internal/orchestration/sdk-v1.ts)
-and the original entry path spelling. For older v2 bundles, Nebula can retry
-compilation with the previous SDK and build exports. It uses the same captured
-sources and requires an exact digest match. Replay compares each decision with
-recorded names, IDs, dependencies, settlements, timers, signal keys, retry and recovery policies and
-attempt input hashes. `completed` events restore results in their original
-delivery groups without calling handlers. Older
-events without result IDs use the preceding dispatch's request order. Only
-new decisions are appended. A mismatch stops the run before new effects.
+During early development Nebula ships a single [SDK](internal/orchestration/modules.go)
+and reads the current journal format. Pipeline and project snapshots pin the
+compiled bundle, including transitive imports. A changed digest fails validation.
+Edits that leave the bundle identical, such as a change to an erased type,
+keep the same digest.
+
+`resume` verifies the original bundle, input and grants. Replay compares each
+decision with recorded names, IDs, dependencies, settlements, timers, signal
+keys, retry and recovery policies and attempt input hashes. Each `completed`
+event identifies results by invocation ID and attempt number. Replay delivers
+the recorded groups without calling handlers. Only new decisions are appended.
+A mismatch stops the run before new effects.
 The CLI pins the absolute file, source and artifact paths, process and network
 grants, and sorted host overrides. It does not hash the live checkout on resume.
 The host verifies recorded
@@ -487,7 +486,7 @@ traffic have priority. Standalone commands collect final usage without polling.
 **Insights.** [The CLI and dashboard](cmd/nebula/insights.go) share an
 [analysis service](internal/insights/service.go). The background projector
 uses a separate SQLite connection and a bounded channel of completed run IDs.
-A paged sweep repairs missed notifications and backfills older databases.
+A paged sweep repairs missed notifications and rebuilds missing projections.
 It decodes public events outside the write transaction and inserts at most
 one immutable `execution_stats` row per terminal run. The table and its
 indexes are disposable; dropping the table while stopped and reopening
@@ -886,7 +885,7 @@ await all([compile("debug"), compile("release")])
 
 The [build helpers](internal/orchestration/build.ts) share the core task
 resolver. `snapshot()` captures only the directory granted by `--source`.
-It keeps the `source` handler identity for existing registries and mocks.
+Registries and mocks identify this step as `snapshot`.
 Both named invocations target the same `exec` handler. These commands have
 no environment and require the host grant `--allow-exec`.
 Invocation names and handler identities are both checked during replay.
@@ -945,8 +944,6 @@ the request alongside scheduling metadata, outside the handler's JSON input.
    binding by name. Conflicting definitions or changes within a workspace
    fail. Backoff, recovery, preemption and wake-up reuse that binding. A failed
    resolution is a terminal decision; replay does not query today's registry.
-   The [previous SDK generation](internal/orchestration/v7) preserves both
-   standalone and project bundle digests and the older recovery bridge.
 4. **Place.** A run grant limits what can reach the queue, including after
    recovery. The scheduler separately checks worker capabilities, platform,
    labels, pool, capacity and affinity. Agents validate offers again before

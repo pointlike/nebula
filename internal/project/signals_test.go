@@ -63,34 +63,3 @@ func TestInvalidSignalRoutes(t *testing.T) {
 		}
 	}
 }
-
-func TestSavedSourceBeforeSignals(t *testing.T) {
-	// Published with the pre-signal SDK. Both new events and pending
-	// subscriptions must still evaluate the same pinned code after upgrade.
-	s := orchestration.Snapshot{
-		Entry:  "nebula.ts",
-		Digest: "07546a46f729c350ba5d1982e5e8b9108626de09d61a84dd520c96b977fc5210",
-		Sources: map[string]string{
-			"nebula.ts": `import { project, source } from "@nebula/sdk/project"
-import build from "./build.ts"
-const feed = source({secretEnv:"KEY", events:{push:raw=>({ref:raw.branch})}})
-export default project({name:"app",pipelines:{build},sources:{feed},triggers:{
-  hook:feed.on("push",build,{input:e=>e.ref})
-}})`,
-			"build.ts": `import { pipeline } from "@nebula/sdk"
-export default pipeline("build", () => {})`,
-		},
-	}
-	ctx := t.Context()
-	if _, err := s.PinProject(ctx); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.NormalizeSource(ctx, "feed", json.RawMessage(`{"type":"push","data":{"branch":"main"}}`))
-	if err != nil || string(got) != `{"type":"push","data":{"ref":"main"}}` {
-		t.Fatalf("saved decoder: %s %v", got, err)
-	}
-	input, matched, err := s.EvaluateTrigger(ctx, "hook", got)
-	if err != nil || !matched || string(input) != `"main"` {
-		t.Fatalf("saved subscription: %s %v %v", input, matched, err)
-	}
-}

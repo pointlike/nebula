@@ -24,10 +24,9 @@ func (s *SQLite) Revision(ctx context.Context) (int64, error) {
 	return version, err
 }
 
-// Missing legacy timestamps sort at zero. Guard invalid JSON so a broken
-// journal can't prevent opening or indexing the rest of the database.
+// Guard invalid JSON so a broken journal can't prevent indexing other runs.
 const started = `CASE WHEN json_valid(CAST(body AS TEXT))
-	THEN coalesce(json_extract(CAST(body AS TEXT),'$.at'),0) END`
+	THEN json_extract(CAST(body AS TEXT),'$.at') END`
 
 const pageSchema = `;
 CREATE INDEX IF NOT EXISTS run_time ON events(` + started + `,run) WHERE seq=1;
@@ -78,7 +77,7 @@ func pageSQL(q runs.PageQuery) (string, []any) {
 				coalesce(json_extract(CAST(root.body AS TEXT), '$.invocations[0].name'), '') END,
 			first.started, coalesce(last.seq,0),
 			CASE WHEN first.ended IS NOT NULL THEN 'finished' ELSE json_extract(CAST(last.body AS TEXT), '$.kind') END,
-			coalesce(first.ended,json_extract(CAST(last.body AS TEXT), '$.at'), 0),
+			coalesce(first.ended,json_extract(CAST(last.body AS TEXT), '$.at')),
 			first.ended IS NOT NULL OR json_type(CAST(last.body AS TEXT), '$.failure') IS NOT NULL,
 			coalesce(a.at, 0), coalesce(a.cancel, 0),
 			coalesce(json_extract(CAST(last.body AS TEXT), '$.wakeAt'), 0),
@@ -207,8 +206,8 @@ func (s *SQLite) RequestCancel(ctx context.Context, id string, cutoff int64) (bo
 	err = tx.QueryRowContext(ctx, `INSERT INTO events(run,seq,body)
 		SELECT run,seq+1,?2 FROM events WHERE run=?1 AND seq=(SELECT max(seq) FROM events WHERE run=?1)
 		AND json_extract(CAST(body AS TEXT),'$.kind')='waiting'
-		RETURNING seq,coalesce((SELECT cast(json_extract(CAST(body AS TEXT),'$.at') AS INTEGER)
-			FROM events WHERE run=?1 AND seq=1),0)`, id, body).Scan(&seq, &started)
+		RETURNING seq,(SELECT json_extract(CAST(body AS TEXT),'$.at')
+			FROM events WHERE run=?1 AND seq=1)`, id, body).Scan(&seq, &started)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}

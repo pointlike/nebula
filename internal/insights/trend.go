@@ -20,7 +20,7 @@ func (t *trend) add(r Run) {
 			t.failures++
 		}
 	}
-	if r.Status == "passed" && r.StartedAt != 0 && t.successes < len(t.durations) {
+	if r.Status == "passed" && t.successes < len(t.durations) {
 		t.durations[t.successes] = r.DurationUs
 		t.successes++
 	}

@@ -45,7 +45,7 @@ func (p proposal) release() {
 }
 
 // Only SDK requests with scheduling metadata opt an otherwise standalone
-// execution into admission. Leave the legacy inline/FIFO fast path alone.
+// execution into admission. Ordinary local steps use the FIFO fast path.
 func (s *execution) enableLocal() error {
 	if s.run.Scheduler != nil {
 		return nil

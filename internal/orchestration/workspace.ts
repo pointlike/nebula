@@ -30,9 +30,7 @@ function escaped(): never {
 
 // The parent invocation identifies the scope. Only immutable inputs and
 // operation arguments cross the wire; the host owns the working directory.
-// Keep the internal name distinct: even a tree-shaken export can rename
-// user variables named "workspace" in esbuild's fingerprinted output.
-export function __nebulaWorkspace<T>(
+export function workspace<T>(
   tree: Artifact | Task<Artifact>, body: (ws: Workspace) => T | PromiseLike<T>,
   options?: WorkspaceOptions,
 ): Task<T> {

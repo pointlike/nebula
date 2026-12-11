@@ -58,16 +58,14 @@ func split(e engine.Event) ([]byte, payloads, error) {
 		return body, values, err
 	}
 	var preview previews
-	if slices.ContainsFunc(e.Attempts, func(a engine.Attempt) bool { return len(a.Input) != 0 }) {
-		e.Attempts = slices.Clone(e.Attempts)
+	if !e.Private {
 		for i, a := range e.Attempts {
-			if !e.Private && len(a.Input) > 0 && len(a.Input) <= engine.PreviewLimit {
+			if len(a.Input) > 0 && len(a.Input) <= engine.PreviewLimit {
 				if preview.Inputs == nil {
 					preview.Inputs = make([][]byte, len(e.Attempts))
 				}
 				preview.Inputs[i] = a.Input
 			}
-			e.Attempts[i].Input = nil
 		}
 	}
 	parts := make([][]byte, 0, len(e.Results))
@@ -80,9 +78,8 @@ func split(e engine.Event) ([]byte, payloads, error) {
 			r.Error = "step failed"
 		}
 		if len(b) == 0 {
-			continue
+			return nil, payloads{}, fmt.Errorf("invocation %d: empty result checkpoint", r.Invocation)
 		}
-		r.Output = nil
 		r.Checkpoint = &engine.Checkpoint{Hash: hash(b), Size: len(b)}
 		parts = append(parts, b)
 		if !e.Private && len(b) <= engine.PreviewLimit {
@@ -117,7 +114,7 @@ func split(e engine.Event) ([]byte, payloads, error) {
 }
 
 // Recovery reads private checkpoints; dashboard inspection never does.
-// Both queries are bounded by the immutable prefix observed by events().
+// Both queries are bounded by the immutable prefix observed by readEvents.
 func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
 	events, err := readEvents(ctx, s.db, id)
 	if err != nil {
@@ -130,9 +127,8 @@ func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
 	defer rows.Close()
 	for i := range events {
 		e := &events[i]
-		if (e.Signal == nil || e.Signal.ReceivedAt == 0) && e.FailureHash == "" &&
-			!slices.ContainsFunc(e.Results, func(r engine.Result) bool { return r.Checkpoint != nil }) {
-			continue // Includes legacy inline results.
+		if (e.Signal == nil || e.Signal.ReceivedAt == 0) && e.FailureHash == "" && len(e.Results) == 0 {
+			continue
 		}
 		if !rows.Next() {
 			if err := rows.Err(); err != nil {
@@ -166,10 +162,7 @@ func restore(e *engine.Event, b []byte) bool {
 	for i := range e.Results {
 		r := &e.Results[i]
 		c := r.Checkpoint
-		if c == nil {
-			continue
-		}
-		if c.Size <= 0 || c.Size > len(b) || hash(b[:c.Size]) != c.Hash {
+		if c == nil || c.Size <= 0 || c.Size > len(b) || hash(b[:c.Size]) != c.Hash {
 			return false
 		}
 		if r.Error != "" {
@@ -220,11 +213,6 @@ func (s *SQLite) InspectWindowEvents(ctx context.Context, id string, offset, lim
 			continue
 		}
 		e := &events[seq-1]
-		// Old deliveries use positional results. Recover their invocation
-		// IDs before deciding which previews belong to this window.
-		if limit != 0 && len(e.Results) > 0 && e.Results[0].Invocation == 0 {
-			*e = engine.EventAt(events, seq-1)
-		}
 		if limit != 0 && e.FailureHash == "" &&
 			!slices.ContainsFunc(e.Attempts, func(a engine.Attempt) bool { return visible(a.Invocation) }) &&
 			!slices.ContainsFunc(e.Results, func(r engine.Result) bool { return visible(r.Invocation) }) {

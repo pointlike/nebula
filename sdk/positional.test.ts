@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
-import { all, pipeline, source, step, type Task } from "@nebula/sdk"
+import { all, pipeline, step, type Task } from "@nebula/sdk"
 import { snapshot, type Artifact } from "@nebula/sdk/build"
 import { mock, simulate } from "@nebula/sdk/testing"
 
@@ -18,7 +18,7 @@ test("each position accepts a task; shared handles and positional mocks are isol
     let started = 0
     const result = await simulate(task, {
       overrides: [
-        mock(source, async ({ name }) => {
+        mock(snapshot, async ({ name }) => {
           started++
           await setImmediate()
           assert.equal(started, 2)
@@ -48,7 +48,7 @@ test("each position accepts a task; shared handles and positional mocks are isol
       assert.equal(call.status, "passed")
       assert.equal(call.output.digest, `compile:${tag}:${tag}:${call.id}`)
     }
-    const deps = [result.calls(source)[0].id, result.calls(choose)[0].id]
+    const deps = [result.calls(snapshot)[0].id, result.calls(choose)[0].id]
     assert.deepEqual(result.trace.find(row => row.name === "build")?.data, deps)
     assert.deepEqual(result.trace.find(row => row.handler === "compile" && !row.parent)?.data, deps)
   }

@@ -41,10 +41,7 @@ func TestRunPages(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "runs.db")
 	writer := statsDB(t, path)
-	// Simulate a database from before pagination, including untimed starts.
 	if _, err := writer.db.ExecContext(ctx, `
-		DROP INDEX run_time;
-		DROP INDEX launch_time;
 		INSERT INTO pipeline_runs VALUES
 			('d','p','ci','old',X''), ('c','p','ci','new',X''), ('a','other','ci','v1',X'');
 		INSERT INTO launch_failures VALUES ('c',20,42,'private'), ('a',10,11,'private'),
@@ -57,8 +54,8 @@ func TestRunPages(t *testing.T) {
 		Invocations: []engine.Invocation{{ID: 1, Name: "DÉPLOY"}},
 	}}, engine.Event{Kind: engine.Finished, At: 30, Failure: "oops"})
 	record(t, writer, "b", start, engine.Event{Kind: engine.Waiting, At: 25, WakeAt: 50})
-	record(t, writer, "old", engine.Event{Kind: engine.Started}, engine.Event{Kind: engine.Finished})
-	record(t, writer, "aged", engine.Event{Kind: engine.Started})
+	record(t, writer, "old", engine.Event{Kind: engine.Started, At: 5}, engine.Event{Kind: engine.Finished, At: 6})
+	record(t, writer, "aged", engine.Event{Kind: engine.Started, At: 5})
 	db := statsDB(t, path)
 	s := runs.Service{Store: db}
 	rev, err := db.Revision(ctx)

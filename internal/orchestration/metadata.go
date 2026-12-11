@@ -121,7 +121,7 @@ func (s *Snapshot) Pin(ctx context.Context) (Metadata, error) {
 	if err := s.checkSources(); err != nil {
 		return Metadata{}, err
 	}
-	p, err := s.compileDefinition(false)
+	p, err := s.compileDefinition()
 	if ctx.Err() != nil {
 		return Metadata{}, ctx.Err()
 	}
@@ -177,7 +177,8 @@ func (p *Program) describe(ctx context.Context) (Metadata, error) {
 		return Metadata{}, errors.New("unhandled promise rejection during pipeline definition")
 	}
 	if sobek.IsUndefined(raw) {
-		return Metadata{Name: strings.TrimSuffix(path.Base(p.filename), path.Ext(p.filename))}, nil
+		entry := path.Base(p.modules.entry)
+		return Metadata{Name: strings.TrimSuffix(entry, path.Ext(entry))}, nil
 	}
 	data, ok := raw.(sobek.String)
 	if !ok || data.Length() > 1<<20 {

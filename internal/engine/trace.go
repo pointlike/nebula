@@ -95,7 +95,7 @@ func Inspect(events []Event) (Trace, error) {
 		if events[i].Joined && (events[i].Kind != Completed || i == 0 || !events[i-1].hasDelivery()) {
 			return Trace{}, fmt.Errorf("event %d: unexpected delivery extension", i+1)
 		}
-		if err := t.apply(EventAt(events, i)); err != nil {
+		if err := t.apply(events[i]); err != nil {
 			return Trace{}, fmt.Errorf("event %d: %w", i+1, err)
 		}
 	}
@@ -211,9 +211,7 @@ func (t *Trace) apply(e Event) error {
 		t.timers, t.signals, t.bound = nil, nil, nil
 		t.pending, t.queued = 0, 0
 		t.EndedAt, t.Failure = e.At, e.Issue
-		if t.StartedAt != 0 {
-			t.DurationUs = max(0, e.At-t.StartedAt)
-		}
+		t.DurationUs = max(0, e.At-t.StartedAt)
 		t.Status = "passed"
 		if e.Kind == Canceled || e.Failure != "" {
 			status := "blocked"
@@ -398,9 +396,6 @@ func (t *Trace) complete(e Event) error {
 			return fmt.Errorf("unexpected result for invocation %d", id)
 		}
 		node := &t.Nodes[id-1]
-		if result.Attempt != 0 && result.Attempt != node.Attempts {
-			return fmt.Errorf("unexpected attempt result for invocation %d", id)
-		}
 		node.Cache = result.Cache
 		node.Usage = result.Usage
 		node.Timing, node.Failure = result.Timing, result.Failure
@@ -419,10 +414,11 @@ func (t *Trace) complete(e Event) error {
 		default:
 			return fmt.Errorf("step %q: invalid recorded result", node.Name)
 		}
-		// Old deliveries lack an attempt number; a synthetic notStarted
-		// cancellation lacks both an attempt number and timing.
-		if node.Status != Canceled || result.Attempt != 0 || result.Timing != nil {
+		// Only a cancellation before work starts has no physical attempt.
+		if result.Attempt == node.Attempts {
 			node.CompletedAttempts++
+		} else if result.Attempt != 0 || node.Status != Canceled || result.Timing != nil {
+			return fmt.Errorf("unexpected attempt result for invocation %d", id)
 		}
 		var retryAt int64
 		if e.Kind == Completed {
@@ -440,7 +436,7 @@ func (t *Trace) complete(e Event) error {
 				node.Status = "preempted"
 				node.Preemptions++
 			case "interrupted":
-				if retryAt <= 0 || result.Attempt == 0 || result.Error == "" {
+				if retryAt <= 0 || result.Error == "" {
 					return fmt.Errorf("invalid recovery for invocation %d", id)
 				}
 				node.Status = "interrupted"

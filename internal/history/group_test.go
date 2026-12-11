@@ -32,7 +32,7 @@ func TestAppendGroupIsolatesFailures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e := engine.Event{Kind: engine.Completed, Results: []engine.Result{{Output: []byte(`true`)}}}
+		e := engine.Event{Kind: engine.Completed, Results: []engine.Result{{Invocation: 1, Attempt: 1, Output: []byte(`true`)}}}
 		db.appends.TryLock()
 		good := queueAppend(ctx, db, "good", 1, e)
 		broken := queueAppend(ctx, db, "broken", 1, e)

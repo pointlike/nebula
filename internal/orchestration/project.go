@@ -85,35 +85,11 @@ const ProjectEntry = "nebula.ts"
 //go:embed project.ts
 var projectSource string
 
-//go:embed v5/project.ts
-var projectSourceV5 string
-
-//go:embed v4/project.ts
-var projectSourceV4 string
-
-// A project bundle also contains its pipelines. Pin the SDK generations
-// together, using only combinations that actually shipped.
-type projectSDK struct {
-	exports, source string
-	generation      int // index in sdkGenerations
-}
-
-const projectExports = `export { project, schedule, interval, webhook, git, onSuccess, onCompletion, source, defineWebhookProvider } from "./project.ts"`
-
-var projectSDKs = [...]projectSDK{
-	{projectExports, projectSource, sdkCurrent},
-	{projectExports, projectSource, sdkV8},
-	{projectExports, projectSource, sdkV7},
-	{projectExports, projectSource, sdkV6},
-	{projectExports, projectSourceV5, sdkV6},
-	{`export { project, schedule, interval, webhook, git, onSuccess, onCompletion } from "./project.ts"`, projectSourceV4, sdkV6},
-}
-
 // The project entry imports ordinary modules through a virtual re-export.
 // This associates default exports with their actual confined module paths by
 // identity, without parsing user TS or guessing from pipeline display names.
 // All transitive imports still share the normal resolver and module identity.
-func (m moduleLoader) setupProject(build api.PluginBuild, sdk projectSDK) {
+func (m moduleLoader) setupProject(build api.PluginBuild) {
 	build.OnResolve(api.OnResolveOptions{Filter: ".*"}, func(a api.OnResolveArgs) (api.OnResolveResult, error) {
 		if a.Kind == api.ResolveEntryPoint {
 			return api.OnResolveResult{Namespace: "project", Path: ProjectEntry}, nil
@@ -147,9 +123,9 @@ func (m moduleLoader) setupProject(build api.PluginBuild, sdk projectSDK) {
 			name, _ := json.Marshal(a.Path)
 			text = `import { register } from "internal"; import * as entry from "module"; export * from "module"; export default register(` + string(name) + `, entry)`
 		case a.Namespace == "sdk" && a.Path == "@nebula/sdk/project":
-			text = sdk.exports
+			text = `export { project, schedule, interval, webhook, git, onSuccess, onCompletion, source, defineWebhookProvider } from "./project.ts"`
 		case a.Namespace == "sdk" && a.Path == "./project.ts":
-			text = sdk.source
+			text = projectSource
 		default:
 			return m.load(a)
 		}
@@ -157,13 +133,12 @@ func (m moduleLoader) setupProject(build api.PluginBuild, sdk projectSDK) {
 	})
 }
 
-func (m moduleLoader) bundleProject(sdk projectSDK) (*Program, error) {
-	m.sdk = sdk.generation
+func (m moduleLoader) bundleProject() (*Program, error) {
 	diagnostics := maps.Clone(importErrors)
 	diagnostics["duplicate-object-key"] = api.LogLevelError
 	bundle, err := buildBundle(api.BuildOptions{
 		EntryPoints: []string{"entry"},
-		Plugins:     []api.Plugin{{Name: "project", Setup: func(b api.PluginBuild) { m.setupProject(b, sdk) }}},
+		Plugins:     []api.Plugin{{Name: "project", Setup: m.setupProject}},
 		TsconfigRaw: `{"compilerOptions":{"verbatimModuleSyntax":true}}`,
 		LogOverride: diagnostics,
 	})
@@ -180,7 +155,7 @@ func CaptureProject(ctx context.Context, tree fs.FS) (Snapshot, ProjectDefinitio
 		return Snapshot{}, ProjectDefinition{}, err
 	}
 	m := moduleLoader{fsys: tree, entry: ProjectEntry, source: source, imports: new(sync.Map)}
-	p, err := m.bundleProject(projectSDKs[0])
+	p, err := m.bundleProject()
 	if err != nil {
 		return Snapshot{}, ProjectDefinition{}, err
 	}
@@ -201,12 +176,10 @@ func (s Snapshot) CaptureEntry(entry string) (Snapshot, error) {
 	if err != nil || name != entry || !ok || entry == ProjectEntry {
 		return Snapshot{}, fmt.Errorf("invalid pipeline entry %q", entry)
 	}
-	m := moduleLoader{entry: entry, source: source, sources: s.Sources, imports: new(sync.Map)}
-	p, err := m.bundle()
+	p, err := moduleLoader{entry: entry, source: source, sources: s.Sources}.bundle()
 	if err != nil {
 		return Snapshot{}, err
 	}
-	p.modules = m
 	return p.snapshot(), nil
 }
 
@@ -239,7 +212,7 @@ func (s Snapshot) compileProject(ctx context.Context) (*Program, error) {
 		return nil, err
 	}
 	m := moduleLoader{entry: ProjectEntry, source: source, sources: s.Sources, imports: new(sync.Map)}
-	p, err := m.bundleProject(projectSDKs[0])
+	p, err := m.bundleProject()
 	if err != nil {
 		return nil, err
 	}
@@ -252,18 +225,7 @@ func (s Snapshot) compileProject(ctx context.Context) (*Program, error) {
 	}
 	digest := hex.EncodeToString(p.digest[:])
 	if s.Digest != "" && s.Digest != digest {
-		// Never silently upgrade a saved callback. Only an exact match
-		// against the same captured module graph can use the older SDK.
-		for _, sdk := range projectSDKs[1:] {
-			previous, err := m.bundleProject(sdk)
-			if err == nil && s.Digest == hex.EncodeToString(previous.digest[:]) {
-				p, digest = previous, s.Digest
-				break
-			}
-		}
-		if digest != s.Digest {
-			return nil, errors.New("project digest mismatch: sources, compiler or SDK changed")
-		}
+		return nil, errors.New("project digest mismatch: sources, compiler or SDK changed")
 	}
 	if size <= 512<<10 {
 		projectCache[int(digest[0])%len(projectCache)].Store(&cachedProject{digest, maps.Clone(s.Sources), p})
@@ -285,7 +247,7 @@ func (s *Snapshot) PinProject(ctx context.Context) (ProjectDefinition, error) {
 
 func (p *Program) projectDefinition(ctx context.Context) (ProjectDefinition, error) {
 	var def ProjectDefinition
-	err := p.callProject(ctx, "", nil, &def)
+	err := p.callProject(ctx, "definition", "", nil, &def)
 	return def, err
 }
 
@@ -322,22 +284,17 @@ func (s Snapshot) EvaluateTrigger(ctx context.Context, name string, event json.R
 }
 
 func (s Snapshot) projectEvent(ctx context.Context, kind, name string, event json.RawMessage, out any) error {
-	if s.Digest == "" || name == "" || name[0] == '@' || len(event) > 16<<20 || !utf8.Valid(event) || !json.Valid(event) {
+	if s.Digest == "" || name == "" || len(event) > 16<<20 || !utf8.Valid(event) || !json.Valid(event) {
 		return fmt.Errorf("expected a pinned project, %s name and JSON event", kind)
 	}
 	p, err := s.compileProject(ctx)
 	if err != nil {
 		return err
 	}
-	// '@' cannot start a trigger ID. This also makes a pre-source bundle
-	// reject normalization instead of invoking a trigger with the same name.
-	if kind == "source" {
-		name = "@" + name
-	}
-	return p.callProject(ctx, name, event, out)
+	return p.callProject(ctx, kind, name, event, out)
 }
 
-func (p *Program) callProject(ctx context.Context, name string, event json.RawMessage, out any) error {
+func (p *Program) callProject(ctx context.Context, kind, name string, event json.RawMessage, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -353,7 +310,7 @@ func (p *Program) callProject(ctx context.Context, name string, event json.RawMe
 		if !ok {
 			return errors.New("expected export default project(...)")
 		}
-		raw, err = call(sobek.Undefined(), vm.ToValue(name), vm.ToValue(string(event)))
+		raw, err = call(sobek.Undefined(), vm.ToValue(kind), vm.ToValue(name), vm.ToValue(string(event)))
 	}
 	if err != nil {
 		err = definitionError(text, err)
