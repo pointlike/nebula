@@ -78,11 +78,13 @@ func (h *observedHistory) track(e engine.Event) {
 // Replay ends at the first new decision, or on return if the prefix was
 // terminal or recovery stopped before writing anything.
 func (h *observedHistory) finishReplay(end time.Time, err error) {
+	// Reconciliation can commit verified siblings before refusing a
+	// missing outcome. Count the refusal even if that ended replay timing.
+	if errors.Is(err, engine.ErrIndeterminate) {
+		h.o.RecoveryRefusals.Add(1)
+	}
 	if !h.replaying.IsZero() {
 		h.o.ReplayTime.Observe(end.Sub(h.replaying))
-		if errors.Is(err, engine.ErrIndeterminate) {
-			h.o.RecoveryRefusals.Add(1)
-		}
 		h.replaying = time.Time{}
 	}
 }
@@ -198,7 +200,7 @@ func (h *observedHistory) result(r engine.Result, t attemptClock, at int64) {
 		status = "failed"
 		if r.Failure != nil {
 			switch r.Failure.Kind {
-			case "indeterminate":
+			case "indeterminate", "interrupted":
 				status = "indeterminate"
 				s.Indeterminate.Add(1)
 			case "preempted":
@@ -213,7 +215,9 @@ func (h *observedHistory) result(r engine.Result, t attemptClock, at int64) {
 		s.Failed.Add(1)
 	}
 	if r.RetryAt != 0 {
-		if status != "preempted" {
+		if status == "indeterminate" {
+			s.Recoveries.Add(1)
+		} else if status != "preempted" {
 			s.Retries.Add(1)
 		}
 	} else if r.Error == "" {

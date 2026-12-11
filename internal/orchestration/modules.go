@@ -41,6 +41,20 @@ var eventsSource string
 
 const eventsModule = "@nebula/sdk/events"
 
+// Exact compiler inputs before recovery became part of the request bridge.
+//
+//go:embed v6/sdk.ts
+var sdkSourceV6 string
+
+//go:embed v6/durable.ts
+var durableSourceV6 string
+
+//go:embed v6/build.ts
+var buildSourceV6 string
+
+//go:embed v6/workspace.ts
+var workspaceSourceV6 string
+
 //go:embed v3/scheduling.ts
 var previousScheduling string
 
@@ -78,6 +92,12 @@ var sdkGenerations = [...]map[string]string{
 		"./workspace.ts":       workspaceSource,
 		"./sdk.ts":             sdkSource,
 		"../../sdk/runtime.ts": `export const hooks = globalThis; export const bindTasks = (_, create) => create()`,
+	},
+	{
+		"./sdk.ts":          sdkSourceV6,
+		"./durable.ts":      durableSourceV6,
+		"@nebula/sdk/build": buildSourceV6 + exportWorkspace,
+		"./workspace.ts":    workspaceSourceV6,
 	},
 	{
 		"@nebula/sdk":     schedulingSDK,

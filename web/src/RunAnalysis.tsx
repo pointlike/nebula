@@ -2,17 +2,16 @@ import { createSignal, For, Show } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
 import { ArrowLeft, ArrowLeftRight, ArrowRight, ChartSpline, GitCompare, Layers3, Route, SquareTerminal } from "lucide-solid"
 import { href, short, type Identity } from "./catalog"
-import { dateTime, duration, size, Status, type Run, type Usage } from "./model"
+import { dateTime, duration, recoveryCount, size, Status, type Run, type Usage } from "./model"
 import { analysisHref } from "./insightRoutes"
-import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary } from "./InsightUI"
+import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary, type Work } from "./InsightUI"
 import { AppMetrics, type Observation, StructuredLogs } from "./AppTelemetry"
 
-type Step = Usage & {
-  id: number; name: string; status: string; durationUs: number; queueUs: number; attempts: number; agent?: string
+type Step = Usage & Work & {
+  id: number; name: string; status: string; durationUs: number; attempts: number; agent?: string
 }
-type Analysis = Identity & Usage & SignalStats & {
+type Analysis = Identity & Usage & Work & SignalStats & {
   id: string; revision: string; status: string; startedAt: number; durationUs: number
-  queueUs: number; executionUs: number; retries: number; preemptions: number
   criticalPath: number[]; steps: Step[]; observations: Observation[]
 }
 type Comparison = {
@@ -57,11 +56,13 @@ function Performance(p: { run: Analysis }) {
     </div>
     <DataTable rows={onlyPath() ? path : a.steps || []} columns={resources()
       ? ["Step", "CPU time", "Peak memory", "Read", "Written", "Throttled"]
-      : ["Step", "Execution", "Queue", "Attempts", "Agent"]}>{s => <>
+      : ["Step", "Execution", "Queue", "Attempts", ...a.recoveries ? ["Retries", "Recoveries"] : [], "Agent"]}>{s => <>
       <td><div class="report-run"><Status value={s.status} /><span>{s.name}</span></div>
         <p class="hint">#{s.id} <Show when={critical.has(s.id)}><Route aria-label="On critical path" /></Show></p></td>
       <Show when={resources()} fallback={<>
-        <td>{duration(s.durationUs)}</td><td>{duration(s.queueUs)}</td><td>{s.attempts}</td><td>{s.agent || "—"}</td>
+        <td>{duration(s.durationUs)}</td><td>{duration(s.queueUs)}</td><td>{s.attempts}</td>
+        <Show when={a.recoveries}><td>{s.retries}</td><td>{s.recoveries ?? 0}</td></Show>
+        <td>{s.agent || "—"}</td>
       </>}>
         <td>{duration(s.cpuUs)}</td><td>{size(s.peakMemoryBytes)}</td><td>{size(s.readBytes)}</td>
         <td>{size(s.writtenBytes)}</td><td>{duration(s.throttledUs)}</td>
@@ -76,6 +77,11 @@ function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; se
   for (const entry of a.observations || []) (entry.kind === "log" ? logs : metrics).push(entry)
   const pipeline = p.coordinator && a.project ? `${href(a)}/insights` :
     `#@insights?${new URLSearchParams({ project: a.project || "", pipeline: a.pipeline })}`
+  const counts = [
+    `${a.retries} ${a.retries === 1 ? "retry" : "retries"}`,
+    a.recoveries ? recoveryCount(a.recoveries) : "",
+    `${a.preemptions} preemption${a.preemptions === 1 ? "" : "s"}`,
+  ]
   return <>
     <div class="analysis-title">
       <Status value={a.status} badge />
@@ -84,11 +90,14 @@ function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; se
       <Show when={a.startedAt}><time>{dateTime(a.startedAt)}</time></Show>
     </div>
     <Measures items={[
-      ["Duration", duration(a.durationUs), `${a.retries} ${a.retries === 1 ? "retry" : "retries"} · ${a.preemptions} preemption${a.preemptions === 1 ? "" : "s"}`],
+      ["Duration", duration(["running", "waiting", "interrupted"].includes(a.status) ? undefined : a.durationUs), counts.filter(Boolean).join(" · ")],
       ["Total execution", duration(a.executionUs), `${duration(a.queueUs)} queued`],
       ["CPU time", duration(a.cpuUs), a.throttledUs != null ? `${duration(a.throttledUs)} throttled` : ""],
       ["Peak memory", size(a.peakMemoryBytes), a.readBytes != null || a.writtenBytes != null ? `${size(a.readBytes)} read · ${size(a.writtenBytes)} written` : ""],
     ]} />
+    <Show when={a.recoveries}>
+      <p class="hint">Recoveries count repeats scheduled after unknown outcomes. Execution and queue totals include only recorded timings.</p>
+    </Show>
     <SignalSummary stats={a} />
     <Tabs.Root class="analysis-tabs" value={p.tab} onValueChange={e => p.select(e.value)} lazyMount>
       <Tabs.List>
@@ -139,6 +148,7 @@ function Differences(p: { data: Comparison }) {
     ["Duration", a.durationUs, b.durationUs, duration], ["Total execution", a.executionUs, b.executionUs, duration],
     ["Total queue", a.queueUs, b.queueUs, duration], ["CPU time", a.cpuUs, b.cpuUs, duration],
     ["Peak memory", a.peakMemoryBytes, b.peakMemoryBytes, size], ["Retries", a.retries, b.retries, number],
+    ["Recoveries", a.recoveries ?? 0, b.recoveries ?? 0, number],
     ["Preemptions", a.preemptions, b.preemptions, number],
   ]
   const ordered = [...steps || []].sort((x,y) => Math.abs(y.candidateUs - y.baselineUs) - Math.abs(x.candidateUs - x.baselineUs))

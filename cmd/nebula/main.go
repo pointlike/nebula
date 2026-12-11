@@ -180,6 +180,11 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			encoder.SetIndent("", "  ")
 			return encoder.Encode(detail.Trace)
 		}
+		release, err := store.Claim(*id)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 	logs = &lockedWriter{out: logs}
 	if err := host.configureRun(&execution, logs, flags.Arg(0)); err != nil {

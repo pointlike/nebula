@@ -13,6 +13,7 @@ import (
 
 type Store interface {
 	InspectEvents(context.Context, string, bool) ([]engine.Event, error)
+	Activity(context.Context, string) (runs.Activity, error)
 	LaunchFailure(context.Context, string) (runs.Detail, error)
 	RunIdentity(context.Context, string) (Identity, error)
 	ScanStats(context.Context, Query, func(Projection)) error
@@ -91,6 +92,20 @@ func (s Service) analyze(ctx context.Context, id string, observations bool) (Ana
 	x, err := s.read(ctx, id)
 	if err != nil {
 		return Analysis{}, err
+	}
+	if x.summary.Status == "running" {
+		live, err := s.Store.Activity(ctx, id)
+		if err != nil {
+			return Analysis{}, err
+		}
+		if live.Interrupted(x.summary.StartedAt) {
+			x.summary.Status = "interrupted"
+			for i := range x.summary.Steps {
+				if step := &x.summary.Steps[i]; step.Status == engine.Dispatched {
+					step.Status = "unknown"
+				}
+			}
+		}
 	}
 	if observations {
 		x.summary.Observations = []Observation{}

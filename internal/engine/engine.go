@@ -61,14 +61,17 @@ func encode[O any](output O, err error) (Result, error) {
 }
 
 type Command struct {
-	Options *scheduler.Options
-	Retry   *Retry
-	attempt int
-	ID      ID
-	Input   json.RawMessage
+	Options  *scheduler.Options
+	Retry    *Retry
+	Recovery string `json:"recovery,omitempty"`
+	attempt  int
+	ID       ID
+	Input    json.RawMessage
 }
 
 func (c Command) restartable() bool { return c.Options != nil && c.Options.Preemption == "restart" }
+
+func (c Command) mayRetry() bool { return c.Retry != nil || c.restartable() || c.Recovery == "repeat" }
 
 const PreviewLimit = 16 << 10
 
@@ -179,7 +182,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 			break
 		}
 		if j.version == len(j.past) && (len(turn.Commands) != 0 || j.trace.hasWaits() || j.trace.queued != 0) {
-			if err := r.checkResume(j.trace.Nodes, turn.Settled); err != nil {
+			if err := s.checkResume(turn.Settled); err != nil {
 				return nil, err
 			}
 		}
@@ -191,7 +194,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 		if err != nil || cleanup != nil || turn.Output != nil {
 			// A rejected root (e.g. Promise.all) can leave other attempts
 			// outstanding. Record their outcomes without resuming the VM.
-			remaining := append(s.pool.drain(), j.receipts...)
+			remaining := s.pool.drain()
 			if ctx.Err() != nil {
 				return nil, j.cancel(ctx, remaining)
 			}
@@ -243,6 +246,11 @@ func (s *execution) validate(turn Turn, batch *Event) error {
 		if step == nil {
 			return fmt.Errorf("unknown invocation %d", cmd.ID)
 		}
+		if cmd.Recovery != "" {
+			if err := step.checkRecovery(cmd.Recovery); err != nil {
+				return err
+			}
+		}
 		if cmd.Options != nil {
 			if err := cmd.Options.Validate(); err != nil {
 				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
@@ -274,6 +282,9 @@ func (s *execution) validate(turn Turn, batch *Event) error {
 			continue
 		}
 		if r.Steps[step.target()] == nil {
+			if cmd.Recovery == "repeat" {
+				return fmt.Errorf("invocation %d: recovery repeat requires a registered, unscoped step", cmd.ID)
+			}
 			if cmd.restartable() {
 				return fmt.Errorf("scoped operations cannot be restarted")
 			}
@@ -301,7 +312,10 @@ func execute(ctx context.Context, handler Handler, input json.RawMessage) Result
 	result, err := handler(ctx, input)
 	switch {
 	case err != nil:
-		return Result{Error: cmp.Or(err.Error(), "step failed"), Cache: result.Cache, Usage: result.Usage, Failure: classify(err)}
+		r := Result{Error: cmp.Or(err.Error(), "step failed"), Cache: result.Cache, Usage: result.Usage, Failure: classify(err)}
+		r.Failure.lost = r.Failure.Kind == "indeterminate" && len(result.Output) == 0 &&
+			result.Failure == nil && ctx.Err() == nil && outcomeLost(err)
+		return r
 	case !json.Valid(result.Output):
 		return Result{Error: "invalid JSON result", Cache: result.Cache, Usage: result.Usage, Failure: &Failure{Kind: "invalid-result"}}
 	default:
@@ -313,7 +327,7 @@ func notStarted(id ID, err error) Result {
 	return Result{Invocation: id, Error: err.Error(), Failure: classify(err)}
 }
 
-func (r Run) work(ctx context.Context, cmd Command, handler Handler) Result {
+func (r *Run) work(ctx context.Context, cmd Command, handler Handler) Result {
 	if err := ctx.Err(); err != nil {
 		return notStarted(cmd.ID, err)
 	}
@@ -324,9 +338,13 @@ func (r Run) work(ctx context.Context, cmd Command, handler Handler) Result {
 	}
 	if r.Observe != nil {
 		r.Observe(Observation{Attempt: attempt, ID: cmd.ID, At: timing.StartedAt, Status: "running"})
-		ctx = context.WithValue(ctx, observerKey{}, observer{r.ID, attempt, cmd.ID, r.Observe})
 	}
-	if cmd.Retry != nil || cmd.restartable() {
+	// Named handlers need a stable invocation identity even without a
+	// progress recorder. Leave anonymous, unobserved calls allocation-free.
+	if r.Observe != nil || r.ID != "" {
+		ctx = &observer{Context: ctx, run: r.ID, attempt: attempt, id: cmd.ID, emit: r.Observe}
+	}
+	if cmd.mayRetry() {
 		// A handler may use the input buffer as scratch space. Every
 		// physical attempt must receive the original command bytes.
 		cmd.Input = slices.Clone(cmd.Input)

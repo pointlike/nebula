@@ -298,7 +298,7 @@ applies the same transitions during execution and `inspect`:
 | `started` | Fingerprint of the compiled script including SDK, input bytes and host profile | Once per run ID |
 | `ready` | Ready attempts, input hashes, scheduling options, graph changes, wait registrations and deadlines | Before shared admission; safe to requeue |
 | `authorized` | Invocation, physical attempt and agent | After acceptance and before permission to start |
-| `dispatched` | New invocations, settlements, attempt IDs, input hashes, retry policies, wait registrations and deadlines | Before any handler in the dispatch can run |
+| `dispatched` | New invocations, settlements, attempt IDs, input hashes, retry and recovery policies, wait registrations and deadlines | Before any handler in the dispatch can run |
 | `completed` | Ordered physical outcomes, checkpoint hashes, timings, cache decisions and any retry deadlines | Before final results reach the VM |
 | `waiting` | Earliest pending deadline in Unix microseconds | When only timers and external waits remain and the VM can exit |
 | `fired` | A timer's invocation and deadline, plus a new attempt for a retry | Before resolving a sleep or starting another attempt |
@@ -328,7 +328,7 @@ modules, while `sobek-v1` uses the [frozen SDK](internal/orchestration/sdk-v1.ts
 and the original entry path spelling. For older v2 bundles, Nebula can retry
 compilation with the previous SDK and build exports. It uses the same captured
 sources and requires an exact digest match. Replay compares each decision with
-recorded names, IDs, dependencies, settlements, timers, signal keys, retry policies and
+recorded names, IDs, dependencies, settlements, timers, signal keys, retry and recovery policies and
 attempt input hashes. `completed` events restore results in their original
 delivery groups without calling handlers. Older
 events without result IDs use the preceding dispatch's request order. Only
@@ -338,11 +338,43 @@ grant. It does not hash the live checkout on resume. The host verifies recorded
 artifacts before their references reach the VM. Files remain in the artifact
 store. Sleeping CLI runs also save their source modules and input in SQLite.
 
-After a crash, a dispatched attempt without a recorded outcome might already
-have produced an external effect. Even if other branches have committed results,
-the engine requires matching remote receipts or returns `ErrIndeterminate` before starting new work. A recorded
-cancellation is terminal and cannot be resumed. These rules also apply to
-attempts that are part of a retry policy.
+### Interrupted attempts and idempotency (11)
+
+An authorization may have produced an external effect even when the journal
+contains no outcome. [Reconciliation](internal/engine/receipt.go) checks the
+outstanding authorizations at the end of replay, before releasing new effects.
+Verified receipts from siblings are committed even if another branch is
+unresolved. If the prefix ends with an undelivered result, a `joined`
+completion extends that delivery before the next VM turn. Replay restores
+the same grouping. With the default `stop` policy, a missing outcome stops recovery
+with `ErrIndeterminate`. A recorded cancellation is terminal.
+
+`recovery: "repeat"` is an assertion by the author that a second execution is
+safe, potentially while the first is still running. The engine can replace a
+lost attempt once per invocation. It records the interruption and an immediate
+deadline together, then uses the normal firing and placement paths. The
+physical number advances; the logical invocation, input bytes and constraints
+stay fixed. Replay checks the policy and the spent allowance. Neither a
+recovery nor a confirmed preemption spends ordinary retries or raises the
+backoff exponent. An invalid result, corrupt artifact or lost mutable scope
+is not permission to repeat.
+
+An [OS ownership lock](internal/history/owner.go) prevents a second local
+process from interpreting a still-running attempt as interrupted. One lock
+covers the coordinator's entire inbox; standalone runs lock only their own
+ID for the active segment. Process death releases the lock. SQLite sequence
+checks still fence each new decision, including the recovery and its next
+authorization. Neither a heartbeat nor the existence of a lock file alone
+grants ownership.
+
+The [handler key](internal/engine/identity.go) is lowercase hex SHA-256 of
+`nebula:step:v1`, the run ID and the decimal invocation ID, separated by NUL
+bytes. Named local and remote handlers derive it on demand, without a new
+database read or a key in the journal. Ordinary uncached commands receive
+`NEBULA_IDEMPOTENCY_KEY`. Cacheable commands keep a stable environment.
+External systems choose how long to retain keys and how to deduplicate
+concurrent requests. [Simulation](examples/recovery.test.ts) discards the
+mock result at the same boundary and exposes the same key.
 
 ### Timers, retries and wake-ups
 
@@ -749,10 +781,12 @@ name never transfers ownership of a directory.
    completions. After coordinator restart, [recovery](internal/cluster/recovery.go)
    restores permits for outstanding remote receipts across the inbox before
    admitting new work. It accepts only matching, unexpired receipts.
-   Replay never infers success from a timeout. It requires evidence for all
-   outstanding effects before advancing; unresolved local effects and lost
-   mutable state cannot be reconstructed. A crash between authorization and
-   actual start can therefore be indeterminate too.
+   Replay never infers success from a timeout. An unresolved authorization
+   needs an explicit, unspent repeat policy or recovery stops. This includes
+   a crash between authorization and actual start. Lost mutable state cannot
+   be reconstructed. A rejected receipt fences that token in the private
+   lease ledger; expiry or a generation renewal cannot turn invalid evidence
+   into permission to repeat.
 
 The [transport adapter](internal/cluster/protocol.go) uses versioned JSON on
 an authenticated outbound WebSocket, with bounded best-effort logs and a
@@ -1026,9 +1060,14 @@ selected runs; all 500 finished in 1.35 s and 1.24 s respectively.
 This measures indexed waking and recovery, not launch throughput or
 physical disk latency.
 
-**Next:** explicit idempotency and recovery policies for interrupted attempts.
+The [host crash test](cmd/nebula/recovery_test.go) kills standalone and
+coordinator processes between an effect and its result. It checks live-owner
+exclusion, a second interruption, pending cancellation, recovery without a
+checkout, and separate retry and recovery counts.
 
-**Later:** support container executors, PostgreSQL coordination and
+**Next:** execution environments, isolation and reproducible toolchains.
+
+**Later:** support PostgreSQL coordination and
 S3-compatible artifact storage behind the same contracts. Profiles bind resources
 and secret providers to environments. The deployment bundle pins executable code;
 workers resolve secret references at execution time.

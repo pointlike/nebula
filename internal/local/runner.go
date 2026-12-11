@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -44,6 +45,8 @@ type Command struct {
 	Cache   *CacheOptions     `json:"cache"`
 }
 
+const idempotencyEnv = "NEBULA_IDEMPOTENCY_KEY"
+
 func (spec Command) validate() error {
 	if len(spec.Argv) == 0 || spec.Argv[0] == "" {
 		return errors.New("exec requires a program in argv[0]")
@@ -52,6 +55,9 @@ func (spec Command) validate() error {
 		return errors.New("caching requires declared outputs")
 	}
 	for key := range spec.Env {
+		if key == idempotencyEnv || runtime.GOOS == "windows" && strings.EqualFold(key, idempotencyEnv) {
+			return fmt.Errorf("%s is reserved by Nebula", idempotencyEnv)
+		}
 		if key == "" || strings.Contains(key, "=") {
 			return fmt.Errorf("invalid environment key %q", key)
 		}
@@ -79,6 +85,16 @@ func (r Runner) execute(ctx context.Context, spec Command, u *resource.Usage) (r
 		err = errors.Join(err, dir.close())
 		u.CleanupUs += time.Since(start).Microseconds()
 	}()
+	// Only standalone, uncached exec gets a per-invocation environment.
+	// A bypassed cacheable command must still produce the same outputs.
+	if spec.Cache == nil {
+		if key := engine.IdempotencyKey(ctx); key != "" {
+			env := make(map[string]string, len(spec.Env)+1)
+			maps.Copy(env, spec.Env)
+			env[idempotencyEnv] = key
+			spec.Env = env
+		}
+	}
 	if err := r.runProcess(ctx, spec, dir, u); err != nil {
 		return nil, err
 	}

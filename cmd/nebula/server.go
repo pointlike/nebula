@@ -55,6 +55,11 @@ func (s *serverOptions) flags(f *flag.FlagSet) {
 }
 
 func coordinate(parent context.Context, options serverOptions, store *history.SQLite, path string, host grants, profile engine.Run, timeout time.Duration, logs io.Writer) error {
+	release, err := store.Claim("")
+	if err != nil {
+		return err
+	}
+	defer release()
 	cfg, err := config(options.configuration)
 	if err != nil {
 		return err

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"nebula/internal/engine"
@@ -18,6 +19,8 @@ type missing struct {
 	agent   string
 	expires time.Time
 	result  chan outcome
+	claimed bool
+	faulted bool
 	release func()
 }
 
@@ -27,14 +30,22 @@ func (h *Hub) Expect(ctx context.Context, run string, trace engine.Trace) error 
 			continue
 		}
 		id, expires, err := h.Ledger.lookup(ctx, run, n)
+		if errors.Is(err, engine.ErrIndeterminate) {
+			continue // Reconcile refuses this run; keep recovering the rest.
+		}
 		if err != nil {
 			return err
 		}
-		if id == "" || time.Now().After(expires) {
+		if id == "" {
 			continue
 		}
-		m := &missing{run: run, agent: n.Agent, expires: expires, result: make(chan outcome, 1)}
-		if n.Options != nil && n.Options.Concurrency.Group != "" {
+		// Even an already expired token is consumed only once. It needs
+		// neither a permit nor a channel for late receipts.
+		m := &missing{run: run, agent: n.Agent, expires: expires}
+		if time.Now().Before(expires) {
+			m.result = make(chan outcome, 1)
+		}
+		if m.result != nil && n.Options != nil && n.Options.Concurrency.Group != "" {
 			m.release, err = h.Scheduler.RestorePermit(n.Options.Concurrency)
 			if err != nil {
 				return err
@@ -65,48 +76,102 @@ func (h *Hub) forgetMissing(id string, m *missing) {
 	}
 }
 
-// Reconcile never sends a start or even an offer. The engine can resume only
-// once every outstanding authorization has a verified result.
+// Reconcile never sends a start or even an offer. Only an absent receipt
+// without a remaining owner can be classified as transport loss.
 func (h *Hub) Reconcile(ctx context.Context, run string, n engine.Node) (engine.Receipt, error) {
-	id, _, err := h.Ledger.lookup(ctx, run, n)
+	if n.Status != engine.Dispatched || n.Agent == "" || n.Agent == "local" || n.ID <= 0 || n.Attempts <= 0 {
+		return engine.Receipt{}, engine.ErrIndeterminate
+	}
+	id, expires, err := h.Ledger.lookup(ctx, run, n)
 	if err != nil {
 		return engine.Receipt{}, err
 	}
+	if id == "" {
+		// A crash before the token insert cannot have sent a start.
+		return engine.Receipt{}, lostOutcome(ctx)
+	}
 	h.mu.Lock()
 	m := h.missing[id]
-	h.mu.Unlock()
-	if m == nil {
+	if m == nil || m.claimed || m.agent != n.Agent || m.run != run {
+		h.mu.Unlock()
 		return engine.Receipt{}, engine.ErrIndeterminate
 	}
+	if m.result == nil {
+		defer h.mu.Unlock()
+		h.forgetMissing(id, m)
+		return engine.Receipt{}, h.missingOutcome(ctx, n.Agent, id, expires)
+	}
+	m.claimed = true
+	h.mu.Unlock()
 	defer func() { h.mu.Lock(); h.forgetMissing(id, m); h.mu.Unlock() }()
 	timer := time.NewTimer(time.Until(m.expires))
 	defer timer.Stop()
+	var o outcome
 	select {
 	case <-ctx.Done():
 		return engine.Receipt{}, engine.ErrIndeterminate
+	case o = <-m.result:
 	case <-timer.C:
-		return engine.Receipt{}, engine.ErrIndeterminate
-	case o := <-m.result:
-		handler := n.Handler
-		if handler == "" {
-			handler = n.Name
+		// Arrival under the hub lock, not the order in which the engine
+		// reconciles siblings, determines whether a receipt was on time.
+		h.mu.Lock()
+		select {
+		case o = <-m.result:
+		default:
+			if !m.faulted {
+				err = h.missingOutcome(ctx, n.Agent, id, expires)
+			}
 		}
-		result, err := h.decode(ctx, handler, o)
-		if errors.Is(err, engine.ErrIndeterminate) {
+		h.mu.Unlock()
+		if err != nil {
 			return engine.Receipt{}, err
 		}
-		return engine.Receipt{Output: result.Output, Usage: result.Usage, Failure: err, Committed: func() {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			if p := h.peers[n.Agent]; p != nil && p.conn != nil {
-				p.conn.send(frame{Type: "ack", Token: id})
-			}
-		}}, nil
 	}
+	handler := n.Handler
+	if handler == "" {
+		handler = n.Name
+	}
+	result, err := h.decodeReceipt(ctx, id, handler, o)
+	if errors.Is(err, engine.ErrIndeterminate) {
+		return engine.Receipt{}, err
+	}
+	return engine.Receipt{Output: result.Output, Usage: result.Usage, Failure: err, Committed: func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if p := h.peers[n.Agent]; p != nil && p.conn != nil {
+			p.conn.send(frame{Type: "ack", Token: id})
+		}
+	}}, nil
+}
+
+// Called with h.mu held. A reconnecting agent may still be draining tasks
+// for a previous coordinator before it can advertise free capacity.
+func (h *Hub) missingOutcome(ctx context.Context, agent, id string, expires time.Time) error {
+	p := h.peers[agent]
+	if time.Now().Before(expires) || p != nil && (p.pending[id] != nil || slices.Contains(p.draining, id)) {
+		return engine.ErrIndeterminate
+	}
+	return lostOutcome(ctx)
+}
+
+func lostOutcome(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return engine.ErrIndeterminate
+	}
+	return engine.ErrOutcomeLost
+}
+
+func (h *Hub) decodeReceipt(ctx context.Context, id, handler string, o outcome) (engine.Result, error) {
+	r, err := h.decode(ctx, handler, o)
+	if errors.Is(err, engine.ErrIndeterminate) {
+		err = errors.Join(err, h.Ledger.invalidate(ctx, id))
+	}
+	return r, err
 }
 
 func (h *Hub) decode(ctx context.Context, handler string, result outcome) (engine.Result, error) {
-	if result.Lost {
+	if result.Lost || result.Error != "" && len(result.Output) != 0 ||
+		result.Error == "" && (result.Canceled || result.Invalid || result.Code != nil) {
 		return engine.Result{}, engine.ErrIndeterminate
 	}
 	var r engine.Result

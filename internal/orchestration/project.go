@@ -91,15 +91,20 @@ var projectSourceV5 string
 //go:embed v4/project.ts
 var projectSourceV4 string
 
-// Keep both inputs to the project bundle pinned for pending deliveries.
-type projectSDK struct{ exports, source string }
+// A project bundle also contains its pipelines. Pin the SDK generations
+// together, using only combinations that actually shipped.
+type projectSDK struct {
+	exports, source string
+	generation      int // index in sdkGenerations
+}
 
 const projectExports = `export { project, schedule, interval, webhook, git, onSuccess, onCompletion, source, defineWebhookProvider } from "./project.ts"`
 
 var projectSDKs = [...]projectSDK{
-	{projectExports, projectSource},
-	{projectExports, projectSourceV5},
-	{`export { project, schedule, interval, webhook, git, onSuccess, onCompletion } from "./project.ts"`, projectSourceV4},
+	{projectExports, projectSource, 0},
+	{projectExports, projectSource, 1},
+	{projectExports, projectSourceV5, 1},
+	{`export { project, schedule, interval, webhook, git, onSuccess, onCompletion } from "./project.ts"`, projectSourceV4, 1},
 }
 
 // The project entry imports ordinary modules through a virtual re-export.
@@ -151,6 +156,7 @@ func (m moduleLoader) setupProject(build api.PluginBuild, sdk projectSDK) {
 }
 
 func (m moduleLoader) bundleProject(sdk projectSDK) (*Program, error) {
+	m.sdk = sdk.generation
 	diagnostics := maps.Clone(importErrors)
 	diagnostics["duplicate-object-key"] = api.LogLevelError
 	bundle, err := buildBundle(api.BuildOptions{

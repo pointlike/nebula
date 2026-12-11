@@ -3,7 +3,11 @@ import type { Artifact, Build } from "./build.ts"
 import { input, lazy, request, schedule, type Task } from "./sdk.ts"
 import { configure, type Scheduling } from "./scheduling.ts"
 
-type Placement = Omit<Scheduling, "preemption">
+type Placement = Omit<Scheduling, "preemption"> & { recovery?: never }
+
+function checkPlacement(options?: Placement) {
+  if (options?.recovery !== undefined) throw new TypeError("recovery is unavailable in a mutable workspace")
+}
 
 export type Workspace = {
   exec(name: string, argv: Build["argv"], options?: Placement): Task<void>
@@ -25,6 +29,7 @@ export function __nebulaWorkspace<T>(
   tree: Artifact | Task<Artifact>, body: (ws: Workspace) => T | PromiseLike<T>,
   options?: Placement,
 ): Task<T> {
+  checkPlacement(options)
   return lazy<T>("pipeline", "workspace", [tree], async (id, values) => {
     const ref = await input(id, values) as Artifact
     const owner = hooks.__nebulaScope
@@ -39,6 +44,7 @@ export function __nebulaWorkspace<T>(
 
     function operation<O>(name: string, handler: string, args: WorkspaceExec | WorkspaceSnapshot, placement = options): Task<O> {
       check()
+      checkPlacement(placement)
       const task = lazy<O>("step", name, [], async step => {
         if (closed || busy) {
           hooks.__nebulaSettle(step, "failed")

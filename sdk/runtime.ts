@@ -1,5 +1,5 @@
 import type { Retry } from "../internal/orchestration/durable.ts"
-import type { schedule as key, Kind, Task, createResolver } from "../internal/orchestration/sdk.ts"
+import type { schedule as key, Kind, RecoveryPolicy, Task, createResolver } from "../internal/orchestration/sdk.ts"
 
 export const handler = Symbol("handler")
 
@@ -15,7 +15,7 @@ export type Host = {
   observe: (record: string) => void
   retry: (id: number, policy: Retry) => void
   schedule: (id: number, options: string) => void
-  request: (id: number, input: string, arity: number) => Promise<string>
+  request: (id: number, input: string, arity: number, recovery: RecoveryPolicy) => Promise<string>
 }
 
 export const runtime: { current: () => Host | undefined } = {

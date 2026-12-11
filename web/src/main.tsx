@@ -4,9 +4,9 @@ import { createStore, reconcile } from "solid-js/store"
 import { Tabs } from "@ark-ui/solid/tabs"
 import {
   Boxes, CalendarDays, ChartNoAxesGantt, ChartSpline, CheckCheck, ChevronRight, Clock3, Database, ListFilter,
-  Moon, Network, PanelLeft, Radio, Search, SquareTerminal, Sun, X, Zap,
+  History, Moon, Network, PanelLeft, Radio, Search, SquareTerminal, Sun, X, Zap,
 } from "lucide-solid"
-import { CopyButton, dateTime, Detail, elapsed, label, Log, request, Run, Status, Step, time } from "./model"
+import { CopyButton, dateTime, Detail, elapsed, label, Log, recoveryCount, request, Run, Status, Step, stepStatus, time } from "./model"
 import { Graph } from "./Graph"
 import { Cluster } from "./Cluster"
 import { Pipelines } from "./Pipelines"
@@ -81,12 +81,30 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
   const waitingSignals = createMemo(() => timed().filter(n => n.kind === "signal" && n.status === "waiting"))
   const steps = createMemo(() => nodes().filter(n => n.kind === "step"))
   const items = createMemo(() => artifacts(steps(), detail))
-  const hits = () => steps().filter(n => n.cache?.status === "hit").length
+  const summary = createMemo(() => {
+    let passed = 0, cached = 0, recoveries = 0, unknown = 0
+    let firstUnknown: Step | undefined, firstRecovery: Step | undefined, blocker: Step | undefined
+    for (const step of steps()) {
+      if (step.status === "passed") passed++
+      if (step.cache?.status === "hit") cached++
+      if (step.recoveries) {
+        recoveries += step.recoveries
+        firstRecovery ??= step
+      }
+      if (stepStatus(step, detail) === "unknown") {
+        unknown++
+        firstUnknown ??= step
+        if (step.recovery !== "repeat" || step.recoveries || (step.agent && step.agent !== "local")) blocker ??= step
+      }
+    }
+    return { passed, cached, recoveries, unknown, firstUnknown: blocker ?? firstUnknown, firstRecovery, canResume: !blocker }
+  })
   const active = createMemo(() => {
     if (selected() !== undefined) return selected()
     const list = timed()
-    return (list.find(n => n.status === "failed") || list.find(n => n.status === "running") ||
+    return (summary().firstUnknown || list.find(n => n.status === "failed") || list.find(n => n.status === "running") ||
       list.find(n => n.status === "waiting" && n.deadline === p.run.wakeAt) || waitingSignals()[0] ||
+      summary().firstRecovery ||
       list.reduce<Step | undefined>((a, n) => !a || (a.durationUs || 0) < (n.durationUs || 0) ? n : a, undefined))?.id
   })
   let cursor = 0
@@ -135,7 +153,7 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
     <section class="summary">
       <div class="title">
         <h1>{p.run.name || p.run.id}</h1><Status value={p.run.status} badge />
-        <Show when={p.coordinator && !p.runner && p.run.status === "interrupted"}>
+        <Show when={p.coordinator && !p.runner && p.run.status === "interrupted" && detail.status === "interrupted" && summary().canResume}>
           <button disabled={resuming()} onClick={resume}>Resume</button>
         </Show>
         <Show when={!p.runner && (p.run.status === "waiting" || (p.run.status === "running" && p.run.heartbeat))}>
@@ -157,13 +175,19 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
           <span><CalendarDays />{new Date(at() / 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}, {time(at())}</span>
         </>}</Show>
         <Show when={steps().length || !timed().some(n => n.kind === "signal")}>
-          <span><CheckCheck />{steps().filter(n => n.status === "passed").length} / {steps().length} steps passed</span>
+          <span><CheckCheck />{summary().passed} / {steps().length} steps passed</span>
         </Show>
-        <Show when={hits()}><span><Zap />{hits()} cached</span></Show>
+        <Show when={summary().cached}><span><Zap />{summary().cached} cached</span></Show>
+        <Show when={summary().recoveries}><span><History />{recoveryCount(summary().recoveries)} scheduled</span></Show>
         <Show when={!p.runner}><a class="link" href={analysisHref(p.id)}><ChartSpline />Run analysis</a></Show>
       </div>
       <Show when={error() || detail.error || p.run.status === "interrupted"}>
-        <div class="error">{error() || detail.error || "No recent heartbeat. Dispatched steps may have unknown outcomes."}</div>
+        <div class="error" role="status">{error() || detail.error || <>
+          No recent heartbeat.
+          <Show when={summary().unknown}>{n => <>
+            {" "}{n()} dispatched {n() === 1 ? "step has an unknown outcome" : "steps have unknown outcomes"}.
+          </>}</Show>
+        </>}</div>
       </Show>
     </section>
     <Tabs.Root class="workspace" value={tab()} onValueChange={e => setTab(e.value)} lazyMount>
@@ -174,7 +198,7 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
         <Tabs.Trigger value="Artifacts"><Boxes />Artifacts<small>{items().length}</small></Tabs.Trigger>
       </Tabs.List>
       <Tabs.Content value="Graph">
-        <Graph nodes={graphNodes()} now={p.now} selected={active()} select={select} />
+        <Graph nodes={graphNodes()} now={p.now} run={detail} selected={active()} select={select} />
       </Tabs.Content>
       <Tabs.Content value="Timeline">
         <Timeline nodes={timed()} now={p.now} run={detail} selected={active()} select={select} />
@@ -182,7 +206,7 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
       <Tabs.Content value="Logs"><Logs logs={logs()} nodes={nodes()} /></Tabs.Content>
       <Tabs.Content value="Artifacts"><Artifacts items={items()} /></Tabs.Content>
       <Show when={["Graph", "Timeline"].includes(tab()) && nodes()[(active() || 0) - 1]} keyed>{node =>
-        <Inspector node={node} nodes={nodes()} values={detail.values?.[node.id]} logs={logs()} now={p.now} runEndedAt={detail.endedAt}
+        <Inspector node={node} nodes={nodes()} values={detail.values?.[node.id]} logs={logs()} now={p.now} run={detail}
           close={() => select(0)} select={select} />
       }</Show>
     </Tabs.Root>

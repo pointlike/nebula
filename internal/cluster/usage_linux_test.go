@@ -9,11 +9,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"nebula/internal/engine"
-	"nebula/internal/history"
 	"nebula/internal/local"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
@@ -25,17 +25,7 @@ func TestAgentLiveUsageAndSpool(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	path := filepath.Join(dir, "agent.db")
-	store, err := history.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	ledger, err := OpenLedger(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ledger.Close()
+	ledger, store := testLedger(t)
 	s := scheduler.New(scheduler.Config{})
 	h := NewHub(s, ledger, store)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,9 +55,15 @@ func TestAgentLiveUsageAndSpool(t *testing.T) {
 		case <-tick.C:
 		}
 	}
+	// Check the command's actual environment without printing the key.
+	marker := filepath.Join(dir, "identity")
+	payload, err := json.Marshal(local.Command{Argv: []string{"sh", "-c", `printf %s "$NEBULA_IDEMPOTENCY_KEY" > "$1" && exec sleep 30`, "test", marker}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	assign := engine.Assignment{
 		Run: "job", Agent: "builder", Handler: "exec", Invocation: 7, Attempt: 2,
-		Input: json.RawMessage(`{"argv":["sleep","30"]}`), Options: scheduler.Options{Resources: capacity},
+		Input: payload, Options: scheduler.Options{Resources: capacity},
 	}
 	res, err := h.Offer(ctx, assign)
 	if err != nil {
@@ -118,5 +114,9 @@ func TestAgentLiveUsageAndSpool(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &receipt) != nil || receipt.Outcome == nil ||
 		receipt.Outcome.Usage == nil || *receipt.Outcome.Usage != *u {
 		t.Fatalf("spooled receipt: %s %v", data, err)
+	}
+	want := engine.IdempotencyKey(engine.WithInvocation(ctx, assign.Run, assign.Invocation))
+	if got, err := os.ReadFile(marker); err != nil || string(got) != want || strings.Contains(string(data), want) {
+		t.Fatalf("wrong remote identity or key leaked to receipt: %v", err)
 	}
 }

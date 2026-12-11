@@ -142,6 +142,53 @@ func TestLatestOrdersByAdmissionAndCancelsQueuedWake(t *testing.T) {
 	})
 }
 
+func TestCancelDuringReceiptCheck(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "runs.db")
+	store, err := history.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ledger, err := cluster.OpenLedger(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	c := coordinator{ctx: ctx, scheduler: scheduler.New(scheduler.Config{}), store: store, ledger: ledger, logs: io.Discard}
+	r := &running{ID: "recovering"}
+	if err := c.scheduler.Begin(r.ID, scheduler.Policy{}); err != nil {
+		t.Fatal(err)
+	}
+	prefix := []engine.Event{
+		{Kind: engine.Started, At: 1, Definition: "test"},
+		{Kind: engine.Ready, At: 2, Changes: engine.Changes{Invocations: []engine.Invocation{{ID: 1, Kind: "step", Name: "publish"}}},
+			Attempts: []engine.Attempt{{Invocation: 1, Number: 1, Recovery: "repeat"}}},
+		{Kind: engine.Authorized, At: 3, Authorizations: []engine.Authorization{{Invocation: 1, Number: 1, Agent: "worker"}}},
+	}
+	for i, event := range prefix {
+		if err := store.Append(ctx, r.ID, i, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.resumeInterrupted(ctx, r.ID, len(prefix)); !errors.Is(err, engine.ErrIndeterminate) {
+		t.Fatalf("manual resume bypassed remote receipt check: %v", err)
+	}
+	check, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := c.finish(check, r, engine.ErrIndeterminate); !errors.Is(err, engine.ErrCanceled) {
+		t.Fatalf("cancellation lost: %v", err)
+	}
+	detail, err := (runs.Service{Store: store}).Inspect(ctx, r.ID, false)
+	if err != nil || detail.Status != engine.Canceled || len(detail.Nodes) != 1 {
+		t.Fatalf("expected terminal cancellation: %+v, %v", detail, err)
+	}
+	n := detail.Nodes[0]
+	if n.Failure == nil || n.Failure.Kind != "indeterminate" || n.Recoveries != 0 || n.Agent != "worker" {
+		t.Fatalf("lost uncertainty or scheduled a repeat: %+v", n)
+	}
+}
+
 func TestCoordinatorRemoteWorkspace(t *testing.T) {
 	dir := t.TempDir()
 	db := filepath.Join(dir, "runs.db")

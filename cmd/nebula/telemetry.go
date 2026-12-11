@@ -143,6 +143,10 @@ func (o *observation) live(report *insights.System) {
 		alert("backlog", "A delivery has been pending for more than five minutes. Check paused subscriptions and run capacity.")
 	}
 	if s.Steps.Indeterminate > 0 || s.RecoveryRefusals > 0 {
+		report.Recovery = &insights.RecoveryStats{
+			Retries: s.Steps.Retries, Recoveries: s.Steps.Recoveries,
+			Indeterminate: s.Steps.Indeterminate, Refusals: s.RecoveryRefusals,
+		}
 		alert("recovery", "Attempts with uncertain outcomes recorded since startup. Inspect affected runs before repeating work.")
 	}
 	if s.Dropped > 0 {

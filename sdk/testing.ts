@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { createResolver, type Args, type Kind, type Task } from "../internal/orchestration/sdk.ts"
+import { hash } from "node:crypto"
+import { createResolver, type Args, type Kind, type RecoveryPolicy, type Task } from "../internal/orchestration/sdk.ts"
 import { milliseconds, type Duration, type Retry } from "../internal/orchestration/durable.ts"
 import { checkSignalName, checkSignalText, type Signal } from "../internal/orchestration/events.ts"
 import type { Reference } from "./index.ts"
@@ -14,7 +15,12 @@ export { previewSchedule } from "./preview.ts"
 
 type Target = Reference<unknown[], unknown> | string
 type Info = { readonly id: number, readonly name: string }
-type AttemptInfo = Info & { readonly attempt: number, readonly elapsedMs: number }
+export type AttemptInfo = Info & {
+  readonly attempt: number
+  readonly elapsedMs: number
+  /** Stable across physical attempts of the same invocation in this run. */
+  readonly idempotencyKey: string
+}
 type Fixture<A extends unknown[], O> = O | Error | ((...args: [...A, info: AttemptInfo]) => O | PromiseLike<O>)
 
 export type Override = {
@@ -31,9 +37,17 @@ export type SignalFixture = {
   data: unknown
 }
 
+export type InterruptionFixture = {
+  step: Target
+  after: "execution"
+  /** Interrupt the first matching physical attempt. Defaults to 1. */
+  attempt?: number
+}
+
 type SimulationOptions = {
   overrides?: readonly Override[]
   signals?: readonly SignalFixture[]
+  interruptions?: readonly InterruptionFixture[]
   /** The named run exposed as run.id. Defaults to "simulation". */
   runId?: string
 }
@@ -71,7 +85,28 @@ function signalInbox(fixtures: readonly SignalFixture[]) {
 }
 
 function nameOf(target: Target) {
-  return typeof target === "string" ? target : target[handler]
+  const name = typeof target === "string" ? target : target?.[handler]
+  if (typeof name !== "string" || !name.trim()) throw new TypeError("Expected a step, snapshot, exec or a handler name")
+  return name
+}
+
+function interruptionPlan(fixtures: readonly InterruptionFixture[], handlers: Map<string, Override["run"]>) {
+  if (!Array.isArray(fixtures)) throw new TypeError("Expected an array of interruption fixtures")
+  const plan = new Map<string, Set<number>>()
+  for (const fixture of fixtures) {
+    if (fixture?.after !== "execution" || Object.keys(fixture).some(k => k !== "step" && k !== "after" && k !== "attempt")) {
+      throw new TypeError('Expected an interruption fixture with after: "execution"')
+    }
+    const { step, attempt = 1 } = fixture
+    const name = nameOf(step)
+    if (!Number.isSafeInteger(attempt) || attempt < 1) throw new RangeError("Expected a positive integer interruption attempt")
+    if (!handlers.has(name)) throw new Error(`No mock for interrupted handler "${name}"`)
+    let attempts = plan.get(name)
+    if (!attempts) plan.set(name, attempts = new Set())
+    if (attempts.has(attempt)) throw new Error(`Duplicate interruption for "${name}" attempt ${attempt}`)
+    attempts.add(attempt)
+  }
+  return plan
 }
 
 /** Replace a registered handler with a function, a JSON fixture or a failure. */
@@ -79,10 +114,8 @@ export function mock<A extends unknown[], O>(target: Reference<A, O>, fixture: N
 export function mock<I, O>(target: string, fixture: Fixture<[I], O>): Override
 export function mock<A extends unknown[], O>(target: string, fixture: (...args: A) => O): Override
 export function mock(target: Target, fixture: unknown): Override {
-  const name = nameOf(target)
-  if (!name) throw new TypeError("Expected a step, snapshot, exec or a handler name")
   return {
-    handler: name,
+    handler: nameOf(target),
     run(args, info) {
       if (fixture instanceof Error) throw fixture
       return typeof fixture === "function" ? fixture(...args, info) : fixture
@@ -96,7 +129,7 @@ export type Invocation = Info & {
   parent: number
   data: number[]
   control: number[]
-  status: "pending" | "passed" | "failed" | "blocked"
+  status: "pending" | "passed" | "failed" | "blocked" | "interrupted"
   scheduling?: {
     resources: { cpuMillis: number, memory: number, disk: number }
     requires?: import("../internal/orchestration/scheduling.ts").Requirements
@@ -110,6 +143,7 @@ type Payload<A extends unknown[]> = A extends [] ? null : A extends [infer I] ? 
 export type Call<I, O, A extends unknown[] = Args<I>> = AttemptInfo & { readonly args: A, readonly input: I } & (
   | { readonly status: "passed", readonly output: O, readonly error?: never }
   | { readonly status: "failed", readonly error: unknown, readonly output?: never }
+  | { readonly status: "interrupted", readonly output?: never, readonly error?: never }
 )
 
 type History = Map<string, Call<unknown, unknown, unknown[]>[]>
@@ -130,6 +164,10 @@ runtime.current = () => context.getStore()?.host
 type Request = {
   row: Invocation
   attempt: number
+  idempotencyKey: string
+  interruptions?: Set<number>
+  recovery: RecoveryPolicy
+  recovered?: boolean
   retry?: Retry
   payload: string
   arity: number
@@ -149,11 +187,24 @@ async function invoke(request: Request, run: Override["run"], history: History, 
   const index = records.length++
   const args = (value: unknown) => arity === 0 ? [] : arity === 1 ? [value] : value as unknown[]
   const input = JSON.parse(payload)
-  const info = { id, name, attempt: ++request.attempt, elapsedMs }
+  const info = { id, name, attempt: ++request.attempt, elapsedMs, idempotencyKey: request.idempotencyKey }
   const call = { ...info, input, args: args(input) }
+  const execute = () => run(args(JSON.parse(payload)), info)
+  // Reserve the interruption in dispatch order. Neither a return value nor
+  // a thrown error survives the gap between execution and commit.
+  if (request.interruptions?.delete(info.attempt)) {
+    try { await execute() } catch { /* lost outcome */ }
+    records[index] = { ...call, status: "interrupted" }
+    if (request.recovery === "repeat" && !request.recovered) {
+      request.recovered = true
+      return 0
+    }
+    row.status = "interrupted"
+    return "stop"
+  }
   let eligible = true
   try {
-    const value = await run(args(JSON.parse(payload)), info)
+    const value = await execute()
     eligible = false
     const result = JSON.stringify(value ?? null)
     if (result === undefined) throw new TypeError("Expected a JSON result")
@@ -163,8 +214,9 @@ async function invoke(request: Request, run: Override["run"], history: History, 
   } catch (error) {
     records[index] = { ...call, status: "failed", error }
     const canceled = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)
-    if (eligible && !canceled && retry && info.attempt < retry.attempts) {
-      const multiplier = retry.exponential ? 2 ** (info.attempt - 1) : 1
+    const attempt = request.attempt - (request.recovered ? 1 : 0)
+    if (eligible && !canceled && retry && attempt < retry.attempts) {
+      const multiplier = retry.exponential ? 2 ** (attempt - 1) : 1
       return Math.min(retry.delayMs * multiplier, retry.maxDelayMs)
     }
     row.status = "failed"
@@ -172,7 +224,7 @@ async function invoke(request: Request, run: Override["run"], history: History, 
   }
 }
 
-/** Resolve a lazy production task with the handlers and signals provided by this test. */
+/** Resolve a lazy production task with mock handlers, signals and interruptions. */
 export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}) {
   const { runId = "simulation" } = options
   checkSignalText(runId, "run ID")
@@ -182,6 +234,7 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
     if (handlers.has(handler)) throw new Error(`Duplicate mock for "${handler}"`)
     handlers.set(handler, run)
   }
+  const interruptions = options.interruptions === undefined ? undefined : interruptionPlan(options.interruptions, handlers)
 
   const trace: Invocation[] = []
   const measurements: Measurement[] = []
@@ -234,9 +287,14 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
     schedule(id, raw) {
       trace[id - 1].scheduling = JSON.parse(raw)
     },
-    request(id, payload, arity) {
+    request(id, payload, arity, recovery) {
       return new Promise((resolve, reject) => {
-        queue.push({ row: trace[id - 1], payload, arity, resolve, reject, retry: policies.get(id), attempt: 0 })
+        const row = trace[id - 1]
+        queue.push({
+          row, payload, arity, resolve, reject, retry: policies.get(id), attempt: 0,
+          recovery, interruptions: interruptions?.get(row.handler),
+          idempotencyKey: row.kind === "step" ? hash("sha256", `nebula:step:v1\0${runId}\0${id}`) : "",
+        })
         policies.delete(id)
       })
     },
@@ -278,15 +336,20 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
       permit.used++
     }
     active++
-    void invoke(request, handlers.get(request.row.handler)!, history, elapsedMs).then(delay => {
+    void invoke(request, handlers.get(request.row.handler)!, history, elapsedMs).then(next => {
       active--
+      if (next === "stop") {
+        // Never reject the handler promise: orchestration cannot catch an
+        // unknown result and dispatch follow-up effects.
+        outcome = { status: "failed", error: new Error(`${request.row.name}: unknown result after interruption; refusing to repeat`) }
+      }
       if (permit && group) {
         permit.used--
         if (permit.head < permit.waiting.length && outcome?.status !== "failed") dispatch(permit.waiting[permit.head++])
         if (!permit.used) permits.delete(group.group)
       }
-      if (delay !== undefined && outcome?.status !== "failed") {
-        defer(request, delay)
+      if (typeof next === "number" && outcome?.status !== "failed") {
+        defer(request, next)
       }
       scheduleTurn()
     })
@@ -323,6 +386,10 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
             defer(request, timeoutMs, '{"status":"timeout"}')
           }
           continue
+        }
+        if (request.recovery === "repeat" && row.handler.startsWith("workspace.")) {
+          outcome = { status: "failed", error: new Error("recovery is unavailable in a mutable workspace") }
+          break
         }
         const group = row.scheduling?.concurrency
         if (group) {

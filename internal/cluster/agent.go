@@ -45,9 +45,10 @@ type scopeKey struct {
 	scope engine.ID
 }
 type task struct {
-	offer  frame
-	cancel context.CancelFunc
-	done   chan struct{}
+	offer     frame
+	cancel    context.CancelFunc
+	done      chan struct{}
+	unspooled bool
 }
 
 func (a *Agent) Run(ctx context.Context) error {
@@ -161,6 +162,11 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 	fmt.Fprintf(a.Logs, "Agent %s connected to %s\n", a.Info.ID, a.Server)
 	a.mu.Lock()
 	a.conn = l
+	for id, j := range a.jobs {
+		if j.unspooled {
+			l.send(frame{Type: "completed", Token: id})
+		}
+	}
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
@@ -182,16 +188,19 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 			continue
 		}
 		b, err := os.ReadFile(a.path(entry.Name()))
-		if err != nil && !os.IsNotExist(err) {
-			return err
+		if os.IsNotExist(err) {
+			continue
 		}
 		var m frame
-		if json.Unmarshal(b, &m) == nil && m.Token == entry.Name() && m.Type == "completed" {
-			select {
-			case l.control <- m:
-			case <-l.ctx.Done():
-				return l.ctx.Err()
-			}
+		if err != nil || len(b) >= maxFrame || json.Unmarshal(b, &m) != nil || m.Token != entry.Name() || m.Type != "completed" {
+			// A corrupt receipt is evidence of a protocol failure. Silently
+			// skipping it could turn it into a lost outcome at lease expiry.
+			m = frame{Type: "completed", Token: entry.Name()}
+		}
+		select {
+		case l.control <- m:
+		case <-l.ctx.Done():
+			return l.ctx.Err()
 		}
 	}
 	for {
@@ -225,6 +234,10 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 				j.done = make(chan struct{})
 				a.wg.Go(func() { defer j.cancel(); a.execute(run, j) })
 			} else if j == nil {
+				l.send(frame{Type: "lost", Token: m.Token})
+			}
+		case "probe":
+			if j == nil {
 				l.send(frame{Type: "lost", Token: m.Token})
 			}
 		case "cancel":
@@ -273,6 +286,9 @@ func validToken(id string) bool        { _, err := hex.DecodeString(id); return 
 func (a *Agent) path(id string) string { return filepath.Join(a.Dir, "receipts", id) }
 
 func (a *Agent) accept(m frame) bool {
+	if m.Run != "" && m.Invocation <= 0 {
+		return false
+	}
 	if m.Options == nil || !a.Info.Fits(m.Handler, *m.Options) || m.Options.Resources.CPUMillis <= 0 {
 		return false
 	}
@@ -337,10 +353,16 @@ func (a *Agent) execute(ctx context.Context, job *task) {
 	m := job.offer
 	result, err := a.invoke(ctx, m)
 
-	o := outcome{Output: result.Output, Usage: result.Usage}
-	if err != nil {
+	o := outcome{Usage: result.Usage}
+	switch {
+	case err == nil:
+		o.Output = result.Output
+	case engine.IsInvalidResult(err), errors.Is(err, engine.ErrIndeterminate), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrDiverged):
+		// No valid result to forward; never flatten this into a retryable
+		// handler error or report the execution token as lost.
+	default:
 		o.Error = err.Error()
-		o.Canceled = ctx.Err() != nil
+		o.Canceled = ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, engine.ErrCanceled)
 		var exit interface{ ExitCode() int }
 		if errors.As(err, &exit) {
 			code := exit.ExitCode()
@@ -356,20 +378,23 @@ func (a *Agent) execute(ctx context.Context, job *task) {
 		o.Usage = nil
 		data, err = json.Marshal(receipt)
 	}
+	if err != nil || len(data) >= maxFrame {
+		// Preserve the protocol failure, not an unsendable frame.
+		receipt.Outcome = nil
+		data, err = json.Marshal(receipt)
+	}
 	if err == nil {
 		err = spool(a.path(m.Token), data)
 	}
 	close(job.done)
 	if err != nil {
 		fmt.Fprintf(a.Logs, "cannot preserve completion: %v\n", err)
-		a.mu.Lock()
-		if l := a.conn; l != nil {
-			l.send(frame{Type: "lost", Token: m.Token})
-		}
-		a.mu.Unlock()
-		return
+		// Storage failure is not proof of a lost execution. Report the
+		// unusable receipt even if the session has to reconnect first.
+		receipt.Outcome = nil
 	}
 	a.mu.Lock()
+	job.unspooled = err != nil
 	l := a.conn
 	a.mu.Unlock()
 	if l != nil {
@@ -438,6 +463,9 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 	stderr := &stream{a, m.Token, "stderr", 1 << 20}
 	ctx = local.WithStreams(ctx, stdout, stderr)
 	ctx = engine.WithPlacement(ctx, *m.Options)
+	if m.Run != "" {
+		ctx = engine.WithInvocation(ctx, m.Run, m.Invocation)
+	}
 	if m.Handler == "exec" || m.Handler == "workspace.exec" {
 		ctx = local.WithSampler(ctx, func(_ context.Context, read func() resource.Usage) func() {
 			return a.samples.add(&probe{token: m.Token, read: read})
@@ -454,7 +482,10 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 	r, err := handler(ctx, m.Input)
 	if err == nil && build {
 		var ref *artifact.Ref
-		if err = json.Unmarshal(r.Output, &ref); err == nil && ref != nil {
+		if err = json.Unmarshal(r.Output, &ref); err != nil {
+			return engine.Result{}, engine.ErrIndeterminate
+		}
+		if ref != nil {
 			start := time.Now()
 			err = a.transfer(ctx, *ref, true)
 			transferUs += time.Since(start).Microseconds()

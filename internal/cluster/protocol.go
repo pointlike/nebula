@@ -24,7 +24,9 @@ import (
 	"nebula/internal/scheduler"
 )
 
-const protocol = 1
+// v2 requires invocation identity on named offers. A v1 agent would silently
+// execute the same command without its idempotency key.
+const protocol = 2
 const (
 	heartbeat = 5 * time.Second
 	lease     = 30 * time.Second
@@ -42,6 +44,7 @@ type frame struct {
 	Token       string             `json:"token,omitempty"`
 	TraceParent string             `json:"traceparent,omitempty"`
 	Run         string             `json:"run,omitempty"`
+	Invocation  engine.ID          `json:"invocation,omitempty"`
 	Scope       engine.ID          `json:"scope,omitempty"`
 	Handler     string             `json:"handler,omitempty"`
 	Input       json.RawMessage    `json:"input,omitempty"`
@@ -61,6 +64,18 @@ type outcome struct {
 	Code     *int            `json:"code,omitempty"`
 	Invalid  bool            `json:"invalid,omitempty"`
 	Canceled bool            `json:"canceled,omitempty"`
+}
+
+// Only an explicit negative response to a start or probe confirms loss. An
+// empty or contradictory completion is a protocol failure, never a lost job.
+func (m frame) completion() outcome {
+	if m.Type == "lost" && m.Outcome == nil && m.Error == "" {
+		return outcome{Lost: true}
+	}
+	if m.Type != "completed" || m.Outcome == nil || m.Outcome.Lost || m.Error != "" {
+		return outcome{}
+	}
+	return *m.Outcome
 }
 
 func token() string {
@@ -156,6 +171,16 @@ func (l *link) read() (frame, error) {
 	var m frame
 	err := wsjson.Read(ctx, l.ws, &m)
 	return m, err
+}
+
+func invalidFrame(err error) bool {
+	var syntax *json.SyntaxError
+	var field *json.UnmarshalTypeError
+	switch websocket.CloseStatus(err) {
+	case websocket.StatusProtocolError, websocket.StatusInvalidFramePayloadData, websocket.StatusMessageTooBig:
+		return true
+	}
+	return errors.As(err, &syntax) || errors.As(err, &field) || errors.Is(err, websocket.ErrMessageTooBig)
 }
 
 func Archives(store *artifact.Store) http.HandlerFunc {

@@ -56,6 +56,9 @@ export function Measures(p: { items: [string, JSX.Element, JSX.Element?][] }) {
   </dl>
 }
 
+export type Work = {
+  queueUs: number; executionUs: number; retries: number; recoveries?: number; preemptions: number
+}
 export type SignalStats = { signalWaitUs?: number; signalsReceived?: number; signalsTimedOut?: number }
 
 export function SignalSummary(p: { stats: SignalStats }) {

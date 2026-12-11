@@ -51,7 +51,8 @@ func (s Snapshot) Visit(fn func(name, help, kind string, labels map[string]strin
 
 	counter("nebula_steps_attempts_total", "Step execution attempts.", s.Steps.Attempts)
 	counter("nebula_steps_failed_total", "Failed step attempts.", s.Steps.Failed)
-	counter("nebula_steps_retries_total", "Step retries scheduled, excluding preemption restarts.", s.Steps.Retries)
+	counter("nebula_steps_retries_total", "Step retries scheduled after known failures.", s.Steps.Retries)
+	counter("nebula_steps_recoveries_total", "Step repeats scheduled after missing outcomes.", s.Steps.Recoveries)
 	counter("nebula_steps_preemptions_total", "Step preemptions.", s.Steps.Preemptions)
 	counter("nebula_steps_indeterminate_total", "Step attempts with indeterminate outcomes.", s.Steps.Indeterminate)
 	counter("nebula_steps_cache_hits_total", "Steps satisfied from cache.", s.Steps.CacheHits)

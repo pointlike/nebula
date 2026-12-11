@@ -115,6 +115,11 @@ func resumeDue(ctx context.Context, store *history.SQLite, wake history.Wake, ru
 	if wake.Version <= 0 {
 		return errors.New("invalid wake-up version")
 	}
+	release, err := store.Claim(wake.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var snapshot orchestration.Snapshot
 	if err := json.Unmarshal(wake.Metadata, &snapshot); err != nil {
 		return err

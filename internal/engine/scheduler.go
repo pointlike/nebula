@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"nebula/internal/scheduler"
@@ -64,7 +65,7 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 		return nil, err
 	}
 	for _, cmd := range commands {
-		if cmd.Retry != nil || cmd.restartable() {
+		if cmd.mayRetry() {
 			if s.retries == nil {
 				s.retries = make(map[ID]Command)
 			}
@@ -101,7 +102,7 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 }
 
 func (s *execution) attempt(cmd Command, number int) Attempt {
-	a := Attempt{Invocation: cmd.ID, Number: number, Retry: cmd.Retry, Options: cmd.Options}
+	a := Attempt{Invocation: cmd.ID, Number: number, Retry: cmd.Retry, Options: cmd.Options, Recovery: cmd.Recovery}
 	if s.store != nil {
 		a.InputHash = digest(cmd.Input)
 		if !s.replaying() && !s.private && number == 1 && len(cmd.Input) <= PreviewLimit {
@@ -120,8 +121,8 @@ func (s *execution) timestamp() int64 {
 
 // Commit physical outcomes together in enqueue order. Retryable failures
 // schedule deadlines in the very same checkpoint, without settling JS.
-func (s *execution) complete(ctx context.Context, results []Result) ([]Result, error) {
-	e := Event{Kind: Completed, Results: results}
+func (s *execution) complete(ctx context.Context, results []Result, joined bool) ([]Result, error) {
+	e := Event{Kind: Completed, Results: results, Joined: joined}
 	if s.store == nil && len(s.retries) == 0 {
 		return results, s.trace.complete(e)
 	}
@@ -129,8 +130,13 @@ func (s *execution) complete(ctx context.Context, results []Result) ([]Result, e
 		results = EventAt(s.past, s.version).Results
 	} else if len(s.retries) != 0 {
 		e.At = s.timestamp()
-		for i, r := range results {
-			results[i].RetryAt = s.trace.Nodes[r.Invocation-1].retryAt(e.At, r)
+		for i := range results {
+			r := &results[i]
+			n := &s.trace.Nodes[r.Invocation-1]
+			if r.Failure != nil && r.Failure.lost && n.CanRepeat() {
+				r.Error, r.Failure.Kind = "attempt interrupted: outcome unknown", "interrupted"
+			}
+			r.RetryAt = n.retryAt(e.At, *r)
 		}
 	}
 	if err := s.commit(ctx, e); err != nil {
@@ -190,78 +196,95 @@ func (s *execution) fire(ctx context.Context, timer Timer) ([]Command, []Result,
 	return commands, results, s.commit(ctx, e)
 }
 
+// Consume the recorded prefix up to the next continuation. Only after
+// verifying the last event can we consider outstanding authorizations.
+func (s *execution) replay(ctx context.Context) ([]Result, error) {
+	var delivery []Result
+	for s.replaying() && ctx.Err() == nil {
+		if len(delivery) != 0 && !s.past[s.version].Joined {
+			return delivery, nil
+		}
+		var results []Result
+		var err error
+		switch s.past[s.version].Kind {
+		case Authorized:
+			err = s.replayAuthorization(ctx)
+		case Waiting:
+			if !s.trace.hasWaits() {
+				return nil, ErrDiverged
+			}
+			err = s.commit(ctx, Event{Kind: Waiting, WakeAt: s.trace.deadline()})
+		case Signaled:
+			results, err = s.deliverSignal(ctx, s.past[s.version].Signal)
+		case Fired:
+			if len(s.trace.timers) == 0 {
+				return nil, ErrDiverged
+			}
+			_, results, err = s.fire(ctx, s.trace.timers[0])
+		case Finished:
+			recorded := s.past[s.version]
+			failure := errLiveScope
+			if recorded.Issue != nil && recorded.Issue.Kind == "scheduling" {
+				failure = errors.New(recorded.Failure)
+			} else if recorded.Failure != errLiveScope.Error() {
+				return nil, ErrDiverged
+			}
+			_, err := s.finish(ctx, Turn{}, failure, nil, nil)
+			return nil, err
+		default:
+			results, err = s.complete(ctx, nil, len(delivery) != 0)
+		}
+		if err != nil {
+			return nil, err
+		}
+		delivery = joinDelivery(delivery, results)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.trace.pending != s.trace.queued {
+		return s.reconcilePending(ctx, delivery)
+	}
+	return delivery, nil
+}
+
+func joinDelivery(prior, more []Result) []Result {
+	if len(prior) == 0 {
+		// The history owns the original backing array.
+		return slices.Clip(more)
+	}
+	return append(prior, more...)
+}
+
 // Wait until at least one logical result can be delivered. A recorded
 // delivery always wins over today's wall clock during replay.
 func (s *execution) await(ctx context.Context, commands []Command) ([]Result, error) {
+	if s.version <= len(s.past) {
+		results, err := s.replay(ctx)
+		if err != nil || len(results) != 0 {
+			return results, err
+		}
+		// A wait-only dispatch or retry checkpoint can be the last
+		// recorded event, with no logical result to return to the VM.
+		if s.version == len(s.past) && (s.trace.hasWaits() || s.trace.queued != 0) {
+			if err := s.checkResume(nil); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for ctx.Err() == nil {
-		var results []Result
 		var err error
-		if s.replaying() {
-			switch s.past[s.version].Kind {
-			case Authorized:
-				err = s.replayAuthorization(ctx)
-			case Waiting:
-				if !s.trace.hasWaits() {
-					return nil, ErrDiverged
-				}
-				err = s.commit(ctx, Event{Kind: Waiting, WakeAt: s.trace.deadline()})
-			case Signaled:
-				results, err = s.deliverSignal(ctx, s.past[s.version].Signal)
-			case Fired:
-				if len(s.trace.timers) == 0 {
-					return nil, ErrDiverged
-				}
-				_, results, err = s.fire(ctx, s.trace.timers[0])
-			case Finished:
-				recorded := s.past[s.version]
-				failure := errLiveScope
-				if recorded.Issue != nil && recorded.Issue.Kind == "scheduling" {
-					failure = errors.New(recorded.Failure)
-				} else if recorded.Failure != errLiveScope.Error() {
-					return nil, ErrDiverged
-				}
-				_, err := s.finish(ctx, Turn{}, failure, nil, nil)
-				return nil, err
-			default:
-				results, err = s.complete(ctx, nil)
-			}
-		} else {
-			// A fully recorded replay needs no inbox. Check at the boundary
-			// before allowing any recovered physical work to start.
-			if len(s.trace.signals) != 0 && s.run.Signals == nil {
-				return nil, errSignalReader
-			}
-			// A wait-only dispatch or retry checkpoint can be the last
-			// recorded event, with no logical result to return to the VM.
-			if s.version == len(s.past) && (s.trace.hasWaits() || s.trace.queued != 0 || len(s.receipts) != 0) {
-				if err := s.run.checkResume(s.trace.Nodes, nil); err != nil {
-					return nil, err
-				}
-			}
-			// A continuation from an earlier delivery may declare new work.
-			// Persist the reconciled delivery before admitting any of it.
-			if len(s.receipts) > 0 {
-				s.remember(commands)
-				commands = nil
-				results, err = s.complete(ctx, s.receipts)
-				s.receipts = nil
-				if err != nil || len(results) > 0 {
-					return results, err
-				}
-				continue
-			}
-			commands, err = s.recoverReady(commands)
-			if err != nil {
-				return nil, err
-			}
-			results, err = s.live(ctx, commands)
-			commands = nil
-			// A receipt won the writer lock between polling and claiming.
-			// Only the choice of wake is stale, never resubmit physical work.
-			if errors.Is(err, ErrSignalChanged) {
-				s.signalPollAt = 0
-				continue
-			}
+		commands, err = s.recoverReady(commands)
+		if err != nil {
+			return nil, err
+		}
+		results, err := s.live(ctx, commands)
+		commands = nil
+		// A receipt won the writer lock between polling and claiming.
+		// Only the choice of wake is stale, never resubmit physical work.
+		if errors.Is(err, ErrSignalChanged) {
+			s.signalPollAt = 0
+			continue
 		}
 		if err != nil || len(results) != 0 {
 			return results, err
@@ -294,11 +317,16 @@ func (s *execution) suspend(ctx context.Context, deadline int64) error {
 	}
 	if err := s.commit(ctx, event); err != nil {
 		if errors.Is(err, ErrCanceled) {
-			return errors.Join(err, s.commit(ctx, Event{Kind: Canceled, Failure: context.Canceled.Error(), Issue: classify(context.Canceled)}))
+			return s.cancelClaim(ctx, err)
 		}
 		return err
 	}
 	return &WaitingError{WakeAt: deadline}
+}
+
+func (s *execution) cancelClaim(ctx context.Context, cause error) error {
+	e := Event{Kind: Canceled, Results: s.pool.drain(), Failure: context.Canceled.Error(), Issue: classify(context.Canceled)}
+	return errors.Join(cause, s.commit(ctx, e))
 }
 
 // A refused admission must not strand earlier authorizations. There is
@@ -336,7 +364,7 @@ func (s *execution) live(ctx context.Context, commands []Command) ([]Result, err
 		if ctx.Err() != nil {
 			return nil, s.cancel(ctx, []Result{result})
 		}
-		return s.complete(ctx, []Result{result})
+		return s.complete(ctx, []Result{result}, false)
 	}
 	if len(commands) > 0 {
 		if err := s.submit(ctx, commands); err != nil {
@@ -362,7 +390,7 @@ func (s *execution) live(ctx context.Context, commands []Command) ([]Result, err
 			return nil, s.cancel(ctx, append(results, s.pool.drain()...))
 		}
 		if len(results) != 0 {
-			return s.complete(ctx, results)
+			return s.complete(ctx, results, false)
 		}
 		if alarm == 0 {
 			return nil, nil
@@ -394,6 +422,11 @@ func (s *execution) live(ctx context.Context, commands []Command) ([]Result, err
 		return nil, nil
 	}
 	retry, results, err := s.fire(ctx, s.trace.timers[0])
+	if errors.Is(err, ErrCanceled) {
+		// The store refused the claim; the retry is still waiting in the
+		// trace. Only previously authorized workers need to be drained.
+		return nil, s.cancelClaim(ctx, err)
+	}
 	if err == nil && len(retry) > 0 {
 		err = s.submit(ctx, retry)
 	}

@@ -23,9 +23,9 @@ type Metrics struct {
 		Duration                                          Histogram
 	}
 	Steps struct {
-		Attempts, Failed, Retries, Preemptions, Indeterminate, CacheHits atomic.Uint64
-		PassedLogical, FailedLogical                                     atomic.Uint64
-		Duration, QueueTime                                              Histogram
+		Attempts, Failed, Retries, Recoveries, Preemptions, Indeterminate, CacheHits atomic.Uint64
+		PassedLogical, FailedLogical                                                 atomic.Uint64
+		Duration, QueueTime                                                          Histogram
 	}
 	Signals struct {
 		Registered, Received, TimedOut atomic.Uint64
@@ -86,6 +86,7 @@ type StepStats struct {
 	Attempts      uint64            `json:"attempts"`
 	Failed        uint64            `json:"failed"`
 	Retries       uint64            `json:"retries"`
+	Recoveries    uint64            `json:"recoveries"`
 	Preemptions   uint64            `json:"preemptions"`
 	Indeterminate uint64            `json:"indeterminate"`
 	CacheHits     uint64            `json:"cacheHits"`
@@ -167,7 +168,8 @@ func (m *Metrics) Snapshot(s *scheduler.Scheduler) Snapshot {
 		},
 		Steps: StepStats{
 			Attempts: m.Steps.Attempts.Load(), Failed: m.Steps.Failed.Load(),
-			Retries: m.Steps.Retries.Load(), Preemptions: m.Steps.Preemptions.Load(),
+			Retries: m.Steps.Retries.Load(), Recoveries: m.Steps.Recoveries.Load(),
+			Preemptions:   m.Steps.Preemptions.Load(),
 			Indeterminate: m.Steps.Indeterminate.Load(), CacheHits: m.Steps.CacheHits.Load(),
 			PassedLogical: m.Steps.PassedLogical.Load(), FailedLogical: m.Steps.FailedLogical.Load(),
 			Duration: m.Steps.Duration.Snapshot(), QueueTime: m.Steps.QueueTime.Snapshot(),

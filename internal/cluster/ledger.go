@@ -60,6 +60,9 @@ func (l *Ledger) authorize(ctx context.Context, id, generation string, a engine.
 	return err
 }
 func (l *Ledger) acknowledged(ctx context.Context, agent, token string, h engine.History) bool {
+	if h == nil {
+		return false
+	}
 	var run string
 	var id engine.ID
 	var attempt int
@@ -72,8 +75,9 @@ func (l *Ledger) acknowledged(ctx context.Context, agent, token string, h engine
 	}
 	for _, e := range events {
 		for _, r := range e.Results {
-			if r.Invocation == id && max(1, r.Attempt) == attempt {
-				return r.Failure == nil || r.Failure.Kind != "indeterminate"
+			if r.Invocation == id && r.Attempt == attempt {
+				// A scheduled replacement is not evidence for the old token.
+				return r.Acknowledgeable()
 			}
 		}
 	}
@@ -192,15 +196,33 @@ func (l *Ledger) renew(ctx context.Context, generation string) error {
  ON CONFLICT(generation) DO UPDATE SET expires=excluded.expires`, generation, time.Now().Add(lease).UnixMicro())
 	return err
 }
+
+// A rejected receipt must never age into permission to repeat the effect.
+// Fence just this token, even if its generation keeps renewing other leases.
+func (l *Ledger) invalidate(ctx context.Context, token string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), heartbeat)
+	defer cancel()
+	_, err := l.db.ExecContext(ctx, `UPDATE leases SET expires=-1 WHERE token=?`, token)
+	return err
+}
+
 func (l *Ledger) lookup(ctx context.Context, run string, n engine.Node) (string, time.Time, error) {
-	var id string
+	var id, agent string
 	var expires int64
-	err := l.db.QueryRowContext(ctx, `SELECT token,max(l.expires,coalesce(r.expires,0)) FROM leases l LEFT JOIN renewals r USING(generation)
- WHERE run=? AND invocation=? AND attempt=? AND agent=?`, run, n.ID, n.Attempts, n.Agent).Scan(&id, &expires)
+	err := l.db.QueryRowContext(ctx, `SELECT token,agent,
+ CASE WHEN l.expires<0 THEN l.expires ELSE max(l.expires,coalesce(r.expires,0)) END
+ FROM leases l LEFT JOIN renewals r USING(generation)
+ WHERE run=? AND invocation=? AND attempt=?`, run, n.ID, n.Attempts).Scan(&id, &agent, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", time.Time{}, nil
 	}
-	return id, time.UnixMicro(expires), err
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if expires < 0 || agent != n.Agent || !validToken(id) {
+		return "", time.Time{}, engine.ErrIndeterminate
+	}
+	return id, time.UnixMicro(expires), nil
 }
 
 func (l *Ledger) Hold(ctx context.Context, kind, id string, active bool) error {

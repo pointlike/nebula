@@ -23,6 +23,7 @@ type Work struct {
 	SignalsReceived int    `json:"signalsReceived,omitempty"`
 	SignalsTimedOut int    `json:"signalsTimedOut,omitempty"`
 	Retries         int    `json:"retries"`
+	Recoveries      int    `json:"recoveries,omitempty"`
 	Preemptions     int    `json:"preemptions"`
 	CPUUs           *int64 `json:"cpuUs,omitempty"`
 	PeakMemoryBytes *int64 `json:"peakMemoryBytes,omitempty"`
@@ -80,6 +81,7 @@ func (w *Work) add(v Work) {
 	w.SignalsReceived += v.SignalsReceived
 	w.SignalsTimedOut += v.SignalsTimedOut
 	w.Retries += v.Retries
+	w.Recoveries += v.Recoveries
 	w.Preemptions += v.Preemptions
 	sum(&w.CPUUs, v.CPUUs)
 	sum(&w.ReadBytes, v.ReadBytes)
@@ -150,6 +152,7 @@ func summarize(id string, identity Identity, trace engine.Trace) Analysis {
 		}
 		step := Step{ID: n.ID, Name: prefix[n.Parent] + escape.Replace(n.Name), Status: n.Status, Attempts: n.CompletedAttempts, Agent: n.Agent}
 		step.Preemptions = n.Preemptions
+		step.Recoveries = n.Recoveries
 		// History, when present, includes the latest completed attempt even
 		// during backoff. A restart is not a retry, and a canceled backoff
 		// is not another attempt.
@@ -158,7 +161,7 @@ func summarize(id string, identity Identity, trace engine.Trace) Analysis {
 		}
 		for _, h := range n.History {
 			step.attempt(h.QueuedAt, h.Timing, h.Usage)
-			if h.Number < step.Attempts && h.Status != "preempted" {
+			if h.Number < step.Attempts && h.Status != "preempted" && (h.Failure == nil || h.Failure.Kind != "interrupted") {
 				step.Retries++
 			}
 		}

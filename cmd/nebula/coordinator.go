@@ -134,16 +134,23 @@ func (c *coordinator) resumeInterrupted(ctx context.Context, id string, version 
 	if err != nil {
 		return err
 	}
-	if detail.Status != "interrupted" {
+	if detail.Status != "interrupted" || detail.Version != version {
 		return engine.ErrConflict
 	}
 	for _, n := range detail.Nodes {
-		if n.Status == engine.Dispatched {
-			if c.obs != nil {
-				c.obs.RecoveryRefusals.Add(1)
-			}
-			return engine.ErrIndeterminate
+		// Local authorizations may use the original step's repeat budget.
+		// An outstanding remote lease needs the startup receipt handshake.
+		remote := n.Agent != "" && n.Agent != "local"
+		if n.Status != engine.Dispatched || !remote && n.CanRepeat() {
+			continue
 		}
+		if c.obs != nil {
+			c.obs.RecoveryRefusals.Add(1)
+		}
+		if remote {
+			return fmt.Errorf("%s (attempt %d on %q): %w; remote receipts are reconciled on coordinator startup", n.Name, n.Attempts, n.Agent, engine.ErrIndeterminate)
+		}
+		return fmt.Errorf("%s (attempt %d): %w", n.Name, n.Attempts, engine.ErrIndeterminate)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -284,7 +291,8 @@ func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
 	// group, before replay claims the timer, or just as the VM suspends.
 	// Serialize the final check with operator actions and supersession.
 	var waiting *engine.WaitingError
-	if ctx.Err() != nil && c.ctx.Err() == nil && (errors.Is(err, ctx.Err()) || errors.As(err, &waiting)) {
+	if ctx.Err() != nil && c.ctx.Err() == nil &&
+		(errors.Is(err, ctx.Err()) || errors.Is(err, engine.ErrIndeterminate) || errors.As(err, &waiting)) {
 		err = c.cancelPending(r.ID, ctx.Err())
 	}
 	c.logRun(r.ID, err)
@@ -326,16 +334,28 @@ func (c *coordinator) cancelPending(id string, cause error) error {
 		kind = "timeout"
 	}
 	stop := engine.Event{Kind: engine.Canceled, At: time.Now().UnixMicro(), Failure: cause.Error(), Issue: &engine.Failure{Kind: kind}}
-	// The same trace validator used by replay rejects a terminal event
-	// without results if any authorized attempt is still unaccounted for.
-	if _, err := engine.Inspect(append(events, stop)); err != nil {
+	trace, err := engine.Inspect(events)
+	if err != nil {
 		return fmt.Errorf("%w: %v", engine.ErrIndeterminate, err)
 	}
-	if err := c.store.Append(c.ctx, id, len(events), stop); err != nil {
-		return err
+	// Cancellation during startup can interrupt a receipt check. Record
+	// uncertainty, not a confirmed agent cancellation. Leaving an open
+	// authorization here could repeat it on the next coordinator restart.
+	for i := range trace.Nodes {
+		n := &trace.Nodes[i]
+		if n.Status == engine.Dispatched {
+			stop.Results = append(stop.Results, engine.Result{
+				Invocation: n.ID, Attempt: n.Attempts, Failure: &engine.Failure{Kind: "indeterminate"},
+				Error: "recovery stopped before the outcome was known",
+			})
+		}
 	}
+	var store engine.History = c.store
 	if c.obs != nil {
-		c.obs.canceledRun(id, events[0].At, stop.At, len(events)+1)
+		store = &observedHistory{History: store, o: c.obs, start: trace.StartedAt}
+	}
+	if err := store.Append(c.ctx, id, len(events), stop); err != nil {
+		return err
 	}
 	return errors.Join(engine.ErrCanceled, cause)
 }

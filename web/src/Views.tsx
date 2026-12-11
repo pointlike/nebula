@@ -2,12 +2,13 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
 import { ChevronDown, ChevronUp, Clock3, FileBox, Search, X } from "lucide-solid"
 import {
-  Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, Selection, signalLabel, size, Status,
-  Step, StepIcon, stepStatus, stepTitle, stepType, time, UsageDetails, UsageDisclosure, Values,
+  Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, scheduleKind, Selection, size, Status,
+  Step, StepIcon, stepNote, stepStatus, stepTitle, stepType, time, UsageDetails, UsageDisclosure, Values,
 } from "./model"
 
-export function Timeline(p: Selection & { run: Detail }) {
+export function Timeline(p: Selection) {
   const start = () => p.run.startedAt || 0
+  const live = () => p.run.status === "running" || p.run.status === "waiting"
   const length = () => Math.max(1, (p.run.endedAt || p.now) - start())
   const offset = (at?: number) => `${100 * ((at || start()) - start()) / length()}%`
   return <div class="scroll timeline">
@@ -19,23 +20,24 @@ export function Timeline(p: Selection & { run: Detail }) {
         </div>
         <For each={p.nodes}>{node => {
           const signal = node.kind === "signal"
-          const end = () => node.endedAt || p.run.endedAt || (["running", "waiting"].includes(p.run.status) ? p.now : node.queuedAt)
-          return <button aria-pressed={p.selected === node.id} onClick={() => p.select(node.id)} title={signal ? stepTitle(node) : undefined}>
-            <span classList={{ "signal-label": signal }}><Status value={stepStatus(node)} /><strong>{node.name}
-              <Show when={signal}><span>{signalLabel(node)}</span></Show>
+          const end = () => node.endedAt || p.run.endedAt || (live() ? p.now : undefined)
+          const queueEnd = () => node.startedAt || (live() && (node.status === "dispatched" || node.status === "ready") ? p.now : undefined)
+          return <button aria-pressed={p.selected === node.id} onClick={() => p.select(node.id)} title={stepTitle(node, p.run)}>
+            <span><Status value={stepStatus(node, p.run)} /><strong>{node.name}
+              <Show when={stepNote(node, p.run)}>{note => <span>{note()}</span>}</Show>
             </strong></span>
             <div class="track">
-              <For each={!signal && node.history?.filter(a => a.number < (node.attempts || 0))}>{attempt =>
+              <For each={!signal && node.history?.filter(a => a.startedAt && a.endedAt && a.number < (node.attempts || 0))}>{attempt =>
                 <i class={`bar ${attempt.status}`} title={`Attempt ${attempt.number} · ${elapsed(attempt, p.now)}`} style={{
                   left: offset(attempt.startedAt), right: `calc(100% - ${offset(attempt.endedAt)})`,
                 }} />
               }</For>
-              <Show when={!signal && node.queuedAt}>
-                <i class="queue" title={`Queued ${duration(node.queueUs ?? (end()! - node.queuedAt!))}`} style={{
-                  left: offset(node.queuedAt), right: `calc(100% - ${offset(node.startedAt || end())})`,
+              <Show when={!signal && node.queuedAt && queueEnd()}>{until =>
+                <i class="queue" title={`Queued ${duration(node.queueUs ?? (until() - node.queuedAt!))}`} style={{
+                  left: offset(node.queuedAt), right: `calc(100% - ${offset(until())})`,
                 }} />
-              </Show>
-              <Show when={node.startedAt}>
+              }</Show>
+              <Show when={node.startedAt && end()}>
                 <i class={signal ? "bar signal" : `bar ${node.status}`} title={signal ? undefined : `${node.name} · ${elapsed(node, p.now)}`} style={{
                   left: offset(node.startedAt), right: `calc(100% - ${offset(end())})`,
                 }} />
@@ -147,10 +149,62 @@ function Payload(p: { value: unknown; fallback: string }) {
   </Show>
 }
 
-export function Inspector(p: {
-  node: Step; values?: Values; logs: Log[]; now: number; runEndedAt?: number; nodes: Step[]; select: (id: number) => void; close: () => void
+function recoveryPolicy(node: Step) {
+  return node.recovery === "repeat" ? `Repeat · ${node.recoveries ?? 0} of 1 used` : "Stop · no repeats allowed"
+}
+
+function RecoveryDetails(p: { node: Step; pending: boolean }) {
+  function decision() {
+    if (p.node.recovery !== "repeat") return "Without a verified result, recovery stops. This step was not marked safe to repeat."
+    if (p.node.recoveries) return "Without a verified result, recovery stops. The one allowed repeat has already been used."
+    return "If the result is lost, this step may run once more."
+  }
+  return <section class="recovery" aria-label="Step recovery">
+    <div>
+      <strong>Attempt {p.node.attempts ?? "—"}</strong>
+      <span>Prior agent: {p.node.agent || "local"}</span>
+      <span>Recovery policy: {recoveryPolicy(p.node)}</span>
+      <Show when={p.node.authorizedAt}>{at => <span>Authorized: {dateTime(at())}</span>}</Show>
+    </div>
+    <Show when={p.pending} fallback={
+      <p>Outcome unknown. This attempt may have taken effect. An indeterminate failure does not schedule a recovery repeat.</p>
+    }>
+      <p>This attempt may have taken effect. {p.node.agent && p.node.agent !== "local" && "The coordinator checks for a receipt on restart. "}{decision()}</p>
+    </Show>
+  </section>
+}
+
+function AttemptHistory(p: { node: Step }) {
+  return <ol class="attempts" aria-label="Attempt history">
+    <For each={p.node.history}>{attempt => {
+      const kind = () => scheduleKind(attempt)
+      return <li>
+        <Status value={kind() === "Recovery" ? "interrupted" : attempt.status} />
+        <strong>Attempt {attempt.number} · {attempt.agent || "local"}</strong>
+        <span>{attempt.startedAt && attempt.endedAt
+          ? `${time(attempt.startedAt)} · ${duration(attempt.endedAt - attempt.startedAt)}` : "Timing unavailable"}</span>
+        <Show when={kind() === "Recovery"} fallback={
+          <Show when={attempt.error}><span>{attempt.failure?.kind} {attempt.failure?.exitCode} · {attempt.error}</span></Show>
+        }>
+          <span>Interrupted · outcome unknown</span>
+        </Show>
+        <Show when={attempt.retryAt}>{at =>
+          <span>{kind() === "Recovery" ? "Recovery repeat" : kind()} scheduled for {dateTime(at())} · Attempt {attempt.number + 1}</span>
+        }</Show>
+        <Show when={attempt.usage}>{usage =>
+          <UsageDisclosure usage={usage()} summary="Resources & timing" open={attempt.number === p.node.attempts} />
+        }</Show>
+      </li>
+    }}</For>
+  </ol>
+}
+
+export function Inspector(p: Selection & {
+  node: Step; values?: Values; logs: Log[]; close: () => void
 }) {
   const [expanded, setExpanded] = createSignal(false)
+  const status = () => stepStatus(p.node, p.run)
+  const uncertain = () => status() === "unknown" || p.node.failure?.kind === "indeterminate"
   const actions = <div class="actions">
     <button class="icon" title={expanded() ? "Collapse inspector" : "Expand inspector"} onClick={() => setExpanded(!expanded())}>
       <Show when={expanded()} fallback={<ChevronUp />}><ChevronDown /></Show>
@@ -165,7 +219,7 @@ export function Inspector(p: {
 
   if (p.node.kind === "signal") return <section class="inspector signal-wait" classList={{ expanded: expanded() }}>
     <div class="inspector-head">
-      <div class="step-title"><StepIcon node={p.node} /><strong>Signal wait</strong><Status value={stepStatus(p.node)} badge /></div>
+      <div class="step-title"><StepIcon node={p.node} /><strong>Signal wait</strong><Status value={status()} badge /></div>
       {actions}
     </div>
     <div class="scroll">
@@ -177,7 +231,7 @@ export function Inspector(p: {
         }</Show></dd></div>
         <div><dt>Deadline</dt><dd>{p.node.deadline ? dateTime(p.node.deadline) : "—"}</dd></div>
         <div><dt>Started</dt><dd>{p.node.startedAt ? dateTime(p.node.startedAt) : "—"}</dd></div>
-        <div><dt>Elapsed</dt><dd>{elapsed(p.node, p.now, p.runEndedAt)}</dd></div>
+        <div><dt>Elapsed</dt><dd>{elapsed(p.node, p.now, p.run.endedAt)}</dd></div>
         {dependencies}
       </dl>
     </div>
@@ -192,7 +246,7 @@ export function Inspector(p: {
   return <Tabs.Root class="inspector" classList={{ expanded: expanded() }} defaultValue="Overview" lazyMount>
     <div class="inspector-head">
       <div class="step-title"><StepIcon node={p.node} /><strong title={p.node.name}>{p.node.name}</strong>
-        <Status value={p.node.status} badge />
+        <Status value={status()} badge />
         <span class="elapsed">{elapsed(p.node, p.now)}</span>
       </div>
       <Tabs.List>
@@ -203,28 +257,13 @@ export function Inspector(p: {
       {actions}
     </div>
     <Tabs.Content value="Overview" class="scroll">
+      <Show when={uncertain()}><RecoveryDetails node={p.node} pending={status() === "unknown"} /></Show>
       <Show when={p.node.deadline}>{deadline =>
         <div class="deadline"><Clock3 />
-          {p.node.kind === "timer" ? "Deadline" : `Retry ${1 + (p.node.attempts || 0)} due`} · {dateTime(deadline())}
+          {p.node.kind === "timer" ? "Deadline" : `${scheduleKind(p.node.history?.at(-1) ?? p.node)} · Attempt ${1 + (p.node.attempts || 0)} due`} · {dateTime(deadline())}
         </div>
       }</Show>
-      <Show when={p.node.history?.length}>
-        <div class="attempts">
-          <For each={p.node.history}>{attempt =>
-            <div>
-              <Status value={attempt.status} /><strong>Attempt {attempt.number}{attempt.agent && ` · ${attempt.agent}`}</strong>
-              <span>{attempt.startedAt ? time(attempt.startedAt) : "—"} · {elapsed(attempt, p.now)}</span>
-              <Show when={attempt.error}><span>{attempt.failure?.kind} {attempt.failure?.exitCode} · {attempt.error}</span></Show>
-              <Show when={attempt.retryAt}>{at =>
-                <span>Retry scheduled for {dateTime(at())}</span>
-              }</Show>
-              <Show when={attempt.usage}>{usage =>
-                <UsageDisclosure usage={usage()} summary="Resources & timing" open={attempt.number === p.node.attempts} />
-              }</Show>
-            </div>
-          }</For>
-        </div>
-      </Show>
+      <Show when={p.node.history?.length}><AttemptHistory node={p.node} /></Show>
       <Show when={p.node.error && !p.node.history?.length}>
         <div class="error">{p.node.failure && <strong>{label(p.node.failure!.kind)} {p.node.failure?.exitCode} · </strong>}{p.node.error}</div>
       </Show>
@@ -244,7 +283,11 @@ export function Inspector(p: {
           }</Show>
           <Show when={p.node.options?.concurrency?.group}>{key => <div><dt>Permit</dt><dd>{key()}</dd></div>}</Show>
           <div><dt>Queue time</dt><dd>{p.node.startedAt ? duration(p.node.queueUs || 0) : "—"}</dd></div>
-          <div><dt>Attempts</dt><dd>{p.node.attempts || 0}{p.node.retry && ` / ${p.node.retry.attempts + (p.node.preemptions || 0)}`}</dd></div>
+          <div><dt>Attempts</dt><dd>{p.node.attempts || 0}</dd></div>
+          <Show when={p.node.retry}>{retry => <div><dt>Retry limit</dt><dd>{retry().attempts - 1}</dd></div>}</Show>
+          <Show when={!uncertain() && p.node.recovery === "repeat"}>
+            <div><dt>Recovery policy</dt><dd>{recoveryPolicy(p.node)}</dd></div>
+          </Show>
           <Show when={p.node.preemptions}><div><dt>Preemptions</dt><dd>{p.node.preemptions}</dd></div></Show>
         </Show>
         {dependencies}

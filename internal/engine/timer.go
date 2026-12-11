@@ -10,7 +10,8 @@ import (
 
 const maxDelayMs = 36500 * 24 * 60 * 60 * 1000
 
-// Retry limits total physical attempts, including the first one.
+// Retry limits ordinary attempts, including the first one. Preemptions
+// and recovery repeats have independent budgets.
 type Retry struct {
 	Attempts    int   `json:"attempts"`
 	DelayMs     int64 `json:"delayMs"`
@@ -23,14 +24,17 @@ func (r *Retry) valid() bool {
 		r.DelayMs >= 0 && r.DelayMs <= maxDelayMs && r.MaxDelayMs >= 0 && r.MaxDelayMs <= maxDelayMs)
 }
 
-// Only a recorded handler or process failure can release another attempt.
-// Missing outcomes, cancellation and protocol errors are never retryable.
+// Restarts and recoveries share the timer queue but neither consumes an
+// ordinary retry nor advances its backoff.
 func (n *Node) retryAt(at int64, result Result) int64 {
+	if result.Failure != nil && result.Failure.Kind == "interrupted" && n.CanRepeat() {
+		return at
+	}
 	if result.Failure != nil && result.Failure.Kind == "preempted" && n.Options != nil && n.Options.Preemption == "restart" && n.Preemptions < scheduler.MaxPreemptions {
 		return at
 	}
 	p := n.Retry
-	attempt := n.Attempts - n.Preemptions
+	attempt := n.Attempts - n.Preemptions - n.Recoveries
 	if p == nil || attempt >= p.Attempts || result.Error == "" || result.Failure == nil {
 		return 0
 	}

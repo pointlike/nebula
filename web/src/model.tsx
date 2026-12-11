@@ -1,6 +1,6 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
-  Ban, Check, Circle, Clock3, ClockAlert, Copy, Folder, GitMerge, LoaderCircle, Package, Radio,
+  Ban, Check, Circle, CircleHelp, Clock3, ClockAlert, Copy, Folder, GitMerge, LoaderCircle, Package, Radio,
   SquareFunction, Terminal, Workflow, X,
 } from "lucide-solid"
 
@@ -20,6 +20,7 @@ export type Usage = {
 export type Step = Times & {
   id: number; name: string; kind: string; handler?: string; parent?: number
   agent?: string; authorizedAt?: number; preemptions?: number
+  recovery?: "stop" | "repeat"; recoveries?: number
   options?: { resources?: { cpuMillis: number, memory: number, disk: number }; concurrency?: { group?: string } }
   data?: number[]; control?: number[]; queuedAt?: number; attempts?: number
   queueUs?: number; durationUs?: number; error?: string
@@ -34,7 +35,7 @@ export type Detail = Times & {
 }
 export type Log = { id: number; attempt?: number; at: number; stream: string; text: string }
 export type Artifact = { kind: "tree"; digest: string; size: number }
-export type Selection = { nodes: Step[]; selected?: number; select: (id: number) => void; now: number }
+export type Selection = { run: Times; nodes: Step[]; selected?: number; select: (id: number) => void; now: number }
 
 export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options)
@@ -105,16 +106,39 @@ export const dateTime = (us: number) => new Date(us / 1000).toLocaleString()
 export const time = (us: number) => new Date(us / 1000).toLocaleTimeString("en-GB")
 export function label(status: string) {
   if (status === "ready" || status === "dispatched") return "Queued"
+  if (status === "unknown") return "Outcome unknown"
   if (status === "timeout") return "Timed out"
   return status[0].toUpperCase() + status.slice(1)
 }
 
-// A signal wait can pass with either outcome, including a timeout.
-export const stepStatus = (node: Step) => node.signalStatus ?? node.status
-export const signalLabel = (node: Step) => `Signal · ${label(stepStatus(node))}`
-export function stepTitle(node: Step) {
-  if (node.kind !== "signal") return `${node.name} · ${label(node.status)}`
-  return `${node.name} · ${signalLabel(node)}\nKey: ${node.signalKey ?? "—"}` +
+// A stale heartbeat leaves authorized work uncertain. Ready work is still queued.
+export function stepStatus(node: Step, run: Times) {
+  if (node.status === "dispatched" && run.status === "interrupted" && !run.endedAt && !node.endedAt && !node.failure) return "unknown"
+  return node.signalStatus ?? node.status
+}
+
+// All three paths use retryAt. The cause belongs to the preceding attempt.
+export function scheduleKind(attempt: Attempt | Step) {
+  if (attempt.failure?.kind === "interrupted" || attempt.status === "interrupted") return "Recovery"
+  if (attempt.failure?.kind === "preempted" || attempt.status === "preempted") return "Restart"
+  return "Retry"
+}
+
+export const recoveryCount = (n: number) => `${n} ${n === 1 ? "recovery" : "recoveries"}`
+
+export function stepNote(node: Step, run: Times) {
+  if (node.kind === "signal") return `Signal · ${label(stepStatus(node, run))}`
+  if (stepStatus(node, run) === "unknown" || node.failure?.kind === "indeterminate") return label("unknown")
+  if (node.recoveries) return recoveryCount(node.recoveries)
+}
+
+export function stepTitle(node: Step, run: Times) {
+  const note = stepNote(node, run)
+  if (node.kind !== "signal") {
+    const status = label(stepStatus(node, run))
+    return `${node.name} · ${status}` + (note && note !== status ? ` · ${note}` : "")
+  }
+  return `${node.name} · ${note}\nKey: ${node.signalKey ?? "—"}` +
     (node.deadline ? `\nDeadline: ${dateTime(node.deadline)}` : "")
 }
 
@@ -122,6 +146,7 @@ export function Status(p: { value: string; badge?: boolean }) {
   return <span class={`state ${p.value} ${p.badge ? "badge" : ""}`} title={label(p.value)}>
     <Switch fallback={<Circle />}>
       <Match when={p.value === "passed" || p.value === "received"}><Check /></Match>
+      <Match when={p.value === "unknown"}><CircleHelp /></Match>
       <Match when={p.value === "timeout"}><ClockAlert /></Match>
       <Match when={p.value === "failed"}><X /></Match>
       <Match when={p.value === "running"}><LoaderCircle class="spin" /></Match>

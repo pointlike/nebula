@@ -73,7 +73,8 @@ type LogPage struct {
 
 type Detail struct {
 	engine.Trace
-	Values map[engine.ID]Values `json:"values,omitempty"`
+	Version int                  `json:"-"`
+	Values  map[engine.ID]Values `json:"values,omitempty"`
 }
 
 type Values struct {
@@ -85,6 +86,11 @@ type Values struct {
 }
 
 const staleAfter = 5 * time.Second
+
+// Interrupted is a display hint for an unfinished run, never an execution grant.
+func (a Activity) Interrupted(startedAt int64) bool {
+	return max(startedAt, a.At) < time.Now().Add(-staleAfter).UnixMicro()
+}
 
 func (s Service) List(ctx context.Context) ([]Summary, error) {
 	list, err := s.Store.List(ctx)
@@ -119,13 +125,13 @@ func (s Service) Inspect(ctx context.Context, id string, values bool) (Detail, e
 		if err != nil {
 			return Detail{}, err
 		}
-		if max(trace.StartedAt, live.At) < time.Now().Add(-staleAfter).UnixMicro() {
+		if live.Interrupted(trace.StartedAt) {
 			trace.Status = "interrupted"
 		} else {
 			applyProgress(trace.Nodes, live.Progress)
 		}
 	}
-	detail := Detail{Trace: trace}
+	detail := Detail{Trace: trace, Version: len(events)}
 	if values {
 		detail.Values = make(map[engine.ID]Values)
 		for i := range events {

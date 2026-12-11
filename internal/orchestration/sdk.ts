@@ -8,6 +8,18 @@ type Pending<T> = { id: number, output: Promise<T> }
 export type Task<T> = PromiseLike<T> & { [schedule](parent: number): Pending<T> }
 export type Args<I> = [I] extends [void] ? [] : [input: I]
 export type Inputs<A extends unknown[]> = { [K in keyof A]: A[K] | Task<A[K]> }
+export type RecoveryOptions = {
+  /** If the result is unknown, stop (default) or repeat this invocation once. */
+  recovery?: "stop" | "repeat"
+}
+export type RecoveryPolicy = "" | "repeat"
+
+// Keep the default policy absent on the wire, including an explicit "stop".
+export function recoveryPolicy(recovery: RecoveryOptions["recovery"]): RecoveryPolicy {
+  if (recovery === undefined || recovery === "stop") return ""
+  if (recovery !== "repeat") throw new RangeError("recovery must be stop or repeat")
+  return recovery
+}
 
 export function createResolver() {
   // Keep the most recent explicit observation per pipeline. A join represents
@@ -70,7 +82,7 @@ export async function input(id: number, values: unknown[]) {
   }
 }
 
-export async function request<T>(id: number, name: string, value: unknown, arity = 1): Promise<T> {
+export async function request<T>(id: number, name: string, value: unknown, arity = 1, recovery: RecoveryPolicy = ""): Promise<T> {
   let payload: string
   try {
     payload = JSON.stringify(value)
@@ -81,7 +93,7 @@ export async function request<T>(id: number, name: string, value: unknown, arity
   }
   // Only the test adapter needs the arity: a single array and a tuple have
   // identical wire representations. Go receives one JSON payload either way.
-  const output = await hooks.__nebulaRequest(id, payload, arity).catch(message => {
+  const output = await hooks.__nebulaRequest(id, payload, arity, recovery).catch(message => {
     throw new Error(`${name}: ${message}`)
   })
   return JSON.parse(output)

@@ -102,7 +102,7 @@ func (s *execution) recoverReady(commands []Command) ([]Command, error) {
 		}
 		n := &s.trace.Nodes[cmd.ID-1]
 		if s.run.Steps[n.target()] == nil {
-			if cmd.Retry != nil {
+			if cmd.mayRetry() {
 				return nil, fmt.Errorf("missing handler for retry of invocation %d", cmd.ID)
 			}
 			if err := s.run.bind(s.trace.Nodes, nil, nil, &n.Invocation); err != nil {
@@ -282,7 +282,7 @@ func (s *execution) authorize(ctx context.Context, batch []proposal) error {
 				n.Status, n.Agent, n.AuthorizedAt = Ready, "", 0
 				s.trace.queued++
 			}
-			return errors.Join(err, s.commit(ctx, Event{Kind: Canceled, Results: s.pool.drain(), Failure: context.Canceled.Error(), Issue: classify(context.Canceled)}))
+			return s.cancelClaim(ctx, err)
 		}
 		return err
 	}

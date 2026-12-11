@@ -36,6 +36,7 @@ type peer struct {
 	conn         *link
 	generation   string
 	registered   bool
+	draining     []string
 	disconnected *time.Timer
 	expired      chan struct{}
 	pending      map[string]*offer
@@ -46,6 +47,8 @@ type offer struct {
 	complete chan outcome
 	started  bool
 	stopping bool
+	faulted  bool
+	verified bool
 	log      func(string, string)
 	live     *LiveUsage
 }
@@ -95,6 +98,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		return
 	}
 	p.conn = l
+	p.draining = hello.Tokens
 	if p.disconnected != nil {
 		p.disconnected.Stop()
 		p.disconnected = nil
@@ -109,12 +113,14 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	}
 	h.mu.Lock()
 	if !resume {
+		p.draining = nil
 		if err := h.Scheduler.RegisterDrained(a, h.drained[a.ID]); err != nil {
 			h.mu.Unlock()
 			return
 		}
 		p.registered = true
 	} else {
+		p.draining = nil
 		known := make(map[string]bool, len(hello.Tokens))
 		for _, id := range hello.Tokens {
 			known[id] = true
@@ -123,13 +129,12 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 			if o.live != nil {
 				o.live.At = 0 // Wait for this connection's first sample.
 			}
-			// A lost start message cannot be retransmitted blindly.
+			// The agent replays its spool before reading probes. An omitted
+			// token alone is not proof of loss, nor permission to resend start.
 			if o.started && !known[id] {
-				select {
-				case o.complete <- outcome{Lost: true}:
-				default:
-				}
-			} else if o.stopping {
+				l.send(frame{Type: "probe", Token: id})
+			}
+			if o.stopping {
 				l.send(frame{Type: "cancel", Token: id})
 			}
 		}
@@ -137,6 +142,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		// response, stop the orphan before taking on more work.
 		for _, id := range hello.Tokens {
 			if p.pending[id] == nil && validToken(id) {
+				p.draining = append(p.draining, id)
 				l.send(frame{Type: "cancel", Token: id})
 			}
 		}
@@ -146,13 +152,23 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	for {
 		m, err := l.read()
 		if err != nil {
-			return
+			// A receipt with an undecodable field is still evidence for
+			// its token. Do not turn it into absence at lease expiry.
+			if m.Type == "completed" && validToken(m.Token) {
+				m = frame{Type: "completed", Token: m.Token}
+			} else {
+				if invalidFrame(err) {
+					h.noteFault(p)
+				}
+				return
+			}
 		}
 		if time.Since(renewed) >= heartbeat {
 			h.mu.Lock()
 			busy := len(p.pending) > 0
 			h.mu.Unlock()
 			if busy && h.Ledger.renew(r.Context(), p.generation) != nil {
+				h.noteFault(p)
 				return
 			}
 			renewed = time.Now()
@@ -164,13 +180,14 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 			continue
 		}
 		if !validToken(m.Token) {
+			h.noteFault(p)
 			return
 		}
 		h.mu.Lock()
 		o := p.pending[m.Token]
-		if missing := h.missing[m.Token]; missing != nil && m.Type == "completed" && m.Outcome != nil && missing.agent == p.id && time.Now().Before(missing.expires) {
+		if missing := h.missing[m.Token]; missing != nil && m.Type == "completed" && missing.agent == p.id && time.Now().Before(missing.expires) {
 			select {
-			case missing.result <- *m.Outcome:
+			case missing.result <- m.completion():
 			default:
 			}
 			h.mu.Unlock()
@@ -187,19 +204,11 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 				if o.started && o.log != nil && (m.Stream == "stdout" || m.Stream == "stderr") {
 					o.log(m.Stream, m.Text)
 				}
-			case "lost":
+			case "lost", "completed":
 				if o.started {
 					o.live = nil
 					select {
-					case o.complete <- outcome{Lost: true}:
-					default:
-					}
-				}
-			case "completed":
-				if m.Outcome != nil && o.started {
-					o.live = nil
-					select {
-					case o.complete <- *m.Outcome:
+					case o.complete <- m.completion():
 					default:
 					}
 				}
@@ -211,6 +220,23 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 			if h.Ledger.acknowledged(r.Context(), p.id, m.Token, h.History) {
 				l.send(frame{Type: "ack", Token: m.Token})
 			}
+		}
+	}
+}
+
+// A protocol or lease-store failure without a usable token is not evidence
+// of transport loss. Keep waiting for receipts, but fail closed on expiry.
+func (h *Hub) noteFault(p *peer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, o := range p.pending {
+		if o.started {
+			o.faulted = true
+		}
+	}
+	for _, m := range h.missing {
+		if m.agent == p.id && time.Now().Before(m.expires) {
+			m.faulted = true
 		}
 	}
 }
@@ -309,7 +335,7 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		return engine.Reservation{}, engine.ErrOfferLost
 	}
 	id := token()
-	o, err := h.request(ctx, p, frame{Type: "offer", Token: id, Run: a.Run, Handler: a.Handler, Input: a.Input, Options: &a.Options, Scope: a.Scope})
+	o, err := h.request(ctx, p, frame{Type: "offer", Token: id, Run: a.Run, Invocation: a.Invocation, Handler: a.Handler, Input: a.Input, Options: &a.Options, Scope: a.Scope})
 	if err != nil {
 		return engine.Reservation{}, err
 	}
@@ -337,13 +363,24 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		o.started = p.conn == o.link && p.conn.send(frame{Type: "start", Token: id, TraceParent: parent})
 		h.mu.Unlock()
 		if !o.started {
-			return engine.Result{}, engine.ErrIndeterminate
+			// The start was never enqueued, even if the socket changed
+			// between acceptance and the durable authorization.
+			return engine.Result{}, lostOutcome(ctx)
 		}
 		var result outcome
 		select {
 		case result = <-o.complete:
 		case <-p.expired:
-			return engine.Result{}, engine.ErrIndeterminate
+			// A queued completion precedes disconnection and wins the race.
+			select {
+			case result = <-o.complete:
+			default:
+				if !o.faulted {
+					h.mu.Lock()
+					defer h.mu.Unlock()
+					return engine.Result{}, h.missingOutcome(ctx, a.Agent, id, time.Time{})
+				}
+			}
 		case <-ctx.Done():
 			h.mu.Lock()
 			o.stopping = true
@@ -357,7 +394,17 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 				return engine.Result{}, engine.ErrIndeterminate
 			}
 		}
-		if !result.Lost && result.Error == "" {
+		if result.Lost {
+			h.mu.Lock()
+			faulted := o.faulted
+			h.mu.Unlock()
+			if !faulted {
+				return engine.Result{}, lostOutcome(ctx)
+			}
+		}
+		r, err := h.decodeReceipt(ctx, id, a.Handler, result)
+		o.verified = !errors.Is(err, engine.ErrIndeterminate)
+		if err == nil {
 			h.Scheduler.Remember(a.Agent, InputDigest(a.Handler, a.Input))
 			if a.Handler == "exec" || a.Handler == "workspace.snapshot" {
 				var ref struct{ Digest string }
@@ -366,10 +413,13 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 				}
 			}
 		}
-		return h.decode(ctx, a.Handler, result)
+		return r, err
 	}
 	// The engine calls this only after the authoritative result commit.
 	committed := func() {
+		if !o.verified {
+			return
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if p.conn != nil {

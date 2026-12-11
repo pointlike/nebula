@@ -16,6 +16,7 @@ import (
 
 type SQLite struct {
 	db        *sql.DB
+	path      string
 	stats     statsCursor
 	analytics bool
 	// OnWaitingCanceled observes a committed terminal event written directly
@@ -94,7 +95,7 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{db: db}, nil
+	return &SQLite{db: db, path: abs}, nil
 }
 
 func (s *SQLite) Close() error { return s.db.Close() }
@@ -166,10 +167,10 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 			return err
 		}
 	}
-	switch event.Kind {
-	case engine.Waiting, engine.Authorized:
-		// A cancellation can race a suspension or an execution fence.
-		// Serialize the check with the same write as the journal event.
+	// A standalone firing authorizes the retry or recovery itself.
+	// Scheduled attempts have a separate authorization fence.
+	authorizes := event.Kind == engine.Authorized || event.Kind == engine.Fired && !event.Queued && len(event.Attempts) != 0
+	if event.Kind == engine.Waiting || authorizes {
 		var canceled bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity WHERE run=? AND cancel=1)`, id).Scan(&canceled); err != nil {
 			return err
@@ -177,9 +178,9 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 		if canceled {
 			return engine.ErrCanceled
 		}
-		if event.Kind == engine.Authorized {
-			break
-		}
+	}
+	switch event.Kind {
+	case engine.Waiting:
 		// A receipt may have committed between the owner's last inbox
 		// check and suspension. Keep the replayable WakeAt unchanged.
 		_, err = tx.ExecContext(ctx, `INSERT INTO wakeups(run,seq,ready,profile,metadata)

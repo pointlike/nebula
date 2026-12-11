@@ -42,10 +42,13 @@ func TestPreTelemetryBundleDigests(t *testing.T) {
 	if _, err := project.PinProject(t.Context()); err != nil {
 		t.Fatalf("pre-telemetry project: %v", err)
 	}
-	if entry.Digest != "e7649642281dbc88584802bf24f9f60bfd957008ce1a48d9987bf6666a10c904" {
-		t.Fatalf("changed pipeline %s", entry.Digest)
+	entry.Digest = "e7649642281dbc88584802bf24f9f60bfd957008ce1a48d9987bf6666a10c904"
+	entry.Input, entry.Timeout = "null", time.Minute
+	p, err := entry.Compile()
+	if err != nil {
+		t.Fatalf("pre-telemetry pipeline: %v", err)
 	}
-	out, err := compile(t, entry.Sources["job.ts"]).Run(t.Context(), nil, nil)
+	out, err := p.Run(t.Context(), nil, nil)
 	if err != nil || !strings.HasSuffix(string(out), `,"undefined"]`) {
 		t.Fatalf("unexpected runtime: %s, %v", out, err)
 	}

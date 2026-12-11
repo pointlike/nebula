@@ -23,7 +23,16 @@ type Alert struct {
 }
 
 type System struct {
-	Live   *Sample  `json:"live,omitempty"`
-	Series []Sample `json:"series"`
-	Alerts []Alert  `json:"alerts"`
+	Live     *Sample        `json:"live,omitempty"`
+	Series   []Sample       `json:"series"`
+	Alerts   []Alert        `json:"alerts"`
+	Recovery *RecoveryStats `json:"recovery,omitempty"`
+}
+
+// Coordinator counters since startup, separate from the sampled gauge series.
+type RecoveryStats struct {
+	Retries       uint64 `json:"retries"`
+	Recoveries    uint64 `json:"recoveries"`
+	Indeterminate uint64 `json:"indeterminate"`
+	Refusals      uint64 `json:"refusals"`
 }

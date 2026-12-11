@@ -5,7 +5,7 @@ import { handler } from "./runtime.ts"
 
 export type { Artifact }
 export type { Workspace, WorkspaceExec, WorkspaceSnapshot } from "../internal/orchestration/workspace.ts"
-export type ExecInput = Omit<Build, "input" | "outputs"> & {
+export type ExecInput = Omit<Build, "input" | "outputs" | "recovery"> & {
   input?: Artifact
   outputs?: Build["outputs"]
 }

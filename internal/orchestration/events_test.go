@@ -54,10 +54,13 @@ func TestPreEventsBundleDigests(t *testing.T) {
 	if _, err := project.PinProject(ctx); err != nil {
 		t.Fatalf("pre-events project: %v", err)
 	}
-	if entry.Digest != "7614a122f6a7e95df828d93a2c0536b17df33da11b6a06c3becc419c0c532c38" {
-		t.Fatalf("changed pipeline %s", entry.Digest)
+	entry.Digest = "7614a122f6a7e95df828d93a2c0536b17df33da11b6a06c3becc419c0c532c38"
+	entry.Input, entry.Timeout = "null", time.Minute
+	p, err := entry.Compile()
+	if err != nil {
+		t.Fatalf("pre-events pipeline: %v", err)
 	}
-	out, err := compile(t, entry.Sources["job.ts"]).Execute(ctx, nil, engine.Run{ID: "named", History: signalStore(t)})
+	out, err := p.Execute(ctx, nil, engine.Run{ID: "named", History: signalStore(t)})
 	if err != nil || !strings.HasSuffix(string(out), `,"undefined"]`) {
 		t.Fatalf("unexpected runtime: %s, %v", out, err)
 	}

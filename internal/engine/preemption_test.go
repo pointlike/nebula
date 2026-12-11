@@ -21,17 +21,20 @@ func TestPreemptionHasSeparateBudgetAndReplays(t *testing.T) {
 	started := make(chan struct{})
 	run.Steps["echo"] = func(ctx context.Context, input json.RawMessage) (engine.Result, error) {
 		switch calls.Add(1) {
-		case 1, 2:
+		case 1, 3:
 			started <- struct{}{}
 			<-ctx.Done()
 			return engine.Result{}, ctx.Err()
-		case 3:
+		case 2:
+			return engine.Result{}, engine.ErrOutcomeLost
+		case 4:
 			return engine.Result{}, errors.New("transient error")
 		default:
 			return engine.Result{Output: input}, nil
 		}
 	}
 	turn := batch(1)
+	turn.Commands[0].Recovery = "repeat"
 	turn.Commands[0].Retry = &engine.Retry{Attempts: 2}
 	turn.Commands[0].Options = &scheduler.Options{Preemption: "restart"}
 	done := make(chan error, 1)
@@ -57,7 +60,8 @@ func TestPreemptionHasSeparateBudgetAndReplays(t *testing.T) {
 	}
 	trace, _ := engine.Inspect(load(t, db))
 	n := trace.Nodes[0]
-	if n.Attempts != 4 || n.Preemptions != 2 || calls.Load() != 4 || n.History[2].Status != "failed" || n.Status != "passed" {
+	if n.Attempts != 5 || n.Preemptions != 2 || n.Recoveries != 1 || calls.Load() != 5 ||
+		n.History[1].Status != "interrupted" || n.History[3].Status != "failed" || n.Status != "passed" {
 		t.Fatalf("unexpected accounting: %+v", n)
 	}
 }

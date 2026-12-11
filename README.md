@@ -566,8 +566,47 @@ or `d` units, such as `"1.5s"`. `delay` defaults to zero and `backoff` to
 
 Steps make one attempt by default. Opt in only for operations that can
 safely be repeated. Cancellations, timeouts and invalid step inputs or
-outputs do not trigger retries. A crash can leave a command's outcome unknown;
-Nebula stops in that case even when retries are enabled.
+outputs do not trigger retries. A retry policy alone never repeats a step
+whose outcome is unknown.
+
+### Recover an interrupted step
+
+If a host crashes after starting an operation, the operation may have succeeded
+even though Nebula has no result. By default (`recovery: "stop"`), Nebula
+refuses to run it again. For work you can safely repeat, opt in on `step`
+or `exec`:
+
+```ts
+const checksum = step<(text: string) => string>("sha256", { recovery: "repeat" })
+
+await exec("compile", {
+  input: source,
+  argv: ["make", "-j8"],
+  outputs: ["build"],
+  recovery: "repeat",
+})
+```
+
+Nebula looks for the original result first. A verified agent receipt wins.
+If the outcome is lost, `"repeat"` permits **one** replacement attempt per
+logical invocation, even across multiple restarts. It uses the original
+inputs and scheduling constraints. This allowance is separate from ordinary
+retries and preemption. Cancellation, invalid results and lost mutable
+workspaces do not qualify. A second interruption exhausts the allowance.
+
+For an external effect, use a service that deduplicates requests and returns
+the original result. In a named run the handler can use
+`engine.IdempotencyKey(ctx)`; `exec` commands without a `cache` declaration
+receive the same value as `NEBULA_IDEMPOTENCY_KEY`. Pass it to the service,
+for example in its `Idempotency-Key` header. Nebula doesn't deduplicate
+effects on that service's behalf.
+
+The key is stable across retries, restarts and agent changes. Two calls with
+identical inputs have different keys; awaiting the same task twice shares
+one call. The key depends on the run ID and invocation ID, so use unique run
+IDs across databases that send to the same service. An anonymous run has no
+durable key. Cacheable commands and workspace operations receive no injected
+key, even if the cache is bypassed.
 
 ### Resume automatically
 
@@ -798,6 +837,9 @@ and exposes normalized requests on `trace[i].scheduling`.
 
 ### Add an agent
 
+Upgrade the coordinator and agents together. Agent protocol v2 carries the
+invocation ID so a replacement worker can derive the same idempotency key.
+
 For a two-process build on one machine, set the same `NEBULA_AGENT_TOKEN`
 in both terminals. Use a fresh private directory for each agent. This example
 keeps the checkout on the coordinator and runs all processes on the worker:
@@ -869,11 +911,13 @@ when stopping one eligible attempt would make critical work fit. The executor
 must confirm cancellation. Each invocation has two preemptions, independent of
 its ordinary retry policy. Mutable workspace commands cannot opt in.
 
-A waiting offer is safe to reschedule. Once start is authorized, Nebula
-requires a recorded outcome or a verified, unexpired agent receipt. Agents
-save unacknowledged results under `--dir` and reconnect automatically. Losing
-an agent or its lease does not prove a command stopped. Unknown outcomes
-and lost live workspaces require investigation before starting a new run.
+A waiting offer is safe to reschedule. Agents save unacknowledged results
+under `--dir` and reconnect automatically. After authorization, Nebula looks
+for a recorded outcome or a verified, unexpired agent receipt before applying
+the [recovery policy](#recover-an-interrupted-step). A lost connection or
+expired lease does not prove a command stopped. Opt in only if overlapping
+attempts are safe. Allow time for the 30-second agent lease in both execution
+timeouts. Lost live workspaces still require a new run.
 
 ## Test a pipeline in TypeScript
 
@@ -957,6 +1001,22 @@ assert.deepEqual(result.calls(read).map(c => c.elapsedMs),
 
 `result.calls(read)` lists physical attempts. They share one invocation ID
 and one entry in `result.trace`. See the [timer tests](sdk/durable.test.ts).
+
+To test a lost result, let a mock perform the effect, then interrupt the
+attempt before the pipeline receives its response:
+
+```ts
+const result = await simulate(release("v1"), {
+  runId: "release-42",
+  overrides: [mock(publish, (version, { idempotencyKey }) =>
+    registry.publish(version, idempotencyKey))],
+  interruptions: [{ step: publish, after: "execution" }],
+})
+```
+
+The [runnable registry example](examples/recovery.test.ts) checks that two
+attempts use one receipt and a new run creates a separate release. Use
+`attempt: 2` in the interruption to target the second physical attempt.
 
 See the [example tests](examples/pipelines.test.ts) and [SDK tests](sdk/testing.test.ts)
 for failure handling, shared tasks and nested pipelines.
@@ -1111,6 +1171,8 @@ failures. A failed attempt followed by a successful retry increments
 `nebula_steps_failed_total` and `nebula_steps_passed_logical_total` once each.
 `nebula_steps_retries_total` counts scheduled retries; the historical report
 counts retries that returned an outcome. A canceled backoff can make these differ.
+`nebula_steps_recoveries_total` and the Insights `recoveries` field count
+repeats scheduled after an unknown outcome, separately from retries.
 `nebula_recovery_refusals_total` counts recovery requests stopped by a missing
 or unverifiable outcome. A refusal does not count as another attempt.
 
@@ -1295,8 +1357,14 @@ both checks.
 
 Nebula saves outcomes in the order it delivers them to the pipeline. `resume`
 replays that order, even if a later request finished first. If a dispatched
-step has no recorded outcome after a crash, Nebula stops rather than risk
-repeating an external effect.
+step has no recorded outcome after a crash, Nebula checks its
+[recovery policy](#recover-an-interrupted-step). Use `inspect` to see the
+policy, agent, attempt history and recovery count. A second process cannot
+resume a live standalone run or take over a live coordinator.
+
+The coordinator checks interrupted submissions on startup. The dashboard's
+**Resume** action can also recover eligible local steps from the saved
+submission. Outstanding remote attempts require the startup receipt check.
 
 SQLite stores recovery checkpoints separately from the dashboard's previews.
 Keep the database private: it contains step results, error details and logs,

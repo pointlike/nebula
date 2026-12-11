@@ -80,7 +80,13 @@ func settledIDs(settled []Settlement) map[ID]bool {
 // Check the boundary just once, before committing any new dispatch, even
 // one in a different branch. A last recorded result can close its scope in
 // the same turn that releases new work.
-func (r Run) checkResume(nodes []Node, settled []Settlement) error {
+func (s *execution) checkResume(settled []Settlement) error {
+	// A fully recorded replay needs no inbox. Check at the boundary
+	// before allowing recovered physical work to start.
+	if len(s.trace.signals) != 0 && s.run.Signals == nil {
+		return errSignalReader
+	}
+	nodes := s.trace.Nodes
 	closed := settledIDs(settled)
 	for i := range nodes {
 		n := &nodes[i]
@@ -88,7 +94,7 @@ func (r Run) checkResume(nodes []Node, settled []Settlement) error {
 			continue
 		}
 		parent := &nodes[n.Parent-1]
-		if parent.Handler != "" && parent.Status == "pending" && !closed[parent.ID] && r.Steps[n.target()] == nil {
+		if parent.Handler != "" && parent.Status == "pending" && !closed[parent.ID] && s.run.Steps[n.target()] == nil {
 			return fmt.Errorf("cannot resume: %s scope %d lost its mutable state after %q; start a new run with a new run ID", parent.Handler, parent.ID, n.Name)
 		}
 	}

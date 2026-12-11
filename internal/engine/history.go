@@ -49,6 +49,7 @@ type Attempt struct {
 	Options    *scheduler.Options `json:"options,omitempty"`
 	Invocation ID                 `json:"invocation"`
 	Retry      *Retry             `json:"retry,omitempty"`
+	Recovery   string             `json:"recovery,omitempty"`
 	Number     int                `json:"number"`
 	InputHash  string             `json:"inputHash"`
 	Input      json.RawMessage    `json:"input,omitempty"`
@@ -95,6 +96,7 @@ type Event struct {
 	Changes
 	Authorizations []Authorization   `json:"authorizations,omitempty"`
 	Queued         bool              `json:"queued,omitempty"` // A fired retry requires separate authorization.
+	Joined         bool              `json:"joined,omitempty"` // Recovery extends a delivery before its continuation.
 	Timers         []Timer           `json:"timers,omitempty"`
 	Signals        []SignalWait      `json:"signals,omitempty"`
 	Signal         *SignalResolution `json:"signal,omitempty"`
@@ -104,8 +106,9 @@ type Event struct {
 	ResumeData []byte    `json:"-"`
 	Private    bool      `json:"-"`
 	Attempts   []Attempt `json:"attempts,omitempty"`
-	// Completed contains one ordered delivery. Terminal events may contain
-	// undelivered outcomes collected while stopping the remaining workers.
+	// Completed contains one ordered delivery, possibly extended by Joined
+	// receipts. Terminal events may contain undelivered outcomes collected
+	// while stopping the remaining workers.
 	Results     []Result `json:"results,omitempty"`
 	OutputHash  string   `json:"outputHash,omitempty"`
 	FailureHash string   `json:"failureHash,omitempty"`
@@ -162,12 +165,10 @@ type journal struct {
 	trace     Trace
 	private   bool
 	committed map[ID]func()
-	reconcile Reconcile
-	receipts  []Result
 }
 
 func (r Run) open(ctx context.Context) (*journal, error) {
-	j := &journal{store: r.History, verify: r.Verify, id: r.ID, private: r.Private, reconcile: r.Reconcile}
+	j := &journal{store: r.History, verify: r.Verify, id: r.ID, private: r.Private}
 	if r.History == nil && (r.Resume || r.ID != "") {
 		return nil, errors.New("a named run requires history")
 	}
@@ -198,7 +199,7 @@ func (j *journal) replaying() bool { return j.version < len(j.past) }
 func (j *journal) commit(ctx context.Context, event Event) error {
 	if j.replaying() {
 		want := EventAt(j.past, j.version)
-		if want.Kind != event.Kind || want.Definition != event.Definition ||
+		if want.Kind != event.Kind || want.Definition != event.Definition || want.Joined != event.Joined ||
 			want.Queued != event.Queued || !slices.Equal(want.Authorizations, event.Authorizations) ||
 			want.WakeAt != event.WakeAt || !slices.Equal(want.Timers, event.Timers) || !slices.Equal(want.Signals, event.Signals) ||
 			want.OutputHash != event.OutputHash || want.Failure != event.Failure ||
@@ -218,12 +219,6 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 		}
 	} else if err := j.trace.apply(event); err != nil {
 		return err
-	}
-	// Only authorizations (including legacy dispatches) fence recovery.
-	if j.version+1 == len(j.past) && j.trace.pending != j.trace.queued {
-		if err := j.reconcilePending(ctx); err != nil {
-			return err
-		}
 	}
 	// A terminal failure may also contain successful, undelivered results
 	// from siblings drained by the scheduler. Verify those on replay too.
@@ -256,7 +251,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 		for _, result := range event.Results {
 			if ack := j.committed[result.Invocation]; ack != nil {
 				delete(j.committed, result.Invocation)
-				if result.Attempt > 0 && (result.Failure == nil || result.Failure.Kind != "indeterminate") {
+				if result.Acknowledgeable() {
 					ack()
 				}
 			}
@@ -279,8 +274,12 @@ func (j *journal) cancel(ctx context.Context, results []Result) error {
 func sameAttempt(a, b Attempt) bool {
 	// Input is an optional inspection preview. Only the full digest is a
 	// replay invariant, including for histories written without previews.
-	return a.Invocation == b.Invocation && a.Number == b.Number && a.InputHash == b.InputHash && sameOptions(a.Options, b.Options) &&
-		(a.Retry == b.Retry || a.Retry != nil && b.Retry != nil && *a.Retry == *b.Retry)
+	return a.Invocation == b.Invocation && a.Number == b.Number && a.InputHash == b.InputHash &&
+		a.Recovery == b.Recovery && sameOptions(a.Options, b.Options) && sameRetry(a.Retry, b.Retry)
+}
+
+func sameRetry(a, b *Retry) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 func sameOptions(a, b *scheduler.Options) bool {

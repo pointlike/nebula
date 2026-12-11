@@ -217,15 +217,31 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, portabl
 	}); err != nil {
 		return nil, err
 	}
-	err = vm.Set("__nebulaRequest", func(id engine.ID, payload string) *sobek.Promise {
+	// Pass recovery alongside the request. No extra hook, VM round trip or
+	// per-invocation policy map is needed. Old SDKs ignored all trailing args.
+	acceptRecovery := version == currentVersion && p.modules.sdk == 0
+	request := vm.ToValue(func(call sobek.FunctionCall) sobek.Value {
+		id := engine.ID(call.Argument(0).ToInteger())
+		cmd := engine.Command{
+			ID: id, Input: json.RawMessage(call.Argument(1).String()),
+			Retry: policies[id], Options: scheduling[id],
+		}
+		if acceptRecovery && len(call.Arguments) > 3 {
+			cmd.Recovery = call.Arguments[3].String()
+		}
 		promise, resolve, reject := vm.NewPromise()
-		turn.Commands = append(turn.Commands, engine.Command{ID: id, Input: json.RawMessage(payload), Retry: policies[id], Options: scheduling[id]})
+		turn.Commands = append(turn.Commands, cmd)
 		delete(scheduling, id)
 		delete(policies, id)
 		pending[id] = reply{resolve, reject}
-		return promise
-	})
-	if err != nil {
+		return vm.ToValue(promise)
+	}).ToObject(vm)
+	// Function.length is observable even in bundles where the SDK request
+	// function is tree-shaken and the digest is unchanged.
+	if err := request.DefineDataProperty("length", vm.ToValue(2), sobek.FLAG_FALSE, sobek.FLAG_TRUE, sobek.FLAG_FALSE); err != nil {
+		return nil, err
+	}
+	if err := vm.Set("__nebulaRequest", request); err != nil {
 		return nil, err
 	}
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"nebula/internal/artifact"
+	"nebula/internal/engine"
 	"nebula/internal/local"
 	"nebula/internal/resource"
 )
@@ -41,6 +42,35 @@ func TestCommandArgumentsAndCleanup(t *testing.T) {
 		}
 	}
 	assertClean(t, dir)
+}
+
+func TestExecIdempotencyEnvironment(t *testing.T) {
+	t.Setenv("NEBULA_IDEMPOTENCY_KEY", "ambient")
+	r := testRunner(t)
+	ctx := engine.WithInvocation(t.Context(), "job", 127)
+	spec := local.Command{
+		Argv: []string{"sh", "-c", `test "$NEBULA_IDEMPOTENCY_KEY" = "$1" && test "$MODE" = debug`, "test", engine.IdempotencyKey(ctx)},
+		Env:  map[string]string{"MODE": "debug"},
+	}
+	if _, err := r.Exec(ctx, spec); err != nil || len(spec.Env) != 1 {
+		t.Fatalf("named exec: %v; caller environment changed: %t", err, len(spec.Env) != 1)
+	}
+	spec.Env["NEBULA_IDEMPOTENCY_KEY"] = "override"
+	if _, err := r.Exec(ctx, spec); err == nil {
+		t.Fatal("accepted explicit idempotency key")
+	}
+	const absent = `test -z "${NEBULA_IDEMPOTENCY_KEY+x}"`
+	if _, err := r.Exec(t.Context(), local.Command{Argv: []string{"sh", "-c", absent}}); err != nil {
+		t.Fatal("anonymous exec inherited a key:", err)
+	}
+	raw := json.RawMessage(`{"argv":["sh","-c","test -z \"${NEBULA_IDEMPOTENCY_KEY+x}\" && echo ok > out"],"outputs":["out"],"cache":{}}`)
+	for i, status := range []string{"miss", "hit", "bypass"} {
+		ctx := engine.WithInvocation(t.Context(), "build", engine.ID(i+1))
+		result, err := r.Handler("demo", status == "bypass")(ctx, raw)
+		if err != nil || result.Cache == nil || result.Cache.Status != status {
+			t.Fatalf("cache %s: %+v %v", status, result.Cache, err)
+		}
+	}
 }
 
 func TestCancellationStopsChildBeforeCleanup(t *testing.T) {
@@ -76,12 +106,12 @@ func TestWorkspaceUsageBelongsToEachCommand(t *testing.T) {
 	scope := r.Workspace()
 	defer scope.Close()
 	var previous *resource.Usage
-	for i, script := range []string{"cp in out", "exit 5"} {
+	for i, script := range []string{`test -z "${NEBULA_IDEMPOTENCY_KEY+x}" && cp in out`, "exit 5"} {
 		raw, err := json.Marshal(local.Command{Input: &input, Argv: []string{"sh", "-c", script}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := scope.Steps["workspace.exec"](t.Context(), raw)
+		got, err := scope.Steps["workspace.exec"](engine.WithInvocation(t.Context(), "job", engine.ID(i+1)), raw)
 		if (err != nil) != (i == 1) || got.Usage == nil || got.Usage == previous || got.Usage.CPUSource != resource.Rusage || got.Usage.ProcessUs <= 0 {
 			t.Fatalf("command %d: %+v, %v", i, got.Usage, err)
 		}

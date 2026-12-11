@@ -43,6 +43,8 @@ type AttemptDetail struct {
 }
 
 type Node struct {
+	Recovery     string             `json:"recovery,omitempty"`
+	Recoveries   int                `json:"recoveries,omitempty"`
 	Preemptions  int                `json:"preemptions,omitempty"`
 	Options      *scheduler.Options `json:"options,omitempty"`
 	Agent        string             `json:"agent,omitempty"`
@@ -68,9 +70,16 @@ type Node struct {
 	DurationUs int64 `json:"durationUs,omitempty"`
 }
 
+// CanRepeat reports whether the invocation still has its one recovery
+// attempt. A remote authorization also needs a definitive receipt check.
+func (n *Node) CanRepeat() bool { return n.Recovery == "repeat" && n.Recoveries == 0 }
+
 func Inspect(events []Event) (Trace, error) {
 	var t Trace
 	for i := range events {
+		if events[i].Joined && (events[i].Kind != Completed || i == 0 || !events[i-1].hasDelivery()) {
+			return Trace{}, fmt.Errorf("event %d: unexpected delivery extension", i+1)
+		}
 		if err := t.apply(EventAt(events, i)); err != nil {
 			return Trace{}, fmt.Errorf("event %d: %w", i+1, err)
 		}
@@ -79,6 +88,18 @@ func Inspect(events []Event) (Trace, error) {
 		return Trace{}, errors.New("empty run history")
 	}
 	return t, nil
+}
+
+func (e *Event) hasDelivery() bool {
+	switch e.Kind {
+	case Signaled:
+		return true
+	case Fired:
+		return len(e.Attempts) == 0
+	case Completed:
+		return e.Joined || slices.ContainsFunc(e.Results, func(r Result) bool { return r.RetryAt == 0 })
+	}
+	return false
 }
 
 // A wake competes with new receipts even after the journal version has
@@ -281,6 +302,14 @@ func (t *Trace) checkAttempt(n *Node, a Attempt) error {
 	if err := t.ready(n); err != nil {
 		return err
 	}
+	if a.Recovery != "" {
+		if err := n.checkRecovery(a.Recovery); err != nil {
+			return err
+		}
+	}
+	if a.Number > 1 && a.Recovery != n.Recovery {
+		return fmt.Errorf("changed recovery policy for invocation %d", n.ID)
+	}
 	if a.Options != nil {
 		if err := a.Options.Validate(); err != nil {
 			return err
@@ -293,7 +322,7 @@ func (t *Trace) checkAttempt(n *Node, a Attempt) error {
 	if n.Retry != nil {
 		limit = n.Retry.Attempts
 	}
-	if !a.Retry.valid() || (a.Number > 1 && (a.Number > limit+n.Preemptions || (n.Retry == nil) != (a.Retry == nil) || n.Retry != nil && *n.Retry != *a.Retry)) {
+	if !a.Retry.valid() || a.Number > 1 && (a.Number > limit+n.Preemptions+n.Recoveries || !sameRetry(n.Retry, a.Retry)) {
 		return fmt.Errorf("invalid retry policy for invocation %d", n.ID)
 	}
 	return nil
@@ -305,7 +334,7 @@ func (t *Trace) startAttempt(n *Node, a Attempt, at int64, queued bool) {
 		n.Usage = nil
 		n.QueueUs, n.DurationUs = 0, 0
 	}
-	n.Retry, n.Options = a.Retry, a.Options
+	n.Retry, n.Options, n.Recovery = a.Retry, a.Options, a.Recovery
 	n.Agent, n.AuthorizedAt = "", 0
 	n.Status, n.Attempts = "dispatched", a.Number
 	n.QueuedAt = at
@@ -374,14 +403,23 @@ func (t *Trace) complete(e Event) error {
 		if result.RetryAt != retryAt {
 			return fmt.Errorf("invalid retry deadline for invocation %d", id)
 		}
-		if result.Failure != nil && result.Failure.Kind == "preempted" {
-			if node.Options == nil || node.Options.Preemption != "restart" || node.Preemptions >= scheduler.MaxPreemptions {
-				return fmt.Errorf("invalid preemption for invocation %d", id)
+		if result.Failure != nil {
+			switch result.Failure.Kind {
+			case "preempted":
+				if node.Options == nil || node.Options.Preemption != "restart" || node.Preemptions >= scheduler.MaxPreemptions {
+					return fmt.Errorf("invalid preemption for invocation %d", id)
+				}
+				node.Status = "preempted"
+				node.Preemptions++
+			case "interrupted":
+				if retryAt <= 0 || result.Attempt == 0 || result.Error == "" {
+					return fmt.Errorf("invalid recovery for invocation %d", id)
+				}
+				node.Status = "interrupted"
+				node.Recoveries++
 			}
-			node.Status = "preempted"
-			node.Preemptions++
 		}
-		if node.Retry != nil || node.Options != nil && node.Options.Preemption == "restart" {
+		if node.Retry != nil || node.Options != nil && node.Options.Preemption == "restart" || node.Recovery == "repeat" {
 			node.History = append(node.History, AttemptDetail{
 				Agent: node.Agent, AuthorizedAt: node.AuthorizedAt, Usage: node.Usage,
 				Number: node.Attempts, Status: node.Status, QueuedAt: node.QueuedAt, Timing: node.Timing, Error: node.Error, Failure: node.Failure, RetryAt: retryAt,

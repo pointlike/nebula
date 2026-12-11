@@ -1,30 +1,32 @@
 import { createMemo, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import { Activity, ArrowRight, ChartSpline, CircleAlert, History, Layers3 } from "lucide-solid"
 import { href, short, type Identity } from "./catalog"
-import { dateTime, duration, request, size, Status, type Run } from "./model"
+import { dateTime, duration, recoveryCount, request, size, Status, type Run } from "./model"
 import { analysisHref } from "./insightRoutes"
-import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary, Trend } from "./InsightUI"
+import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary, Trend, type Work } from "./InsightUI"
 import { Comparison, RunAnalysis } from "./RunAnalysis"
 import "./insights.css"
 
-type Stats = {
+type Stats = Work & {
   count: number; passed: number; failed: number; canceled: number
-  p50Us: number; p95Us: number; p99Us: number; queueUs: number; executionUs: number
-  retries: number; preemptions: number; cpuUs?: number; peakMemoryBytes?: number
+  p50Us: number; p95Us: number; p99Us: number; cpuUs?: number; peakMemoryBytes?: number
 }
 type Alert = { kind: string; message: string }
 type Overview = {
   from: number; to: number; totals: Stats & SignalStats; series: (Stats & { at: number })[]
   alerts?: Alert[]
   pipelines: (Stats & Identity)[]; steps: (Stats & { name: string })[]
-  recent: (Identity & { id: string; revision: string; status: string; startedAt: number; durationUs: number })[]
+  recent: (Identity & Work & { id: string; revision: string; status: string; startedAt: number; durationUs: number })[]
 }
 type Sample = {
   at: number; ready: number; running: number; agents: number; heapBytes: number; goroutines: number
   pendingEvents: number; pendingBytes: number; cpuMilli: number; reservedCpuMilli: number
   memoryBytes: number; reservedMemoryBytes: number
 }
-type System = { live?: Sample; series: Sample[]; alerts: Alert[] }
+type System = {
+  live?: Sample; series: Sample[]; alerts: Alert[]
+  recovery?: { retries: number; recoveries: number; indeterminate: number; refusals: number }
+}
 type Props = { hash: string; runs: Run[]; pipe?: Identity; coordinator?: boolean }
 
 const periods = [
@@ -69,7 +71,7 @@ function Breakdown(p: { data: Overview; pipe?: Identity; link: (pipe: Identity) 
   const columns = () => [
     steps() ? "Step" : "Pipeline", "Count", "Success",
     ...detail() === "Timing" ? ["P50", "P95", "P99", "Total queue", "Total execution"] :
-      detail() === "Resources" ? ["CPU time", "Peak memory"] : ["Passed", "Failed", "Canceled", "Retries", "Preemptions"],
+      detail() === "Resources" ? ["CPU time", "Peak memory"] : ["Passed", "Failed", "Canceled", "Retries", "Recoveries", "Preemptions"],
   ]
   return <>
     <div class="section-tools">
@@ -95,7 +97,8 @@ function Breakdown(p: { data: Overview; pipe?: Identity; link: (pipe: Identity) 
           <td>{duration(s.cpuUs)}</td><td>{size(s.peakMemoryBytes)}</td>
         </Match>
         <Match when={detail() === "Reliability"}>
-          <td>{s.passed}</td><td>{s.failed}</td><td>{s.canceled}</td><td>{s.retries}</td><td>{s.preemptions}</td>
+          <td>{s.passed}</td><td>{s.failed}</td><td>{s.canceled}</td>
+          <td>{s.retries}</td><td>{s.recoveries ?? 0}</td><td>{s.preemptions}</td>
         </Match>
       </Switch>
     </>}</DataTable>
@@ -128,13 +131,14 @@ function OverviewView(p: { data: Overview; pipe?: Identity; coordinator?: boolea
       </div>
       <Measures items={[
         ["CPU time", duration(t.cpuUs)], ["Peak memory", size(t.peakMemoryBytes)],
-        ["Retries", t.retries], ["Preemptions", t.preemptions],
+        ["Retries", t.retries], ["Recoveries", t.recoveries ?? 0, "Scheduled repeats"], ["Preemptions", t.preemptions],
       ]} />
       <Breakdown {...p} />
       <h2><History />Recent runs <a href="#@insights/compare">Compare runs <ArrowRight /></a></h2>
       <DataTable rows={recent || []} limit={10} columns={["Run", "Analysis", "Duration", "Started", "Revision"]}>{r => <>
         <td><a href={runHref(r.id)} class="report-run"><Status value={r.status} /><code>{r.id}</code></a>
-          <Show when={!p.pipe}><p class="hint">{scope(r)}</p></Show></td>
+          <Show when={!p.pipe}><p class="hint">{scope(r)}</p></Show>
+          <Show when={r.recoveries}>{n => <p class="hint">{recoveryCount(n())} scheduled</p>}</Show></td>
         <td><a class="link analyze" href={analysisHref(r.id)}><ChartSpline />Analyze</a></td>
         <td>{duration(r.durationUs)}</td><td>{dateTime(r.startedAt)}</td>
         <td><code title={r.revision}>{r.revision ? short(r.revision) : "—"}</code></td>
@@ -158,6 +162,13 @@ function SystemView(p: { data: System; coordinator?: boolean }) {
         ["Coordinator heap", size(row().heapBytes), `${row().goroutines} goroutines`],
         ["Pending events", row().pendingEvents, size(row().pendingBytes)],
       ]} />
+      <Show when={p.data.recovery}>{counts => <>
+        <p>Since coordinator startup</p>
+        <Measures items={[
+          ["Scheduled retries", counts().retries], ["Scheduled recoveries", counts().recoveries],
+          ["Indeterminate attempts", counts().indeterminate], ["Recovery refusals", counts().refusals],
+        ]} />
+      </>}</Show>
       <h2><Activity />Reservations <Show when={p.coordinator}><a href="#@cluster">Cluster <ArrowRight /></a></Show></h2>
       <div class="sheet reservations">
         <For each={[

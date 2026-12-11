@@ -16,6 +16,7 @@ type Timing struct {
 type Failure struct {
 	Kind     string `json:"kind"`
 	ExitCode *int   `json:"exitCode,omitempty"`
+	lost     bool   // live transport signal; only the owner can decide to repeat
 }
 
 // A wire error is not a handler failure. In particular, output encoding
@@ -33,6 +34,13 @@ func InvalidInput(err error) error { return protocolError{"invalid-input", err} 
 func IsInvalidInput(err error) bool {
 	var p protocolError
 	return errors.As(err, &p) && p.kind == "invalid-input"
+}
+
+// IsInvalidResult distinguishes encoding failures after a handler returned
+// from ordinary handler errors when forwarding results to another host.
+func IsInvalidResult(err error) bool {
+	var p protocolError
+	return errors.As(err, &p) && p.kind == "invalid-result"
 }
 
 func classify(err error) *Failure {
@@ -68,30 +76,45 @@ type Observation struct {
 
 type observerKey struct{}
 
+// Keep the handler's identity and optional progress callback in one
+// allocation. Other context values (including cancellation) pass through.
 type observer struct {
+	context.Context
 	run     string
 	attempt int
 	id      ID
 	emit    func(Observation)
 }
 
-// ObservedAttempt identifies the local work behind an observed handler call.
-// Remote agents correlate their progress with opaque execution tokens instead.
+func (o *observer) Value(key any) any {
+	if key == (observerKey{}) {
+		return o
+	}
+	return o.Context.Value(key)
+}
+
+// ObservedAttempt identifies the work behind a handler call. Only local
+// execution has an attempt number; agents report progress by opaque token.
 func ObservedAttempt(ctx context.Context) (run string, id ID, attempt int) {
-	o, _ := ctx.Value(observerKey{}).(observer)
-	return o.run, o.id, o.attempt
+	if o, ok := ctx.Value(observerKey{}).(*observer); ok {
+		return o.run, o.id, o.attempt
+	}
+	return "", 0, 0
 }
 
 type logWriter struct {
-	observer
+	*observer
 	stream string
 	out    io.Writer
 }
 
 // LogWriter mirrors a handler's stream to its invocation's observer.
 func LogWriter(ctx context.Context, stream string, out io.Writer) io.Writer {
-	if o, ok := ctx.Value(observerKey{}).(observer); ok {
+	if o, ok := ctx.Value(observerKey{}).(*observer); ok && o.emit != nil {
 		return &logWriter{o, stream, out}
+	}
+	if out == nil {
+		return io.Discard
 	}
 	return out
 }

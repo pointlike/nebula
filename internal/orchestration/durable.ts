@@ -1,11 +1,11 @@
 import { hooks } from "../../sdk/runtime.ts"
-import { input, lazy, request, step, type Inputs, type Task } from "./sdk.ts"
+import { input, lazy, recoveryPolicy, request, step, type Inputs, type RecoveryOptions, type Task } from "./sdk.ts"
 import { configure, type Scheduling } from "./scheduling.ts"
 
 export type Duration = number | `${number}${"ms" | "s" | "m" | "h" | "d"}`
-export type StepOptions<A extends unknown[] = []> = Scheduling<A> & {
+export type StepOptions<A extends unknown[] = []> = Scheduling<A> & RecoveryOptions & {
   retry?: {
-    /** Total attempts, including the first call. */
+    /** Total attempts, including the first call but excluding recovery. */
     attempts: number
     delay?: Duration
     backoff?: "constant" | "exponential"
@@ -53,11 +53,12 @@ function retryPolicy({ attempts, delay = 0, backoff = "constant", maxDelay = 315
 
 export function defineStep<A extends unknown[], O>(name: string, options?: StepOptions<A>) {
   if (!options) return step<A, O>(name)
+  const recovery = recoveryPolicy(options.recovery)
   const policy = options.retry && retryPolicy(options.retry)
   return (...args: Inputs<A>) => lazy<O>("step", name, args, async (id, values) => {
     const value = await input(id, values)
     configure(id, options, (values.length > 1 ? value : values.length ? [value] : []) as A)
     if (policy) hooks.__nebulaRetry(id, policy.attempts, policy.delayMs, policy.maxDelayMs, policy.exponential)
-    return request<O>(id, name, value, values.length)
+    return request<O>(id, name, value, values.length, recovery)
   })
 }
