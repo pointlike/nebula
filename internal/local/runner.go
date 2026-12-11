@@ -195,6 +195,9 @@ func (r executor) materialize(ctx context.Context, input *artifact.Ref) (workdir
 		return workdir{}, err
 	}
 	dir := workdir{tmp, filepath.Join(tmp, "workspace")}
+	if err := os.WriteFile(filepath.Join(tmp, ".nebula-work"), nil, 0600); err != nil {
+		return workdir{}, errors.Join(err, dir.close())
+	}
 	if input == nil {
 		err = os.Mkdir(dir.work, 0700)
 	} else if input.Kind != "tree" {

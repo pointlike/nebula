@@ -60,14 +60,14 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		return nil, err
 	}
 	file := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
-	// All explicit transactions write. SendSignal must own the writer before
-	// it samples the receipt time and reads the current journal prefix.
+	// SendSignal must own the writer before it samples the receipt time
+	// and reads the current journal prefix. Read-only snapshots stay deferred.
 	db, err := sql.Open("sqlite", file.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, journalSchema+signalSchema+`
+	_, err = db.ExecContext(ctx, journalSchema+signalSchema+objectSchema+`
 	CREATE TABLE IF NOT EXISTS pipeline_runs (
 		run TEXT PRIMARY KEY, project TEXT NOT NULL, pipeline TEXT NOT NULL,
 		revision TEXT NOT NULL, parameters BLOB NOT NULL
@@ -79,6 +79,8 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 	CREATE TABLE IF NOT EXISTS run_endings (
 		run TEXT PRIMARY KEY, status TEXT NOT NULL, ended INTEGER NOT NULL
 	) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS run_pins (run TEXT PRIMARY KEY) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS retired_runs (run TEXT PRIMARY KEY) WITHOUT ROWID;
 	CREATE TABLE IF NOT EXISTS checkpoints (
 		run TEXT NOT NULL, seq INTEGER NOT NULL, value BLOB NOT NULL,
 		PRIMARY KEY(run,seq)
@@ -128,14 +130,21 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 		SELECT ?1, ?2 + 1, ?3
 		WHERE ?2 = (SELECT COALESCE(MAX(seq), 0) FROM events WHERE run = ?1)`
 	if version == 0 {
-		insert += ` AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run = ?1)`
+		// Retirement and deletion commit together. Once the journal is
+		// gone the version check alone would admit a second first event.
+		insert += ` AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run = ?1)
+			AND NOT EXISTS (SELECT 1 FROM retired_runs WHERE run = ?1)`
 	}
 	r := appendRequest{ctx: ctx, id: id, version: version, event: event, insert: insert, body: body, values: values}
+	r.refs = objectRefs(event)
 	if s.appends.TryLock() {
 		defer s.appends.Unlock()
 		return s.appendOne(&r)
 	}
 	size := len(body) + len(values.checkpoint) + len(values.preview) + len(event.ResumeData)
+	if len(r.refs) > 0 {
+		size += len(r.refs) * (len(id) + len(r.refs[0]))
+	}
 	return s.appends.Join(ctx, r, size, s.commitGroup)
 }
 
@@ -143,7 +152,7 @@ func (s *SQLite) appendOne(r *appendRequest) error {
 	event, values := r.event, r.values
 	index := len(event.Signals) != 0 || event.Kind == engine.Signaled || event.Kind == engine.Authorized ||
 		event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled || event.Kind == engine.Finished
-	if !index && values.checkpoint == nil && values.preview == nil {
+	if !index && values.checkpoint == nil && values.preview == nil && len(r.refs) == 0 {
 		return appended(s.db.ExecContext(r.ctx, r.insert, r.id, r.version, r.body))
 	}
 	tx, err := s.db.BeginTx(r.ctx, nil)
@@ -181,6 +190,9 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 		err = appended(tx.ExecContext(ctx, insert, id, version, body))
 	}
 	if err != nil {
+		return err
+	}
+	if err := recordObjects(ctx, tx, id, r.refs); err != nil {
 		return err
 	}
 	if len(event.Signals) != 0 {
@@ -267,7 +279,9 @@ func appended(result sql.Result, err error) error {
 	return err
 }
 
-func readEvents(ctx context.Context, db *sql.DB, id string) ([]engine.Event, error) {
+func readEvents(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id string) ([]engine.Event, error) {
 	rows, err := db.QueryContext(ctx, `SELECT seq, body FROM events WHERE run = ? ORDER BY seq`, id)
 	if err != nil {
 		return nil, err

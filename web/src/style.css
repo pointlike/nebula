@@ -384,6 +384,11 @@ dd .icon { height: 16px }
   header { gap: 3px; padding-inline: 5px }
   header .icon { width: 26px }
 }
+@media (max-width: 480px) {
+  header:has(a[href="#@cluster"]) { height: 68px }
+  .topnav:has(a[href="#@cluster"]) { display: grid; grid-template-columns: repeat(3, auto); gap: 0 14px; font-size: 13px }
+  .topnav:has(a[href="#@cluster"]) a { padding-block: 8px }
+}
 
 .cluster { padding: 26px var(--pad) 48px; background: var(--side); flex: 1 }
 .cluster h2 { display: flex; align-items: center; gap: 9px; font-size: 15px; margin: 28px 0 12px }

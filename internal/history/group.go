@@ -15,6 +15,7 @@ type appendRequest struct {
 	event   engine.Event
 	insert  string
 	body    []byte
+	refs    []string
 	values  payloads
 }
 

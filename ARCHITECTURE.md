@@ -1037,6 +1037,82 @@ Missing or corrupt cached output causes a miss. A fresh build can repair a
 damaged object only by producing bytes with the same digest. Missing or
 corrupt **recorded** output stops resume; recovery never rebuilds it silently.
 
+## Storage lifecycle (14)
+
+[Maintenance](internal/maintenance) uses the instance's existing SQLite file
+and artifact directory. A pass has its own single-connection SQLite handle
+with file-backed temporary tables. It needs no scheduler slot or VM.
+`serve` starts a cancellable loop only when a duration is configured. The
+dashboard requests a report explicitly; one scan at a time per server keeps
+these reads out of the live feed. Category totals measure payload bytes in a
+read snapshot. File sizes and eligibility are estimates taken during the scan.
+
+### Retire whole runs
+
+Reports, previews and deletion use the same [history plan](internal/maintenance/history.go).
+Keyset scans collect terminal journal tails and failed launches. Rank by
+completion time and ID within each project/pipeline before excluding pins.
+Check the immutable prefix for indeterminate results and match leased attempts
+to committed receipts. An old heartbeat alone never makes a run terminal.
+Log and preview rules can discard optional data without changing replay.
+
+Before deletion, an immediate transaction rechecks the sequence, pins,
+activity, wakeups, inboxes, leases and pending deliveries. Each writer batch
+handles at most 128 runs or 4,096 journal events, except that a single larger
+run stays atomic. A 2 ms gap gives waiting SQLite writers time to acquire the
+lock. Cancellation or process death leaves earlier commits intact. A new
+pass reconstructs the plan from what remains.
+
+Retirement replaces history with a permanent ID reservation in `retired_runs`.
+First events, admissions, leases, late logs, activity and projection writes
+check that fence. `retired_receipts` preserves the exact token and agent for
+acknowledging a committed remote result after its journal is gone. Journal
+and checkpoint reads share a snapshot so a concurrent retirement cannot
+produce half a recovery record.
+
+### Collect files and revisions
+
+The sweep visits files before catalog memberships before runs. A reference
+released by deletion protects its target until the next pass. Revision
+collection checks the current pointer, retained runs, trigger pins and the
+original target of pending or replayable deliveries. It rechecks up to 64
+memberships under the writer and drops a shared bundle only after its last
+membership disappears. Launch admission revalidates the chosen membership
+in the submission transaction.
+
+The journal adapter extracts canonical SHA-256 references from root and
+first-attempt inputs, results and signal receipts, even with previews off.
+It commits `run_objects` alongside the referring record. Marking adds
+independently stored inputs, source closures and fresh cache mappings to
+a temporary digest set. The file plan includes only recognized store paths
+and abandoned workspaces carrying the runner's marker.
+
+Execution holds a shared directory lock across publication and result commit.
+Transfers, export and backup also take shared locks. Collection needs an
+exclusive lock and an owner marker bound to the database identity and both
+canonical paths. Registration of a second owner or an agent permanently
+marks the directory shared. Non-waiting submissions can still have outstanding
+remote receipts, so they defer file collection.
+
+Signals and publications can create roots outside the directory lock. The
+first destructive sweep installs SQLite insert triggers on root tables.
+Each archive unlink rechecks the root counter and schema version under the
+SQLite writer. A change drops the remaining plan; unrelated heartbeats and
+telemetry writes do not. Collection is disabled without Unix exclusion.
+
+### Snapshot and restore
+
+`VACUUM INTO` captures committed WAL contents before the artifact scan.
+Objects publish before their references commit, so the snapshot can include
+extra archives without missing a published dependency. A streaming backup
+contains the SQLite image, digest/length/content records and a whole-file
+SHA-256 checksum. Restore derives archive names from binary digests, verifies
+the staged contents and publishes the database last. Deep verification uses
+the replay checkpoint decoder and `engine.Inspect` without executing user
+code. It also checks catalog pins and hashes each retained bundle. Memory
+scales with one run's journal metadata and one delivery's private payload
+or one catalog bundle, plus fixed-size copy buffers.
+
 ## Delivery and verification
 
 **Working now:** the Go integration tests exercise the shared-build CI scenario
@@ -1170,6 +1246,27 @@ dashboard uses indexed history windows and separate read connections; its
 live feed starts with a fresh snapshot on every reconnect. The scheduler
 indexes equivalent waiting heads and falls back to checking candidates
 individually when their eligibility or aged priority can differ.
+
+**Milestone 14** adds [maintenance tests](internal/maintenance) and a
+[CLI round trip](cmd/nebula/maintenance_test.go) that backs up a suspended
+build, restores it, delivers a signal and replays without repeating the
+logged effect. On Linux, a separate stress check cloned one four-event run
+with logs, previews and a checkpoint to 200,001 runs. With a pin outside
+the newest 20, pruning was killed after 256 retirements. Restart took 25 s,
+including planning, and retired exactly 199,980 IDs in total. During cleanup,
+40 CLI runs launched one at a time took 36 ms median and 238 ms maximum.
+The pinned run replayed, and `verify` and SQLite integrity
+checks passed. This measures a short-journal workload, not a latency bound.
+
+For the execution overhead check, eight alternating pairs of twelve
+1,000-step parallel SQLite runs on four Go processors gave median paired
+elapsed changes of +0.4% live and +0.5% replay with cleanup disabled.
+To measure the storage paths independently:
+
+```sh
+NEBULA_BENCH_SCALE=large go test -run '^$' -bench 'Benchmark(DatabaseReportSparse|HistoryPrune)$' \
+  -benchtime=1x -benchmem ./internal/maintenance
+```
 
 Developer experience and the integration ecosystem remain
 longer-term priorities.

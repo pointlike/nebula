@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, lazy, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore, reconcile } from "solid-js/store"
 import { Tabs } from "@ark-ui/solid/tabs"
@@ -16,6 +16,8 @@ import { RunActions } from "./Launch"
 import { post, type Catalog } from "./catalog"
 import { artifacts, Artifacts, Inspector, Logs, Timeline } from "./Views"
 import "./style.css"
+
+const Storage = lazy(() => import("./Storage"))
 
 const day = (run: Run) => {
   if (!run.startedAt) return "Earlier runs"
@@ -287,7 +289,8 @@ function App() {
   const triggers = () => sources() || admin() && (hash() === "@triggers" || hash().startsWith("@triggers?"))
   const pipelines = () => data.coordinator && (!hash() || hash() === "@pipelines" || hash().startsWith("@pipelines/"))
   const insights = () => /^@insights(?:[/?]|$)/.test(hash())
-  const atRuns = () => !insights() && !cluster() && !pipelines() && !triggers()
+  const storage = () => hash() === "@storage"
+  const atRuns = () => !insights() && !storage() && !cluster() && !pipelines() && !triggers()
   const [now, setNow] = createSignal(Date.now() * 1000)
   const current = createMemo(() => {
     if (!atRuns()) return
@@ -297,7 +300,7 @@ function App() {
   })
   createEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
-    document.title = `${insights() ? "Insights" : pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
+    document.title = `${insights() ? "Insights" : storage() ? "Storage" : pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
   })
   onMount(() => {
     const narrow = matchMedia("(max-width: 760px)")
@@ -328,10 +331,13 @@ function App() {
         <div class="topnav">
           <Show when={data.coordinator}><a href="#@pipelines" aria-current={pipelines() ? "page" : undefined}>Pipelines</a></Show>
           <a href="#@runs" aria-current={atRuns() ? "page" : undefined}>Runs</a>
-          <Show when={data.ready && !data.runner}><a href="#@insights" aria-current={insights() ? "page" : undefined}>Insights</a></Show>
-          <Show when={admin()}>
-            <a href="#@triggers" aria-current={triggers() ? "page" : undefined}>Triggers</a>
-            <a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a>
+          <Show when={data.ready && !data.runner}>
+            <a href="#@insights" aria-current={insights() ? "page" : undefined}>Insights</a>
+            <Show when={data.coordinator}>
+              <a href="#@triggers" aria-current={triggers() ? "page" : undefined}>Triggers</a>
+              <a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a>
+            </Show>
+            <a href="#@storage" aria-current={storage() ? "page" : undefined}>Storage</a>
           </Show>
         </div>
         <Show when={current()}>{run => <>
@@ -349,6 +355,11 @@ function App() {
             <Suspense fallback={<div class="blank">Loading insights…</div>}>
               <Insights hash={hash()} runs={data.runs} coordinator={data.coordinator} />
             </Suspense>
+          </Show>
+        </Match>
+        <Match when={storage()}>
+          <Show when={!data.runner} fallback={<div class="blank">Storage requires administrator access. <a class="link" href="#@runs">View runs</a></div>}>
+            <Suspense fallback={<div class="blank">Loading storage…</div>}><Storage /></Suspense>
           </Show>
         </Match>
         <Match when={pipelines() || triggers()}>

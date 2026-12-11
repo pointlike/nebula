@@ -8,7 +8,9 @@ export const number = (n: number) => numbers.format(n)
 export const stamp = (at: number) => `${time(at)}.${String(Math.floor(at / 1000) % 1000).padStart(3, "0")}`
 
 // Each report belongs to one hash route. Only the live system view polls.
-export function Report<T>(p: { url: () => string; live?: boolean; tools?: JSX.Element; children: (data: T) => JSX.Element }) {
+export function Report<T>(p: {
+  url: () => string; live?: boolean; tools?: JSX.Element; loadingText?: string; children: (data: T) => JSX.Element
+}) {
   const [data, setData] = createSignal<T>()
   const [error, fail] = createSignal("")
   const [loading, setLoading] = createSignal(false)
@@ -42,7 +44,7 @@ export function Report<T>(p: { url: () => string; live?: boolean; tools?: JSX.El
       </button>
     </div>
     <Show when={error()}><div role="alert" class="error">{error()} <button onClick={refresh}>Retry</button></div></Show>
-    <Show when={data()} keyed fallback={<Show when={loading()}><p role="status">Loading insights…</p></Show>}>
+    <Show when={data()} keyed fallback={<Show when={loading()}><p role="status">{p.loadingText || "Loading insights…"}</p></Show>}>
       {result => p.children(result)}
     </Show>
   </>
@@ -73,14 +75,14 @@ export function SignalSummary(p: { stats: SignalStats }) {
 }
 
 export function DataTable<T>(p: {
-  columns: string[]; rows: T[]; children: (row: T) => JSX.Element; empty?: string; limit?: number
+  columns: string[]; rows: T[]; children: (row: T) => JSX.Element; empty?: string; limit?: number; label?: string
 }) {
   const limit = p.limit || 30
   const [count, setCount] = createSignal(limit)
   return <div class="sheet rows">
     <Show when={p.rows.length} fallback={<p class="missing">{p.empty || "No data recorded."}</p>}>
       <div class="scroll">
-        <table>
+        <table aria-label={p.label}>
           <thead><tr><For each={p.columns}>{name => <th scope="col">{name}</th>}</For></tr></thead>
           <tbody><For each={p.rows.slice(0, count())}>{row => <tr>{p.children(row)}</tr>}</For></tbody>
         </table>

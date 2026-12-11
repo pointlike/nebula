@@ -22,6 +22,7 @@ import (
 	"nebula/internal/engine"
 	"nebula/internal/history"
 	"nebula/internal/local"
+	"nebula/internal/maintenance"
 	"nebula/internal/scheduler"
 	"nebula/internal/telemetry"
 )
@@ -47,7 +48,7 @@ func (s *serverOptions) flags(f *flag.FlagSet) {
 		return nil
 	})
 	f.StringVar(&s.listen, "listen", "", "enable coordinator API, dashboard and agents on HOST:PORT")
-	f.StringVar(&s.configuration, "config", "", "JSON scheduler configuration")
+	f.StringVar(&s.configuration, "config", "", "JSON scheduler and retention configuration")
 	f.StringVar(&s.cert, "tls-cert", "", "TLS certificate for remote connections")
 	f.StringVar(&s.key, "tls-key", "", "TLS key")
 	f.BoolVar(&s.noLocal, "no-local-exec", false, "reserve process execution for connected agents")
@@ -122,7 +123,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	}
 	profile.Definition = domain + profile.Definition
 	profile.ResumeKey = domain + profile.ResumeKey
-	c := &coordinator{ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout,
+	c := &coordinator{ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout, artifacts: host.artifacts,
 		live: map[string]*running{}, groups: map[string][]*running{}, wake: make(chan struct{}, 1)}
 	c.obs = &observation{Metrics: telemetry.New(), scheduler: sch}
 	if w, ok := logs.(diagnosticWriter); ok {
@@ -140,6 +141,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	}
 	api, closeInsights := startInsights(ctx, path, logs, c.obs)
 	defer closeInsights()
+	storage := maintenance.Service{Path: path, Artifacts: host.artifacts, Retention: cfg.Retention}
+	storageAPI(api, storage)
 	defer func() { cancel(); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
 	catalog := newCatalogAPI(c, options.projects)
 	mux := catalog.routes(path, true, api)
@@ -177,7 +180,16 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		if err != nil {
 			return err
 		}
-		agents.Handle("/api/artifacts/{digest}", cluster.Archives(objects))
+		archives := cluster.Archives(objects)
+		agents.HandleFunc("/api/artifacts/{digest}", func(w http.ResponseWriter, r *http.Request) {
+			release, err := maintenance.AcquireStore(host.artifacts)
+			if err != nil {
+				http.Error(w, "artifact store unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			defer release()
+			archives(w, r)
+		})
 	}
 	check := func(expected, got string) bool {
 		return expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(got)) == 1
@@ -234,6 +246,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	if err := c.recover(); err != nil {
 		return err
 	}
+	stopRetention := startRetention(ctx, storage, logs)
+	defer stopRetention()
 	if len(options.projects) > 0 {
 		catalog.refresh()
 		c.wg.Go(catalog.watch)

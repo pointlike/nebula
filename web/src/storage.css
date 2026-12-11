@@ -1,0 +1,43 @@
+.storage .report-tools { margin: 0 0 20px }
+.storage .storage-note { display: flex; align-items: center; gap: 8px; margin: 0 0 14px }
+.storage-note svg { flex: none; width: 16px; height: 16px; color: var(--accent) }
+.disk-heading, .disk-usage dt, .storage-rules dt { display: flex; align-items: center; gap: 8px }
+.disk-heading { gap: 6px 14px; flex-wrap: wrap }
+.disk-heading p:first-of-type { margin-right: auto }
+.disk-heading h2 { margin: 0; font-size: 19px; gap: 6px }
+.disk-heading h2 svg { margin-right: 4px; width: 20px; height: 20px }
+.disk-bar { display: flex; height: 12px; border-radius: 5px; background: var(--hover); overflow: hidden; margin: 18px 0 }
+.disk-usage dl { display: flex; padding: 0; gap: 16px }
+.disk-usage dl > div { flex: 1 }
+.storage dt { font-weight: 500; color: var(--secondary); font-size: 13px }
+.disk-usage dt i { width: 9px; height: 9px; border-radius: 3px }
+.disk-usage dd:first-of-type { font-size: clamp(18px, 2.2cqw, 23px); font-weight: 620; letter-spacing: -.5px; margin-bottom: 4px }
+.storage-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(240px, 1fr); gap: 22px }
+.storage-grid .rows + p { margin: 10px 2px 0 }
+.storage .storage-rules { grid-template-columns: minmax(0, 1fr); gap: 20px 30px }
+.storage-rules > div { display: flex; align-items: baseline; justify-content: space-between; gap: 14px }
+.storage-rules dt { margin: 0 }
+.storage-rules dd { text-align: right }
+.storage-rules > div:last-child { grid-column: 1/-1; padding-top: 18px; border-top: 1px solid var(--edge) }
+.storage-rules svg { color: var(--accent); width: 15px; height: 15px }
+.storage > section > p { margin: -4px 0 12px }
+.storage table :is(th,td):first-child { min-width: 0; position: static; box-shadow: none }
+.storage table :is(th,td) { padding-block: 11px }
+.storage-grid td:last-child { width: 42% }
+.storage-reclaim { display: grid; grid-template-columns: 1fr 10ch; align-items: center; gap: 12px }
+.storage-reclaim span, .storage-reclaim i { display: block; height: 6px; border-radius: 3px; background: var(--hover) }
+.storage-reclaim i { background: var(--green); max-width: 100% }
+@container (max-width: 760px) {
+  .storage-grid { grid-template-columns: minmax(0, 1fr); gap: 0 }
+  .storage .storage-rules { grid-template-columns: repeat(2, minmax(0,1fr)) }
+}
+@container (max-width: 510px) {
+  .disk-usage dl { flex-direction: column; gap: 12px }
+  .disk-usage dl > div { display: grid; grid-template-columns: 1fr auto; align-items: center }
+  .disk-usage dd.hint { grid-column: 1/-1 }
+  .storage .storage-rules { grid-template-columns: minmax(0, 1fr); gap: 15px }
+  .storage table :is(th,td) { padding: 10px 8px; font-size: 12px }
+  .storage-grid td:last-child { width: auto }
+  .storage-reclaim { display: block }
+  .storage-reclaim span { display: none }
+}

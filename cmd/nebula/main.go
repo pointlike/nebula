@@ -17,6 +17,7 @@ import (
 
 	"nebula/internal/engine"
 	"nebula/internal/history"
+	"nebula/internal/maintenance"
 	"nebula/internal/orchestration"
 	"nebula/internal/runs"
 )
@@ -79,6 +80,8 @@ func inputFlag(f *flag.FlagSet) *string {
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "storage", "prune", "pin", "unpin", "doctor", "verify", "compact", "backup", "restore":
+			return maintenanceCommand(ctx, args, out, logs)
 		case "env":
 			return envCommand(ctx, args[1:], out, logs)
 		case "signal":
@@ -119,8 +122,14 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula pipelines | launch [flags] PROJECT/PIPELINE")
 		fmt.Fprintln(logs, "       nebula agent --connect URL [--name NAME] [--allow-exec]")
 		fmt.Fprintln(logs, "       nebula cluster | explain RUN | priority RUN LEVEL | drain AGENT | pause QUEUE")
-		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT]")
+		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT] [--artifacts DIR] [--config FILE]")
 		fmt.Fprintln(logs, "       nebula export --artifacts DIR DIGEST DEST")
+		fmt.Fprintln(logs, "       nebula storage [--db PATH] [--config FILE] [--older-than 30d] [--artifacts DIR] [--json]")
+		fmt.Fprintln(logs, "       nebula prune [storage flags] [--apply]")
+		fmt.Fprintln(logs, "       nebula pin | unpin [--db PATH] RUN")
+		fmt.Fprintln(logs, "       nebula doctor | verify [--db PATH] [--artifacts DIR]")
+		fmt.Fprintln(logs, "       nebula compact [--db PATH]")
+		fmt.Fprintln(logs, "       nebula backup | restore [--db PATH] [--artifacts DIR] BACKUP_FILE")
 		flags.PrintDefaults()
 	}
 	db := flags.String("db", "", "SQLite history file for named runs")
@@ -193,6 +202,18 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	logs = &lockedWriter{out: logs}
 	if err := host.configureRun(&execution, logs, flags.Arg(0)); err != nil {
 		return err
+	}
+	if host.artifacts != "" && execution.Verify != nil {
+		if *db != "" {
+			if err := maintenance.RegisterStore(ctx, *db, host.artifacts, false); err != nil {
+				return err
+			}
+		}
+		release, err := maintenance.AcquireStore(host.artifacts)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()

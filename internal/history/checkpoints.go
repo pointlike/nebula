@@ -114,13 +114,19 @@ func split(e engine.Event) ([]byte, payloads, error) {
 }
 
 // Recovery reads private checkpoints; dashboard inspection never does.
-// Both queries are bounded by the immutable prefix observed by readEvents.
+// Read the journal and checkpoints from one snapshot. Concurrent retirement
+// must not look like checkpoint corruption to a replay or late receipt.
 func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
-	events, err := readEvents(ctx, s.db, id)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,value FROM checkpoints WHERE run=? AND seq<=? ORDER BY seq`, id, len(events))
+	defer tx.Rollback()
+	events, err := readEvents(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT seq,value FROM checkpoints WHERE run=? AND seq<=? ORDER BY seq`, id, len(events))
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +147,7 @@ func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
 		if err := rows.Scan(&seq, &b); err != nil {
 			return nil, err
 		}
-		if seq != i+1 || !restore(e, b) {
+		if seq != i+1 || !RestoreCheckpoint(e, b) {
 			return nil, fmt.Errorf("run %q event %d: invalid checkpoint", id, i+1)
 		}
 	}
@@ -151,7 +157,9 @@ func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
 	return events, rows.Err()
 }
 
-func restore(e *engine.Event, b []byte) bool {
+// RestoreCheckpoint validates the delivery's exact boundaries and hashes.
+// The recovered payloads borrow b; discard the event if validation fails.
+func RestoreCheckpoint(e *engine.Event, b []byte) bool {
 	if e.Signal != nil {
 		if len(b) == 0 || hash(b) != e.Signal.Digest {
 			return false

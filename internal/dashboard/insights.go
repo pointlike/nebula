@@ -10,12 +10,19 @@ import (
 )
 
 type Insights struct {
+	Storage  func(context.Context) (any, error)
 	Service  insights.Service
 	System   func(ctx context.Context, from, to int64) (insights.System, error)
 	Revision func(context.Context) (int64, error) // excludes analytics-only writes
 }
 
 func (i Insights) routes(mux *http.ServeMux) {
+	if i.Storage != nil {
+		mux.HandleFunc("GET /api/storage", func(w http.ResponseWriter, r *http.Request) {
+			report, err := i.Storage(r.Context())
+			respond(w, report, err)
+		})
+	}
 	mux.HandleFunc("GET /api/insights", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := window(w, r)
 		if !ok {

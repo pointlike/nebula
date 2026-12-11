@@ -15,6 +15,7 @@ import (
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
 	"nebula/internal/local"
+	"nebula/internal/maintenance"
 )
 
 type lockedWriter struct {
@@ -124,5 +125,7 @@ func exportArtifact(ctx context.Context, args []string, logs io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return store.Materialize(ctx, flags.Arg(0), flags.Arg(1))
+	return maintenance.WithStoreLock(*dir, false, func() error {
+		return store.Materialize(ctx, flags.Arg(0), flags.Arg(1))
+	})
 }

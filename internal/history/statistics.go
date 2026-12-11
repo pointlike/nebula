@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"nebula/internal/insights"
+	"nebula/internal/runs"
 )
 
 // This table is disposable. No trigger or journal write depends on its
@@ -183,6 +184,10 @@ func (s *SQLite) projectBatch(ctx context.Context, ids []string) (invalid, failu
 	args := make([]any, 0, 5*len(ids))
 	for _, id := range ids {
 		p, err := service.Project(ctx, id)
+		if errors.Is(err, runs.ErrNotFound) {
+			// A sweep key or completion hint can outlive the journal.
+			continue
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -206,7 +211,10 @@ func (s *SQLite) projectBatch(ctx context.Context, ids []string) (invalid, failu
 	// between batches. Only placeholders, never values, enter the SQL text.
 	const row = `(?,?,?,?,?)`
 	values := row + strings.Repeat(","+row, len(args)/5-1)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO execution_stats(run,started,project,pipeline,value)
-		VALUES `+values+` ON CONFLICT(run) DO NOTHING`, args...)
+	// A run retired while Project decoded its events must not reappear.
+	_, err := s.db.ExecContext(ctx, `WITH batch(run,started,project,pipeline,value) AS (VALUES `+values+`)
+		INSERT INTO execution_stats(run,started,project,pipeline,value)
+		SELECT * FROM batch b WHERE NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=b.run)
+		ON CONFLICT(run) DO NOTHING`, args...)
 	return invalid, err
 }

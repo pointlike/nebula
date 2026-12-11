@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"nebula/internal/cluster"
 	"nebula/internal/engine"
 	"nebula/internal/local"
+	"nebula/internal/maintenance"
 	"nebula/internal/scheduler"
 )
 
@@ -71,6 +71,7 @@ type agentGrant struct {
 	TokenEnv string `json:"tokenEnv"`
 }
 type serverConfig struct {
+	Retention             maintenance.Settings       `json:"retention"`
 	PreemptForCritical    bool                       `json:"preemptForCritical"`
 	Queues                map[string]scheduler.Queue `json:"queues"`
 	Agents                map[string]agentGrant      `json:"agents"`
@@ -85,17 +86,8 @@ type serverConfig struct {
 func config(path string) (serverConfig, error) {
 	cfg := serverConfig{MaxRuns: 128, MaxReady: 100000, LocalPool: "general", DeliveryRetentionDays: 30,
 		MaxPendingEvents: 10_000, MaxPendingBytes: 64 << 20}
-	if path != "" {
-		f, err := os.Open(path)
-		if err != nil {
-			return cfg, err
-		}
-		defer f.Close()
-		decoder := json.NewDecoder(f)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&cfg); err != nil {
-			return cfg, err
-		}
+	if err := readConfig(path, &cfg); err != nil {
+		return cfg, err
 	}
 	if cfg.MaxRuns < 1 || cfg.MaxReady < 1 {
 		return cfg, errors.New("maxRuns and maxReady must be positive")
@@ -147,6 +139,9 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 	}
 	store, err := artifact.Open(abs)
 	if err != nil {
+		return err
+	}
+	if err := maintenance.RegisterStore(ctx, "", abs, false); err != nil {
 		return err
 	}
 	var run engine.Run

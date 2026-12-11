@@ -7,8 +7,9 @@ and dispatches named steps. Only the steps have access to host I/O.
 **Status: early implementation.** Run builds on the host or in
 [pinned containers](#pin-a-toolchain),
 [publish and launch pipelines from a browser](#manage-pipelines-from-the-dashboard),
-resume workflows across restarts, schedule work across agents and
-[compare run performance locally](#inspect-performance-and-telemetry). See the
+resume workflows across restarts, schedule work across agents,
+[compare run performance](#inspect-performance-and-telemetry) and
+[manage local storage](#manage-storage). See the
 [architecture](ARCHITECTURE.md) for the execution model.
 
 During early development, each build supports one SDK and one storage format.
@@ -1494,7 +1495,116 @@ receives all output; remote log streaming is best effort.
 Omit `--db` and `--id` for an in-memory run. Use `--jobs N` to cap simultaneous
 handlers or `--jobs 1` for serial execution.
 
-### Develop the dashboard
+## Manage storage
+
+Start with a report and a preview. Run maintenance on the machine that owns
+the database. `--db` defaults to `runs.db`; omit `--artifacts` for database-only
+operations.
+
+```sh
+nebula storage --db runs.db --artifacts objects
+nebula pin --db runs.db first
+nebula prune --db runs.db --older-than 90d
+nebula prune --db runs.db --older-than 90d --apply
+nebula unpin --db runs.db first
+```
+
+`storage` and `prune` accept `--json`. The dashboard's **Storage** page and
+`GET /api/storage` provide the same read-only report on demand. On a
+coordinator, use administrator access. For a standalone dashboard, pass
+`--artifacts objects` and optionally `--config policy.json` to `nebula ui`.
+
+The database and write-ahead log (WAL) sizes are file sizes. Categories
+measure logical payloads and exclude SQLite indexes and row overhead.
+Reclaimable bytes estimate what the supplied rules can remove now. The
+pipeline ranking shows up to 100 groups by database payload; shared files
+are counted once in the store. Deleting rows frees pages for reuse and
+usually leaves the database file the same size.
+
+### Set a retention policy
+
+Automatic cleanup is **off by default**. Add `retention` to the JSON file
+passed to `serve --config` to apply the rules at startup and then hourly.
+For example, save this as `policy.json`:
+
+```json
+{
+  "retention": {
+    "runs": "90d",
+    "keepLast": 20,
+    "logs": "14d",
+    "previews": "7d",
+    "revisions": "45d",
+    "unusedArtifacts": "7d"
+  }
+}
+```
+
+```sh
+nebula storage --db runs.db --config policy.json --artifacts objects
+nebula prune --db runs.db --config policy.json --artifacts objects
+nebula prune --db runs.db --config policy.json --artifacts objects --apply
+```
+
+Each omitted duration disables its rule. Use whole days (`30d`) or a Go
+duration of at least one second (`36h`, `15m`). `--older-than` overrides
+only `runs`. `prune` previews by default; `--apply` requires a duration.
+
+- Run, log and preview ages start at completion. `keepLast` saves the newest
+  terminal runs per project and pipeline, with one group for uncataloged runs.
+  Their logs and previews can still expire. **Pin** a run to keep all its data.
+- Active, waiting, recoverable and indeterminate runs are protected. A retained
+  run keeps its private checkpoints for replay. A retired run loses its entire
+  history, including logs, previews and analytics; its ID stays reserved.
+- Current revisions, revisions used by retained runs, explicit trigger pins
+  and pending or replayable deliveries stay available. [Delivery retention](#delivery-history-and-retention)
+  has its own setting.
+- `unusedArtifacts` uses file modification time. It covers unreferenced
+  archives, stale cache entries and recognized temporary files and workspaces.
+  Fresh cache entries protect their outputs. Put artifacts you need in a
+  named run and pin it, or export them. A digest kept only outside Nebula
+  does not protect a file.
+
+File collection requires a dedicated, Nebula-owned store and Unix directory
+locking. Shared, agent and unrecognized stores are protected. A busy store,
+an outstanding submission or a new reference can defer collection. Each pass
+checks files, then revisions, then runs. A later pass collects dependencies
+released by the previous one. After interruption, rerun the same command.
+
+### Check, back up and restore
+
+```sh
+nebula doctor --db runs.db
+nebula verify --db runs.db --artifacts objects
+nebula backup --db runs.db --artifacts objects release.nebula
+nebula restore --db restored.db --artifacts restored-objects release.nebula
+nebula verify --db restored.db --artifacts restored-objects
+```
+
+`doctor` runs SQLite's quick check. `verify` also checks SQLite integrity,
+journal ordering, checkpoints, pending signal data, wakeups and catalog
+revisions. With `--artifacts` it checks recorded build outputs and hashes
+every archive.
+To return free pages to the filesystem, run `nebula compact --db runs.db`
+during a quiet period. SQLite needs additional disk space and the writer
+while it rebuilds the file.
+
+`backup` creates one private, checksummed file from a live SQLite snapshot
+and, if requested, the immutable archives in the store. Include `--artifacts`
+on both commands for builds. Cache entries, workspaces, agent state, grants
+and external services are outside the backup. Protect it like the database;
+checksums detect corruption, not tampering.
+
+Restore into **new paths** with existing parent directories. Keep the database,
+store and backup separate, without symlinks. Publishing files requires
+hard-link support. Restore verifies the staged data and publishes the database
+last; an interruption may leave an unused artifact directory. The example
+uses new paths for inspection. To resume, stop the old instance and restore
+with the same build and original grants, including absolute source and
+artifact paths. A snapshot cannot undo external effects performed after it
+was taken.
+
+## Develop the dashboard
 
 The [Solid.js and Ark UI source](web/src/main.tsx) builds into
 `internal/dashboard/dist`, embedded by Go. With Node.js 22.12+ and npm:

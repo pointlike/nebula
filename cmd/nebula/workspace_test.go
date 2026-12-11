@@ -53,7 +53,7 @@ func TestWorkspaceBuildAndReplay(t *testing.T) {
 	if files, err := os.ReadDir(objects); err != nil || len(files) != 1 || files[0].Name() != "sha256" {
 		t.Fatalf("unexpected cache or workspace: %v (%v)", files, err)
 	}
-	if files, err := os.ReadDir(filepath.Join(objects, "sha256")); err != nil || len(files) != 3 {
+	if files, err := filepath.Glob(filepath.Join(objects, "sha256", "*.tar")); err != nil || len(files) != 3 {
 		t.Fatalf("expected source and two binaries only: %v (%v)", files, err)
 	}
 	store, err := artifact.Open(objects)

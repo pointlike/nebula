@@ -169,9 +169,13 @@ func (s *SQLite) Heartbeat(ctx context.Context, id string, progress []runs.Progr
 		return false, err
 	}
 	var cancel bool
-	err = s.db.QueryRowContext(ctx, `INSERT INTO activity(run, at, progress) VALUES (?, ?, ?)
+	err = s.db.QueryRowContext(ctx, `INSERT INTO activity(run, at, progress)
+		SELECT ?1,?2,?3 WHERE NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?1)
 		ON CONFLICT(run) DO UPDATE SET at=excluded.at, progress=excluded.progress
 		RETURNING cancel`, id, time.Now().UnixMicro(), body).Scan(&cancel)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, engine.ErrConflict
+	}
 	return cancel, err
 }
 
@@ -250,8 +254,8 @@ func (s *SQLite) AppendLogs(ctx context.Context, id string, logs []runs.Log) err
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO logs(run, body) VALUES (?, ?)`, id, body)
-	return err
+	return appended(s.db.ExecContext(ctx, `INSERT INTO logs(run, body)
+		SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?1)`, id, body))
 }
 
 func (s *SQLite) Logs(ctx context.Context, id string, after int64) (runs.LogPage, error) {

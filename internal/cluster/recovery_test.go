@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"nebula/internal/engine"
 	"nebula/internal/history"
+	"nebula/internal/maintenance"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
@@ -366,5 +367,38 @@ func TestLateReceiptForInterruptedAttemptIsNotAcknowledged(t *testing.T) {
 	}}
 	if l.acknowledged(ctx, "builder", old, h) || !l.acknowledged(ctx, "builder", current, h) || l.acknowledged(ctx, "other", current, h) {
 		t.Fatal("ack did not require a recorded outcome for the exact owned token")
+	}
+}
+
+func TestRetiredReceiptStillRequiresExactOwner(t *testing.T) {
+	ctx := t.Context()
+	l, h := testLedger(t)
+	id := token()
+	a := engine.Assignment{Run: "job", Agent: "builder", Invocation: 1, Attempt: 1}
+	if err := l.authorize(ctx, id, token(), a); err != nil {
+		t.Fatal(err)
+	}
+	for seq, event := range []engine.Event{
+		{Kind: engine.Started, At: 1},
+		{Kind: engine.Completed, At: 2, Results: []engine.Result{{Invocation: 1, Attempt: 1, Output: json.RawMessage("42")}}},
+		{Kind: engine.Finished, At: 3},
+	} {
+		if err := h.Append(ctx, a.Run, seq, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := maintenance.PruneHistory(ctx, l.db, maintenance.Policy{Runs: time.Hour}, time.Now().Add(2*time.Hour), true)
+	if err != nil || n.Runs != 1 {
+		t.Fatal(n, err)
+	}
+	if !l.acknowledged(ctx, a.Agent, id, h) || l.acknowledged(ctx, "other", id, h) || l.acknowledged(ctx, a.Agent, token(), h) {
+		t.Fatal("late ACK did not match the retired receipt")
+	}
+	if err := l.authorize(ctx, token(), token(), a); err == nil {
+		t.Fatal("new lease for retired run")
+	}
+	a.Run = "other"
+	if err := l.authorize(ctx, id, token(), a); err == nil {
+		t.Fatal("reused a retired receipt token")
 	}
 }

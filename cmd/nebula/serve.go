@@ -13,6 +13,7 @@ import (
 
 	"nebula/internal/engine"
 	"nebula/internal/history"
+	"nebula/internal/maintenance"
 	"nebula/internal/orchestration"
 	"nebula/internal/runs"
 )
@@ -54,6 +55,9 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	if err := host.configureRun(&profile, logs, ""); err != nil {
 		return err
 	}
+	if err := maintenance.RegisterStore(ctx, *path, host.artifacts, false); err != nil {
+		return err
+	}
 	fmt.Fprintf(logs, "Watching %s for waiting runs\n", *path)
 	if len(options.projects) > 0 && options.listen == "" {
 		options.listen = "127.0.0.1:7331"
@@ -64,6 +68,12 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	if options.telemetry.metrics || options.telemetry.endpoint != "" {
 		return errors.New("metrics and OTLP export require --listen or --project")
 	}
+	var cfg serverConfig
+	if err := readConfig(options.configuration, &cfg); err != nil {
+		return err
+	}
+	stopRetention := startRetention(ctx, maintenance.Service{Path: *path, Artifacts: host.artifacts, Retention: cfg.Retention}, logs)
+	defer stopRetention()
 	for ctx.Err() == nil {
 		wake, err := store.NextWake(ctx, profile.ResumeKey)
 		if err != nil {
@@ -73,7 +83,9 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 			return err
 		}
 		if wake.Metadata != nil {
-			err := resumeDue(ctx, store, wake, profile, *timeout)
+			err := maintenance.WithStoreLock(host.artifacts, false, func() error {
+				return resumeDue(ctx, store, wake, profile, *timeout)
+			})
 			if ctx.Err() != nil {
 				return nil
 			}

@@ -133,6 +133,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 	}
 	if run.History != nil && run.ExpectedVersion == 0 {
 		run.Definition = fingerprint()
+		run.Input = input
 	}
 	if len(unhandled) != 0 {
 		return nil, errors.New("unhandled promise rejection during pipeline definition")

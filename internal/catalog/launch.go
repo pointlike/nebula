@@ -109,7 +109,7 @@ func (s *Store) Prepare(ctx context.Context, project, key string, params Paramet
 }
 
 // Record must commit atomically with the coordinator inbox. A concurrent
-// disable, revocation or publish makes stale launch plans fail closed.
+// disable, revocation, publish or revision prune invalidates a prepared plan.
 func (l *Launch) Record(ctx context.Context, tx *sql.Tx, id string) error {
 	data, err := json.Marshal(l.params)
 	if err != nil {
@@ -117,7 +117,9 @@ func (l *Launch) Record(ctx context.Context, tx *sql.Tx, id string) error {
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(run,project,pipeline,revision,parameters)
 		SELECT ?,project,pipeline,?,? FROM pipelines
-		WHERE project=? AND pipeline=? AND version=? AND state='active'`,
+		WHERE project=? AND pipeline=? AND version=? AND state='active'
+		AND EXISTS (SELECT 1 FROM pipeline_revisions WHERE project=?4 AND pipeline=?5 AND digest=?2)
+		AND NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?1)`,
 		id, l.params.Revision, data, l.project, l.key, l.version)
 	if err != nil {
 		return err

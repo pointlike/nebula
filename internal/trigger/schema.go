@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS trigger_deliveries (
 	UNIQUE(trigger_id,dedupe)
 );
 CREATE INDEX IF NOT EXISTS trigger_pending ON trigger_deliveries(received) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS pending_completion ON trigger_deliveries(dedupe) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS pending_run ON trigger_deliveries(run) WHERE status='pending' AND run<>'';
 CREATE INDEX IF NOT EXISTS trigger_recent ON trigger_deliveries(trigger_id,received DESC);
 CREATE INDEX IF NOT EXISTS trigger_expiry ON trigger_deliveries(received) WHERE status<>'pending';
 CREATE INDEX IF NOT EXISTS delivery_config ON trigger_deliveries(config);

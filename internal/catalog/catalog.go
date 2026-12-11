@@ -94,6 +94,43 @@ func digest(code, meta []byte) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
+// VerifyRevisions checks a maintenance snapshot without opening a catalog
+// (which would create missing tables) or evaluating pipeline code.
+func VerifyRevisions(ctx context.Context, tx *sql.Tx) error {
+	var missing bool
+	err := tx.QueryRowContext(ctx, `WITH pins(project,pipeline,digest) AS (
+		SELECT project,pipeline,current FROM pipelines
+		UNION ALL SELECT project,pipeline,revision FROM pipeline_runs
+		UNION ALL SELECT project,pipeline,revision FROM triggers WHERE revision<>''
+	)
+	SELECT EXISTS(SELECT 1 FROM pins p WHERE NOT EXISTS (
+		SELECT 1 FROM pipeline_revisions r WHERE (r.project,r.pipeline,r.digest)=(p.project,p.pipeline,p.digest)))
+	OR EXISTS(SELECT 1 FROM pipeline_revisions r WHERE NOT EXISTS (
+		SELECT 1 FROM bundles b WHERE b.digest=r.digest))`).Scan(&missing)
+	if err != nil {
+		return err
+	}
+	if missing {
+		return errors.New("missing pinned pipeline revision or bundle")
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT digest,code,metadata FROM bundles`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var code, meta sql.RawBytes
+		if err := rows.Scan(&id, &code, &meta); err != nil {
+			return err
+		}
+		if digest(code, meta) != id {
+			return errors.New("corrupt pipeline revision")
+		}
+	}
+	return rows.Err()
+}
+
 // Validate the full project before taking SQLite's write lock. Only source
 // and metadata belong to a revision, never per-execution flags or grants.
 func (s *Store) Publish(ctx context.Context, p project.Project, source string) (map[string]string, error) {

@@ -15,6 +15,7 @@ import (
 	"nebula/internal/engine"
 	"nebula/internal/history"
 	"nebula/internal/local"
+	"nebula/internal/maintenance"
 	"nebula/internal/orchestration"
 	"nebula/internal/runs"
 	"nebula/internal/scheduler"
@@ -23,6 +24,7 @@ import (
 // All admission is bounded, including runs blocked on an exclusive group.
 // Queueing for a run gate reserves no agent capacity or execution permits.
 type coordinator struct {
+	artifacts string
 	obs       *observation
 	ctx       context.Context
 	store     *history.SQLite
@@ -361,6 +363,13 @@ func (c *coordinator) cancelPending(id string, cause error) error {
 }
 
 func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.Snapshot, resume bool, version int) reply {
+	if c.artifacts != "" {
+		release, err := maintenance.AcquireStore(c.artifacts)
+		if err != nil {
+			return reply{err: err}
+		}
+		defer release()
+	}
 	start := time.Now()
 	p, err := s.Compile()
 	if c.obs != nil {

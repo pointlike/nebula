@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"nebula/internal/artifact"
 	"nebula/internal/engine"
 	"nebula/internal/runs"
 )
@@ -135,6 +136,11 @@ func enqueueSignal(ctx context.Context, tx *sql.Tx, m Signal, digest string, now
 		RETURNING ready`, m.Run, m.Name, m.Key, m.ID, now, digest, len(m.Data), []byte(m.Data)).Scan(&ready)
 	if err == nil && ready.Valid {
 		_, err = tx.ExecContext(ctx, `UPDATE wakeups SET ready=?1 WHERE run=?2 AND ready>?1`, ready.Int64, m.Run)
+	}
+	if err == nil {
+		var refs []string
+		artifact.Digests(m.Data, func(d string) { refs = append(refs, d) })
+		err = recordObjects(ctx, tx, m.Run, refs)
 	}
 	return false, err
 }

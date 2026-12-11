@@ -105,7 +105,7 @@ func (s *execution) attempt(cmd Command, number int) Attempt {
 	a := Attempt{Invocation: cmd.ID, Number: number, Retry: cmd.Retry, Options: cmd.Options, Recovery: cmd.Recovery}
 	if s.store != nil {
 		a.InputHash = digest(cmd.Input)
-		if !s.replaying() && !s.private && number == 1 && len(cmd.Input) <= PreviewLimit {
+		if !s.replaying() && number == 1 {
 			a.Input = cmd.Input
 		}
 	}

@@ -40,6 +40,7 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
   token TEXT PRIMARY KEY, generation TEXT NOT NULL, expires INTEGER NOT NULL, agent TEXT NOT NULL, run TEXT NOT NULL,
   invocation INTEGER NOT NULL, attempt INTEGER NOT NULL, UNIQUE(run,invocation,attempt)
  ) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS retired_receipts(token TEXT PRIMARY KEY,agent TEXT NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS renewals(generation TEXT PRIMARY KEY,expires INTEGER NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS holds(kind TEXT NOT NULL,name TEXT NOT NULL, PRIMARY KEY(kind,name)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS submissions(
@@ -62,7 +63,9 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 }
 func (l *Ledger) Close() error { return l.db.Close() }
 
-const insertLease = `INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt) VALUES(?,?,?,?,?,?,?)`
+const insertLease = `INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt)
+	SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?5)
+	AND NOT EXISTS (SELECT 1 FROM retired_receipts WHERE token=?1)`
 
 type leaseInsert struct {
 	ctx                        context.Context
@@ -148,15 +151,19 @@ func (l *Ledger) acknowledged(ctx context.Context, agent, token string, h engine
 	if h == nil {
 		return false
 	}
+	// Pruning can also win between the lease lookup and the journal read.
+	retired := func() bool {
+		return l.db.QueryRowContext(ctx, `SELECT 1 FROM retired_receipts WHERE agent=? AND token=?`, agent, token).Scan(new(int)) == nil
+	}
 	var run string
 	var id engine.ID
 	var attempt int
 	if err := l.db.QueryRowContext(ctx, `SELECT run,invocation,attempt FROM leases WHERE agent=? AND token=?`, agent, token).Scan(&run, &id, &attempt); err != nil {
-		return false
+		return errors.Is(err, sql.ErrNoRows) && retired()
 	}
 	events, err := h.Load(ctx, run)
-	if err != nil {
-		return false
+	if err != nil || len(events) == 0 {
+		return retired()
 	}
 	for _, e := range events {
 		for _, r := range e.Results {
@@ -179,7 +186,8 @@ func (l *Ledger) Submit(ctx context.Context, run, profile string, data []byte, p
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO submissions(run,profile,payload,priority,created)
  SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM events WHERE run=?1)
- AND NOT EXISTS (SELECT 1 FROM pipeline_runs WHERE run=?1)`, run, profile, data, priority, time.Now().UnixMicro())
+ AND NOT EXISTS (SELECT 1 FROM pipeline_runs WHERE run=?1)
+ AND NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?1)`, run, profile, data, priority, time.Now().UnixMicro())
 	if err != nil {
 		return err
 	}

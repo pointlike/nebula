@@ -52,7 +52,7 @@ type Attempt struct {
 	Recovery   string             `json:"recovery,omitempty"`
 	Number     int                `json:"number"`
 	InputHash  string             `json:"inputHash"`
-	Input      json.RawMessage    `json:"-"` // optional preview, never in the journal
+	Input      json.RawMessage    `json:"-"` // transient first attempt input, never in the journal
 }
 
 // Authorization is the durable point after which missing results are
@@ -102,10 +102,11 @@ type Event struct {
 	Signal         *SignalResolution `json:"signal,omitempty"`
 	WakeAt         int64             `json:"wakeAt,omitempty"`
 	// Adapter data is private and is never part of the journal.
-	ResumeKey  string    `json:"-"`
-	ResumeData []byte    `json:"-"`
-	Private    bool      `json:"-"`
-	Attempts   []Attempt `json:"attempts,omitempty"`
+	Input      json.RawMessage `json:"-"`
+	ResumeKey  string          `json:"-"`
+	ResumeData []byte          `json:"-"`
+	Private    bool            `json:"-"`
+	Attempts   []Attempt       `json:"attempts,omitempty"`
 	// Completed contains one ordered delivery, possibly extended by Joined
 	// receipts. Terminal events may contain undelivered outcomes collected
 	// while stopping the remaining workers.
@@ -167,7 +168,7 @@ func (r *Run) open(ctx context.Context) (*journal, error) {
 		}
 		j.past = events
 	}
-	return j, j.commit(ctx, Event{Kind: Started, Definition: r.Definition})
+	return j, j.commit(ctx, Event{Kind: Started, Definition: r.Definition, Input: r.Input})
 }
 
 func (j *journal) replaying() bool { return j.version < len(j.past) }

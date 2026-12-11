@@ -1,0 +1,226 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"text/tabwriter"
+	"time"
+
+	"nebula/internal/dashboard"
+	"nebula/internal/maintenance"
+)
+
+func readConfig(path string, cfg *serverConfig) error {
+	if path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	d := json.NewDecoder(f)
+	d.DisallowUnknownFields()
+	if err := d.Decode(cfg); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("expected a single configuration document")
+	}
+	_, err = cfg.Retention.Policy()
+	return err
+}
+
+func maintenanceCommand(ctx context.Context, args []string, out, logs io.Writer) error {
+	op := args[0]
+	f := flag.NewFlagSet(op, flag.ContinueOnError)
+	f.SetOutput(logs)
+	var s maintenance.Service
+	var configPath, age string
+	var apply, asJSON bool
+	f.StringVar(&s.Path, "db", "runs.db", "SQLite history file")
+	if op != "pin" && op != "unpin" && op != "compact" {
+		f.StringVar(&s.Artifacts, "artifacts", "", "include the artifact store at DIR")
+	}
+	if op == "storage" || op == "prune" {
+		f.StringVar(&configPath, "config", "", "JSON configuration containing retention rules")
+		f.StringVar(&age, "older-than", "", "override the run retention age, e.g. 30d")
+		f.BoolVar(&asJSON, "json", false, "print machine-readable output")
+	}
+	if op == "prune" {
+		f.BoolVar(&apply, "apply", false, "apply retention (default: preview)")
+	}
+	if err := f.Parse(args[1:]); err != nil {
+		return err
+	}
+	if s.Path == "" {
+		return errors.New("--db requires a path")
+	}
+	switch op {
+	case "pin", "unpin":
+		if f.NArg() != 1 || f.Arg(0) == "" {
+			return fmt.Errorf("usage: nebula %s [--db PATH] RUN", op)
+		}
+		db, err := maintenance.Open(ctx, s.Path)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		return maintenance.Pin(ctx, db, f.Arg(0), op == "pin")
+	case "backup", "restore":
+		if f.NArg() != 1 || f.Arg(0) == "" {
+			return fmt.Errorf("usage: nebula %s [--db PATH] [--artifacts DIR] BACKUP_FILE", op)
+		}
+		if op == "backup" {
+			return maintenance.Backup(ctx, s.Path, s.Artifacts, f.Arg(0))
+		}
+		if err := maintenance.Restore(ctx, f.Arg(0), s.Path, s.Artifacts); err != nil {
+			return err
+		}
+		return maintenance.RegisterStore(ctx, s.Path, s.Artifacts, true)
+	}
+	if f.NArg() != 0 {
+		return fmt.Errorf("unexpected argument to %s: %q", op, f.Arg(0))
+	}
+	switch op {
+	case "doctor", "verify":
+		if err := maintenance.Check(ctx, s.Path, s.Artifacts, op == "verify"); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, op+": OK")
+		return nil
+	case "compact":
+		return maintenance.Compact(ctx, s.Path)
+	}
+	var cfg serverConfig
+	if err := readConfig(configPath, &cfg); err != nil {
+		return err
+	}
+	s.Retention = cfg.Retention
+	if age != "" {
+		s.Retention.Runs = age
+	}
+	if op == "storage" {
+		r, err := s.Inspect(ctx)
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			return json.NewEncoder(out).Encode(r)
+		}
+		return printStorage(out, r)
+	}
+	disabled := !s.Retention.Enabled()
+	if disabled && apply {
+		return errors.New("prune requires --older-than or retention rules in --config")
+	}
+	r, err := s.Prune(ctx, apply)
+	if err != nil {
+		return err
+	}
+	if disabled {
+		r.Notes = append(r.Notes, "Retention is off. Set --older-than or supply --config.")
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(r)
+	}
+	label := "Preview"
+	if apply {
+		label = "Pruned"
+	}
+	fmt.Fprintf(out, "%s: %d runs, %d log batches, %d previews, %d revisions, %d bundles\n",
+		label, r.Runs, r.Logs, r.Previews, r.Revisions, r.Bundles)
+	for _, row := range r.Files {
+		fmt.Fprintf(out, "%s: %s\n", row.Name, formatSize(row.Reclaimable))
+	}
+	for _, note := range r.Notes {
+		fmt.Fprintln(out, note)
+	}
+	return nil
+}
+
+func formatSize(n int64) string {
+	for i, unit := range []string{"TiB", "GiB", "MiB", "KiB"} {
+		scale := int64(1) << (10 * (4 - i))
+		if n >= scale {
+			return fmt.Sprintf("%.2f %s", float64(n)/float64(scale), unit)
+		}
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+func printStorage(out io.Writer, r maintenance.Report) error {
+	fmt.Fprintf(out, "Database %s (%s reusable)  WAL %s  Pinned runs %d\n\n",
+		formatSize(r.DatabaseBytes), formatSize(r.FreeBytes), formatSize(r.WALBytes), r.Pins)
+	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "Storage\tPayload\tReclaimable")
+	for _, c := range r.Categories {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", c.Name, formatSize(c.Bytes), formatSize(c.Reclaimable))
+	}
+	if len(r.Pipelines) != 0 {
+		fmt.Fprintln(w, "\nPipeline\tRuns\tDB payload")
+		for _, row := range r.Pipelines {
+			name := "Local runs"
+			if row.Project != "" {
+				name = row.Project + "/" + row.Pipeline
+			}
+			fmt.Fprintf(w, "%s\t%d\t%s\n", name, row.Runs, formatSize(row.Bytes))
+		}
+	}
+	for _, note := range r.Notes {
+		fmt.Fprintln(w, note)
+	}
+	return w.Flush()
+}
+
+func storageAPI(api *dashboard.Insights, s maintenance.Service) {
+	if api == nil {
+		return
+	}
+	scan := make(chan struct{}, 1)
+	api.Storage = func(ctx context.Context) (any, error) {
+		select {
+		case scan <- struct{}{}:
+			defer func() { <-scan }()
+		default:
+			return nil, errors.New("another storage scan is running")
+		}
+		return s.Inspect(ctx)
+	}
+}
+
+// Keep scheduled maintenance independent of the trigger timer and journal
+// writer. A canceled pass can start over from committed batches next time.
+func startRetention(parent context.Context, s maintenance.Service, logs io.Writer) func() {
+	if !s.Retention.Enabled() {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTimer(0)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				r, err := s.Prune(ctx, true)
+				if err != nil && ctx.Err() == nil {
+					fmt.Fprintln(logs, "retention:", err)
+				}
+				for _, note := range r.Notes {
+					fmt.Fprintln(logs, "retention:", note)
+				}
+				t.Reset(time.Hour)
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
