@@ -5,6 +5,7 @@
   "exports": {
     ".": "./sdk/index.ts",
     "./build": "./sdk/build.ts",
+    "./connector": "./sdk/connector.ts",
     "./project": "./sdk/project.ts",
     "./testing": "./sdk/testing.ts"
   },

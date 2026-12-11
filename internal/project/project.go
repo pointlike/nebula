@@ -144,6 +144,20 @@ func fromDefinition(ctx context.Context, config orchestration.Snapshot, def orch
 		}
 		p.Pipelines[entry.Key] = s
 	}
+	sources := make(map[string]map[string]bool, len(def.Sources))
+	for _, s := range def.Sources {
+		if !ValidID(s.Name) || sources[s.Name] != nil {
+			return Project{}, fmt.Errorf("invalid or duplicate source %q", s.Name)
+		}
+		events := make(map[string]bool, len(s.Events))
+		for _, event := range s.Events {
+			if !ValidID(event) || events[event] {
+				return Project{}, fmt.Errorf("source %q: invalid or duplicate event %q", s.Name, event)
+			}
+			events[event] = true
+		}
+		sources[s.Name] = events
+	}
 	seen := make(map[string]bool, len(def.Triggers))
 	for _, t := range def.Triggers {
 		if !ValidID(t.Name) || seen[t.Name] {
@@ -156,38 +170,54 @@ func fromDefinition(ctx context.Context, config orchestration.Snapshot, def orch
 		if _, ok := p.Pipelines[t.Source]; (t.Kind == "completion" && !ok) || (t.Kind != "completion" && t.Source != "") {
 			return Project{}, fmt.Errorf("trigger %q: invalid source %q", t.Name, t.Source)
 		}
+		if t.Kind == "subscription" {
+			events, ok := sources[t.Stream]
+			if !ok {
+				return Project{}, fmt.Errorf("trigger %q: unknown source %q", t.Name, t.Stream)
+			}
+			if !ValidID(t.Event) || len(events) > 0 && !events[t.Event] {
+				return Project{}, fmt.Errorf("trigger %q: invalid event %q for source %q", t.Name, t.Event, t.Stream)
+			}
+		} else if t.Stream != "" {
+			return Project{}, fmt.Errorf("trigger %q: unexpected stream %q", t.Name, t.Stream)
+		}
 	}
 	return p, nil
 }
 
-// Triggers re-derives the project from the uploaded closure. An uploader
+// Definitions re-derives the project from the uploaded closure. An uploader
 // cannot substitute a different pipeline under a declared trigger target.
-func (p *Project) Triggers(ctx context.Context) ([]orchestration.TriggerSpec, error) {
+func (p *Project) Definitions(ctx context.Context) ([]orchestration.SourceSpec, []orchestration.TriggerSpec, error) {
 	if p.Config == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	config := *p.Config
 	def, err := config.PinProject(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("nebula.ts: %w", err)
+		return nil, nil, fmt.Errorf("nebula.ts: %w", err)
 	}
 	if def.Name != p.Name || len(def.Pipelines) != len(p.Pipelines) {
-		return nil, errors.New("project does not match nebula.ts")
+		return nil, nil, errors.New("project does not match nebula.ts")
 	}
 	derived, err := fromDefinition(ctx, config, def)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for key, expected := range derived.Pipelines {
 		s := p.Pipelines[key]
 		if s.Entry != expected.Entry || !maps.Equal(s.Sources, expected.Sources) ||
 			(s.Digest != "" && s.Digest != expected.Digest) || s.Input != "" || s.Jobs != 0 ||
 			s.Timeout != 0 || s.Previews || s.Queue != "" || s.Priority != "" {
-			return nil, fmt.Errorf("pipeline %q does not match nebula.ts", key)
+			return nil, nil, fmt.Errorf("pipeline %q does not match nebula.ts", key)
 		}
 	}
 	p.Config, p.Pipelines = derived.Config, derived.Pipelines
-	return def.Triggers, nil
+	return def.Sources, def.Triggers, nil
+}
+
+func (p *Project) Triggers(ctx context.Context) ([]orchestration.TriggerSpec, error) {
+	_, triggers, err := p.Definitions(ctx)
+	return triggers, err
 }
 
 // The standard map decoder silently overwrites duplicate IDs. Decode keys

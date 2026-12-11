@@ -18,6 +18,26 @@ import (
 	"github.com/grafana/sobek"
 )
 
+// SourceSpec contains a verification policy, never the credential itself.
+// Only dynamic sources need to enter the project VM after authentication.
+type SourceSpec struct {
+	Name             string   `json:"name"`
+	Kind             string   `json:"kind"`
+	Provider         string   `json:"provider,omitempty"`
+	SecretEnv        string   `json:"secretEnv"`
+	Authentication   string   `json:"authentication"`
+	Header           string   `json:"header,omitempty"`
+	Prefix           string   `json:"prefix,omitempty"`
+	Encoding         string   `json:"encoding,omitempty"`
+	TimestampHeader  string   `json:"timestampHeader,omitempty"`
+	ToleranceSeconds int64    `json:"toleranceSeconds,omitempty"`
+	DeliveryHeader   string   `json:"deliveryHeader,omitempty"`
+	EventHeader      string   `json:"eventHeader,omitempty"`
+	Headers          []string `json:"headers,omitempty"`
+	Events           []string `json:"events,omitempty"`
+	Dynamic          bool     `json:"dynamic,omitempty"`
+}
+
 type TriggerSpec struct {
 	Name           string          `json:"name"`
 	Pipeline       string          `json:"pipeline"`
@@ -35,6 +55,7 @@ type TriggerSpec struct {
 	Branches       []string        `json:"branches,omitempty"`
 	Tags           []string        `json:"tags,omitempty"`
 	Source         string          `json:"source,omitempty"`
+	Stream         string          `json:"stream,omitempty"`
 	Input          json.RawMessage `json:"input,omitempty"`
 	Dynamic        bool            `json:"dynamic,omitempty"`
 	KeepPayload    bool            `json:"keepPayload,omitempty"`
@@ -44,6 +65,7 @@ type TriggerSpec struct {
 type ProjectDefinition struct {
 	Name      string
 	Pipelines []struct{ Key, Entry string }
+	Sources   []SourceSpec
 	Triggers  []TriggerSpec
 }
 
@@ -52,11 +74,27 @@ const ProjectEntry = "nebula.ts"
 //go:embed project.ts
 var projectSource string
 
+//go:embed v4/project.ts
+var previousProjectSource string
+
+// Keep both inputs to the project bundle pinned for pending deliveries.
+type projectSDK struct{ exports, source string }
+
+var currentProjectSDK = projectSDK{
+	`export { project, schedule, interval, webhook, git, onSuccess, onCompletion, source, defineWebhookProvider } from "./project.ts"`,
+	projectSource,
+}
+
+var previousProjectSDK = projectSDK{
+	`export { project, schedule, interval, webhook, git, onSuccess, onCompletion } from "./project.ts"`,
+	previousProjectSource,
+}
+
 // The project entry imports ordinary modules through a virtual re-export.
 // This associates default exports with their actual confined module paths by
 // identity, without parsing user TS or guessing from pipeline display names.
 // All transitive imports still share the normal resolver and module identity.
-func (m moduleLoader) setupProject(build api.PluginBuild) {
+func (m moduleLoader) setupProject(build api.PluginBuild, sdk projectSDK) {
 	build.OnResolve(api.OnResolveOptions{Filter: ".*"}, func(a api.OnResolveArgs) (api.OnResolveResult, error) {
 		if a.Kind == api.ResolveEntryPoint {
 			return api.OnResolveResult{Namespace: "project", Path: ProjectEntry}, nil
@@ -90,9 +128,9 @@ func (m moduleLoader) setupProject(build api.PluginBuild) {
 			name, _ := json.Marshal(a.Path)
 			text = `import { register } from "internal"; import * as entry from "module"; export * from "module"; export default register(` + string(name) + `, entry)`
 		case a.Namespace == "sdk" && a.Path == "@nebula/sdk/project":
-			text = `export { project, schedule, interval, webhook, git, onSuccess, onCompletion } from "./project.ts"`
+			text = sdk.exports
 		case a.Namespace == "sdk" && a.Path == "./project.ts":
-			text = projectSource
+			text = sdk.source
 		default:
 			return m.load(a)
 		}
@@ -100,12 +138,12 @@ func (m moduleLoader) setupProject(build api.PluginBuild) {
 	})
 }
 
-func (m moduleLoader) bundleProject() (*Program, error) {
+func (m moduleLoader) bundleProject(sdk projectSDK) (*Program, error) {
 	diagnostics := maps.Clone(importErrors)
 	diagnostics["duplicate-object-key"] = api.LogLevelError
 	bundle, err := buildBundle(api.BuildOptions{
 		EntryPoints: []string{"entry"},
-		Plugins:     []api.Plugin{{Name: "project", Setup: m.setupProject}},
+		Plugins:     []api.Plugin{{Name: "project", Setup: func(b api.PluginBuild) { m.setupProject(b, sdk) }}},
 		TsconfigRaw: `{"compilerOptions":{"verbatimModuleSyntax":true}}`,
 		LogOverride: diagnostics,
 	})
@@ -122,7 +160,7 @@ func CaptureProject(ctx context.Context, tree fs.FS) (Snapshot, ProjectDefinitio
 		return Snapshot{}, ProjectDefinition{}, err
 	}
 	m := moduleLoader{fsys: tree, entry: ProjectEntry, source: source, imports: new(sync.Map)}
-	p, err := m.bundleProject()
+	p, err := m.bundleProject(currentProjectSDK)
 	if err != nil {
 		return Snapshot{}, ProjectDefinition{}, err
 	}
@@ -181,7 +219,7 @@ func (s Snapshot) compileProject(ctx context.Context) (*Program, error) {
 		return nil, err
 	}
 	m := moduleLoader{entry: ProjectEntry, source: source, sources: s.Sources, imports: new(sync.Map)}
-	p, err := m.bundleProject()
+	p, err := m.bundleProject(currentProjectSDK)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +232,13 @@ func (s Snapshot) compileProject(ctx context.Context) (*Program, error) {
 	}
 	digest := hex.EncodeToString(p.digest[:])
 	if s.Digest != "" && s.Digest != digest {
-		return nil, errors.New("project digest mismatch: sources, compiler or SDK changed")
+		// Never silently upgrade a saved callback. Only an exact match
+		// against the same captured module graph can use the older SDK.
+		p, err = m.bundleProject(previousProjectSDK)
+		if err != nil || s.Digest != hex.EncodeToString(p.digest[:]) {
+			return nil, errors.New("project digest mismatch: sources, compiler or SDK changed")
+		}
+		digest = s.Digest
 	}
 	if size <= 512<<10 {
 		projectCache[int(digest[0])%len(projectCache)].Store(&cachedProject{digest, maps.Clone(s.Sources), p})
@@ -220,22 +264,25 @@ func (p *Program) projectDefinition(ctx context.Context) (ProjectDefinition, err
 	return def, err
 }
 
+// NormalizeSource decodes one authenticated event. The caller passes only
+// selected, non-secret headers. A nil result means the adapter ignored it.
+func (s Snapshot) NormalizeSource(ctx context.Context, name string, raw json.RawMessage) (json.RawMessage, error) {
+	var event *json.RawMessage
+	if err := s.projectEvent(ctx, "source", name, raw, &event); err != nil || event == nil {
+		return nil, err
+	}
+	return *event, nil
+}
+
 // EvaluateTrigger executes only the selected filter and input mapping, in a
 // fresh VM with no run hooks. Catalog admission validates the mapped JSON
 // against the selected revision, which may differ from the project sources.
 func (s Snapshot) EvaluateTrigger(ctx context.Context, name string, event json.RawMessage) (json.RawMessage, bool, error) {
-	if s.Digest == "" || name == "" || len(event) > 16<<20 || !utf8.Valid(event) || !json.Valid(event) {
-		return nil, false, errors.New("expected a pinned project, trigger name and JSON event")
-	}
-	p, err := s.compileProject(ctx)
-	if err != nil {
-		return nil, false, err
-	}
 	var result struct {
 		Status string
 		Input  json.RawMessage
 	}
-	if err := p.callProject(ctx, name, event, &result); err != nil {
+	if err := s.projectEvent(ctx, "trigger", name, event, &result); err != nil {
 		return nil, false, err
 	}
 	switch result.Status {
@@ -247,6 +294,22 @@ func (s Snapshot) EvaluateTrigger(ctx context.Context, name string, event json.R
 		return nil, false, nil
 	}
 	return nil, false, errors.New("invalid trigger result")
+}
+
+func (s Snapshot) projectEvent(ctx context.Context, kind, name string, event json.RawMessage, out any) error {
+	if s.Digest == "" || name == "" || name[0] == '@' || len(event) > 16<<20 || !utf8.Valid(event) || !json.Valid(event) {
+		return fmt.Errorf("expected a pinned project, %s name and JSON event", kind)
+	}
+	p, err := s.compileProject(ctx)
+	if err != nil {
+		return err
+	}
+	// '@' cannot start a trigger ID. This also makes a pre-source bundle
+	// reject normalization instead of invoking a trigger with the same name.
+	if kind == "source" {
+		name = "@" + name
+	}
+	return p.callProject(ctx, name, event, out)
 }
 
 func (p *Program) callProject(ctx context.Context, name string, event json.RawMessage, out any) error {

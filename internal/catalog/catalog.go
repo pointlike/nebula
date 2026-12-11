@@ -100,7 +100,7 @@ func (s *Store) Publish(ctx context.Context, p project.Project, source string) (
 	if !project.ValidID(p.Name) || len(p.Pipelines) == 0 || len(p.Pipelines) > project.MaxPipelines {
 		return nil, fmt.Errorf("expected a valid project name and 1–%d pipeline entries", project.MaxPipelines)
 	}
-	specs, err := p.Triggers(ctx)
+	sources, specs, err := p.Definitions(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (s *Store) Publish(ctx context.Context, p project.Project, source string) (
 		}
 	}
 	if p.Config != nil {
-		if err := trigger.Reconcile(ctx, tx, p.Name, specs, config, time.UnixMicro(now)); err != nil {
+		if err := trigger.Reconcile(ctx, tx, p.Name, sources, specs, config, time.UnixMicro(now)); err != nil {
 			return nil, err
 		}
 	}

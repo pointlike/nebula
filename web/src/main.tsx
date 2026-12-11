@@ -201,14 +201,15 @@ function App() {
   const [catalog, { refetch }] = createResource(() => data.catalog, () => request<Catalog>("/api/pipelines"))
   const admin = () => data.coordinator && !data.runner
   const cluster = () => admin() && hash() === "@cluster"
-  const triggers = () => admin() && (hash() === "@triggers" || hash().startsWith("@triggers?"))
+  const sources = () => admin() && (hash() === "@sources" || hash().startsWith("@sources?"))
+  const triggers = () => sources() || admin() && (hash() === "@triggers" || hash().startsWith("@triggers?"))
   const pipelines = () => data.coordinator && (!hash() || hash() === "@pipelines" || hash().startsWith("@pipelines/"))
   const atRuns = () => !cluster() && !pipelines() && !triggers()
   const [now, setNow] = createSignal(Date.now() * 1000)
   const current = createMemo(() => !hash() || hash() === "@runs" ? data.runs[0] : data.runs.find(r => encodeURIComponent(r.id) === hash()))
   createEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
-    document.title = `${pipelines() ? "Pipelines" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
+    document.title = `${pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
   })
   onMount(() => {
     const feed = new EventSource("/api/events")

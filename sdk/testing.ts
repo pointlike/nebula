@@ -4,7 +4,9 @@ import type { Retry } from "../internal/orchestration/durable.ts"
 import type { Reference } from "./index.ts"
 import { handler, runtime, type Host } from "./runtime.ts"
 
-export { simulateTrigger, type TriggerResult } from "../internal/orchestration/project.ts"
+export {
+  simulateTrigger, simulateSource, simulateEvent, type TriggerResult, type SourceResult,
+} from "../internal/orchestration/project.ts"
 export { previewSchedule } from "./preview.ts"
 
 type Target = Reference<unknown[], unknown> | string

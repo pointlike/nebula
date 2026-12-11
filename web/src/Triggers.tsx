@@ -1,16 +1,18 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
-import { Tabs } from "@ark-ui/solid/tabs"
-import { CalendarClock, ChevronLeft, ChevronRight, GitBranch, History, Pause, Pencil, Play, Plus, Search, Trash2, Webhook, Workflow } from "lucide-solid"
-import { href, key, post, short, type Catalog, type Pipeline } from "./catalog"
+import { CalendarClock, ChevronLeft, ChevronRight, GitBranch, Plus, Radio, Rss, Search, Webhook, Workflow } from "lucide-solid"
+import { href, key, short, type Catalog, type Pipeline } from "./catalog"
 import { CopyButton, dateTime, label } from "./model"
-import { auth, createAction, endpoint, events, hook, kinds, liveList, missed, scheduled, type Trigger } from "./trigger"
+import { auth, editable, events, hook, kinds, link, liveList, missed, scheduled, sourceLink, type Trigger } from "./trigger"
 import { SchedulePreview, TriggerForm } from "./TriggerForm"
 import { Deliveries, DryRun } from "./TriggerEvents"
-import "./triggers.css"
+import { Controls, EventPanels, State } from "./TriggerUI"
 
-const link = (base: string, t: Trigger) => `${base}?id=${encodeURIComponent(t.id)}`
-const eventName = (t: Trigger) => t.kind === "gitlab" && t.event === "pull_request" ? "Merge request" : t.event && events[t.event]
+function eventName(t: Trigger) {
+  if (t.kind === "subscription") return t.event
+  if (t.kind === "gitlab" && t.event === "pull_request") return "Merge request"
+  return t.event && events[t.event]
+}
 const authentication = (t: Trigger) => auth[t.authentication || (t.kind === "github" ? "hmac" : t.kind === "gitlab" ? "token" : "bearer")]
 
 function description(t: Trigger) {
@@ -18,50 +20,24 @@ function description(t: Trigger) {
     case "cron": return `${t.cron} · ${t.timezone || "UTC"}`
     case "interval": return `Every ${t.every}`
     case "webhook": return authentication(t)
+    case "subscription": return `${t.stream} · ${t.event}`
     case "completion": return `${t.source} · ${eventName(t)}`
     default: return `${t.repository || "Any repository"} · ${eventName(t)}`
   }
 }
 
-function Badge(p: { trigger: Trigger; issue: string }) {
-  const state = () => p.trigger.paused ? "Paused" : p.issue ? "Needs attention" : "Active"
-  return <span class="state badge" data-outcome={state()}>{state()}</span>
-}
-
 type View = { trigger: Trigger; issue: string; base: string; refresh: () => Promise<void> }
-
-function Controls(p: View & { detail?: boolean }) {
-  const action = createAction()
-  function change(operation: "pause" | "resume" | "delete") {
-    if (operation === "delete" && !confirm(`Delete trigger ${p.trigger.name} for ${key(p.trigger)}? This cannot be undone.`)) return
-    void action.run(async () => {
-      try {
-        await post(endpoint(p.trigger, operation), { version: p.trigger.version })
-        if (operation === "delete" && location.hash === link(p.base, p.trigger)) location.replace(p.base)
-      } finally { await p.refresh() }
-    })
-  }
-  return <div class="trigger-controls">
-    <button disabled={action.busy()} onClick={() => change(p.trigger.paused ? "resume" : "pause")}>
-      <Show when={p.trigger.paused} fallback={<><Pause /> Pause</>}><Play /> Resume</Show>
-    </button>
-    <Show when={p.detail && p.trigger.owner === "dashboard"}>
-      <a href={link(p.base, p.trigger) + "&edit"}><Pencil /> Edit</a>
-      <button class="remove" disabled={action.busy()} onClick={() => change("delete")}><Trash2 /> Delete</button>
-    </Show>
-    <Show when={action.error()}><div role="alert" class="error">{action.error()}</div></Show>
-  </div>
-}
 
 function Row(p: View) {
   const t = p.trigger
-  const url = link(p.base, t)
+  const url = link(p.base, t.id)
   return <article class="trigger-row">
     <a class="pipe-label" href={url}>
       <span class="glyph">
         <Switch fallback={<GitBranch />}>
           <Match when={scheduled(t.kind)}><CalendarClock /></Match>
           <Match when={t.kind === "webhook"}><Webhook /></Match>
+          <Match when={t.kind === "subscription"}><Rss /></Match>
           <Match when={t.kind === "completion"}><Workflow /></Match>
         </Switch>
       </span>
@@ -72,8 +48,8 @@ function Row(p: View) {
       <p>{description(t)}</p>
       <Show when={!t.paused && t.nextAt}>{at => <time>Next: {dateTime(at())}</time>}</Show>
     </div>
-    <Badge trigger={t} issue={p.issue} />
-    <Controls {...p} />
+    <State item={t} issue={p.issue} />
+    <Controls item={t} refresh={p.refresh} />
     <a class="icon" href={url} aria-label={`View ${t.name} details`}><ChevronRight /></a>
     <Show when={p.issue}><div class="error">{p.issue}</div></Show>
   </article>
@@ -83,7 +59,7 @@ function Configuration(p: { trigger: Trigger }) {
   const t = p.trigger
   const url = `${location.origin}/hooks/${t.id}`
   return <div class="trigger-config">
-    <Show when={t.owner === "code"}><p>Managed in code. Publish changes from the project to update this configuration.</p></Show>
+    <Show when={t.owner === "code"}><p>Managed in <code>nebula.ts</code>. Publish changes from the project to update this configuration.</p></Show>
     <dl>
       <div><dt>Target pipeline</dt><dd><a class="link" href={href(t)}>{key(t)}</a></dd></div>
       <div><dt>Revision</dt><dd><Show when={t.revision} fallback="Follow current">{rev =>
@@ -106,6 +82,9 @@ function Configuration(p: { trigger: Trigger }) {
       <Show when={t.source}>{source =>
         <div><dt>Source pipeline</dt><dd><a class="link" href={href({ project: t.project, pipeline: source() })}>{t.project}/{source()}</a></dd></div>
       }</Show>
+      <Show when={t.stream}>{name =>
+        <div><dt>Source</dt><dd><a class="link" href={sourceLink(t.project, name())}>{t.project}/{name()}</a></dd></div>
+      }</Show>
       <Show when={t.event}><div><dt>Event</dt><dd>{eventName(t)}</dd></div></Show>
       <Show when={!scheduled(t.kind)}><div><dt>Store event payloads</dt><dd>{t.keepPayload ? "Yes" : "No"}</dd></div></Show>
     </dl>
@@ -118,6 +97,7 @@ function Configuration(p: { trigger: Trigger }) {
     <div><strong>Pipeline input</strong>
       <Switch fallback={<pre>{JSON.stringify(t.input, null, 2)}</pre>}>
         <Match when={t.dynamic}><p>Event filtering or input mapping is defined in code. Use Dry run to check an example.</p></Match>
+        <Match when={t.kind === "subscription" && t.input === undefined}><p>Pass the normalized event data through as input.</p></Match>
         <Match when={t.input === undefined}><p>{t.kind === "webhook" ? "Pass the request body through as input." : "Use pipeline defaults."}</p></Match>
       </Switch>
     </div>
@@ -129,23 +109,12 @@ function Details(p: View) {
   return <>
     <a href={p.base} class="eyebrow trigger-back"><ChevronLeft /> Triggers</a>
     <div class="catalog-title">
-      <div class="trigger-line"><h1>{t.name}</h1><Badge trigger={t} issue={p.issue} /></div>
-      <Controls {...p} detail />
+      <div class="trigger-line"><h1>{t.name}</h1><State item={t} issue={p.issue} /></div>
+      <Controls item={t} base={p.base} refresh={p.refresh} />
     </div>
     <p>{label(t.owner)} · Version {t.version}</p>
     <Show when={p.issue}><div class="error">{p.issue}</div></Show>
-    <Tabs.Root class="sheet trigger-panels" defaultValue="configuration" lazyMount>
-      <Tabs.List>
-        <Tabs.Trigger value="configuration">Configuration</Tabs.Trigger>
-        <Tabs.Trigger value="history"><History /> History</Tabs.Trigger>
-        <Tabs.Trigger value="test">Dry run</Tabs.Trigger>
-      </Tabs.List>
-      <Tabs.Content value="configuration"><Configuration trigger={t} /></Tabs.Content>
-      <Tabs.Content value="history">
-        <Tabs.Context>{tabs => <Show when={tabs().value === "history"}><Deliveries trigger={t} /></Show>}</Tabs.Context>
-      </Tabs.Content>
-      <Tabs.Content value="test"><DryRun trigger={t} /></Tabs.Content>
-    </Tabs.Root>
+    <EventPanels configuration={<Configuration trigger={t} />} history={<Deliveries trigger={t} />} test={<DryRun trigger={t} />} />
   </>
 }
 
@@ -180,7 +149,7 @@ export default function Triggers(p: { catalog: Catalog; hash: string; pipe?: Pip
   async function saved(t: Trigger) {
     const path = location.hash
     await list.refresh()
-    if (location.hash === path) location.replace(link(base, t))
+    if (location.hash === path) location.replace(link(base, t.id))
   }
   let root!: HTMLDivElement
   createEffect(() => {
@@ -193,19 +162,22 @@ export default function Triggers(p: { catalog: Catalog; hash: string; pipe?: Pip
       <Match when={!list.loaded()}><Show when={!list.error()}><p>Loading triggers…</p></Show></Match>
       <Match when={query().get("id")} keyed>{_id =>
         <Show when={selected()} fallback={<p>Trigger not found. <a class="link" href={base}>Back to triggers</a></p>}>{trigger =>
-          <Show when={query().has("edit") && trigger().owner === "dashboard"} fallback={
+          <Show when={query().has("edit") && editable(trigger())} fallback={
             <Details trigger={trigger()} issue={issue(trigger())} base={base} refresh={list.refresh} />
           }>
-            <TriggerForm catalog={p.catalog} pipe={p.pipe} trigger={trigger()} cancel={link(base, trigger())} saved={saved} />
+            <TriggerForm catalog={p.catalog} pipe={p.pipe} trigger={trigger()} cancel={link(base, trigger().id)} saved={saved} />
           </Show>
         }</Show>
       }</Match>
       <Match when={true}>
         <div class="catalog-title">
           <Show when={p.pipe} fallback={<h1>Triggers</h1>}><h2>Triggers</h2></Show>
-          <Show when={p.catalog.pipelines.length}><a class="primary" href={`${base}?new`}><Plus /> New trigger</a></Show>
+          <div class="trigger-line">
+            <a class="launch-link" href="#@sources"><Radio /> Sources</a>
+            <Show when={p.catalog.pipelines.length}><a class="primary" href={`${base}?new`}><Plus /> New trigger</a></Show>
+          </div>
         </div>
-        <p>Launch pipelines on a schedule, from webhooks, or when another pipeline finishes.</p>
+        <p>Launch pipelines on a schedule, from webhooks or source events, or when another pipeline finishes.</p>
         <Show when={scoped().length} fallback={
           <div class="sheet trigger-empty">
             <CalendarClock /><strong>No triggers yet</strong>

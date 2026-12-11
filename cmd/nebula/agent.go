@@ -75,11 +75,14 @@ type serverConfig struct {
 	MaxReady              int                        `json:"maxReady"`
 	MaxRuns               int                        `json:"maxRuns"`
 	DeliveryRetentionDays int                        `json:"deliveryRetentionDays"`
+	MaxPendingEvents      int                        `json:"maxPendingEvents"`
+	MaxPendingBytes       int64                      `json:"maxPendingBytes"`
 	LocalPool             string                     `json:"localPool"`
 }
 
 func config(path string) (serverConfig, error) {
-	cfg := serverConfig{MaxRuns: 128, MaxReady: 100000, LocalPool: "general", DeliveryRetentionDays: 30}
+	cfg := serverConfig{MaxRuns: 128, MaxReady: 100000, LocalPool: "general", DeliveryRetentionDays: 30,
+		MaxPendingEvents: 10_000, MaxPendingBytes: 64 << 20}
 	if path != "" {
 		f, err := os.Open(path)
 		if err != nil {
@@ -97,6 +100,9 @@ func config(path string) (serverConfig, error) {
 	}
 	if cfg.DeliveryRetentionDays < 1 || cfg.DeliveryRetentionDays > 3650 {
 		return cfg, errors.New("deliveryRetentionDays must be 1–3650")
+	}
+	if cfg.MaxPendingEvents < 1 || cfg.MaxPendingBytes < 1 {
+		return cfg, errors.New("maxPendingEvents and maxPendingBytes must be positive")
 	}
 	for name, q := range cfg.Queues {
 		if q.Weight < 1 || q.MaxConcurrentRuns < 0 || name == "" {

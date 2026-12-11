@@ -32,6 +32,52 @@ CREATE INDEX IF NOT EXISTS trigger_recent ON trigger_deliveries(trigger_id,recei
 CREATE INDEX IF NOT EXISTS trigger_expiry ON trigger_deliveries(received) WHERE status<>'pending';
 CREATE INDEX IF NOT EXISTS delivery_config ON trigger_deliveries(config);
 
+-- A source has a stable address across publications. Its immutable definition
+-- shares the configuration and compiled project storage used by triggers.
+CREATE TABLE IF NOT EXISTS event_sources (
+	id TEXT PRIMARY KEY, project TEXT NOT NULL, name TEXT NOT NULL, config TEXT NOT NULL,
+	version INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
+	pending INTEGER NOT NULL DEFAULT 0, pending_bytes INTEGER NOT NULL DEFAULT 0,
+	last_received INTEGER NOT NULL DEFAULT 0, UNIQUE(project,name)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS source_config ON event_sources(config);
+CREATE TABLE IF NOT EXISTS source_subscriptions (
+	trigger_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, event TEXT NOT NULL, retain INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS source_event_type ON source_subscriptions(source_id,event);
+CREATE TABLE IF NOT EXISTS source_events (
+	receipt TEXT PRIMARY KEY, source_id TEXT NOT NULL, event_id TEXT NOT NULL, digest TEXT NOT NULL,
+	config TEXT NOT NULL, version INTEGER NOT NULL, received INTEGER NOT NULL,
+	type TEXT NOT NULL, duplicates INTEGER NOT NULL DEFAULT 0, remaining INTEGER NOT NULL,
+	retain INTEGER NOT NULL, bytes INTEGER NOT NULL, payload BLOB,
+	UNIQUE(source_id,event_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS source_recent ON source_events(source_id,received DESC);
+CREATE INDEX IF NOT EXISTS event_config ON source_events(config);
+CREATE INDEX IF NOT EXISTS event_expiry ON source_events(received) WHERE remaining=0;
+CREATE TABLE IF NOT EXISTS source_routes (
+	delivery TEXT PRIMARY KEY, receipt TEXT NOT NULL, trigger_id TEXT NOT NULL, retain INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS route_receipt ON source_routes(receipt);
+
+-- Completion, filtering and removal all settle through the same status write.
+-- Charge one pending event regardless of fan-out and release its payload only
+-- when the last consumer finishes. Keep the receipt and digest for retries.
+CREATE TRIGGER IF NOT EXISTS settle_source_route AFTER UPDATE OF status ON trigger_deliveries
+WHEN OLD.status='pending' AND NEW.status<>'pending' AND OLD.dedupe GLOB 'source:*' BEGIN
+	UPDATE source_events SET remaining=remaining-1,
+		payload=CASE WHEN remaining>1 OR retain THEN payload END
+		WHERE receipt=(SELECT receipt FROM source_routes WHERE delivery=NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS settle_source_event AFTER UPDATE OF remaining ON source_events
+WHEN NEW.remaining=0 BEGIN
+	UPDATE event_sources SET pending=pending-1,pending_bytes=pending_bytes-NEW.bytes WHERE id=NEW.source_id;
+END;
+CREATE TRIGGER IF NOT EXISTS expire_source_route AFTER DELETE ON trigger_deliveries
+WHEN OLD.dedupe GLOB 'source:*' BEGIN
+	DELETE FROM source_routes WHERE delivery=OLD.id;
+END;
+
 -- Match and pin downstream requests in the terminal event's own transaction.
 -- A crash, pause, edit or republish after this point cannot change the match.
 CREATE TRIGGER IF NOT EXISTS trigger_completion AFTER INSERT ON run_endings BEGIN

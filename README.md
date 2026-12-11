@@ -291,6 +291,187 @@ or `canceled`) under `event.run`. Cycles are rejected even through paused
 triggers. To share typed outputs and a single history, compose pipelines
 with `await` instead.
 
+### Shared event sources
+
+Use one source when several triggers should share an endpoint, a decoder
+and a delivery ID. Declare sources and subscriptions in `nebula.ts`. The
+[sources example](examples/sources/nebula.ts) accepts release notifications
+from an external producer and push events from a custom webhook provider.
+
+```sh
+export RELEASE_KEY="$(openssl rand -hex 32)" FORGE_KEY="$(openssl rand -hex 32)"
+go run ./cmd/nebula serve --project examples/sources --db sources.db
+```
+
+In **Triggers → Sources**, open `releases` and copy its endpoint into
+`NEBULA_SOURCE_URL`. Use the same `RELEASE_KEY` in the sending shell:
+
+```sh
+curl "$NEBULA_SOURCE_URL" -H "Authorization: Bearer $RELEASE_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"release-184","type":"release.published","data":{"version":"6.17"}}'
+```
+
+Repeat the request to see the same receipt ID. The event history shows the
+outcome of each subscription separately. **Dry run** tests a fixture without
+creating receipts or runs. Pausing a source stops new intake; previously
+accepted deliveries continue. Pause a subscription to defer its pending work
+and exclude it from new events. Sources and subscriptions keep their addresses
+and pause state across publication under the same names.
+
+An external source can use an event map for compile-time types, a runtime
+allowlist (`events: ["release.published"]`), or decoder functions that infer
+types and validate incoming data. A TypeScript type alone does **not** check
+the wire payload. For example, with the example's `build` pipeline:
+
+```ts
+import { project, source } from "@nebula/sdk/project"
+import build from "./build.ts"
+
+const releases = source({
+  secretEnv: "RELEASE_KEY",
+  events: {
+    "release.published"(data: unknown) {
+      if (!data || typeof data !== "object" || !("version" in data) ||
+          typeof data.version !== "string") throw Error("Expected a version")
+      return { version: data.version }
+    },
+  },
+})
+
+export default project({
+  name: "releases",
+  pipelines: { build },
+  sources: { releases },
+  triggers: {
+    stable: releases.on("release.published", build, {
+      when: release => !release.version.includes("-rc"),
+      input: release => ({ revision: release.version }),
+    }),
+  },
+})
+```
+
+The `when` and `input` callbacks receive **decoded data**. Omit `input` to
+pass it through. An invalid mapping affects only its own delivery. A decoder
+error rejects the entire event before admission.
+
+#### Custom webhook providers
+
+Define a reusable adapter in a relative TypeScript module. For example, this
+one handles a provider that sends the commit as `after`:
+
+```ts
+import { defineWebhookProvider } from "@nebula/sdk/project"
+
+export const forge = defineWebhookProvider<{ push: { sha: string } }>({
+  name: "Forge",
+  authentication: { type: "hmac", header: "X-Forge-Signature", prefix: "sha256=" },
+  deliveryId: "X-Forge-Delivery",
+  eventType: "X-Forge-Event",
+  normalize({ event, body }) {
+    if (event !== "push") return null
+    if (!body || typeof body !== "object" || !("after" in body) ||
+        typeof body.after !== "string") throw Error("Missing commit")
+    return { type: "push", data: { sha: body.after } }
+  },
+})
+
+export const repo = forge({ secretEnv: "FORGE_KEY" })
+```
+
+Register `sources: { repo }` and use `repo.on("push", build, { input: e =>
+({ revision: e.sha }) })`. The sender posts its original JSON to
+`/v1/sources/{id}/webhook`. Go authenticates the exact bytes before running
+the adapter. HMAC uses SHA-256 in hex; the default header is
+`X-Nebula-Signature` and prefix is `sha256=` (use `""` for bare hex).
+For standard padded Base64 use `encoding: "base64"`. Set
+`timestamp: { header: "X-Time", toleranceSeconds: 300 }` inside the HMAC
+policy to require a Unix-seconds header and sign `timestamp + "." + rawBody`.
+The default tolerance is 300 seconds when timestamp verification is enabled.
+Other authentication choices are `"bearer"` and `{ type: "token", header: "X-Secret" }`.
+Use a distinct secret per source. Set `headers: ["X-Org"]` to expose selected
+non-secret metadata as `headers["x-org"]`. The delivery header is required;
+the event header is optional. Delivery IDs and routing headers are outside
+the HMAC, so base authorization decisions on signed content. Return `null`
+to acknowledge and ignore an unrelated event.
+
+Test a decoder or all subscriptions in Node with no server:
+
+```ts
+import { simulateEvent, simulateSource } from "@nebula/sdk/testing"
+import app from "./examples/sources/nebula.ts"
+
+const fixture = { type: "release.published", data: { version: "6.17" } }
+const decoded = simulateSource(app.sources.releases, fixture)
+const routed = simulateEvent(app, "releases", fixture)
+if (routed.status === "accepted") console.log(routed.triggers)
+```
+
+#### Producer protocol v1
+
+Any language can `POST /v1/sources/{id}/events` with a dedicated bearer
+credential. Send exactly `{id,type,data}` as UTF-8 JSON, up to 1 MiB. `id`
+is a stable nonblank string of at most 256 UTF-8 bytes, scoped to the source.
+`type` matches `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`. `data` is a JSON value.
+Use HTTPS outside loopback. A producer cannot choose a pipeline or run policy.
+
+| HTTP | Meaning |
+| --- | --- |
+| `202` | Committed. `{"receiptId":"rcpt_…","status":"accepted"}` or the original receipt with `"duplicate"`. |
+| `400`, `401`, `413`, `422` | Invalid envelope, credential, size or rejected event. Correct the request. |
+| `409` | The ID already identifies different content. |
+| `429`, `503` | At capacity, paused or temporarily unavailable. Honor `Retry-After`. |
+
+Acknowledge upstream **only after a receipt**. A receipt means the event
+was accepted, even if no subscription matches. If the response is lost,
+retry the same ID and serialized content, including field order inside
+`data`. A poller advances its cursor after **all** events on the page have
+receipts. Keep the retry window within `deliveryRetentionDays`.
+`maxPendingEvents` (default 10,000) and `maxPendingBytes` (default 67,108,864)
+in `--config` bound each source's pending event count and normalized payload
+bytes. Fan-out counts once. Already accepted IDs still return receipts at
+capacity or while paused.
+
+For an external Node producer, `@nebula/sdk/connector` wraps that protocol:
+
+```ts
+import { connect, type Emit } from "@nebula/sdk/connector"
+
+type Events = { "release.published": { version: string } }
+function publish(emit: Emit<Events>, id: string, version: string) {
+  return emit({ id, type: "release.published", data: { version } })
+}
+
+const client = connect<Events>({
+  url: process.env.NEBULA_SOURCE_URL!,
+  token: process.env.RELEASE_KEY!,
+})
+const receipt = await publish(client.emit, "release-184", "6.17")
+```
+
+`emit(event, { signal })` retries transient failures with the same serialized
+bytes. Defaults: `maxAttempts: 3` total and `timeoutMs: 10000` per attempt.
+`ConnectorError` exposes `code`, `retryable`, `status` and `retryAfterMs`
+when available. Keep the connector, upstream dependencies, credentials and
+progress in the producer process, outside the project VM.
+
+Pass a fake to the same producer function in tests, then route its captured
+events through the project:
+
+```ts
+import { fakeConnector } from "@nebula/sdk/connector"
+import { simulateEvent } from "@nebula/sdk/testing"
+import app from "./examples/sources/nebula.ts"
+
+const fake = fakeConnector<Events>()
+await publish(fake.emit, "release-184", "6.17")
+const result = simulateEvent(app, "releases", fake.events[0])
+// Expected: announce and stable both match.
+```
+
+See [lost-response and partial-page examples](sdk/connector.test.ts).
+
 ### Delivery history and retention
 
 A delivery stays `pending` while capacity is full. `filtered` means no match;

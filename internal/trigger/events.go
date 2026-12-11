@@ -111,6 +111,17 @@ next:
 
 func (s *Store) Evaluate(ctx context.Context, t Trigger, event json.RawMessage) (json.RawMessage, bool, error) {
 	switch t.Kind {
+	case "subscription":
+		var e Event
+		if err := json.Unmarshal(event, &e); err != nil {
+			return nil, false, err
+		}
+		if t.Event != e.Type {
+			return nil, false, nil
+		}
+		if !t.Dynamic && len(t.Input) == 0 {
+			return e.Data, true, nil
+		}
 	case "completion":
 		var e struct{ Run struct{ Status string } }
 		if err := json.Unmarshal(event, &e); err != nil {
@@ -145,19 +156,25 @@ func (s *Store) Evaluate(ctx context.Context, t Trigger, event json.RawMessage) 
 	if !t.Dynamic {
 		return t.Input, true, nil
 	}
-	var program, spec []byte
-	var digest string
-	err := s.db.QueryRowContext(ctx, `SELECT p.code,p.hash,c.spec FROM trigger_configs c
-		JOIN trigger_programs p ON c.program=p.hash WHERE c.hash=?`, t.config).Scan(&program, &digest, &spec)
+	config, err := s.program(ctx, t.config)
 	if err != nil {
 		return nil, false, err
 	}
-	if hash(program) != digest || hash(append(spec, digest...)) != t.config {
-		return nil, false, errors.New("corrupt trigger program")
-	}
-	var config orchestration.Snapshot
-	if err = json.Unmarshal(program, &config); err != nil {
-		return nil, false, err
-	}
 	return config.EvaluateTrigger(ctx, t.Name, event)
+}
+
+func (s *Store) program(ctx context.Context, key string) (orchestration.Snapshot, error) {
+	var config orchestration.Snapshot
+	var program, spec []byte
+	var digest string
+	err := s.db.QueryRowContext(ctx, `SELECT p.code,p.hash,c.spec FROM trigger_configs c
+		JOIN trigger_programs p ON c.program=p.hash WHERE c.hash=?`, key).Scan(&program, &digest, &spec)
+	if err != nil {
+		return config, err
+	}
+	if hash(program) != digest || hash(append(spec, digest...)) != key {
+		return config, errors.New("corrupt trigger program")
+	}
+	err = json.Unmarshal(program, &config)
+	return config, err
 }

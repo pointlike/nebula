@@ -19,8 +19,11 @@ import (
 )
 
 func fixture(t testing.TB) (*history.SQLite, *cluster.Ledger, project.Project) {
+	return fixtureAt(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func fixtureAt(t testing.TB, path string) (*history.SQLite, *cluster.Ledger, project.Project) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "history.db")
 	ctx := t.Context()
 	db, err := history.Open(ctx, path)
 	if err != nil {

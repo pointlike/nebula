@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,13 +31,15 @@ var (
 type Store struct {
 	db                    *sql.DB
 	schedules, deliveries chan struct{}
+	normalizers           chan struct{}
 }
 
 func Open(ctx context.Context, db *sql.DB) (*Store, error) {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return nil, err
 	}
-	return &Store{db: db, schedules: make(chan struct{}, 1), deliveries: make(chan struct{}, 1)}, nil
+	return &Store{db: db, schedules: make(chan struct{}, 1), deliveries: make(chan struct{}, 1),
+		normalizers: make(chan struct{}, min(16, max(2, runtime.GOMAXPROCS(0))))}, nil
 }
 
 func (s *Store) Schedules() <-chan struct{}  { return s.schedules }
@@ -72,9 +76,11 @@ func (t *Trigger) validate() (*schedule.Schedule, error) {
 	}
 	timer := t.Kind == "cron" || t.Kind == "interval"
 	git := t.Kind == "github" || t.Kind == "gitlab"
+	subscription := t.Kind == "subscription"
 	if !timer && (t.Cron != "" || t.Every != "" || t.Timezone != "" || t.Limit != 0 || t.Missed != "") ||
 		!git && (t.Repository != "" || len(t.Branches)+len(t.Tags) != 0) ||
-		t.Kind != "completion" && t.Source != "" || !git && t.Kind != "completion" && t.Event != "" ||
+		t.Kind != "completion" && t.Source != "" || !git && !subscription && t.Kind != "completion" && t.Event != "" ||
+		!subscription && t.Stream != "" ||
 		!git && t.Kind != "webhook" && (t.SecretEnv != "" || t.Authentication != "") {
 		return nil, errors.New("unexpected fields for trigger kind")
 	}
@@ -84,6 +90,10 @@ func (t *Trigger) validate() (*schedule.Schedule, error) {
 		}
 	}
 	switch t.Kind {
+	case "subscription":
+		if t.Owner != "code" || !project.ValidID(t.Stream) || !project.ValidID(t.Event) {
+			return nil, errors.New("expected a code-defined source subscription with a valid event type")
+		}
 	case "cron", "interval":
 		if (t.Kind == "cron") != (t.Cron != "") || t.Dynamic {
 			return nil, errors.New("invalid schedule configuration")
@@ -158,7 +168,11 @@ func (s *Store) Get(ctx context.Context, id string) (Trigger, error) {
 }
 
 func (s *Store) List(ctx context.Context) ([]Trigger, error) {
-	rows, err := s.db.QueryContext(ctx, selection+"ORDER BY t.project,t.name")
+	return s.list(ctx, "ORDER BY t.project,t.name")
+}
+
+func (s *Store) list(ctx context.Context, suffix string, args ...any) ([]Trigger, error) {
+	rows, err := s.db.QueryContext(ctx, selection+suffix, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +274,7 @@ func save(ctx context.Context, tx *sql.Tx, t *Trigger, prev Trigger, program str
 	}
 	// A predicate can accompany a static input. Check that input against
 	// the selected revision even when filtering will require a VM.
-	if len(t.Input) != 0 || !t.Dynamic && t.Kind != "webhook" {
+	if len(t.Input) != 0 || !t.Dynamic && t.Kind != "webhook" && t.Kind != "subscription" {
 		var m orchestration.Metadata
 		if err = json.Unmarshal(data, &m); err != nil {
 			return err
@@ -277,17 +291,13 @@ func save(ctx context.Context, tx *sql.Tx, t *Trigger, prev Trigger, program str
 	if !t.Dynamic {
 		program = ""
 	}
-	spec, err := json.Marshal(t.TriggerSpec)
+	t.config, err = putConfig(ctx, tx, t.TriggerSpec, program)
 	if err != nil {
 		return err
 	}
-	t.config = hash(append(spec, program...))
 	if t.config == prev.config && t.Paused == prev.Paused {
 		*t = prev
 		return nil
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO trigger_configs(hash,spec,program) VALUES(?,?,?)`, t.config, spec, program); err != nil {
-		return err
 	}
 	t.NextAt = 0
 	if timer != nil && !t.Paused {
@@ -324,7 +334,7 @@ func save(ctx context.Context, tx *sql.Tx, t *Trigger, prev Trigger, program str
 
 // Reconcile is part of the publication transaction. A plain manifest or a
 // single-entry publish does not own (and cannot delete) code-defined triggers.
-func Reconcile(ctx context.Context, tx *sql.Tx, project string, specs []orchestration.TriggerSpec, config []byte, now time.Time) error {
+func Reconcile(ctx context.Context, tx *sql.Tx, project string, sources []orchestration.SourceSpec, specs []orchestration.TriggerSpec, config []byte, now time.Time) error {
 	rows, err := tx.QueryContext(ctx, selection+"WHERE t.project=? AND t.owner='code'", project)
 	if err != nil {
 		return err
@@ -342,19 +352,34 @@ func Reconcile(ctx context.Context, tx *sql.Tx, project string, specs []orchestr
 		return err
 	}
 	rows.Close()
-	program := ""
-	for _, spec := range specs {
-		if spec.Dynamic && program == "" {
-			program = hash(config)
-			if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO trigger_programs(hash,code) VALUES(?,?)`, program, config); err != nil {
-				return err
-			}
+	var program string
+	if slices.ContainsFunc(specs, func(t orchestration.TriggerSpec) bool { return t.Dynamic }) ||
+		slices.ContainsFunc(sources, func(s orchestration.SourceSpec) bool { return s.Dynamic }) {
+		program = hash(config)
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO trigger_programs(hash,code) VALUES(?,?)`, program, config); err != nil {
+			return err
 		}
+	}
+	streams, err := reconcileSources(ctx, tx, project, sources, program)
+	if err != nil {
+		return err
+	}
+	for _, spec := range specs {
 		prev := old[spec.Name]
 		delete(old, spec.Name)
 		t := Trigger{TriggerSpec: spec, Project: project, Owner: "code", ID: prev.ID, Version: prev.Version, Paused: prev.Paused}
 		if err = save(ctx, tx, &t, prev, program, now); err != nil {
 			return fmt.Errorf("trigger %q: %w", spec.Name, err)
+		}
+		if t.Kind == "subscription" {
+			source, ok := streams[t.Stream]
+			if !ok || !source.accepts(t.Event) {
+				return fmt.Errorf("trigger %q: unknown source or event type", t.Name)
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO source_subscriptions(trigger_id,source_id,event,retain) VALUES(?,?,?,?)`,
+				t.ID, source.ID, t.Event, t.KeepPayload); err != nil {
+				return err
+			}
 		}
 	}
 	for _, t := range old {
@@ -363,6 +388,16 @@ func Reconcile(ctx context.Context, tx *sql.Tx, project string, specs []orchestr
 		}
 	}
 	return checkCycles(ctx, tx, project)
+}
+
+func putConfig(ctx context.Context, tx *sql.Tx, definition any, program string) (string, error) {
+	spec, err := json.Marshal(definition)
+	if err != nil {
+		return "", err
+	}
+	key := hash(append(spec, program...))
+	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO trigger_configs(hash,spec,program) VALUES(?,?,?)`, key, spec, program)
+	return key, err
 }
 
 // Include paused edges so that a later resume cannot create an infinite chain.

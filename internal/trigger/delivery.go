@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"nebula/internal/schedule"
@@ -26,10 +27,17 @@ type Delivery struct {
 	Replayable  bool   `json:"replayable,omitempty"`
 }
 
+const deliveryColumns = `d.id,d.trigger_id,d.version,d.received,d.scheduled,d.status,d.revision,d.run,d.error,d.dedupe,d.duplicates,
+	d.status<>'pending' AND (d.scheduled>0 OR d.payload IS NOT NULL OR coalesce(r.retain,0))`
+
+func (d *Delivery) fields() []any {
+	return []any{&d.ID, &d.TriggerID, &d.Version, &d.ReceivedAt, &d.ScheduledAt, &d.Status, &d.Revision, &d.Run, &d.Error, &d.Key, &d.Duplicates, &d.Replayable}
+}
+
 func (s *Store) History(ctx context.Context, id string) ([]Delivery, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,trigger_id,version,received,scheduled,status,revision,run,error,dedupe,duplicates,
-		status<>'pending' AND (scheduled>0 OR payload IS NOT NULL)
-		FROM trigger_deliveries WHERE trigger_id=? ORDER BY received DESC,rowid DESC LIMIT 100`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+deliveryColumns+`
+		FROM trigger_deliveries d LEFT JOIN source_routes r ON r.delivery=d.id
+		WHERE d.trigger_id=? ORDER BY d.received DESC,d.rowid DESC LIMIT 100`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -37,12 +45,66 @@ func (s *Store) History(ctx context.Context, id string) ([]Delivery, error) {
 	out := []Delivery{}
 	for rows.Next() {
 		var d Delivery
-		if err := rows.Scan(&d.ID, &d.TriggerID, &d.Version, &d.ReceivedAt, &d.ScheduledAt, &d.Status, &d.Revision, &d.Run, &d.Error, &d.Key, &d.Duplicates, &d.Replayable); err != nil {
+		if err := rows.Scan(d.fields()...); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+type SourceEvent struct {
+	Receipt
+	ID         string     `json:"id"`
+	Type       string     `json:"type"`
+	Version    int64      `json:"version"`
+	ReceivedAt int64      `json:"receivedAt"`
+	Duplicates int        `json:"duplicates"`
+	Deliveries []Delivery `json:"deliveries"`
+}
+
+// Two indexed reads, regardless of the number of receipts or subscriptions.
+// Neither query reads the private event payload.
+func (s *Store) SourceHistory(ctx context.Context, id string) ([]SourceEvent, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT receipt,event_id,type,version,received,duplicates,
+		CASE WHEN remaining>0 THEN 'pending' WHEN type='' THEN 'ignored' ELSE 'processed' END
+		FROM source_events WHERE source_id=? ORDER BY received DESC LIMIT 100`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SourceEvent{}
+	var ids []any
+	index := map[string]int{}
+	for rows.Next() {
+		e := SourceEvent{Deliveries: []Delivery{}}
+		if err := rows.Scan(&e.ReceiptID, &e.ID, &e.Type, &e.Version, &e.ReceivedAt, &e.Duplicates, &e.Status); err != nil {
+			return nil, err
+		}
+		index[e.ReceiptID] = len(out)
+		ids = append(ids, e.ReceiptID)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil || len(out) == 0 {
+		return out, err
+	}
+	routes, err := s.db.QueryContext(ctx, `SELECT `+deliveryColumns+`,r.receipt
+		FROM source_routes r JOIN trigger_deliveries d ON d.id=r.delivery
+		WHERE r.receipt IN (?`+strings.Repeat(",?", len(ids)-1)+`) ORDER BY d.rowid`, ids...)
+	if err != nil {
+		return nil, err
+	}
+	defer routes.Close()
+	for routes.Next() {
+		var d Delivery
+		var receipt string
+		if err := routes.Scan(append(d.fields(), &receipt)...); err != nil {
+			return nil, err
+		}
+		e := &out[index[receipt]]
+		e.Deliveries = append(e.Deliveries, d)
+	}
+	return out, routes.Err()
 }
 
 // Pin the revision in the same statement that checks the authenticated
@@ -73,9 +135,12 @@ func (s *Store) Receive(ctx context.Context, t Trigger, key string, event json.R
 func (s *Store) Replay(ctx context.Context, trigger, original string) (string, error) {
 	d := id("evt_")
 	res, err := s.db.ExecContext(ctx, `INSERT INTO trigger_deliveries(id,trigger_id,version,project,config,revision,received,scheduled,dedupe,payload)
-		SELECT ?,trigger_id,version,project,config,revision,?,scheduled,?,payload FROM trigger_deliveries
-		WHERE trigger_id=? AND id=? AND status<>'pending' AND (scheduled>0 OR payload IS NOT NULL)
-		AND EXISTS(SELECT 1 FROM triggers WHERE id=trigger_id AND paused=0)`,
+		SELECT ?,d.trigger_id,d.version,d.project,d.config,d.revision,?,d.scheduled,?,coalesce(d.payload,e.payload)
+		FROM trigger_deliveries d LEFT JOIN source_routes r ON r.delivery=d.id
+		LEFT JOIN source_events e ON e.receipt=r.receipt AND r.retain=1
+		WHERE d.trigger_id=? AND d.id=? AND d.status<>'pending'
+		AND (d.scheduled>0 OR d.payload IS NOT NULL OR e.payload IS NOT NULL)
+		AND EXISTS(SELECT 1 FROM triggers WHERE id=d.trigger_id AND paused=0)`,
 		d, time.Now().UnixMicro(), "replay:"+d, trigger, original)
 	if err != nil {
 		return "", err
@@ -178,8 +243,9 @@ func (s *Store) Pending(ctx context.Context) (Work, error) {
 	var w Work
 	var spec []byte
 	t := &w.Trigger
-	err := s.db.QueryRowContext(ctx, `SELECT d.id,d.trigger_id,d.version,d.project,d.revision,d.payload,d.config,c.spec
+	err := s.db.QueryRowContext(ctx, `SELECT d.id,d.trigger_id,d.version,d.project,d.revision,coalesce(d.payload,e.payload),d.config,c.spec
 		FROM trigger_deliveries d JOIN triggers t ON t.id=d.trigger_id JOIN trigger_configs c ON c.hash=d.config
+		LEFT JOIN source_routes r ON r.delivery=d.id LEFT JOIN source_events e ON e.receipt=r.receipt
 		WHERE d.status='pending' AND t.paused=0 ORDER BY d.received,d.rowid LIMIT 1`).
 		Scan(&w.ID, &t.ID, &t.Version, &t.Project, &w.Revision, (*[]byte)(&w.Event), &t.config, &spec)
 	if err == nil {
@@ -216,18 +282,26 @@ func (s *Store) Reject(ctx context.Context, w Work, status, reason string) error
 
 // Retention bounds the deduplication window. Never expire unsubmitted work.
 func (s *Store) Expire(ctx context.Context, before time.Time) error {
-	for {
-		res, err := s.db.ExecContext(ctx, `DELETE FROM trigger_deliveries WHERE rowid IN
-			(SELECT rowid FROM trigger_deliveries WHERE status<>'pending' AND received<? LIMIT 500)`, before.UnixMicro())
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n < 500 {
-			break
+	for _, query := range []string{
+		`DELETE FROM trigger_deliveries WHERE rowid IN
+			(SELECT rowid FROM trigger_deliveries WHERE status<>'pending' AND received<? LIMIT 500)`,
+		`DELETE FROM source_events WHERE receipt IN
+			(SELECT receipt FROM source_events WHERE remaining=0 AND received<? LIMIT 500)`,
+	} {
+		for {
+			res, err := s.db.ExecContext(ctx, query, before.UnixMicro())
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n < 500 {
+				break
+			}
 		}
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM trigger_configs
 		WHERE NOT EXISTS (SELECT 1 FROM triggers WHERE config=trigger_configs.hash)
+		AND NOT EXISTS (SELECT 1 FROM event_sources WHERE config=trigger_configs.hash)
+		AND NOT EXISTS (SELECT 1 FROM source_events WHERE config=trigger_configs.hash)
 		AND NOT EXISTS (SELECT 1 FROM trigger_deliveries WHERE config=trigger_configs.hash);
 		DELETE FROM trigger_programs WHERE hash NOT IN (SELECT program FROM trigger_configs)`)
 	return err

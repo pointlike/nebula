@@ -1,6 +1,6 @@
 .triggers .catalog-title h2 { margin: 0 }
 .triggers .catalog-title h1 { white-space: normal }
-.triggers .primary svg, .schedule-preview svg { fill: none }
+.triggers .primary svg, .triggers .launch-link svg { fill: none }
 .triggers .catalog-tools .search { margin-right: auto }
 .triggers .rows, .trigger-empty, .trigger-panels { margin-top: 18px }
 .trigger-empty { display: grid; justify-items: center; gap: 9px; text-align: center }
@@ -29,7 +29,7 @@
 .triggers .error { margin: 0; white-space: pre-wrap }
 .triggers > .error { margin: 12px 0 }
 .triggers .error a, .triggers .error button { text-decoration: underline }
-.triggers [data-outcome="Active"], .triggers [data-outcome="matched"], .triggers [data-outcome="submitted"] {
+.triggers [data-outcome="Active"], .triggers [data-outcome="matched"], .triggers [data-outcome="submitted"], .triggers [data-outcome="processed"] {
   color: var(--green-ink); background: var(--green-bg);
 }
 .triggers [data-outcome="Needs attention"], .triggers [data-outcome="invalid"] { color: var(--red); background: var(--red-bg) }
@@ -48,7 +48,7 @@
 .schedule-preview time { display: inline-block; padding: 6px 10px; background: var(--side); margin: 8px 8px 0 0; border-radius: 6px }
 .trigger-editor .form-pair { align-items: start }
 .trigger-editor input[readonly], .trigger-editor select:disabled { color: var(--secondary); cursor: default }
-.trigger-history .trigger-line { justify-content: space-between }
+.trigger-history > .trigger-line { justify-content: space-between }
 .trigger-history article {
   display: grid; align-items: start; gap: 15px; grid-template-columns: 1fr 1.2fr 1fr;
   border-top: 1px solid var(--edge); padding-top: 18px;
@@ -57,6 +57,13 @@
 .trigger-history article a { gap: 5px }
 .trigger-history article a + .trigger-replay { margin-top: 8px }
 .trigger-outcome p { margin-top: 5px }
+.trigger-test fieldset { display: grid; gap: 14px; border: 0; padding: 0; margin: 0; min-width: 0 }
+.trigger-history .source-event { grid-template-columns: minmax(0,1fr) minmax(0,1.5fr) }
+.source-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-block: 10px }
+.source-line + .source-line { border-top: 1px solid var(--edge) }
+.source-line .error, .source-line pre { width: 100%; margin-top: 0 }
+.source-event .source-line:first-child { padding-top: 0 }
+.source-event .source-line:last-child { padding-bottom: 0 }
 @container (max-width: 760px) {
   .triggers .catalog-tools { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px }
   .triggers .catalog-tools .search { grid-column: 1/-1; margin: 0; max-width: none }
@@ -71,12 +78,12 @@
   .triggers .catalog-tools { grid-template-columns: repeat(2,minmax(0,1fr)) }
   .triggers .catalog-tools select:first-of-type { grid-column: 1/-1 }
   .trigger-row { grid-template-columns: minmax(0,1fr) auto; padding: 14px }
-  .trigger-row .pipe-label { grid-column: 1/-1; padding-right: 32px }
+  .trigger-row .pipe-label { grid-area: 1/1/2/-1; padding-right: 32px }
   .trigger-row .icon { grid-area: 1/2; justify-self: end }
   .trigger-row .trigger-summary { grid-column: 1/-1 }
   .trigger-row .state { grid-area: 3/1; justify-self: start }
   .trigger-row .trigger-controls { grid-area: 3/2 }
-  .trigger-history article, .trigger-config dl { grid-template-columns: minmax(0,1fr); gap: 12px }
+  .trigger-history article, .trigger-history .source-event, .trigger-config dl { grid-template-columns: minmax(0,1fr); gap: 12px }
   .trigger-panels [data-part="list"] { gap: 14px }
   .trigger-panels [data-part="trigger"] svg { display: none }
   .catalog .trigger-panels { padding: 15px }

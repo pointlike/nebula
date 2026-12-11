@@ -4,16 +4,19 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"nebula/internal/orchestration"
 	"nebula/internal/schedule"
 	"nebula/internal/trigger"
 )
@@ -140,30 +143,85 @@ func (c *coordinator) triggerRoutes(mux *http.ServeMux) {
 }
 
 func authenticateHook(t trigger.Trigger, h http.Header, body []byte) bool {
-	key := os.Getenv(t.SecretEnv)
-	if key == "" {
+	policy := orchestration.SourceSpec{
+		Authentication: t.Authentication, SecretEnv: t.SecretEnv,
+		Header: "X-Nebula-Signature", Prefix: "sha256=", Encoding: "hex",
+	}
+	switch t.Kind {
+	case "github":
+		policy.Header = "X-Hub-Signature-256"
+	case "gitlab":
+		policy.Header = "X-Gitlab-Token"
+	}
+	return verifyCredential(policy, h, body)
+}
+
+func verifyCredential(policy orchestration.SourceSpec, h http.Header, body []byte) bool {
+	header := policy.Header
+	if policy.Authentication == "bearer" {
+		header = "Authorization"
+	}
+	key, values := os.Getenv(policy.SecretEnv), h.Values(header)
+	if key == "" || len(values) != 1 {
 		return false
 	}
-	switch t.Authentication {
+	switch policy.Authentication {
 	case "bearer":
-		return subtle.ConstantTimeCompare([]byte(h.Get("Authorization")), []byte("Bearer "+key)) == 1
+		return subtle.ConstantTimeCompare([]byte(values[0]), []byte("Bearer "+key)) == 1
 	case "token":
-		return subtle.ConstantTimeCompare([]byte(h.Get("X-Gitlab-Token")), []byte(key)) == 1
+		return subtle.ConstantTimeCompare([]byte(values[0]), []byte(key)) == 1
 	case "hmac":
-		header := "X-Nebula-Signature"
-		if t.Kind == "github" {
-			header = "X-Hub-Signature-256"
-		}
-		raw, ok := strings.CutPrefix(h.Get(header), "sha256=")
-		if !ok || len(raw) != 64 {
+		raw, ok := strings.CutPrefix(values[0], policy.Prefix)
+		if !ok || len(raw) > sha256.Size*2 {
 			return false
 		}
-		sig, err := hex.DecodeString(raw)
+		var sig []byte
+		var err error
+		switch policy.Encoding {
+		case "hex":
+			sig, err = hex.DecodeString(raw)
+		case "base64":
+			sig, err = base64.StdEncoding.Strict().DecodeString(raw)
+		}
+		if err != nil || len(sig) != sha256.Size {
+			return false
+		}
 		mac := hmac.New(sha256.New, []byte(key))
+		if policy.TimestampHeader != "" {
+			values := h.Values(policy.TimestampHeader)
+			if len(values) != 1 {
+				return false
+			}
+			at, err := strconv.ParseInt(values[0], 10, 64)
+			now := time.Now().Unix()
+			if err != nil || at < now-policy.ToleranceSeconds || at > now+policy.ToleranceSeconds {
+				return false
+			}
+			// Bind freshness to the signature. A replay cannot update the
+			// timestamp independently of the signed body.
+			mac.Write([]byte(values[0] + "."))
+		}
 		mac.Write(body)
-		return err == nil && hmac.Equal(sig, mac.Sum(nil))
+		return hmac.Equal(sig, mac.Sum(nil))
 	}
 	return false
+}
+
+func readHook(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	controller := http.NewResponseController(w)
+	controller.SetReadDeadline(time.Now().Add(10 * time.Second))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	controller.SetReadDeadline(time.Time{})
+	if err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			http.Error(w, "event exceeds 1 MiB", 413)
+		} else {
+			http.Error(w, "cannot read event", 400)
+		}
+		return nil, false
+	}
+	return body, true
 }
 
 // This handler has its own authentication boundary. Never route a hook
@@ -175,17 +233,8 @@ func (c *coordinator) hook(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	controller := http.NewResponseController(w)
-	controller.SetReadDeadline(time.Now().Add(10 * time.Second))
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	controller.SetReadDeadline(time.Time{})
-	if err != nil {
-		var limit *http.MaxBytesError
-		if errors.As(err, &limit) {
-			http.Error(w, "webhook exceeds 1 MiB", 413)
-		} else {
-			http.Error(w, "cannot read webhook", 400)
-		}
+	body, ok := readHook(w, r)
+	if !ok {
 		return
 	}
 	if !authenticateHook(t, r.Header, body) {

@@ -6,6 +6,7 @@ import { ExecutionDefaults, LaunchForm } from "./Launch"
 import "./pipelines.css"
 
 const Triggers = lazy(() => import("./Triggers"))
+const Sources = lazy(() => import("./Sources"))
 
 type Props = {
   catalog: Catalog; runs: Run[]; admin: boolean; hash: string; now: number; refresh: () => void
@@ -248,6 +249,7 @@ export function Pipelines(p: Props) {
     <For each={p.catalog.diagnostics}>{message => <div class="error">{message}</div>}</For>
     <Switch fallback={<PipelineIndex {...p} />}>
       <Match when={p.admin && p.hash.split("?")[0] === "@triggers"}><Triggers catalog={p.catalog} hash={p.hash} /></Match>
+      <Match when={p.admin && p.hash.split("?")[0] === "@sources"}><Sources hash={p.hash} /></Match>
       <Match when={selection()}>
         <Show when={pipe() && selection()} keyed fallback={<p>Pipeline not found. <a href="#@pipelines">Browse pipelines</a></p>}>{_id =>
           <Details {...p} pipe={pipe()!} />

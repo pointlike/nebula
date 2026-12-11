@@ -115,6 +115,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	c.triggerRoutes(mux)
 	hooks := http.NewServeMux()
 	hooks.HandleFunc("POST /hooks/{id}", c.hook)
+	c.sourceRoutes(mux, hooks)
 	// A separate handler set keeps runner credentials away from all existing
 	// and future administrative operations, including arbitrary source upload.
 	var restricted *http.ServeMux
@@ -147,7 +148,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		return expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(got)) == 1
 	}
 	router := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/hooks/") {
+		if strings.HasPrefix(r.URL.Path, "/hooks/") || strings.HasPrefix(r.URL.Path, "/v1/sources/") {
 			hooks.ServeHTTP(w, r)
 			return
 		}

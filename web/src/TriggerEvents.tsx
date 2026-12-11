@@ -1,8 +1,9 @@
 import { createSignal, For, Show } from "solid-js"
-import { ArrowRight, RotateCcw } from "lucide-solid"
+import { RotateCcw } from "lucide-solid"
 import { post, short } from "./catalog"
-import { dateTime, label } from "./model"
+import { dateTime } from "./model"
 import { createAction, endpoint, liveList, scheduled, type Delivery, type TestResult, type Trigger } from "./trigger"
+import { Badge, RunLink, TestForm } from "./TriggerUI"
 
 const explanations = {
   matched: "This event would launch a run.",
@@ -14,12 +15,13 @@ const explanations = {
 
 function Outcome(p: { result: TestResult | Delivery }) {
   return <div class="trigger-outcome">
-    <span class="state badge" data-outcome={p.result.status}>{label(p.result.status)}</span>
+    <Badge status={p.result.status} />
     <p>{p.result.error || explanations[p.result.status]}</p>
   </div>
 }
 
 function example(t: Trigger) {
+  if (t.kind === "subscription") return { type: t.event, data: {} }
   if (t.kind === "completion") {
     return { run: { id: "example", project: t.project, pipeline: t.source, revision: "a".repeat(64), status: "passed" } }
   }
@@ -37,33 +39,14 @@ function example(t: Trigger) {
 }
 
 export function DryRun(p: { trigger: Trigger }) {
-  const action = createAction()
-  const [result, setResult] = createSignal<TestResult>()
-  const initial = JSON.stringify(example(p.trigger), null, 2)
-  function test(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
-    e.preventDefault()
-    const body = new FormData(e.currentTarget).get("payload")
-    void action.run(async () => {
-      setResult(undefined)
-      const payload = body === null ? {} : JSON.parse(String(body))
-      setResult(await post<TestResult>(endpoint(p.trigger, "test"), { payload }))
-    })
-  }
-  return <form class="trigger-test" onSubmit={test}>
-    <p>Check the saved trigger and preview its input without launching a run.</p>
-    <Show when={!scheduled(p.trigger.kind)}>
-      <label>{p.trigger.kind === "webhook" ? "Webhook request body" : "Normalized event"} (JSON)
-        <textarea name="payload" required rows="10" spellcheck={false} value={initial}
-          disabled={action.busy()} onInput={() => setResult(undefined)} />
-      </label>
-    </Show>
-    <button type="submit" class="primary" disabled={action.busy()}>{action.busy() ? "Testing…" : "Run test"}</button>
-    <Show when={action.error()}><div role="alert" class="error">{action.error()}</div></Show>
-    <Show when={result()}>{outcome => <div role="status">
-      <Outcome result={outcome()} />
-      <Show when={outcome().input !== undefined}><pre>{JSON.stringify(outcome().input, null, 2)}</pre></Show>
-    </div>}</Show>
-  </form>
+  return <TestForm<TestResult> url={endpoint(p.trigger, "test")} example={example(p.trigger)}
+    hint="Check the saved trigger and preview its input without launching a run."
+    jsonLabel={scheduled(p.trigger.kind) ? undefined : p.trigger.kind === "webhook" ? "Webhook request body" : "Normalized event"}>
+    {result => <>
+      <Outcome result={result} />
+      <Show when={result.input !== undefined}><pre>{JSON.stringify(result.input, null, 2)}</pre></Show>
+    </>}
+  </TestForm>
 }
 
 function Replay(p: { trigger: Trigger; delivery: Delivery; refresh: () => Promise<void> }) {
@@ -111,7 +94,7 @@ export function Deliveries(p: { trigger: Trigger }) {
         </div>
         <Outcome result={d} />
         <div>
-          <Show when={d.run}>{run => <a class="link" href={`#${encodeURIComponent(run())}`}>Run {run()} <ArrowRight /></a>}</Show>
+          <RunLink run={d.run} />
           <Show when={d.replayable}><Replay trigger={p.trigger} delivery={d} refresh={list.refresh} /></Show>
         </div>
       </article>}

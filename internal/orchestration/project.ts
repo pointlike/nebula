@@ -48,8 +48,8 @@ type GitOptions<P extends Pipeline> = EventOptions<GitEvent> & WithInput<P, GitE
 type CompletionOptions<P extends Pipeline> = EventOptions<CompletionEvent> & WithInput<P, CompletionEvent>
 
 type Spec = {
-  kind: "cron" | "interval" | "webhook" | "github" | "gitlab" | "completion"
-  event?: GitKind | "success" | "completed"
+  kind: "cron" | "interval" | "webhook" | "github" | "gitlab" | "completion" | "subscription"
+  event?: string
   repository?: string
   branches?: readonly string[]
   tags?: readonly string[]
@@ -60,6 +60,7 @@ export type Trigger<P extends Pipeline = Pipeline, S extends Spec = Spec> = {
   readonly [details]: {
     target: P
     source?: Pipeline
+    stream?: Stream
     fields?: Schema
     input: unknown
     when?: (event: any) => boolean
@@ -89,7 +90,8 @@ function inputs(target: Pipeline): Schema | undefined {
 }
 
 function trigger<P extends Pipeline, const S extends Spec>(
-  target: P, spec: S, options: { input?: unknown } & EventOptions<any>, source?: Pipeline,
+  target: P, spec: S, options: { input?: unknown } & EventOptions<any>,
+  { source, stream }: { source?: Pipeline, stream?: Stream } = {},
 ): Trigger<P, S> {
   const { revision, keepPayload, when, input: supplied } = options
   if (revision !== undefined && !/^[0-9a-f]{64}$/.test(text(revision, "a revision digest"))) {
@@ -99,12 +101,12 @@ function trigger<P extends Pipeline, const S extends Spec>(
   if (when !== undefined && typeof when !== "function") throw new TypeError("Expected a when predicate")
   const fields = inputs(target)
   if (source !== undefined) inputs(source)
-  // Only an unmapped generic webhook takes the incoming body verbatim.
-  const input = supplied === undefined && spec.kind !== "webhook" ? fields ? {} : null
+  // An omitted input takes the request body or subscribed event data verbatim.
+  const input = supplied === undefined && spec.kind !== "webhook" && !stream ? fields ? {} : null
     : supplied && typeof supplied === "object" ? json(supplied) : supplied
   return Object.freeze({
     spec: Object.freeze({ ...spec, revision, keepPayload }),
-    [details]: Object.freeze({ target, source, fields, when, input }),
+    [details]: Object.freeze({ target, source, stream, fields, when, input }),
   })
 }
 
@@ -187,12 +189,219 @@ export const git = {
 
 export function onSuccess<P extends Pipeline>(source: Pipeline, target: P, ...[options]: Options<CompletionOptions<P>>) {
   checkKeys(options ?? {}, eventKeys)
-  return trigger(target, { kind: "completion", event: "success" }, options ?? {}, source)
+  return trigger(target, { kind: "completion", event: "success" }, options ?? {}, { source })
 }
 
 export function onCompletion<P extends Pipeline>(source: Pipeline, target: P, ...[options]: Options<CompletionOptions<P>>) {
   checkKeys(options ?? {}, eventKeys)
-  return trigger(target, { kind: "completion", event: "completed" }, options ?? {}, source)
+  return trigger(target, { kind: "completion", event: "completed" }, options ?? {}, { source })
+}
+
+type Names<E> = Extract<keyof E, string>
+export type SourceEvent<E extends object = Record<string, unknown>> = {
+  [K in Names<E>]: { type: K, data: E[K] }
+}[Names<E>]
+
+type Credentials = { secretEnv: string }
+type SourceSpec = Credentials & {
+  kind: "external" | "webhook"
+  authentication: "bearer" | "hmac" | "token"
+  dynamic: boolean
+  events?: readonly string[]
+  provider?: string
+  header?: string
+  prefix?: string
+  encoding?: "hex" | "base64"
+  timestampHeader?: string
+  toleranceSeconds?: number
+  deliveryHeader?: string
+  eventHeader?: string
+  headers?: readonly string[]
+}
+
+const adapter = Symbol("source")
+type Normalize = (raw: any) => SourceEvent | null
+type Decoder = (raw: unknown) => unknown
+type EventTable = Map<string, Decoder | undefined>
+type Stream = { readonly [adapter]: { spec: SourceSpec, normalize: Normalize } }
+// Unknown data is checked at admission. For a known incompatible payload
+// require a mapping at the call site rather than accepting a broken route.
+type Subscription<P extends Pipeline, D> = EventOptions<D> & (
+  unknown extends D ? { input?: Mapping<P, D> }
+  : [D] extends [Input<P>] ? { input?: Mapping<P, D> }
+  : { input: Mapping<P, D> }
+)
+export type Source<E extends object = Record<string, unknown>> = Stream & {
+  /** Subscribe to one event type. Both callbacks receive its data, which
+   * is also the default pipeline input when no mapping is supplied. */
+  on<K extends Names<E>, P extends Pipeline>(
+    event: K, target: P, ...options: Options<Subscription<P, E[K]>>
+  ): Trigger<P, { kind: "subscription", event: K }>
+}
+/** The event map of a source, including data inferred from decoders. */
+export type SourceEvents<S extends Stream> = S extends Source<infer E> ? E : Record<string, unknown>
+
+function eventName(type: string, events?: EventTable) {
+  identifier(type)
+  if (events && !events.has(type)) throw new TypeError(`Unknown event type "${type}"`)
+  return type
+}
+
+function envelope(value: SourceEvent, events?: EventTable) {
+  checkKeys(value, ["type", "data"])
+  if (value.data === undefined) throw new TypeError("Expected event data")
+  return { type: eventName(value.type, events), data: value.data }
+}
+
+function bindSource(spec: SourceSpec, normalize: Normalize, events?: EventTable): Source {
+  if (events) spec.events = Object.freeze(Array.from(events.keys()))
+  const stream: Source = {
+    [adapter]: Object.freeze({ spec: Object.freeze(spec), normalize }),
+    on(event, target, options = {}) {
+      checkKeys(options, eventKeys)
+      eventName(event, events)
+      return trigger(target, { kind: "subscription", event }, options, { stream })
+    },
+  }
+  return Object.freeze(stream)
+}
+
+/** External JSON source. An event list restricts types without a VM. A map
+ * of synchronous decoders also validates data and infers subscription types.
+ * Throw from a decoder to reject the whole event before any routing. */
+export function source<const K extends string>(options: Credentials & { events: readonly K[] }): Source<Record<K, unknown>>
+export function source<E extends object = Record<string, unknown>>(options: Credentials & {
+  events?: readonly Names<E>[] | { [K in keyof E]: (raw: unknown) => Exclude<E[K], PromiseLike<unknown> | void> }
+}): Source<E>
+export function source(options: Credentials & { events?: readonly string[] | Record<string, Decoder> }) {
+  checkKeys(options, ["secretEnv", "events"])
+  const { secretEnv, events } = options
+  let table: EventTable | undefined
+  let dynamic = false
+  if (events !== undefined) {
+    table = new Map()
+    if (Array.isArray(events)) {
+      for (const name of events) table.set(identifier(name), undefined)
+      if (table.size !== events.length) throw new TypeError("Expected unique event types")
+    } else {
+      checkKeys(events)
+      dynamic = true
+      for (const [name, decode] of Object.entries(events)) {
+        if (typeof decode !== "function") throw new TypeError("Expected an event decoder")
+        table.set(identifier(name), decode)
+      }
+    }
+    if (!table.size) throw new TypeError("Expected at least one event type")
+  }
+  return bindSource({
+    kind: "external", secretEnv: secret(secretEnv), authentication: "bearer", dynamic,
+  }, raw => {
+    const { type, data } = envelope(raw, table)
+    const decode = table?.get(type)
+    return { type, data: decode ? decode(data) : data }
+  }, table)
+}
+
+export type WebhookRequest = {
+  event: string
+  body: unknown
+  /** Selected extra headers only, keyed by lowercase name. */
+  headers: Readonly<Record<string, string | undefined>>
+}
+export type WebhookAuthentication = "bearer" | "hmac"
+  | {
+    type: "hmac", header?: string, prefix?: string, encoding?: "hex" | "base64"
+    /** Sign `unixSeconds.rawBody` and reject clock skew beyond the tolerance (default 300s). */
+    timestamp?: { header: string, toleranceSeconds?: number }
+  }
+  | { type: "token", header: string }
+type Provider<T> = {
+  name: string
+  authentication: WebhookAuthentication
+  deliveryId: string
+  eventType?: string
+  headers?: readonly string[]
+  normalize: (request: WebhookRequest) => T | null
+}
+
+function headerName(value: string) {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,126}$/.test(value)) {
+    throw new TypeError("Invalid header name")
+  }
+  return value
+}
+
+function verification(auth: WebhookAuthentication) {
+  if (auth === "bearer") return { authentication: auth, header: "Authorization" } as const
+  if (auth === "hmac") auth = { type: "hmac" }
+  checkKeys(auth, auth?.type === "token" ? ["type", "header"] : ["type", "header", "prefix", "encoding", "timestamp"])
+  if (auth.type === "token") return { authentication: auth.type, header: headerName(auth.header) } as const
+  if (auth.type !== "hmac") throw new TypeError("Invalid webhook authentication")
+  const { header = "X-Nebula-Signature", prefix = "sha256=", encoding = "hex", timestamp } = auth
+  if (typeof prefix !== "string" || !/^[ -~]{0,128}$/.test(prefix)) throw new TypeError("Invalid signature prefix")
+  if (encoding !== "hex" && encoding !== "base64") throw new TypeError("Invalid signature encoding")
+  const policy = { authentication: auth.type, header: headerName(header), prefix, encoding } as const
+  if (timestamp === undefined) return policy
+  checkKeys(timestamp, ["header", "toleranceSeconds"])
+  const { toleranceSeconds = 300 } = timestamp
+  if (!Number.isInteger(toleranceSeconds) || toleranceSeconds < 1 || toleranceSeconds > 86400) {
+    throw new TypeError("Expected a timestamp tolerance between 1 and 86400 seconds")
+  }
+  return { ...policy, timestampHeader: headerName(timestamp.header), toleranceSeconds }
+}
+
+/** Define a pure adapter once, then bind it to a secret environment name
+ * for each source. Return null to acknowledge an ignored delivery. */
+export function defineWebhookProvider<const T extends SourceEvent>(
+  provider: Provider<T>,
+): (options: Credentials) => Source<{ [Event in T as Event["type"]]: Event["data"] }>
+export function defineWebhookProvider<E extends object>(
+  provider: Provider<SourceEvent<E>>,
+): (options: Credentials) => Source<E>
+export function defineWebhookProvider(provider: Provider<SourceEvent>) {
+  checkKeys(provider, ["name", "authentication", "deliveryId", "eventType", "headers", "normalize"])
+  const { name, authentication, deliveryId, eventType, headers = [], normalize } = provider
+  text(name, "a webhook provider name")
+  if (typeof normalize !== "function") throw new TypeError("Expected a webhook normalizer")
+  if (!Array.isArray(headers) || headers.length > 32) throw new TypeError("Expected up to 32 extra headers")
+  const auth = verification(authentication)
+  const reserved = new Set([
+    auth.header.toLowerCase(), "authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key",
+  ])
+  function select(header: string) {
+    const key = headerName(header).toLowerCase()
+    if (reserved.has(key)) throw new TypeError(`Reserved or duplicate header "${header}"`)
+    reserved.add(key)
+    return header
+  }
+  if ("timestampHeader" in auth) select(auth.timestampHeader)
+  const deliveryHeader = select(deliveryId)
+  const eventHeader = eventType === undefined ? undefined : select(eventType)
+  const extra = Object.freeze(Array.from(headers, select))
+  const allowed = new Set(extra.map(h => h.toLowerCase()))
+  return (options: Credentials) => {
+    checkKeys(options, ["secretEnv"])
+    return bindSource({
+      kind: "webhook", provider: name, secretEnv: secret(options.secretEnv), ...auth,
+      deliveryHeader, eventHeader, headers: extra, dynamic: true,
+    }, raw => {
+      checkKeys(raw, ["event", "body", "headers"])
+      const { event = "", body } = raw
+      if (typeof event !== "string" || (eventHeader && !event) || body === undefined) {
+        throw new TypeError("Expected a webhook event and body")
+      }
+      const fields: Record<string, string> = Object.create(null)
+      checkKeys(raw.headers ?? {})
+      for (const [key, value] of Object.entries(raw.headers ?? {})) {
+        const lower = key.toLowerCase()
+        if (!allowed.has(lower)) continue
+        if (typeof value !== "string" || lower in fields) throw new TypeError(`Invalid header "${key}"`)
+        fields[lower] = value
+      }
+      const result = normalize({ event: eventHeader ? event : "", body, headers: fields })
+      return result === null ? null : envelope(result)
+    })
+  }
 }
 
 // Only '*' is special, including across '/'. Match the anchored ends first
@@ -229,7 +438,7 @@ function accepts(spec: Spec, event: any): boolean {
 function jsonValue(key: string, value: unknown) {
   if (typeof value === "number" && !Number.isFinite(value) || typeof value === "function" ||
       typeof value === "symbol" || value === undefined || value instanceof Promise) {
-    throw new TypeError(`Expected a synchronous JSON trigger input at "${key}"`)
+    throw new TypeError(`Expected a synchronous JSON value at "${key}"`)
   }
   return value
 }
@@ -260,32 +469,50 @@ export function simulateTrigger<P extends Pipeline>(t: Trigger<P>, event: unknow
 // In production the catalog applies the schema of the revision pinned at
 // receipt. The pipeline imported by nebula.ts may have different defaults.
 function mapEvent(t: Trigger, event: unknown) {
-  const { when, input } = t[details]
+  const { when, input, stream } = t[details]
+  if (stream) {
+    const { type, data } = envelope(event as SourceEvent)
+    if (type !== t.spec.event) return { status: "filtered" } as const
+    event = data
+  }
   if (!accepts(t.spec, event)) return { status: "filtered" } as const
   if (when) {
     const accepted = when(event)
     if (typeof accepted !== "boolean") throw new TypeError("Expected a synchronous boolean from when")
     if (!accepted) return { status: "filtered" } as const
   }
-  const value = typeof input === "function" ? input(event) : input === undefined ? (event as WebhookEvent).body : input
+  const value = typeof input === "function" ? input(event) : input !== undefined ? input
+    : stream ? event : (event as WebhookEvent).body
   return { status: "matched", input: value } as const
 }
 
-type Project = { name: string, pipelines: Record<string, Pipeline>, triggers?: Record<string, Trigger> }
+type Project = {
+  name: string
+  pipelines: Record<string, Pipeline>
+  sources?: Record<string, Stream>
+  triggers?: Record<string, Trigger>
+}
 
 function identifier(key: string) {
   if (typeof key !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(key)) throw new TypeError(`Invalid ID "${key}"`)
   return key
 }
 
-const projects = new WeakMap<Project, { name: string, pipelines: Map<Pipeline, string>, triggers: Map<string, Trigger> }>()
+const projects = new WeakMap<Project, {
+  name: string
+  pipelines: Map<Pipeline, string>
+  sources: Map<string, Stream>
+  names: Map<Stream, string>
+  triggers: Map<string, Trigger>
+}>()
 
 /** Pipelines in nebula.ts must be default exports imported directly from
  * their entry files. Use the same callable in triggers and in pipelines. */
 export function project<T extends Project>(definition: T): T {
-  checkKeys(definition, ["name", "pipelines", "triggers"])
-  const { name, pipelines, triggers = {} } = definition
+  checkKeys(definition, ["name", "pipelines", "sources", "triggers"])
+  const { name, pipelines, sources = {}, triggers = {} } = definition
   checkKeys(pipelines)
+  checkKeys(sources)
   checkKeys(triggers)
   const entries = new Map<Pipeline, string>()
   for (const [key, target] of Object.entries(pipelines)) {
@@ -294,17 +521,73 @@ export function project<T extends Project>(definition: T): T {
     entries.set(target, identifier(key))
   }
   if (!entries.size) throw new TypeError("Expected at least one pipeline")
+  const streams = new Map(Object.entries(sources))
+  const names = new Map<Stream, string>()
+  for (const [key, stream] of streams) {
+    if (!stream?.[adapter]) throw new TypeError(`Invalid source "${key}"`)
+    if (names.has(stream)) throw new TypeError(`Duplicate source "${key}"`)
+    names.set(stream, identifier(key))
+  }
   const rules = new Map<string, Trigger>()
   for (const [key, t] of Object.entries(triggers)) {
     if (!t?.[details]) throw new TypeError(`Invalid trigger "${key}"`)
-    const { target, source } = t[details]
+    const { target, source, stream } = t[details]
     if (!entries.has(target) || (t.spec.kind === "completion" && (!source || !entries.has(source)))) {
       throw new TypeError(`Trigger "${key}" references an undeclared pipeline`)
     }
+    if (stream && !names.has(stream)) throw new TypeError(`Trigger "${key}" references an undeclared source`)
     rules.set(identifier(key), t)
   }
-  projects.set(definition, { name: identifier(name), pipelines: entries, triggers: rules })
+  projects.set(definition, { name: identifier(name), pipelines: entries, sources: streams, names, triggers: rules })
   return definition
+}
+
+export type SourceResult<E extends object = Record<string, unknown>, T extends object = {}> =
+  | ({ status: "accepted", event: SourceEvent<E> } & T)
+  | { status: "ignored" }
+  | { status: "invalid", error: string }
+
+/** Test normalization with an authenticated JSON fixture. An external
+ * producer's optional wire ID is transport metadata, not decoder input. */
+export function simulateSource<S extends Stream>(stream: S, fixture: unknown): SourceResult<SourceEvents<S>> {
+  try {
+    const raw = json(fixture)
+    if (stream[adapter].spec.kind === "external" && raw && Object.prototype.hasOwnProperty.call(raw, "id")) {
+      text(raw.id, "a producer event ID")
+      delete raw.id
+    }
+    const event = stream[adapter].normalize(raw)
+    return event === null ? { status: "ignored" } : { status: "accepted", event: json(event) }
+  } catch (error) {
+    return { status: "invalid", error: String(error) }
+  }
+}
+
+type SourceProject = Project & { sources: Record<string, Stream> }
+type Routes<T extends Project> = {
+  [K in keyof T["triggers"]]?: T["triggers"][K] extends Trigger<infer P> ? TriggerResult<Input<P>> : never
+}
+
+/** Normalize once and evaluate only subscriptions for this source and type.
+ * Each gets its own copy; an invalid mapping doesn't stop the other routes. */
+export function simulateEvent<T extends SourceProject, K extends Names<T["sources"]>>(
+  definition: T, name: K, fixture: unknown,
+): SourceResult<SourceEvents<T["sources"][K]>, { triggers: Routes<T> }>
+export function simulateEvent(
+  definition: Project, name: string, fixture: unknown,
+): SourceResult<Record<string, unknown>, { triggers: object }> {
+  const config = projects.get(definition)
+  const stream = config?.sources.get(name)
+  if (!config || !stream) return { status: "invalid", error: `Unknown source "${name}"` }
+  const result = simulateSource(stream, fixture)
+  if (result.status !== "accepted") return result
+  const triggers: Record<string, TriggerResult<unknown>> = {}
+  for (const [key, rule] of config.triggers) {
+    if (rule[details].stream === stream && rule.spec.event === result.event.type) {
+      triggers[key] = simulateTrigger(rule, result.event)
+    }
+  }
+  return { ...result, triggers }
 }
 
 // Private compiler adapter. Only direct imports of nebula.ts are registered.
@@ -318,8 +601,14 @@ export function register(path: string, module: { default?: Pipeline }) {
 export function openProject(definition: Project) {
   const config = projects.get(definition)
   if (!config) throw new TypeError("Expected export default project(...)")
-  const { name, pipelines, triggers } = config
+  const { name, pipelines, sources, names, triggers } = config
   return (key: string, event: string) => {
+    if (key.startsWith("@")) {
+      const name = key.slice(1)
+      const stream = sources.get(name)
+      if (!stream) throw new TypeError(`Unknown source "${name}"`)
+      return JSON.stringify(stream[adapter].normalize(JSON.parse(event)), jsonValue)
+    }
     if (key) {
       const rule = triggers.get(key)
       if (!rule) throw new TypeError(`Unknown trigger "${key}"`)
@@ -336,14 +625,16 @@ export function openProject(definition: Project) {
       return { key, entry }
     })
     const specs = Array.from(triggers, ([name, t]) => {
-      const { target, source, when, input } = t[details]
+      const { target, source, stream, when, input } = t[details]
       const mapper = typeof input === "function"
       if (!t.spec.revision && input !== undefined && !mapper) checkedInput(t, input)
       return {
         ...t.spec, name, pipeline: pipelines.get(target), source: source && pipelines.get(source),
+        stream: stream && names.get(stream),
         dynamic: !!when || mapper, input: mapper ? undefined : input,
       }
     })
-    return JSON.stringify({ name, pipelines: entries, triggers: specs })
+    const streams = Array.from(sources, ([name, stream]) => ({ name, ...stream[adapter].spec }))
+    return JSON.stringify({ name, pipelines: entries, sources: streams, triggers: specs })
   }
 }

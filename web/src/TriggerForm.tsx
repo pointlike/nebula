@@ -4,7 +4,7 @@ import { CalendarClock } from "lucide-solid"
 import { api, key, post, short, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { Parameters, parseInput } from "./Launch"
 import { dateTime, label, request } from "./model"
-import { auth, createAction, events, hook, kinds, missed, scheduled, type Kind, type Schedule, type Trigger, type TriggerConfig } from "./trigger"
+import { auth, createAction, dashboardKinds, events, hook, kinds, missed, scheduled, type Kind, type Schedule, type Trigger, type TriggerConfig } from "./trigger"
 
 export function SchedulePreview(p: { schedule: Schedule; activeID?: string }) {
   const action = createAction()
@@ -133,7 +133,7 @@ function condition(kind: Kind, data: FormData): Partial<TriggerConfig> {
     ...kind === "cron" ? { cron: text("cron"), timezone: text("timezone") } : { every: text("every") },
     missed: text("missed") as Trigger["missed"], limit: data.has("limit") ? Number(data.get("limit")) : undefined,
   }
-  const event = text("event") as Trigger["event"]
+  const event = text("event")
   if (kind === "completion") return { event, source: text("source") }
   const secretEnv = text("secretEnv")
   if (kind === "webhook") return { secretEnv, authentication: text("authentication") as Trigger["authentication"] }
@@ -190,7 +190,7 @@ export function TriggerForm(p: {
         </label>
         <label>Type
           <select name="kind" value={kind()} onChange={e => setKind(e.currentTarget.value as Kind)}>
-            <For each={Object.entries(kinds)}>{([value, text]) => <option value={value}>{text}</option>}</For>
+            <For each={Object.entries(dashboardKinds)}>{([value, text]) => <option value={value}>{text}</option>}</For>
           </select>
         </label>
       </div>
