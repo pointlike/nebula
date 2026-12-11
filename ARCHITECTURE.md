@@ -1162,7 +1162,19 @@ and +1.03% and −0.73% on SQLite on tmpfs. Host load varied between pairs.
 including a [kernel-style build](benchmarks/testdata/kernel/build.ts) with a
 native Make control. Large cases are opt-in. The [measured baseline](benchmarks/baseline.md)
 prioritizes improvements that preserve authorization, result commits and
-replay order. Developer experience and the integration ecosystem remain
+replay order.
+
+**Milestone 13B** [compares those optimizations](benchmarks/optimizations.md).
+The SQLite journal and remote lease ledger independently group waiting writes.
+Each writer takes ready requests only; a group has one durable commit and no
+timer. A claimed caller waits for the outcome before authorizing effects or
+delivering results. Journal savepoints isolate individual conflicts. The
+dashboard uses indexed history windows and separate read connections; its
+live feed starts with a fresh snapshot on every reconnect. The scheduler
+indexes equivalent waiting heads and falls back to checking candidates
+individually when their eligibility or aged priority can differ.
+
+Developer experience and the integration ecosystem remain
 longer-term priorities.
 Optional production infrastructure such as PostgreSQL coordination and
 S3-compatible artifact storage can sit behind the same contracts later.

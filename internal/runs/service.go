@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"nebula/internal/engine"
@@ -44,6 +45,27 @@ type Summary struct {
 	LogCursor int64  `json:"logCursor"`
 	Heartbeat int64  `json:"heartbeat,omitempty"`
 	Canceling bool   `json:"canceling,omitempty"`
+}
+
+// PageQuery requires a positive limit. Pages are newest first, breaking ties
+// by descending run ID. Before is exclusive even for untimed legacy runs.
+type PageQuery struct {
+	Limit              int
+	Before             *Cursor
+	Project, Pipeline  string
+	ID, Search, Status string
+}
+
+type Cursor struct {
+	StartedAt int64  `json:"startedAt"`
+	ID        string `json:"id"`
+}
+
+type Page struct {
+	Runs []Summary `json:"runs"`
+	Next *Cursor   `json:"next,omitempty"`
+	// Earliest heartbeat expiry that can change this page without a write.
+	RefreshAt time.Time `json:"-"`
 }
 
 type Progress struct {
@@ -96,12 +118,77 @@ func (s Service) List(ctx context.Context) ([]Summary, error) {
 	list, err := s.Store.List(ctx)
 	cutoff := time.Now().Add(-staleAfter).UnixMicro()
 	for i := range list {
-		run := &list[i]
-		if run.Status == "running" && max(run.StartedAt, run.Heartbeat) < cutoff {
-			run.Status = "interrupted"
-		}
+		list[i].markInterrupted(cutoff)
 	}
 	return list, err
+}
+
+func (r *Summary) markInterrupted(cutoff int64) {
+	if r.Status == "running" && max(r.StartedAt, r.Heartbeat) < cutoff {
+		r.Status = "interrupted"
+	}
+}
+
+func (s Service) Page(ctx context.Context, q PageQuery) (Page, error) {
+	if store, ok := s.Store.(interface {
+		Page(context.Context, PageQuery) (Page, error)
+	}); ok {
+		return store.Page(ctx, q)
+	}
+	return q.Collect(func(visit func(Summary) bool) error {
+		list, err := s.Store.List(ctx)
+		for _, run := range list {
+			if !visit(run) {
+				break
+			}
+		}
+		return err
+	})
+}
+
+// Collect consumes ordered summaries until one more match proves there's a
+// next page. Stores can push indexed predicates into their scan; display
+// status and Unicode substring matching are shared with the List fallback.
+func (q PageQuery) Collect(scan func(visit func(Summary) bool) error) (Page, error) {
+	if q.Limit < 1 {
+		return Page{}, errors.New("page limit must be positive")
+	}
+	page := Page{Runs: make([]Summary, 0, min(q.Limit, 256))}
+	cutoff := time.Now().Add(-staleAfter).UnixMicro()
+	search := strings.ToLower(strings.TrimSpace(q.Search))
+	err := scan(func(run Summary) bool {
+		if c := q.Before; c != nil && (run.StartedAt > c.StartedAt || run.StartedAt == c.StartedAt && run.ID >= c.ID) {
+			return true
+		}
+		if q.ID != "" && q.ID != run.ID || q.Project != "" && q.Project != run.Project ||
+			q.Pipeline != "" && q.Pipeline != run.Pipeline {
+			return true
+		}
+		run.markInterrupted(cutoff)
+		if run.Status == "running" && (q.Status == "" || q.Status == "running" || q.Status == "interrupted") {
+			expiry := time.UnixMicro(max(run.StartedAt, run.Heartbeat)).Add(staleAfter)
+			if page.RefreshAt.IsZero() || expiry.Before(page.RefreshAt) {
+				page.RefreshAt = expiry
+			}
+		}
+		if q.Status != "" && q.Status != run.Status {
+			return true
+		}
+		if search != "" && !strings.Contains(strings.ToLower(run.ID+" "+run.Name+" "+run.Project+"/"+run.Pipeline), search) {
+			return true
+		}
+		if len(page.Runs) == q.Limit {
+			last := page.Runs[q.Limit-1]
+			page.Next = &Cursor{StartedAt: last.StartedAt, ID: last.ID}
+			return false
+		}
+		page.Runs = append(page.Runs, run)
+		return true
+	})
+	if err != nil {
+		return Page{}, err
+	}
+	return page, nil
 }
 
 func (s Service) Cancel(ctx context.Context, id string) (bool, error) {
@@ -109,7 +196,25 @@ func (s Service) Cancel(ctx context.Context, id string) (bool, error) {
 }
 
 func (s Service) Inspect(ctx context.Context, id string, values bool) (Detail, error) {
-	events, err := s.Store.InspectEvents(ctx, id, values)
+	return s.inspect(ctx, id, values, 0, 0)
+}
+
+// InspectWindow still validates the whole trace. Only build the payload map
+// for the requested range; callers can compute totals before slicing Nodes.
+func (s Service) InspectWindow(ctx context.Context, id string, offset, limit int) (Detail, error) {
+	return s.inspect(ctx, id, true, offset, limit)
+}
+
+func (s Service) inspect(ctx context.Context, id string, values bool, offset, limit int) (Detail, error) {
+	var events []engine.Event
+	var err error
+	if store, ok := s.Store.(interface {
+		InspectWindowEvents(context.Context, string, int, int) ([]engine.Event, error)
+	}); ok && limit != 0 {
+		events, err = store.InspectWindowEvents(ctx, id, offset, limit)
+	} else {
+		events, err = s.Store.InspectEvents(ctx, id, values)
+	}
 	if err != nil {
 		return Detail{}, err
 	}
@@ -133,15 +238,21 @@ func (s Service) Inspect(ctx context.Context, id string, values bool) (Detail, e
 	}
 	detail := Detail{Trace: trace, Version: len(events)}
 	if values {
+		visible := func(id engine.ID) bool {
+			return limit == 0 || int(id) > offset && int(id)-offset <= limit
+		}
 		detail.Values = make(map[engine.ID]Values)
 		for i := range events {
 			e := engine.EventAt(events, i)
 			for _, a := range e.Attempts {
-				if a.Number == 1 {
+				if a.Number == 1 && visible(a.Invocation) {
 					detail.Values[a.Invocation] = Values{InputHash: a.InputHash, Input: a.Input}
 				}
 			}
 			for _, result := range e.Results {
+				if !visible(result.Invocation) {
+					continue
+				}
 				v := detail.Values[result.Invocation]
 				v.Size = len(result.Output)
 				if result.Error == "" && result.Checkpoint != nil {

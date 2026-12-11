@@ -16,6 +16,24 @@ import (
 	"nebula/internal/history"
 )
 
+func TestImmediateStepRejectionOrder(t *testing.T) {
+	p := compile(t, `
+		import { pipeline, step } from "@nebula/sdk"
+		const configured = step("configured", {})
+		const plain = step("plain")
+		export default pipeline("main", async () => {
+			const seen = []
+			const watch = task => task.then(null, error => seen.push(error.message))
+			await Promise.all([watch(configured(undefined)), watch(plain(undefined))])
+			return seen
+		})
+	`)
+	out, err := p.Run(t.Context(), nil, nil)
+	if err != nil || string(out) != `["configured: expected a JSON input","plain: expected a JSON input"]` {
+		t.Fatalf("rejections: %s, %v", out, err)
+	}
+}
+
 func TestPositionalDependencies(t *testing.T) {
 	p := compile(t, `
 		import { pipeline, step } from "@nebula/sdk"

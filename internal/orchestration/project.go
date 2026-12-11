@@ -102,6 +102,7 @@ const projectExports = `export { project, schedule, interval, webhook, git, onSu
 
 var projectSDKs = [...]projectSDK{
 	{projectExports, projectSource, sdkCurrent},
+	{projectExports, projectSource, sdkV8},
 	{projectExports, projectSource, sdkV7},
 	{projectExports, projectSource, sdkV6},
 	{projectExports, projectSourceV5, sdkV6},

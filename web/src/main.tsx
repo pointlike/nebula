@@ -8,6 +8,7 @@ import {
 } from "lucide-solid"
 import { CopyButton, dateTime, Detail, elapsed, label, Log, recoveryCount, request, Run, Status, Step, stepStatus, time } from "./model"
 import { Graph } from "./Graph"
+import { createPager, Pager, watchRuns, type Cursor } from "./history"
 import { Cluster } from "./Cluster"
 import { Pipelines } from "./Pipelines"
 import { analysisHref, Insights } from "./insightRoutes"
@@ -26,31 +27,49 @@ const day = (run: Run) => {
   return date.toLocaleDateString(undefined, { dateStyle: "medium" })
 }
 
-function Sidebar(p: { runs: Run[]; current?: string; db: string; now: number; close: () => void }) {
+function Sidebar(p: { runs: Run[]; next?: Cursor; current?: string; db: string; now: number; close: () => void }) {
   const [query, setQuery] = createSignal("")
   const [status, setStatus] = createSignal("")
-  const visible = createMemo(() => p.runs.filter(run =>
-    (!status() || run.status === status()) && `${run.id} ${run.name} ${run.project || ""}/${run.pipeline || ""}`.toLowerCase().includes(query().trim().toLowerCase())))
+  const [search, setSearch] = createSignal("")
+  const pager = createPager()
+  let list!: HTMLElement
+  createEffect(() => {
+    const value = query().trim()
+    if (value === search()) return
+    const timer = setTimeout(() => { pager.reset(); setSearch(value) }, 200)
+    onCleanup(() => clearTimeout(timer))
+  })
+  const filtered = () => !!(search() || status() || !pager.atStart())
+  const page = watchRuns(() => {
+    list.scrollTop = 0
+    if (!filtered()) return
+    const q = pager.params()
+    if (search()) q.set("q", search())
+    if (status()) q.set("status", status())
+    return q
+  })
+  const visible = () => filtered() ? page.runs : p.runs
+  const filter = (value: string) => { pager.reset(); setStatus(value) }
   return <aside>
     <div class="brand"><img src="/nebula.svg" alt="" />Nebula
       <button class="icon" title="Hide run history" onClick={p.close}><PanelLeft /></button>
     </div>
     <div class="filters">
-      <h2>Run history <small>{visible().length}</small></h2>
+      <h2>Run history <small>{visible().length}{(filtered() ? page.next : p.next) && "+"}</small></h2>
       <div>
         <label class="search"><Search /><input type="search" placeholder="Search runs…" aria-label="Search runs"
           value={query()} onInput={e => setQuery(e.currentTarget.value)} /></label>
         <label class="filter" classList={{ active: !!status() }} title="Filter by status"><ListFilter />
-          <select aria-label="Filter by status" value={status()} onChange={e => setStatus(e.currentTarget.value)}>
+          <select aria-label="Filter by status" value={status()} onChange={e => filter(e.currentTarget.value)}>
             <option value="">All statuses</option>
             <For each={["passed", "failed", "running", "waiting", "canceled", "interrupted"]}>{s => <option value={s}>{label(s)}</option>}</For>
           </select>
         </label>
       </div>
-      <Show when={status()}><button class="clear" onClick={() => setStatus("")}>{label(status())} <X /></button></Show>
+      <Show when={status()}><button class="clear" onClick={() => filter("")}>{label(status())} <X /></button></Show>
     </div>
-    <nav class="scroll">
-      <For each={visible()} fallback={<p class="missing">{p.runs.length ? "No matching runs" : "No runs yet"}</p>}>
+    <nav class="scroll" ref={list}>
+      <For each={visible()} fallback={<p class="missing">{filtered() && !page.connected ? "Loading runs…" : p.runs.length ? "No matching runs" : "No runs yet"}</p>}>
         {(run, i) => <>
           <Show when={!i() || day(visible()[i() - 1]) !== day(run)}><h3>{day(run)}</h3></Show>
           <a href={`#${encodeURIComponent(run.id)}`} aria-current={p.current === run.id ? "page" : undefined}
@@ -62,16 +81,19 @@ function Sidebar(p: { runs: Run[]; current?: string; db: string; now: number; cl
         </>}
       </For>
     </nav>
+    <Pager pager={pager} next={filtered() ? page.next : p.next} />
     <footer><Database /><span title={p.db}>{p.db || "Local history"}</span></footer>
   </aside>
 }
 
 function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; runner?: boolean }) {
   const [detail, setDetail] = createStore<Detail>({ status: "", invocations: [] })
+  const limit = 200
+  const [offset, setOffset] = createSignal(0)
   const [logs, setLogs] = createSignal<Log[]>([])
   const [error, setError] = createSignal("")
   const [tab, setTab] = createSignal("Graph")
-  const [selected, select] = createSignal<number>()
+  const [selected, setSelected] = createSignal<number>()
   const [canceling, setCanceling] = createSignal(false)
   const [resuming, setResuming] = createSignal(false)
   const id = encodeURIComponent(p.id)
@@ -79,46 +101,54 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
   const graphNodes = createMemo(() => nodes().filter(n => n.kind !== "pipeline" || n.parent))
   const timed = createMemo(() => nodes().filter(n => n.kind === "step" || n.kind === "timer" || n.kind === "signal"))
   const waitingSignals = createMemo(() => timed().filter(n => n.kind === "signal" && n.status === "waiting"))
-  const steps = createMemo(() => nodes().filter(n => n.kind === "step"))
-  const items = createMemo(() => artifacts(steps(), detail))
-  const summary = createMemo(() => {
-    let passed = 0, cached = 0, recoveries = 0, unknown = 0
-    let firstUnknown: Step | undefined, firstRecovery: Step | undefined, blocker: Step | undefined
-    for (const step of steps()) {
-      if (step.status === "passed") passed++
-      if (step.cache?.status === "hit") cached++
-      if (step.recoveries) {
-        recoveries += step.recoveries
-        firstRecovery ??= step
-      }
-      if (stepStatus(step, detail) === "unknown") {
-        unknown++
-        firstUnknown ??= step
-        if (step.recovery !== "repeat" || step.recoveries || (step.agent && step.agent !== "local")) blocker ??= step
-      }
-    }
-    return { passed, cached, recoveries, unknown, firstUnknown: blocker ?? firstUnknown, firstRecovery, canResume: !blocker }
-  })
+  const count = () => detail.totals?.count ?? 0
+  const paged = () => count() > limit
+  const [allArtifacts, setArtifacts] = createSignal<ReturnType<typeof artifacts>>([])
+  const [names, setNames] = createSignal<string[]>([])
+  const items = createMemo(() => paged() ? allArtifacts() : artifacts(nodes(), detail))
+  const page = (offset: number) => { setSelected(undefined); setOffset(offset) }
+  function select(id: number) {
+    if (id) setOffset(Math.floor((id - 1) / limit) * limit)
+    setSelected(id)
+  }
   const active = createMemo(() => {
     if (selected() !== undefined) return selected()
     const list = timed()
-    return (summary().firstUnknown || list.find(n => n.status === "failed") || list.find(n => n.status === "running") ||
+    const unknown = list.filter(n => stepStatus(n, detail) === "unknown")
+    return (unknown.find(n => n.recovery !== "repeat" || n.recoveries || (n.agent && n.agent !== "local")) || unknown[0] ||
+      list.find(n => n.status === "failed") || list.find(n => n.status === "running") ||
       list.find(n => n.status === "waiting" && n.deadline === p.run.wakeAt) || waitingSignals()[0] ||
-      summary().firstRecovery ||
+      list.find(n => n.recoveries) ||
       list.reduce<Step | undefined>((a, n) => !a || (a.durationUs || 0) < (n.durationUs || 0) ? n : a, undefined))?.id
   })
   let cursor = 0
+  createEffect(() => {
+    if (tab() !== "Logs" || !paged() || !logs().length || names().length >= count()) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    request<string[]>(`/api/run?id=${id}&view=names`, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setNames(data) })
+      .catch(err => { if (!controller.signal.aborted) setError(err.message) })
+  })
   createEffect(() => {
     const { version, heartbeat, status } = p.run
     if (!version && !heartbeat && !status) return
     const controller = new AbortController()
     onCleanup(() => controller.abort())
-    request<Detail>(`/api/run?id=${id}`, { signal: controller.signal }).then(data => {
+    request<Detail>(`/api/run?id=${id}&limit=${limit}&offset=${offset()}`, { signal: controller.signal }).then(data => {
       if (!controller.signal.aborted) {
         setDetail(reconcile(data))
         setError("")
       }
     }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
+  })
+  createEffect(() => {
+    if (tab() !== "Artifacts" || !paged()) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    request<Detail>(`/api/run?id=${id}&view=artifacts&version=${p.run.version}`, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setArtifacts(artifacts(data.invocations || [], data)) })
+      .catch(err => { if (!controller.signal.aborted) setError(err.message) })
   })
   createEffect(() => {
     if (p.run.logCursor <= cursor) return
@@ -153,7 +183,7 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
     <section class="summary">
       <div class="title">
         <h1>{p.run.name || p.run.id}</h1><Status value={p.run.status} badge />
-        <Show when={p.coordinator && !p.runner && p.run.status === "interrupted" && detail.status === "interrupted" && summary().canResume}>
+        <Show when={p.coordinator && !p.runner && p.run.status === "interrupted" && detail.status === "interrupted" && detail.totals?.canResume}>
           <button disabled={resuming()} onClick={resume}>Resume</button>
         </Show>
         <Show when={!p.runner && (p.run.status === "waiting" || (p.run.status === "running" && p.run.heartbeat))}>
@@ -164,7 +194,7 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
       </div>
       <Show when={p.coordinator && p.run.revision}><RunActions run={p.run} admin={!p.runner} /></Show>
       <div class="metrics">
-        <Show when={waitingSignals().length}>{count =>
+        <Show when={detail.totals?.waiting}>{count =>
           <span><Radio />{count() === 1 ? "Waiting for signal" : `Waiting for ${count()} signals`}</span>
         }</Show>
         <Show when={p.run.wakeAt}>{at =>
@@ -174,17 +204,20 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
           <span><Clock3 />{elapsed(p.run, p.now)}</span>
           <span><CalendarDays />{new Date(at() / 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}, {time(at())}</span>
         </>}</Show>
-        <Show when={steps().length || !timed().some(n => n.kind === "signal")}>
-          <span><CheckCheck />{summary().passed} / {steps().length} steps passed</span>
+        <Show when={detail.totals && (detail.totals.steps || !timed().some(n => n.kind === "signal"))}>
+          <span><CheckCheck />{detail.totals?.passed} / {detail.totals?.steps} steps passed</span>
         </Show>
-        <Show when={summary().cached}><span><Zap />{summary().cached} cached</span></Show>
-        <Show when={summary().recoveries}><span><History />{recoveryCount(summary().recoveries)} scheduled</span></Show>
+        <Show when={detail.totals?.cached}>{n => <span><Zap />{n()} cached</span>}</Show>
+        <Show when={detail.totals?.recoveries}>{n => <span><History />{recoveryCount(n())} scheduled</span>}</Show>
+        <Show when={paged() && detail.totals?.issue}>{issue =>
+          <button class="link" onClick={() => { setTab("Graph"); select(issue()) }}>Inspect issue #{issue()}</button>
+        }</Show>
         <Show when={!p.runner}><a class="link" href={analysisHref(p.id)}><ChartSpline />Run analysis</a></Show>
       </div>
       <Show when={error() || detail.error || p.run.status === "interrupted"}>
         <div class="error" role="status">{error() || detail.error || <>
           No recent heartbeat.
-          <Show when={summary().unknown}>{n => <>
+          <Show when={detail.totals?.unknown}>{n => <>
             {" "}{n()} dispatched {n() === 1 ? "step has an unknown outcome" : "steps have unknown outcomes"}.
           </>}</Show>
         </>}</div>
@@ -195,17 +228,31 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
         <Tabs.Trigger value="Graph"><Network />Graph</Tabs.Trigger>
         <Tabs.Trigger value="Timeline"><ChartNoAxesGantt />Timeline</Tabs.Trigger>
         <Tabs.Trigger value="Logs"><SquareTerminal />Logs</Tabs.Trigger>
-        <Tabs.Trigger value="Artifacts"><Boxes />Artifacts<small>{items().length}</small></Tabs.Trigger>
+        <Tabs.Trigger value="Artifacts"><Boxes />Artifacts<Show when={!paged() || tab() === "Artifacts"}><small>{items().length}</small></Show></Tabs.Trigger>
       </Tabs.List>
+      <Show when={paged() && (tab() === "Graph" || tab() === "Timeline")}>
+        <div class="history-pager">
+          <button disabled={!offset()} onClick={() => page(offset() - limit)}>Previous</button>
+          <label>{offset()+1}–{Math.min(count(), offset()+limit)} of {count()}{" "}
+            <input type="number" aria-label="Go to invocation" placeholder="Go to #" min="1" max={count()}
+              onChange={e => {
+                const n = e.currentTarget.valueAsNumber
+                if (Number.isInteger(n) && n > 0 && n <= count()) select(n)
+                e.currentTarget.value = ""
+              }} />
+          </label>
+          <button disabled={offset()+limit >= count()} onClick={() => page(offset() + limit)}>Next</button>
+        </div>
+      </Show>
       <Tabs.Content value="Graph">
         <Graph nodes={graphNodes()} now={p.now} run={detail} selected={active()} select={select} />
       </Tabs.Content>
       <Tabs.Content value="Timeline">
         <Timeline nodes={timed()} now={p.now} run={detail} selected={active()} select={select} />
       </Tabs.Content>
-      <Tabs.Content value="Logs"><Logs logs={logs()} nodes={nodes()} /></Tabs.Content>
+      <Tabs.Content value="Logs"><Logs logs={logs()} nodes={nodes()} names={names()} /></Tabs.Content>
       <Tabs.Content value="Artifacts"><Artifacts items={items()} /></Tabs.Content>
-      <Show when={["Graph", "Timeline"].includes(tab()) && nodes()[(active() || 0) - 1]} keyed>{node =>
+      <Show when={["Graph", "Timeline"].includes(tab()) && nodes().find(n => n.id === active())} keyed>{node =>
         <Inspector node={node} nodes={nodes()} values={detail.values?.[node.id]} logs={logs()} now={p.now} run={detail}
           close={() => select(0)} select={select} />
       }</Show>
@@ -225,12 +272,14 @@ function Empty(p: { db: string; coordinator?: boolean }) {
 }
 
 function App() {
-  const [data, setData] = createStore<{ runs: Run[]; database: string; coordinator?: boolean; catalog?: number; runner?: boolean }>({ runs: [], database: "" })
-  const [connected, setConnected] = createSignal(false)
-  const [ready, setReady] = createSignal(false)
   const [open, setOpen] = createSignal(!matchMedia("(max-width: 760px)").matches)
   const [dark, setDark] = createSignal(localStorage.theme === "dark")
   const [hash, setHash] = createSignal(location.hash.slice(1))
+  const watch = createMemo(() => {
+    const route = hash()
+    if (route && !route.startsWith("@")) return route
+  })
+  const data = watchRuns(() => new URLSearchParams(watch() ? `watch=${watch()}` : ""))
   const [catalog, { refetch }] = createResource(() => data.catalog, () => request<Catalog>("/api/pipelines"))
   const admin = () => data.coordinator && !data.runner
   const cluster = () => admin() && hash() === "@cluster"
@@ -242,29 +291,26 @@ function App() {
   const [now, setNow] = createSignal(Date.now() * 1000)
   const current = createMemo(() => {
     if (!atRuns()) return
-    return !hash() || hash() === "@runs" ? data.runs[0] : data.runs.find(r => encodeURIComponent(r.id) === hash())
+    if (!hash() || hash() === "@runs") return data.runs[0]
+    return data.runs.find(r => encodeURIComponent(r.id) === hash()) ||
+      (data.selected && encodeURIComponent(data.selected.id) === hash() ? data.selected : undefined)
   })
   createEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
     document.title = `${insights() ? "Insights" : pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
   })
   onMount(() => {
-    const feed = new EventSource("/api/events")
-    feed.onmessage = e => {
-      setData(reconcile(JSON.parse(e.data)))
-      setReady(true)
-      setConnected(true)
-    }
-    feed.onerror = () => setConnected(false)
     const narrow = matchMedia("(max-width: 760px)")
     const resize = () => setOpen(!narrow.matches)
     narrow.addEventListener("change", resize)
     onCleanup(() => narrow.removeEventListener("change", resize))
     const navigate = () => setHash(location.hash.slice(1))
     window.addEventListener("hashchange", navigate)
-    const clock = setInterval(() => { if (data.runs.some(run => run.status === "running" || run.status === "waiting")) setNow(Date.now() * 1000) }, 200)
+    const active = (r: Run) => r.status === "running" || r.status === "waiting"
+    const clock = setInterval(() => {
+      if (data.next || data.runs.some(active) || (data.selected && active(data.selected))) setNow(Date.now() * 1000)
+    }, 200)
     onCleanup(() => {
-      feed.close()
       window.removeEventListener("hashchange", navigate)
       clearInterval(clock)
     })
@@ -272,7 +318,7 @@ function App() {
   return <>
     <Show when={open()}>
       <button class="scrim" aria-label="Dismiss run history" onClick={() => setOpen(false)} />
-      <Sidebar runs={data.runs} current={current()?.id} now={now()} db={data.database} close={() => setOpen(false)} />
+      <Sidebar runs={data.runs} next={data.next} current={current()?.id} now={now()} db={data.database} close={() => setOpen(false)} />
     </Show>
     <main>
       <header>
@@ -282,7 +328,7 @@ function App() {
         <div class="topnav">
           <Show when={data.coordinator}><a href="#@pipelines" aria-current={pipelines() ? "page" : undefined}>Pipelines</a></Show>
           <a href="#@runs" aria-current={atRuns() ? "page" : undefined}>Runs</a>
-          <Show when={ready() && !data.runner}><a href="#@insights" aria-current={insights() ? "page" : undefined}>Insights</a></Show>
+          <Show when={data.ready && !data.runner}><a href="#@insights" aria-current={insights() ? "page" : undefined}>Insights</a></Show>
           <Show when={admin()}>
             <a href="#@triggers" aria-current={triggers() ? "page" : undefined}>Triggers</a>
             <a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a>
@@ -291,13 +337,13 @@ function App() {
         <Show when={current()}>{run => <>
           <ChevronRight /><code title={run().id}>{run().id}</code><CopyButton what="run ID" value={run().id} />
         </>}</Show>
-        <span class="connection" classList={{ offline: !connected() }}>{connected() ? "Live" : "Connecting…"}</span>
+        <span class="connection" classList={{ offline: !data.connected }}>{data.connected ? "Live" : "Connecting…"}</span>
         <button class="icon" title={dark() ? "Light theme" : "Dark theme"} onClick={() => setDark(!dark())}>
           <Show when={dark()} fallback={<Moon />}><Sun /></Show>
         </button>
       </header>
       <Switch fallback={<div class="blank">Waiting for run history… <a href="#@runs">View all runs</a></div>}>
-        <Match when={!ready()}><div class="blank">Connecting to run history…</div></Match>
+        <Match when={!data.ready}><div class="blank">Connecting to run history…</div></Match>
         <Match when={insights()}>
           <Show when={!data.runner} fallback={<div class="blank">Insights require administrator access. <a class="link" href="#@runs">View runs</a></div>}>
             <Suspense fallback={<div class="blank">Loading insights…</div>}>
@@ -308,7 +354,7 @@ function App() {
         <Match when={pipelines() || triggers()}>
           <ErrorBoundary fallback={(err,reset) => <div class="error">{err.message} <button onClick={() => {void refetch();reset()}}>Retry</button></div>}>
             <Show when={catalog()} fallback={<div class="blank">Loading pipelines…</div>}>{result =>
-              <Pipelines catalog={result()} runs={data.runs} now={now()} hash={hash()} admin={!data.runner} refresh={() => void refetch()} />
+              <Pipelines catalog={result()} runs={data.runs} hasMore={!!data.next} now={now()} hash={hash()} admin={!data.runner} refresh={() => void refetch()} />
             }</Show>
           </ErrorBoundary>
         </Match>

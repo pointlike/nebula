@@ -4,7 +4,9 @@ import { bindTasks, hooks } from "../../sdk/runtime.ts"
 export type Kind = "step" | "pipeline" | "join" | "timer" | "signal"
 export const schedule = Symbol("schedule")
 export const lazy = bindTasks(schedule, createResolver)
+const ready = Promise.resolve()
 type Pending<T> = { id: number, output: Promise<T> }
+type Run<T> = (id: number, values: unknown[]) => Promise<T>
 export type Task<T> = PromiseLike<T> & { [schedule](parent: number): Pending<T> }
 export type Args<I> = [I] extends [void] ? [] : [input: I]
 export type Inputs<A extends unknown[]> = { [K in keyof A]: A[K] | Task<A[K]> }
@@ -26,9 +28,18 @@ export function createResolver() {
   // all of its branches with one edge, rather than copying the whole history.
   const observed = new Map<number, number>()
 
+  // Native await avoids a fresh resolved promise and .then chain per task.
+  // Keep the same jobs: defer execution, then adopt the promise it returned.
+  async function start<T>(run: Run<T>, id: number, values: unknown[]) {
+    await ready
+    const result = run(id, values)
+    await ready
+    return await result
+  }
+
   function lazy<T>(
     kind: Kind, name: string, inputs: unknown[],
-    run: (id: number, values: unknown[]) => Promise<T>,
+    run: Run<T>,
     handler = "",
   ): Task<T> {
     let pending: Pending<T> | undefined
@@ -49,7 +60,7 @@ export function createResolver() {
         const previous = observed.get(parent)
         if (previous && !deps.includes(previous)) control.push(previous)
         const id = hooks.__nebulaDeclare(kind, name, parent, data, control, handler)
-        const output = Promise.resolve().then(() => run(id, values))
+        const output = start(run, id, values)
         return pending = { id, output }
       },
       // Promise assimilation reads `then` in the awaiting context, but calls
@@ -100,9 +111,13 @@ export async function request<T>(id: number, name: string, value: unknown, arity
 }
 
 export function step<A extends unknown[], O>(name: string) {
-  return (...args: Inputs<A>) => lazy<O>("step", name, args, async (id, values) => {
-    return request<O>(id, name, await input(id, values), values.length)
-  })
+  async function run(id: number, values: unknown[]) {
+    const result = request<O>(id, name, await input(id, values), values.length)
+    // Match `return request(...)` even when serialization rejects immediately.
+    await ready
+    return await result
+  }
+  return (...args: Inputs<A>) => lazy<O>("step", name, args, run)
 }
 
 export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>): (...args: Inputs<A>) => Task<O>

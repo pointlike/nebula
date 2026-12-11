@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,6 +109,31 @@ func TestCatalogSubmissionFence(t *testing.T) {
 	}
 	if err := store.Append(ctx, "id", 0, engine.Event{Kind: engine.Started}); !errors.Is(err, engine.ErrConflict) {
 		t.Fatalf("reused failed launch ID: %v", err)
+	}
+	// A full page of newer, unrelated runs must not hide this launch.
+	for i := range 50 {
+		if err := store.Append(ctx, fmt.Sprintf("other-%d", i), 0, engine.Event{Kind: engine.Started, At: detail.EndedAt + 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view := newCatalogAPI(&coordinator{ledger: ledger, store: store}, nil).routes(path, false, nil)
+	get := func(url string, v any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		view.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), v) != nil {
+			t.Fatalf("%s: %d %s", url, w.Code, w.Body)
+		}
+	}
+	var latest map[string]runs.Summary
+	get("/api/pipelines/latest", &latest)
+	if r := latest["demo/test"]; r.ID != "id" || r.Status != "failed" {
+		t.Fatalf("latest: %+v", latest)
+	}
+	var stats history.CatalogStats
+	get("/api/pipelines/demo/test/stats", &stats)
+	if stats.Total != 1 || stats.Decided != 1 || stats.Passed != 0 || stats.MedianUs == nil || *stats.MedianUs != detail.DurationUs {
+		t.Fatalf("launch failure stats: %+v", stats)
 	}
 }
 

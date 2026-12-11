@@ -38,6 +38,7 @@ export type Step = Times & {
 export type Values = { inputHash: string; outputHash?: string; input?: unknown; output?: unknown; size?: number }
 export type Detail = Times & {
   invocations: Step[] | null; error?: string; values?: Record<number, Values>
+  totals?: { count: number; steps: number; passed: number; cached: number; waiting: number; recoveries: number; unknown: number; canResume: boolean; issue?: number }
 }
 export type Log = { id: number; attempt?: number; at: number; stream: string; text: string }
 export type Artifact = { kind: "tree"; digest: string; size: number }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -12,13 +13,16 @@ import (
 	_ "modernc.org/sqlite"
 
 	"nebula/internal/engine"
+	"nebula/internal/groupcommit"
 )
 
 type SQLite struct {
 	db        *sql.DB
+	readers   *sql.DB
 	path      string
 	stats     statsCursor
 	analytics bool
+	appends   groupcommit.Writer[appendRequest]
 	// OnWaitingCanceled observes a committed terminal event written directly
 	// by RequestCancel, outside the engine's active execution recorder.
 	OnWaitingCanceled func(id string, started, ended int64, seq int)
@@ -90,15 +94,27 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 	CREATE TABLE IF NOT EXISTS logs (
 		seq INTEGER PRIMARY KEY, run TEXT NOT NULL, body BLOB NOT NULL
 	);
-	CREATE INDEX IF NOT EXISTS run_logs ON logs(run, seq)`)
+	CREATE INDEX IF NOT EXISTS run_logs ON logs(run, seq)`+pageSchema)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{db: db, path: abs}, nil
+	// A rare filter or large trace can take longer than the commit grace.
+	// Never queue writes behind these scans. sql.Open connects lazily, so
+	// standalone runs that never inspect history use only the writer.
+	readers, err := sql.Open("sqlite", file.String()+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	readers.SetMaxOpenConns(2)
+	return &SQLite{
+		db: db, readers: readers, path: abs,
+		appends: groupcommit.New[appendRequest](64),
+	}, nil
 }
 
-func (s *SQLite) Close() error { return s.db.Close() }
+func (s *SQLite) Close() error { return errors.Join(s.readers.Close(), s.db.Close()) }
 
 // The event, recovery values and deadline index have one commit point.
 // In particular, a competing owner must win the version check before it
@@ -114,17 +130,37 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 	if version == 0 {
 		insert += ` AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run = ?1)`
 	}
+	r := appendRequest{ctx: ctx, id: id, version: version, event: event, insert: insert, body: body, values: values}
+	if s.appends.TryLock() {
+		defer s.appends.Unlock()
+		return s.appendOne(&r)
+	}
+	size := len(body) + len(values.checkpoint) + len(values.preview) + len(event.ResumeData)
+	return s.appends.Join(ctx, r, size, s.commitGroup)
+}
+
+func (s *SQLite) appendOne(r *appendRequest) error {
+	event, values := r.event, r.values
 	index := len(event.Signals) != 0 || event.Kind == engine.Signaled || event.Kind == engine.Authorized ||
 		event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled || event.Kind == engine.Finished
 	if !index && values.checkpoint == nil && values.preview == nil {
-		res, err := s.db.ExecContext(ctx, insert, id, version, body)
-		return appended(res, err)
+		return appended(s.db.ExecContext(r.ctx, r.insert, r.id, r.version, r.body))
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(r.ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := r.apply(r.ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
+	id, version, event := r.id, r.version, r.event
+	insert, body, values := r.insert, r.body, r.values
+	var err error
 	if event.Kind == engine.Fired && len(event.Timers) == 1 {
 		// A receipt may have committed since NextSignal without advancing
 		// the journal. Fence the timer against that same inclusive cutoff.
@@ -200,11 +236,9 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 		return err
 	}
 	if event.Kind == engine.Finished || event.Kind == engine.Canceled {
-		if err := recordEnd(ctx, tx, id, event); err != nil {
-			return err
-		}
+		return recordEnd(ctx, tx, id, event)
 	}
-	return tx.Commit()
+	return nil
 }
 
 // Both engine termination and direct cancellation close any outstanding
@@ -233,8 +267,8 @@ func appended(result sql.Result, err error) error {
 	return err
 }
 
-func (s *SQLite) events(ctx context.Context, id string) ([]engine.Event, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT seq, body FROM events WHERE run = ? ORDER BY seq`, id)
+func readEvents(ctx context.Context, db *sql.DB, id string) ([]engine.Event, error) {
+	rows, err := db.QueryContext(ctx, `SELECT seq, body FROM events WHERE run = ? ORDER BY seq`, id)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,56 @@
+package history
+
+import (
+	"context"
+	"errors"
+
+	"nebula/internal/engine"
+	"nebula/internal/groupcommit"
+)
+
+type appendRequest struct {
+	ctx     context.Context
+	id      string
+	version int
+	event   engine.Event
+	insert  string
+	body    []byte
+	values  payloads
+}
+
+func (s *SQLite) commitGroup(group []*groupcommit.Request[appendRequest]) error {
+	if len(group) == 1 {
+		return s.appendOne(&group[0].Value)
+	}
+	// Interrupting a SQLite statement can abort the entire transaction.
+	// Check cancellation per event under the write lock instead.
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, r := range group {
+		if r.Err = r.Value.ctx.Err(); r.Err != nil {
+			continue
+		}
+		if _, err := tx.Exec(`SAVEPOINT event`); err != nil {
+			return err
+		}
+		r.Err = r.Value.apply(ctx, tx)
+		if r.Err == nil {
+			r.Err = r.Value.ctx.Err()
+		}
+		if r.Err != nil {
+			// A failed rollback may mean SQLite already aborted the whole
+			// transaction. Never issue another write in that case.
+			if _, err := tx.Exec(`ROLLBACK TO event`); err != nil {
+				return errors.Join(r.Err, err)
+			}
+		}
+		if _, err := tx.Exec(`RELEASE event`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

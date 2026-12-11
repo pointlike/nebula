@@ -64,6 +64,19 @@ var schedulingSourceV7 string
 //go:embed v6/sdk.ts
 var sdkSourceV6 string
 
+// v7 and v8 shared v6's resolver. Reconstruct their three recovery edits
+// from the frozen source, independent of changes to the current SDK.
+var sdkSourceV8 = strings.NewReplacer(
+	`export function createResolver`, `export function recoveryPolicy(recovery) {
+  if (recovery === undefined || recovery === "stop") return ""
+  if (recovery !== "repeat") throw new RangeError("recovery must be stop or repeat")
+  return recovery
+}
+export function createResolver`,
+	`arity = 1)`, `arity = 1, recovery = "")`,
+	`id, payload, arity)`, `id, payload, arity, recovery)`,
+).Replace(sdkSourceV6)
+
 //go:embed v6/durable.ts
 var durableSourceV6 string
 
@@ -98,6 +111,7 @@ const exportWorkspace = `export { __nebulaWorkspace as workspace } from "./works
 
 const (
 	sdkCurrent = iota
+	sdkV8
 	sdkV7
 	sdkV6
 )
@@ -119,6 +133,7 @@ var sdkGenerations = [...]map[string]string{
 		"./sdk.ts":             sdkSource,
 		"../../sdk/runtime.ts": `export const hooks = globalThis; export const bindTasks = (_, create) => create()`,
 	},
+	sdkV8: {"./sdk.ts": sdkSourceV8},
 	sdkV7: {
 		"@nebula/sdk":       inputsSDK,
 		"./scheduling.ts":   schedulingSourceV7,

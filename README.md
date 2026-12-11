@@ -1048,13 +1048,18 @@ go run ./cmd/nebula run --db runs.db --id build-01 --jobs 2 --previews \
 ```
 
 The dashboard follows the newest run. Select a run in the sidebar to keep it
-open, or click **Runs** to follow new runs again. Search by pipeline name or ID
-and filter by status.
+open, or click **Runs** to follow new runs again. Use **Older** and **Newer**
+to browse 50 runs at a time. Search by pipeline name or ID and filter by
+status across the full history. A selected run stays live even after it
+leaves the page.
 
 - **Graph** shows data dependencies as solid lines and control dependencies as
   dashed lines. Drag to pan, scroll to zoom, or use the fit button.
 - **Timeline** shows queues, attempts and sleeps. Select a step in either view
   for its retry history, deadline, cache decision, logs and available previews.
+  Large graphs and timelines show 200 invocations at a time. Use **Go to #**
+  or a dependency link to jump across pages. Edges connect visible nodes;
+  the counts above the graph cover the whole run.
 - **Logs** shows output across steps. Search by text and filter by step, attempt and stream.
 - **Artifacts** lists previewed snapshots with their producer, size and digest.
 

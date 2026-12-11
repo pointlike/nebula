@@ -75,6 +75,28 @@ test("one array remains one argument, even when it has the same payload as two a
   assert.deepEqual(result.calls(two)[0].args, [2, 3])
 })
 
+test("thenable input is read asynchronously and shared through native promise resolution", async () => {
+  const echo = step<unknown, unknown>("echo")
+  const seen: string[] = []
+  const job = pipeline("job", async () => {
+    const shared = echo({
+      get then() {
+        seen.push("read")
+        return (resolve: (value: unknown) => void) => resolve(Promise.resolve("nested"))
+      },
+    })
+    const result = Promise.all([shared, echo("plain"), shared])
+    await Promise.resolve()
+    seen.push("resumed")
+    return result
+  })
+  const result = await simulate(job(), { overrides: [mock(echo, (value: unknown) => value)] })
+  assert.equal(result.status, "passed")
+  assert.deepEqual(seen, ["resumed", "read"])
+  assert.deepEqual(result.calls(echo).map(call => call.input), ["plain", "nested"])
+  assert.deepEqual(result.output, ["nested", "plain", "nested"])
+})
+
 test("failure of a later argument blocks both step and pipeline consumers", async () => {
   const mode = choose()
   const tree = snapshot()

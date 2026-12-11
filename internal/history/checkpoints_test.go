@@ -105,6 +105,10 @@ func TestMixedDeliveryKeepsErrorsOutOfTheJournal(t *testing.T) {
 	}
 	visible, err := store.InspectEvents(ctx, "run", true)
 	check(visible, err, message, "step failed", output)
+	window, err := store.InspectWindowEvents(ctx, "run", 1, 1)
+	if err != nil || window[0].Failure != message || window[0].Results[0].Error != "step failed" || string(window[0].Results[2].Output) != output {
+		t.Fatalf("expected terminal diagnostic and only invocation 2's preview: %+v, %v", window, err)
+	}
 	if _, err := store.db.Exec(`DELETE FROM previews`); err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"nebula/internal/catalog"
 	"nebula/internal/engine"
+	"nebula/internal/groupcommit"
 )
 
 // The journal remains authoritative. This small, private index binds opaque
@@ -18,6 +19,8 @@ type Ledger struct {
 	db              *sql.DB
 	Catalog         *catalog.Store
 	OnLaunchFailure func(string)
+
+	inserts groupcommit.Writer[leaseInsert]
 }
 
 func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
@@ -52,13 +55,95 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Ledger{db: db, Catalog: pipelines}, nil
+	return &Ledger{
+		db: db, Catalog: pipelines,
+		inserts: groupcommit.New[leaseInsert](128),
+	}, nil
 }
 func (l *Ledger) Close() error { return l.db.Close() }
-func (l *Ledger) authorize(ctx context.Context, id, generation string, a engine.Assignment) error {
-	_, err := l.db.ExecContext(ctx, `INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt) VALUES(?,?,?,?,?,?,?)`, id, generation, time.Now().Add(lease).UnixMicro(), a.Agent, a.Run, a.Invocation, max(1, a.Attempt))
+
+const insertLease = `INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt) VALUES(?,?,?,?,?,?,?)`
+
+type leaseInsert struct {
+	ctx                        context.Context
+	id, generation, agent, run string
+	invocation                 engine.ID
+	attempt                    int
+}
+
+func (r *leaseInsert) args() []any {
+	return []any{r.id, r.generation, time.Now().Add(lease).UnixMicro(), r.agent, r.run, r.invocation, max(1, r.attempt)}
+}
+
+func (r *leaseInsert) write(db *sql.DB) error {
+	return leaseInserted(db.ExecContext(r.ctx, insertLease, r.args()...))
+}
+
+func leaseInserted(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		return errors.New("lease was not inserted")
+	}
 	return err
 }
+
+func (l *Ledger) authorize(ctx context.Context, id, generation string, a engine.Assignment) error {
+	r := leaseInsert{
+		ctx: ctx, id: id, generation: generation,
+		agent: a.Agent, run: a.Run, invocation: a.Invocation, attempt: a.Attempt,
+	}
+	var err error
+	if l.inserts.TryLock() {
+		defer l.inserts.Unlock()
+		err = r.write(l.db)
+	} else {
+		err = l.inserts.Join(ctx, r, len(id)+len(generation)+len(a.Agent)+len(a.Run), l.commitLeases)
+	}
+	if err != nil {
+		return err
+	}
+	// Cancellation during a shared commit must not release a start.
+	return ctx.Err()
+}
+
+func (l *Ledger) commitLeases(group []*groupcommit.Request[leaseInsert]) error {
+	if len(group) == 1 {
+		return group[0].Value.write(l.db)
+	}
+	// No individual cancellation can interrupt another attempt's insert.
+	tx, err := l.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(insertLease)
+	if err != nil {
+		return err
+	}
+	for _, r := range group {
+		if r.Err = r.Value.ctx.Err(); r.Err != nil {
+			continue
+		}
+		if r.Err = leaseInserted(stmt.Exec(r.Value.args()...)); r.Err != nil {
+			// A rejected row need not fail its neighbors. Fall back only
+			// after a confirmed rollback, never after a commit error.
+			if tx.Rollback() != nil {
+				return r.Err
+			}
+			for _, other := range group {
+				if other.Err == nil {
+					other.Err = other.Value.write(l.db)
+				}
+			}
+			return nil
+		}
+	}
+	return tx.Commit()
+}
+
 func (l *Ledger) acknowledged(ctx context.Context, agent, token string, h engine.History) bool {
 	if h == nil {
 		return false

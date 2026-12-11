@@ -54,7 +54,12 @@ export function Timeline(p: Selection) {
   </div>
 }
 
-export function Logs(p: { logs: Log[]; nodes?: Step[] }) {
+function stepName(nodes: Step[] | undefined, id: number) {
+  return nodes?.[id - (nodes[0]?.id ?? 1)]?.name ?? `#${id}`
+}
+
+export function Logs(p: { logs: Log[]; nodes?: Step[]; names?: string[] }) {
+  const name = (id: number) => p.names?.[id - 1] ?? stepName(p.nodes, id)
   const [search, setSearch] = createSignal("")
   const [stream, setStream] = createSignal("")
   const [step, setStep] = createSignal("")
@@ -74,7 +79,7 @@ export function Logs(p: { logs: Log[]; nodes?: Step[] }) {
     if (!filtering()) return p.logs
     const q = search().trim().toLowerCase(), source = stream(), id = Number(step()), n = Number(attempt())
     return p.logs.filter(log => (!source || log.stream === source) && (!id || log.id === id) &&
-      (!n || log.attempt === n) && (!q || `${p.nodes?.[log.id - 1]?.name || ""} ${plain(log.text)}`.toLowerCase().includes(q)))
+      (!n || log.attempt === n) && (!q || `${name(log.id)} ${plain(log.text)}`.toLowerCase().includes(q)))
   })
   function clear() { setSearch(""); setStream(""); setStep(""); setAttempt("") }
   let box!: HTMLDivElement
@@ -90,7 +95,7 @@ export function Logs(p: { logs: Log[]; nodes?: Step[] }) {
         <Show when={p.nodes}>
           <select aria-label="Filter log step" value={step()} onChange={e => setStep(e.currentTarget.value)}>
             <option value="">All steps</option>
-            <For each={options().steps}>{id => <option value={id}>#{id} {p.nodes?.[id - 1]?.name}</option>}</For>
+            <For each={options().steps}>{id => <option value={id}>#{id} {name(id)}</option>}</For>
           </select>
         </Show>
         <select aria-label="Filter log stream" value={stream()} onChange={e => setStream(e.currentTarget.value)}>
@@ -113,7 +118,7 @@ export function Logs(p: { logs: Log[]; nodes?: Step[] }) {
       <For each={entries()} fallback={<div class="blank">{p.logs.length ? "No matching logs" : "No logs recorded"}</div>}>
         {log => <div class="line">
           <time>{time(log.at)}.{String(Math.floor(log.at / 1000) % 1000).padStart(3, "0")}</time>
-          <Show when={p.nodes}><b>{p.nodes?.[log.id - 1]?.name}</b></Show>
+          <Show when={p.nodes}><b>{name(log.id)}</b></Show>
           <Show when={log.attempt}><span class="attempt">#{log.attempt}</span></Show>
           <span class={log.stream}>{log.stream}</span>
           <code>{plain(log.text)}</code>
@@ -126,7 +131,7 @@ export function Logs(p: { logs: Log[]; nodes?: Step[] }) {
 export function artifacts(nodes: Step[], run: Detail) {
   return nodes.flatMap(node => {
     const ref = run.values?.[node.id]?.output as Artifact | undefined
-    return ref?.kind === "tree" && typeof ref.digest === "string" && typeof ref.size === "number" ? [{ node, ref }] : []
+    return node.kind === "step" && ref?.kind === "tree" && typeof ref.digest === "string" && typeof ref.size === "number" ? [{ node, ref }] : []
   })
 }
 
@@ -257,7 +262,7 @@ export function Inspector(p: Selection & {
   </div>
   const dependencies = <div><dt>Dependencies</dt><dd>
     <For each={[...(p.node.data || []), ...(p.node.control || [])]} fallback="None">{id =>
-      <button class="link" onClick={() => p.select(id)}>{p.nodes[id - 1]?.name}</button>
+      <button class="link" onClick={() => p.select(id)}>{stepName(p.nodes, id)}</button>
     }</For>
   </dd></div>
 

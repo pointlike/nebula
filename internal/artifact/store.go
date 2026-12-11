@@ -298,6 +298,8 @@ func (s *Store) Materialize(ctx context.Context, digest, dir string) (err error)
 func extract(src io.Reader, root *os.Root) error {
 	archive := tar.NewReader(src)
 	buf := make([]byte, 64<<10)
+	// Hide File.ReadFrom so CopyBuffer reuses one buffer for the whole tree.
+	var dst struct{ io.Writer }
 	for {
 		h, err := archive.Next()
 		if err == io.EOF {
@@ -319,15 +321,21 @@ func extract(src io.Reader, root *os.Root) error {
 		if h.Typeflag != tar.TypeReg {
 			return fmt.Errorf("unsupported entry %q", name)
 		}
-		if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
-			return err
+		const flags = os.O_CREATE | os.O_EXCL | os.O_WRONLY
+		mode := 0644 | h.FileInfo().Mode()&0111
+		f, err := root.OpenFile(name, flags, mode)
+		if errors.Is(err, os.ErrNotExist) {
+			// A selection of individual files can omit parent directory headers.
+			if err := root.MkdirAll(filepath.Dir(name), 0755); err != nil {
+				return err
+			}
+			f, err = root.OpenFile(name, flags, mode)
 		}
-		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644|h.FileInfo().Mode()&0111)
 		if err != nil {
 			return err
 		}
-		// Hide File.ReadFrom so CopyBuffer reuses one buffer for the whole tree.
-		_, copyErr := io.CopyBuffer(struct{ io.Writer }{f}, archive, buf)
+		dst.Writer = f
+		_, copyErr := io.CopyBuffer(&dst, archive, buf)
 		if err := errors.Join(copyErr, f.Close()); err != nil {
 			return err
 		}

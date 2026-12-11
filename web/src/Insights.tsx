@@ -234,16 +234,14 @@ function Dashboard(p: Props & { system: boolean; query: URLSearchParams }) {
         return { projects: [...projects].filter(Boolean).sort(), pipelines: [...pipelines].filter(Boolean).sort() }
       })
       return <>
-        <Show when={filters().projects.length}>
-          <select aria-label="Project" onChange={e => location.hash = link(period[0], e.currentTarget.value, "")}>
-            <option value="">All projects</option>
-            <For each={filters().projects}>{name => <option selected={name === project}>{name}</option>}</For>
-          </select>
-        </Show>
-        <select aria-label="Pipeline" onChange={e => location.hash = link(period[0], project, e.currentTarget.value)}>
-          <option value="">All pipelines</option>
-          <For each={filters().pipelines}>{name => <option selected={name === pipeline}>{name}</option>}</For>
-        </select>
+        <label class="search"><input type="search" aria-label="Project" placeholder="All projects" value={project}
+          list="insight-projects" title="Choose a recent project or enter a project name"
+          onChange={e => location.hash = link(period[0], e.currentTarget.value, "")} /></label>
+        <datalist id="insight-projects"><For each={filters().projects}>{name => <option value={name} />}</For></datalist>
+        <label class="search"><input type="search" aria-label="Pipeline" placeholder="All pipelines" value={pipeline}
+          list="insight-pipelines" title="Choose a recent pipeline or enter a pipeline name"
+          onChange={e => location.hash = link(period[0], project, e.currentTarget.value)} /></label>
+        <datalist id="insight-pipelines"><For each={filters().pipelines}>{name => <option value={name} />}</For></datalist>
       </>
     }}</Show>
     <Show when={p.pipe}><a class="link" href="#@insights">All insights <ArrowRight /></a></Show>

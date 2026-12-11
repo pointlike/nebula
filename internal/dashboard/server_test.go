@@ -19,6 +19,148 @@ import (
 	"nebula/internal/runs"
 )
 
+func TestHistoryWindow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	db, err := history.Open(ctx, filepath.Join(t.TempDir(), "runs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seedTrace(t, db, 8)
+	// A later run pushes the pinned run outside the visible history.
+	if err := db.Append(ctx, "later", 0, engine.Event{Kind: engine.Started, At: time.Now().UnixMicro() + 1}); err != nil {
+		t.Fatal(err)
+	}
+	h := dashboard.Handler(runs.Service{Store: db}, "runs.db")
+	get := func(path string, code int, out any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/api/"+path, nil))
+		if w.Code != code {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		if out != nil {
+			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, path := range []string{"runs?limit=0", "runs?before=1", "run?id=build&limit=1&offset=-1", "run?id=build&limit=99999"} {
+		get(path, 400, nil)
+	}
+	var result struct {
+		runs.Detail
+		Totals struct{ Steps, Passed int }
+	}
+	get("run?id=build&offset=6&limit=3", 200, &result)
+	if len(result.Nodes) != 2 || result.Nodes[0].ID != 7 || len(result.Values) != 2 ||
+		string(result.Values[8].Output) != "7" || result.Totals.Steps != 8 || result.Totals.Passed != 8 {
+		t.Fatalf("last graph page: %+v", result)
+	}
+	var page runs.Page
+	get("runs?id=build", 200, &page)
+	if len(page.Runs) != 1 || page.Runs[0].ID != "build" {
+		t.Fatal(page)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/events?limit=1&watch=build&delta=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	scan := bufio.NewScanner(resp.Body)
+	next := func(out any) {
+		t.Helper()
+		for scan.Scan() {
+			if data, ok := strings.CutPrefix(scan.Text(), "data: "); ok {
+				if err := json.Unmarshal([]byte(data), out); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("stream stopped: %v", scan.Err())
+	}
+	var first struct {
+		runs.Page
+		Selected runs.Summary
+	}
+	next(&first)
+	if len(first.Runs) != 1 || first.Runs[0].ID != "later" || first.Next == nil || first.Selected.ID != "build" {
+		t.Fatal(first)
+	}
+	if err := db.AppendLogs(ctx, "later", []runs.Log{{ID: 1, Text: "ready"}}); err != nil {
+		t.Fatal(err)
+	}
+	var diff struct{ Runs, Updates []runs.Summary }
+	next(&diff)
+	if diff.Runs != nil || len(diff.Updates) != 1 || diff.Updates[0].LogCursor == 0 {
+		t.Fatal(diff)
+	}
+	if err := db.AppendLogs(ctx, "build", []runs.Log{{ID: 8, Text: "last line"}}); err != nil {
+		t.Fatal(err)
+	}
+	var pinned struct {
+		Runs     []runs.Summary
+		Selected runs.Summary
+	}
+	next(&pinned)
+	if pinned.Runs != nil || pinned.Selected.ID != "build" || pinned.Selected.LogCursor == 0 {
+		t.Fatal(pinned)
+	}
+	resp.Body.Close()
+	resp, err = srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	scan = bufio.NewScanner(resp.Body)
+	first.Runs, first.Selected = nil, runs.Summary{}
+	next(&first)
+	if len(first.Runs) != 1 || first.Runs[0] != diff.Updates[0] || first.Selected != pinned.Selected {
+		t.Fatalf("reconnect lost updates: %+v", first)
+	}
+}
+
+func TestOffPageAttemptBlocksResume(t *testing.T) {
+	db, err := history.Open(t.Context(), filepath.Join(t.TempDir(), "runs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	dispatch := engine.Event{Kind: engine.Dispatched}
+	for i, policy := range []string{"repeat", ""} {
+		id := engine.ID(i + 1)
+		dispatch.Invocations = append(dispatch.Invocations, engine.Invocation{ID: id, Name: "work", Kind: "step"})
+		dispatch.Attempts = append(dispatch.Attempts, engine.Attempt{Invocation: id, Number: 1, Recovery: policy})
+	}
+	for i, event := range []engine.Event{{Kind: engine.Started, At: 1}, dispatch} {
+		if err := db.Append(t.Context(), "job", i, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	dashboard.Handler(runs.Service{Store: db}, "runs.db").ServeHTTP(w, httptest.NewRequest("GET", "http://localhost/api/run?id=job&limit=1", nil))
+	var d struct {
+		runs.Detail
+		Totals struct {
+			Unknown   int
+			CanResume bool
+			Issue     engine.ID
+		}
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &d) != nil || d.Status != "interrupted" || len(d.Nodes) != 1 ||
+		!d.Nodes[0].CanRepeat() || d.Totals.Unknown != 2 || d.Totals.CanResume || d.Totals.Issue != 2 {
+		t.Fatalf("resume decision must include the second attempt: %d %s", w.Code, w.Body)
+	}
+}
+
 // Use separate SQLite connections, as when `run` and `ui` live in different
 // processes. Observe a log before completion, then cancel with work queued.
 func TestLiveRunAndCancellation(t *testing.T) {

@@ -112,6 +112,11 @@ nav a > div:last-child { flex: none; text-align: right; font-size: 12px; color: 
 nav a time, nav a > div:first-of-type span { font-size: 12px; color: var(--mute); line-height: 15px }
 nav a > div:first-of-type span { font-family: var(--mono) }
 nav a > .state { margin-top: 1px }
+.history-pager { display: flex; align-items: center; justify-content: space-between; padding: 10px 20px; font-size: 13px; color: var(--accent) }
+.history-pager button { min-height: 28px }
+.history-pager button:disabled { color: var(--mute) }
+.history-pager input { width: 8ch; text-align: center; padding: 3px; border: 1px solid var(--edge); border-radius: 5px; background: var(--paper); color: var(--text) }
+.history-pager input::-webkit-inner-spin-button { appearance: none }
 footer { display: flex; gap: 10px; align-items: center; padding: 18px 22px; border-top: 1px solid var(--edge); color: var(--mute); font: 12px var(--mono) }
 footer span, header code, h1, .node strong, .step-title strong, .track + span, .time-grid strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 
@@ -235,6 +240,7 @@ h1 { font-size: 29px; font-weight: 670; letter-spacing: -1.05px; line-height: 1.
 
 .inspector { height: clamp(208px, 30vh, 360px); max-height: 52%; flex: none; border-top: 1px solid var(--edge) }
 .inspector.expanded { max-height: none; height: calc(100% - 48px) }
+.history-pager ~ .inspector.expanded { height: calc(100% - 96px) }
 .inspector-head { min-height: 55px; border-bottom: 1px solid var(--edge); padding: 0 20px 0 var(--pad); gap: 24px }
 .step-title { gap: 10px; flex: 1; min-width: 0 }
 .step-title .step-icon { width: 27px; height: 27px; border-radius: 6px }

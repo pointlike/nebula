@@ -28,6 +28,93 @@ func TestVirtualTimeAndPriorityClasses(t *testing.T) {
 	one(t, idle).Release()
 }
 
+func TestCompetingHeadsAgeRotateAndChangePriority(t *testing.T) {
+	now := time.Unix(100, 0)
+	s := scheduler.New(scheduler.Config{Now: func() time.Time { return now }})
+	a := open(t, s, "a", scheduler.Policy{})
+	b := open(t, s, "b", scheduler.Policy{})
+	c := open(t, s, "c", scheduler.Policy{})
+	check(t, a.Submit(requests(2)))
+	older := requests(2)
+	older[0].QueuedAt = now.Add(-30 * time.Second).UnixMicro()
+	check(t, b.Submit(older))
+	check(t, c.Submit(requests(2)))
+	check(t, s.Register(scheduler.Agent{ID: "one", MaxConcurrent: 1, Handlers: []string{"build"}}))
+
+	// Recovered age beats submission order. After the first rotation,
+	// raising b's priority must move it ahead of the as-yet unserved c.
+	one(t, b).Release()
+	first := one(t, a)
+	check(t, s.SetPriority("b", "critical"))
+	first.Release()
+	for _, owner := range []*scheduler.Session{b, c, a, c} {
+		one(t, owner).Release()
+	}
+}
+
+func TestBlockedEquivalentHeadsProtectAndBackfill(t *testing.T) {
+	now := time.Unix(100, 0)
+	s := scheduler.New(scheduler.Config{Now: func() time.Time { return now }})
+	for _, id := range []string{"z", "a"} {
+		check(t, s.Register(scheduler.Agent{ID: id, MaxConcurrent: 2, Handlers: []string{"build"}}))
+	}
+	busy := open(t, s, "busy", scheduler.Policy{})
+	check(t, busy.Submit(requests(2)))
+	leases, err := busy.Take()
+	check(t, err)
+	if len(leases) != 2 || leases[0].Agent != "a" || leases[1].Agent != "z" {
+		t.Fatalf("expected one lease per agent in ID order, got %+v", leases)
+	}
+	defer leases[1].Release()
+
+	first := open(t, s, "first", scheduler.Policy{})
+	second := open(t, s, "second", scheduler.Policy{})
+	batch := requests(2)
+	batch[0].Options.Resources.CPUMillis = 2000
+	check(t, first.Submit(batch[:1]))
+	batch[0].QueuedAt = now.Add(-30 * time.Second).UnixMicro()
+	check(t, second.Submit(batch))
+	// Both heads are blocked. The older request in the second session
+	// collects capacity on a while its smaller sibling can still use z.
+	filler := one(t, second)
+	defer filler.Release()
+	if filler.Invocation != 2 || filler.Agent != "z" || s.Stats().Blocked.Capacity != 2 {
+		t.Fatalf("wrong backfill or blocked count: %+v", s.Snapshot())
+	}
+	leases[0].Release()
+	large := one(t, second)
+	if large.Invocation != 1 || large.Agent != "a" {
+		t.Fatalf("wrong protected grant: %+v", large)
+	}
+	large.Release()
+	one(t, first).Release()
+}
+
+func TestPlacementTiesUsePreferenceThenLocalityThenID(t *testing.T) {
+	s := scheduler.New(scheduler.Config{})
+	for _, id := range []string{"z", "a", "m"} {
+		cpus := 2
+		if id == "a" {
+			cpus = 1
+		}
+		check(t, s.Register(scheduler.Agent{ID: id, MaxConcurrent: cpus, Handlers: []string{"build"}}))
+	}
+	s.Remember("a", "warm")
+	s.Remember("z", "warm")
+	c := open(t, s, "job", scheduler.Policy{})
+	for _, tc := range []struct{ digest, want string }{{"", "m"}, {"warm", "z"}} {
+		batch := requests(1)
+		batch[0].InputDigest = tc.digest
+		batch[0].Options.PreferredCPUMillis = 2000
+		check(t, c.Submit(batch))
+		l := one(t, c)
+		if l.Agent != tc.want {
+			t.Fatalf("digest %q: got %s, want %s", tc.digest, l.Agent, tc.want)
+		}
+		l.Release()
+	}
+}
+
 func TestEqualWeightsChargeDominantResources(t *testing.T) {
 	s := scheduler.New(scheduler.Config{Queues: map[string]scheduler.Queue{"bulk": {Weight: 1}}})
 	a := open(t, s, "big", scheduler.Policy{Queue: "bulk"})

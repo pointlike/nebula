@@ -1,8 +1,9 @@
-import { createMemo, createResource, createSignal, For, lazy, Show, Switch, Match } from "solid-js"
+import { createMemo, createResource, createSignal, For, lazy, onCleanup, Show, Switch, Match } from "solid-js"
 import { ArrowRight, ChevronRight, CircleCheck, Folder, GitCommitHorizontal, Play, Search, Workflow } from "lucide-solid"
 import { api, href, key, post, short, title, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { CopyButton, dateTime, duration, elapsed, label, request, Status, type Run } from "./model"
 import { ExecutionDefaults, LaunchForm } from "./Launch"
+import { createPager, Pager, watchRuns } from "./history"
 import { Insights } from "./insightRoutes"
 import "./pipelines.css"
 
@@ -10,11 +11,19 @@ const Triggers = lazy(() => import("./Triggers"))
 const Sources = lazy(() => import("./Sources"))
 
 type Props = {
-  catalog: Catalog; runs: Run[]; admin: boolean; hash: string; now: number; refresh: () => void
+  catalog: Catalog; runs: Run[]; hasMore: boolean; admin: boolean; hash: string; now: number; refresh: () => void
 }
 type Selected = Props & { pipe: Pipeline }
+type Stats = { total: number; passed: number; decided: number; pending: number; medianUs?: number }
 const canRun = (p: Pipeline, admin: boolean) => p.state === "active" && (admin || p.allowRun)
 const runURL = (r: Run) => `#${encodeURIComponent(r.id)}`
+const pending = (r: Run) => ["running", "waiting", "interrupted"].includes(r.status)
+
+// Off-page completions don't change the visible SSE window.
+function refreshWhile(needed: () => boolean, refresh: () => void) {
+  const timer = setInterval(() => { if (!document.hidden && needed()) refresh() }, 15000)
+  onCleanup(() => clearInterval(timer))
+}
 
 function Start(p: { pipe: Pipeline; admin: boolean; compact?: boolean }) {
   return <Show when={canRun(p.pipe, p.admin)} fallback={
@@ -47,6 +56,20 @@ function PipelineIndex(p: Props) {
     for (const run of p.runs) if (run.project && !byPipeline.has(key(run))) byPipeline.set(key(run), run)
     return byPipeline
   })
+  // Skip pipelines already covered by the feed. A burst can replace the
+  // entire window between snapshots, so also check for a displaced head.
+  let head: string | undefined
+  const [older, { refetch }] = createResource(() => {
+    if (!p.hasMore || p.catalog.pipelines.every(pipe => latest().has(key(pipe)))) return false
+    const q = new URLSearchParams()
+    for (const k of [...latest().keys()].sort()) q.append("skip", k)
+    return `/api/pipelines/latest?${q}`
+  }, url => {
+    head = p.runs[0]?.id
+    return request<Record<string,Run>>(url)
+  })
+  refreshWhile(() => p.hasMore && !older.loading &&
+    (!p.runs.some(r => r.id === head) || Object.values(older() || {}).some(pending)), refetch)
   const command = `nebula publish --server ${location.origin}`
   return <>
     <Show when={projectName()}><div class="eyebrow"><a href="#@pipelines">All projects</a></div></Show>
@@ -79,7 +102,8 @@ function PipelineIndex(p: Props) {
               <div><strong>{title(pipe)}</strong><p>{pipe.metadata.description || pipe.entry}</p></div>
             </a>
             <a class="hash" href={href(pipe) + "/revisions"}><GitCommitHorizontal /> {short(pipe.current)}</a>
-            <Show when={latest().get(key(pipe))} fallback={<p>No runs yet</p>}>{run =>
+            <Show when={latest().get(key(pipe)) || p.hasMore && older()?.[key(pipe)]}
+              fallback={<p>{older.loading ? "Loading…" : "No runs yet"}</p>}>{run =>
               <a class="last-run" href={runURL(run())}><Status value={run().status} badge />
                 <time>{run().startedAt && dateTime(run().startedAt!)}</time>
               </a>
@@ -93,31 +117,34 @@ function PipelineIndex(p: Props) {
 }
 
 function History(p: Selected & { overview: boolean }) {
-  const pipeline = key(p.pipe)
-  const history = createMemo(() => p.runs.filter(r => r.project && key(r) === pipeline))
-  const stats = createMemo(() => {
-    const completed = history().filter(r => r.status === "passed" || r.status === "failed")
-    const times = completed.map(r => (r.endedAt || 0) - (r.startedAt || 0)).filter(t => t >= 0).sort((a,b) => a-b)
-    const middle = Math.floor(times.length / 2)
-    return {
-      rate: completed.length ? Math.round(completed.filter(r => r.status === "passed").length / completed.length * 100) + "%" : "—",
-      median: times.length ? duration(Math.round((times[middle] + times[(times.length - 1) - middle]) / 2)) : "—",
-    }
+  const pager = createPager()
+  const data = watchRuns(() => {
+    const q = pager.params()
+    q.set("project", p.pipe.project)
+    q.set("pipeline", p.pipe.pipeline)
+    if (p.overview) q.set("limit", "8")
+    return q
   })
+  const [stats, { refetch }] = createResource(
+    () => p.overview && data.connected && data.runs.map(r => [r.id, r.status]),
+    () => request<Stats>(api(p.pipe)+"/stats"))
+  refreshWhile(() => p.overview && !!data.next && !stats.loading &&
+    (stats()?.pending || 0) > data.runs.filter(pending).length, refetch)
   return <>
-    <Show when={p.overview}>
+    <Show when={p.overview && stats()}>{s =>
       <div class="sheet stats">
-        <div><p>Total runs</p><strong>{history().length}</strong></div>
-        <div><p>Success rate</p><strong>{stats().rate}</strong></div>
-        <div><p>Median duration</p><strong>{stats().median}</strong></div>
+        <div><p>Total runs</p><strong>{s().total}</strong></div>
+        <div><p>Success rate</p><strong>{s().decided ? Math.round(100 * s().passed / s().decided) + "%" : "—"}</strong></div>
+        <div><p>Median duration</p><strong>{duration(s().medianUs)}</strong></div>
         <div><p>Current revision</p><a class="hash" href={href(p.pipe)+"/revisions"}>{short(p.pipe.current)}</a></div>
       </div>
-    </Show>
+    }</Show>
     <h2>{p.overview ? "Recent runs" : "Run history"}
-      <Show when={p.overview && history().length > 8}><a href={href(p.pipe)+"/runs"}>View all <ArrowRight /></a></Show>
+      <Show when={p.overview && data.next}><a href={href(p.pipe)+"/runs"}>View all <ArrowRight /></a></Show>
     </h2>
+    <Show when={!data.connected}><p role="status">{data.ready ? "Reconnecting…" : "Loading runs…"}</p></Show>
     <div class="sheet rows">
-      <For each={p.overview ? history().slice(0,8) : history()} fallback={<p class="missing">This pipeline has no runs yet.</p>}>
+      <For each={data.runs} fallback={data.ready && <p class="missing">This pipeline has no runs yet.</p>}>
         {r => <a class="run-row" href={runURL(r)}>
           <Status value={r.status} badge /><code>{r.id}</code>
           <span class="hash">{short(r.revision!)}</span><time>{r.startedAt && dateTime(r.startedAt)}</time>
@@ -125,6 +152,7 @@ function History(p: Selected & { overview: boolean }) {
         </a>}
       </For>
     </div>
+    <Show when={!p.overview}><Pager pager={pager} next={data.next} /></Show>
   </>
 }
 
@@ -232,7 +260,8 @@ function Details(p: Selected) {
         <a href={`${href(p.pipe)}/${tab}`} aria-current={page()===tab ? "page" : undefined}>{label(tab)}</a>
       }</For>
     </div>
-    <Switch fallback={<History {...p} overview={page()!=="runs"} />}>
+    <Switch fallback={<History {...p} overview />}>
+      <Match when={page()==="runs"}><History {...p} overview={false} /></Match>
       <Match when={page()==="insights"}>
         <Show when={p.admin} fallback={<p>Insights require administrator access.</p>}>
           <Insights hash={p.hash} runs={p.runs} pipe={p.pipe} coordinator />

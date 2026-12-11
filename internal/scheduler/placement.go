@@ -140,12 +140,26 @@ func (a *runner) blocked(t *ticket, held *runner) string {
 	return ""
 }
 
+func (a *runner) space() bool {
+	return (a.MaxConcurrent == 0 || a.active < a.MaxConcurrent) && a.used.CPUMillis < a.Capacity.CPUMillis
+}
+
 func (s *Scheduler) placement(t *ticket, held *runner) (free, feasible *runner, reason string) {
 	if g := s.groups[t.Options.Concurrency.Group]; g != nil && g.active >= g.limit {
 		return nil, nil, groupLimit
 	}
 	reason = noMatch
-	for _, a := range s.agents {
+	fleet := s.fleet
+	if pin := t.Affinity.runner; pin != nil {
+		// Submit validates the registration; Remove closes pinned waiters.
+		fleet = []*runner{pin}
+	}
+	for _, a := range fleet {
+		// The first feasible ID determines protection and diagnostics.
+		// Later full agents can't affect either or win the placement.
+		if feasible != nil && !a.space() {
+			continue
+		}
 		if why := a.static(t); why != "" {
 			if feasible == nil && (why == draining || why == "request exceeds agent capacity" || why == "workspace disk reserved" || why == "reserved for critical work") && (reason == noMatch || why < reason) {
 				reason = why
@@ -153,11 +167,14 @@ func (s *Scheduler) placement(t *ticket, held *runner) (free, feasible *runner, 
 			continue
 		}
 		why := a.blocked(t, held)
-		if feasible == nil || a.ID < feasible.ID {
+		if feasible == nil {
 			feasible, reason = a, why
 		}
 		if why == "" && (free == nil || betterAgent(a, free, t)) {
 			free = a
+			if a.active == 0 && t.InputDigest == "" && a.Capacity.CPUMillis >= t.Options.PreferredCPUMillis {
+				break // idle, meets preference and wins the ID tie
+			}
 		}
 	}
 	if free != nil {

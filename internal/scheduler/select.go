@@ -37,6 +37,10 @@ func (t *ticket) class() int {
 	return 1
 }
 
+func (q *queue) full() bool {
+	return q.MaxConcurrentRuns > 0 && q.activeRuns >= q.MaxConcurrentRuns
+}
+
 func (c *Session) blocked() string {
 	r, q := c.run, c.run.queue
 	switch {
@@ -44,7 +48,7 @@ func (c *Session) blocked() string {
 		return canceled
 	case q.paused:
 		return queuePaused
-	case r.active == 0 && q.MaxConcurrentRuns > 0 && q.activeRuns >= q.MaxConcurrentRuns:
+	case r.active == 0 && q.full():
 		return queueLimit
 	case c.limit > 0 && r.active >= c.limit:
 		return runLimit
@@ -90,18 +94,14 @@ func (s *Scheduler) pick(now int64) candidate {
 	var best candidate
 	var protect *ticket
 	var blocked BlockedStats
-	for _, r := range s.runs {
-		c := r.session
-		if c == nil || len(c.ready) == 0 {
-			continue
-		}
+	consider := func(c *Session) bool {
 		if reason := c.blocked(); reason != "" {
 			blocked.add(reason, len(c.ready))
-			continue
+			return false
 		}
 		if c.permitsFull() {
 			blocked.Concurrency += len(c.ready)
-			continue
+			return false
 		}
 		for i := 0; i < len(c.ready); i += c.ready[i].width {
 			t := c.ready[i]
@@ -110,7 +110,7 @@ func (s *Scheduler) pick(now int64) candidate {
 				if best.t == nil || t.before(best.t, now) {
 					best = candidate{t, i, free}
 				}
-				break
+				return i == 0
 			}
 			blocked.add(reason, t.width)
 			if held == nil && possible != nil && t.class() != 0 &&
@@ -118,6 +118,23 @@ func (s *Scheduler) pick(now int64) candidate {
 				(protect == nil || t.seq < protect.seq) {
 				protect = t
 			}
+		}
+		return false
+	}
+	for _, c := range s.others {
+		consider(c)
+	}
+	for _, q := range s.queues {
+		if len(q.heads) == 0 || q.paused || q.full() {
+			continue
+		}
+		// A placeable head rules out backfill and protection for every
+		// equivalent head. Only the winner needs a locality tie-break.
+		if consider(q.heads[0]) && !q.heads[0].canBeOvertaken(now) {
+			continue
+		}
+		for _, c := range q.heads[1:] {
+			consider(c)
 		}
 	}
 	if protected.t != nil && (best.t == nil || best.t.class() != 2 || protected.t.class() == 2) {
@@ -127,8 +144,16 @@ func (s *Scheduler) pick(now int64) candidate {
 		s.protect = protect
 		return s.pick(now)
 	}
-	// Only the final unsuccessful pass has seen every remaining request.
+	// Only the final unsuccessful pass needs per-session diagnostics for
+	// queues closed to new runs. Cancellation takes precedence there too.
 	if best.t == nil {
+		for _, q := range s.queues {
+			if q.paused || q.full() {
+				for _, c := range q.heads {
+					blocked.add(c.blocked(), len(c.ready))
+				}
+			}
+		}
 		s.blocked = blocked
 	}
 	return best
@@ -150,12 +175,12 @@ func (s *Scheduler) schedule() {
 	for s.waiting > 0 {
 		// Avoid scanning a wide backlog every time a fleet fills up.
 		var available, space bool
-		for _, a := range s.agents {
+		for _, a := range s.fleet {
 			if a.draining {
 				continue
 			}
 			available = true
-			if (a.MaxConcurrent == 0 || a.active < a.MaxConcurrent) && a.used.CPUMillis < a.Capacity.CPUMillis {
+			if a.space() {
 				space = true
 				break
 			}
@@ -204,6 +229,7 @@ func (s *Scheduler) reserve(w candidate, now int64) {
 		q.activeRuns++
 	}
 	r.active++
+	c.indexReady()
 	a.active++
 	a.used.add(t.need(), 1)
 	if g := s.groups[t.Options.Concurrency.Group]; g != nil {

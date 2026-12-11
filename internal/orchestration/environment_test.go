@@ -105,9 +105,20 @@ func TestExecutionEnvironmentValidationInVM(t *testing.T) {
 	}
 }
 
-// The last SDK before environments already supported recovery. A saved
-// project and its standalone pipeline pin different bundles of that SDK.
+// The SDKs immediately before and after environments shared the original
+// promise resolver. Projects and standalone pipelines pin different bundles.
 func TestPreEnvironmentBundleDigests(t *testing.T) {
+	checkSavedSDK(t, "72a737dd7b269b9bb50c43f12a8fa0a2603e26f5cd2b95acd03d734c0473933f",
+		"494e3f5619a9ed47049fb9d9991c8e440af8f0f2c1d52eb228e6344b92f97846", "false")
+}
+
+func TestPreResolverBundleDigests(t *testing.T) {
+	checkSavedSDK(t, "8377ab0f81235dac511d4229755b7345dccc1a0062f129e7b0191a547156a239",
+		"699bf68964911483741a97cac133140274d3aee86961c8745280ed2315c04ef1", "true")
+}
+
+func checkSavedSDK(t *testing.T, projectDigest, entryDigest, want string) {
+	t.Helper()
 	ctx := t.Context()
 	files := fstest.MapFS{
 		"nebula.ts": {Data: []byte(`import { project } from "@nebula/sdk/project"
@@ -129,8 +140,7 @@ func TestPreEnvironmentBundleDigests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project.Digest = "72a737dd7b269b9bb50c43f12a8fa0a2603e26f5cd2b95acd03d734c0473933f"
-	entry.Digest = "494e3f5619a9ed47049fb9d9991c8e440af8f0f2c1d52eb228e6344b92f97846"
+	project.Digest, entry.Digest = projectDigest, entryDigest
 	if _, err := project.PinProject(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +154,7 @@ func TestPreEnvironmentBundleDigests(t *testing.T) {
 		"exec": engine.Step(func(context.Context, any) (any, error) { return nil, nil }),
 	}}
 	out, err := p.Execute(ctx, json.RawMessage(entry.Input), run)
-	if err != nil || string(out) != "false" {
+	if err != nil || string(out) != want {
 		t.Fatalf("saved pipeline: %s, %v", out, err)
 	}
 	if nodes := inspect(t, store, run.ID).Nodes; len(nodes) != 2 || nodes[1].Recovery != "repeat" {

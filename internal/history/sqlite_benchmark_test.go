@@ -217,6 +217,31 @@ func BenchmarkSQLiteHistory(b *testing.B) {
 				}
 				b.ReportMetric(float64(databaseBytes(b, db)), "db-B")
 			})
+			b.Run("Page", func(b *testing.B) {
+				service := runs.Service{Store: db}
+				q := runs.PageQuery{Limit: 100}
+				check := func(b *testing.B, end int) {
+					first := fmt.Sprintf("run-%08d", end-1)
+					last := fmt.Sprintf("run-%08d", end-q.Limit)
+					b.ReportAllocs()
+					for b.Loop() {
+						page, err := service.Page(b.Context(), q)
+						if err != nil || len(page.Runs) != q.Limit || page.Runs[0].ID != first ||
+							page.Runs[0].Status != "passed" || page.Runs[0].Name != "release" || page.Next == nil || page.Next.ID != last {
+							b.Fatalf("page %s..%s: %d runs, next %+v: %v", first, last, len(page.Runs), page.Next, err)
+						}
+					}
+				}
+				b.Run("first", func(b *testing.B) { check(b, n) })
+				// Every timestamp ties. A time-only seek would still walk
+				// half the population to find the start of this page.
+				page, err := service.Page(b.Context(), q)
+				if err != nil || page.Next == nil {
+					b.Fatal("first page:", err)
+				}
+				q.Before = &runs.Cursor{StartedAt: page.Next.StartedAt, ID: fmt.Sprintf("run-%08d", n/2)}
+				b.Run("deep", func(b *testing.B) { check(b, n/2) })
+			})
 			b.Run("Inspect", func(b *testing.B) {
 				service := runs.Service{Store: db}
 				b.ReportAllocs()

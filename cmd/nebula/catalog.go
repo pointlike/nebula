@@ -153,7 +153,8 @@ const pipelinePath = "/api/pipelines/{project}/{pipeline}"
 
 func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *http.ServeMux {
 	mux := http.NewServeMux()
-	view := dashboard.CoordinatorHandler(runs.Service{Store: a.c.store}, db, a.version, !admin, api)
+	service := runs.Service{Store: a.c.store}
+	view := dashboard.CoordinatorHandler(service, db, a.version, !admin, api)
 	mux.Handle("GET /", view)
 	mux.HandleFunc("GET /api/pipelines", func(w http.ResponseWriter, r *http.Request) {
 		items, err := a.store.List(r.Context())
@@ -164,6 +165,34 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 			a.mu.Unlock()
 		}
 		catalogResponse(w, 200, map[string]any{"pipelines": items, "queues": a.queues, "diagnostics": issues, "timeoutMs": a.c.timeout.Milliseconds()}, err)
+	})
+	mux.HandleFunc("GET /api/pipelines/latest", func(w http.ResponseWriter, r *http.Request) {
+		items, err := a.store.List(r.Context())
+		if err != nil {
+			catalogResponse(w, 0, nil, err)
+			return
+		}
+		skip := r.URL.Query()["skip"]
+		latest := make(map[string]runs.Summary)
+		for _, p := range items {
+			key := p.Project + "/" + p.Pipeline
+			if slices.Contains(skip, key) {
+				continue
+			}
+			page, err := service.Page(r.Context(), runs.PageQuery{Project: p.Project, Pipeline: p.Pipeline, Limit: 1})
+			if err != nil {
+				catalogResponse(w, 0, nil, err)
+				return
+			}
+			if len(page.Runs) > 0 {
+				latest[key] = page.Runs[0]
+			}
+		}
+		catalogResponse(w, 200, latest, nil)
+	})
+	mux.HandleFunc("GET "+pipelinePath+"/stats", func(w http.ResponseWriter, r *http.Request) {
+		stats, err := a.c.store.CatalogStats(r.Context(), r.PathValue("project"), r.PathValue("pipeline"))
+		catalogResponse(w, 200, stats, err)
 	})
 	mux.HandleFunc("GET "+pipelinePath, func(w http.ResponseWriter, r *http.Request) {
 		revisions, err := a.store.Revisions(r.Context(), r.PathValue("project"), r.PathValue("pipeline"))

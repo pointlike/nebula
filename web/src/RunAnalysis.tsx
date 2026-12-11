@@ -1,8 +1,8 @@
-import { createSignal, For, Show } from "solid-js"
+import { createResource, createSignal, For, Show } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
 import { ArrowLeft, ArrowLeftRight, ArrowRight, ChartSpline, GitCompare, Layers3, Route, SquareTerminal } from "lucide-solid"
 import { href, short, type Identity } from "./catalog"
-import { dateTime, duration, recoveryCount, size, Status, type Run, type Usage } from "./model"
+import { dateTime, duration, recoveryCount, request, size, Status, type Run, type Usage } from "./model"
 import { analysisHref } from "./insightRoutes"
 import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary, type Work } from "./InsightUI"
 import { AppMetrics, type Observation, StructuredLogs } from "./AppTelemetry"
@@ -114,18 +114,26 @@ function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; se
 
 export function RunAnalysis(p: { id: string; runs: Run[]; coordinator?: boolean }) {
   const [tab, select] = createSignal("performance")
-  function previous() {
-    const candidate = p.runs.find(r => r.id === p.id)
-    if (!candidate) return ""
-    return p.runs.find(r => r.project === candidate.project && (r.pipeline || r.name) === (candidate.pipeline || candidate.name)
-      && r.id !== p.id && (r.startedAt || 0) <= (candidate.startedAt || 0) && r.endedAt)?.id || ""
-  }
+  // Suggest a baseline from one preceding window, even on a direct link.
+  // Comparison also accepts arbitrary IDs, independent of the suggestion.
+  const [previous] = createResource(() => p.id || false, async id => {
+    const page = (q: Record<string,string>) => request<{ runs: Run[] }>(`/api/runs?${new URLSearchParams(q)}`)
+    const i = p.runs.findIndex(r => r.id === id)
+    const run = i < 0 ? (await page({id})).runs[0] : p.runs[i]
+    if (!run) return
+    const matches = (r: Run) => r.endedAt && r.project === run.project && (r.pipeline || r.name) === (run.pipeline || run.name)
+    const visible = i >= 0 && p.runs.slice(i+1).find(matches)
+    if (visible) return visible.id
+    const older = await page({ project: run.project || "", pipeline: run.pipeline || "", before: String(run.startedAt || 0), beforeID: id })
+    return older.runs.find(matches)?.id
+  })
+  const baseline = () => previous.loading || previous.error ? "" : previous() || ""
   return <>
     <div class="eyebrow"><a href="#@insights"><ArrowLeft /> Insights</a></div>
     <h1>Run analysis</h1>
     <Report<Analysis> url={() => `/api/insights/run?${new URLSearchParams({ id: p.id })}`} tools={<>
       <a class="report-id" href={runHref(p.id)}><code>{p.id}</code> View run <ArrowRight /></a>
-      <a class="launch-link" href={compareHref(previous(),p.id)}><GitCompare />Compare runs</a>
+      <a class="launch-link" href={compareHref(baseline(),p.id)}><GitCompare />Compare runs</a>
     </>}>{run => <AnalysisView run={run} coordinator={p.coordinator} tab={tab()} select={select} />}</Report>
   </>
 }
@@ -201,9 +209,9 @@ export function Comparison(p: { runs: Run[]; first: string; second: string }) {
       <datalist id="run-options"><For each={p.runs}>{r =>
         <option value={r.id}>{r.name || r.pipeline} · {r.status}</option>
       }</For></datalist>
-      <label>Baseline<input list="run-options" placeholder="Choose or enter a run ID" required value={first()} onInput={e => setFirst(e.currentTarget.value)} /></label>
+      <label>Baseline<input list="run-options" placeholder="Choose a recent run or enter an ID" required value={first()} onInput={e => setFirst(e.currentTarget.value)} /></label>
       <button type="button" class="icon" title="Swap runs" onClick={swap}><ArrowLeftRight /></button>
-      <label>Candidate<input list="run-options" placeholder="Choose or enter a run ID" required value={second()} onInput={e => setSecond(e.currentTarget.value)} /></label>
+      <label>Candidate<input list="run-options" placeholder="Choose a recent run or enter an ID" required value={second()} onInput={e => setSecond(e.currentTarget.value)} /></label>
       <button type="submit" class="primary" disabled={!valid()}>Compare</button>
     </form>
     <Show when={first() && first() === second()}><p role="status">Choose two different runs.</p></Show>

@@ -1,7 +1,7 @@
 # Performance benchmarks
 
-See the [13A measurements and optimization priorities](baseline.md) for a
-worked example, including the native Make comparison.
+See the [13A baseline](baseline.md) and [13B before/after measurements](optimizations.md),
+including the native Make comparison and the tradeoffs of each optimization.
 
 Run from the repository root. These are native Go benchmarks: regular
 `go test ./...` compiles them but does not run the workloads. There are no
@@ -61,7 +61,9 @@ helps separate storage latency from CPU costs but is not a durability test.
   for cancelable requests. Growth is logical database pages, excluding WAL
   overhead. For read and recovery tests, copy one engine-generated journal
   in bounded transactions, varying IDs but sharing timestamps and values.
-  `List` reads every summary; `Inspect` and `Load` access individual runs;
+  `List` reads every summary. `Page/first` and `Page/deep` fetch 100 newest
+  rows and 100 rows halfway through a population with tied timestamps.
+  `Inspect` and `Load` access individual runs;
   `NextWake` peeks at the next future deadline. `SignalAndRecover` sends a
   signal, selects a due wait and resumes through terminal commit with no
   build handler. Seeding and replenishing waits are excluded.
@@ -72,7 +74,8 @@ helps separate storage latency from CPU costs but is not a durability test.
   and padding are extra work. Fixture generation, removal and the final
   round-trip digest check are outside the timer.
 - [Dashboard](../internal/dashboard/benchmark_test.go): serve a completed
-  fan-out from SQLite through `/api/run`, then compare a full `/api/logs`
+  fan-out from SQLite through `/api/run`, both in full and with a 200-invocation
+  window (`detailWindow`), then compare a full `/api/logs`
   response with reading just the last 100 lines by cursor. Reports JSON
   response bytes. Includes inspection and serialization, excludes networking,
   browser rendering and the final response validation.

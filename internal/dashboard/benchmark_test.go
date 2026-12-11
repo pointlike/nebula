@@ -34,16 +34,21 @@ func BenchmarkDashboard(b *testing.B) {
 		return db, dashboard.Handler(runs.Service{Store: db}, path)
 	}
 	b.Run(fmt.Sprintf("steps=%d", n), func(b *testing.B) {
-		b.Run("detail", func(b *testing.B) {
-			db, handler := open(b)
-			seedTrace(b, db, n)
-			body := dashboardResponse(b, handler, "/api/run?id=build")
-			var detail runs.Detail
-			if err := json.Unmarshal(body, &detail); err != nil || detail.Status != "passed" ||
-				len(detail.Nodes) != n || len(detail.Values) != n {
-				b.Fatalf("detail: %d nodes, %d values, status %q: %v", len(detail.Nodes), len(detail.Values), detail.Status, err)
-			}
-		})
+		for _, test := range []struct {
+			name, query string
+			count       int
+		}{{"detail", "", n}, {"detailWindow", "&limit=200", 200}} {
+			b.Run(test.name, func(b *testing.B) {
+				db, handler := open(b)
+				seedTrace(b, db, n)
+				body := dashboardResponse(b, handler, "/api/run?id=build"+test.query)
+				var detail runs.Detail
+				if err := json.Unmarshal(body, &detail); err != nil || detail.Status != "passed" ||
+					len(detail.Nodes) != test.count || len(detail.Values) != test.count {
+					b.Fatalf("detail: %d nodes, %d values, status %q: %v", len(detail.Nodes), len(detail.Values), detail.Status, err)
+				}
+			})
+		}
 
 		b.Run("logs", func(b *testing.B) {
 			db, handler := open(b)
@@ -71,7 +76,7 @@ func BenchmarkDashboard(b *testing.B) {
 	})
 }
 
-func seedTrace(b *testing.B, db *history.SQLite, n int) {
+func seedTrace(b testing.TB, db *history.SQLite, n int) {
 	run := engine.Run{
 		History: db, ID: "build", Definition: "bench", Parallelism: 4,
 		Steps: engine.Registry{"compile": func(_ context.Context, in json.RawMessage) (engine.Result, error) {

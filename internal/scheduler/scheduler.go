@@ -17,7 +17,9 @@ type Scheduler struct {
 	mu                 sync.Mutex
 	queues             map[string]*queue
 	runs               map[string]*run
+	others             heads
 	agents             map[string]*runner
+	fleet              []*runner // ordered by ID
 	groups             map[string]*group
 	active             map[*Lease]struct{}
 	maxReady, waiting  int
@@ -41,6 +43,7 @@ type runner struct {
 
 type queue struct {
 	Queue
+	heads               heads
 	name                string
 	paused              bool
 	activeRuns, waiting int
@@ -99,7 +102,10 @@ func (s *Scheduler) RegisterDrained(agent Agent, drained bool) error {
 	if s.agents[agent.ID] != nil {
 		return fmt.Errorf("agent %q already registered", agent.ID)
 	}
-	s.agents[agent.ID] = &runner{Agent: agent.clone(), draining: drained}
+	a := &runner{Agent: agent.clone(), draining: drained}
+	s.agents[agent.ID] = a
+	i, _ := slices.BinarySearchFunc(s.fleet, a.ID, func(r *runner, id string) int { return cmp.Compare(r.ID, id) })
+	s.fleet = slices.Insert(s.fleet, i, a)
 	s.schedule()
 	return nil
 }
@@ -114,6 +120,8 @@ func (s *Scheduler) Remove(id string) {
 		return
 	}
 	delete(s.agents, id)
+	i := slices.Index(s.fleet, a)
+	s.fleet = slices.Delete(s.fleet, i, i+1)
 	for _, r := range s.runs {
 		if r.session == nil {
 			continue
@@ -203,6 +211,9 @@ func (s *Scheduler) SetPriority(id, priority string) error {
 		return fmt.Errorf("unknown priority %q", priority)
 	}
 	r.priority = p
+	if r.session != nil {
+		r.session.indexReady()
+	}
 	s.schedule()
 	return nil
 }

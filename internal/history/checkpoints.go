@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -118,7 +119,7 @@ func split(e engine.Event) ([]byte, payloads, error) {
 // Recovery reads private checkpoints; dashboard inspection never does.
 // Both queries are bounded by the immutable prefix observed by events().
 func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
-	events, err := s.events(ctx, id)
+	events, err := readEvents(ctx, s.db, id)
 	if err != nil {
 		return nil, err
 	}
@@ -189,28 +190,52 @@ func restore(e *engine.Event, b []byte) bool {
 }
 
 func (s *SQLite) InspectEvents(ctx context.Context, id string, includePreviews bool) ([]engine.Event, error) {
-	events, err := s.events(ctx, id)
-	if err != nil || !includePreviews {
+	if !includePreviews {
+		return readEvents(ctx, s.readers, id)
+	}
+	return s.InspectWindowEvents(ctx, id, 0, 0)
+}
+
+// A preview row belongs to one dispatch or delivery, not necessarily a
+// contiguous group of invocations. Skip unrelated batches without decoding
+// their payloads. Keep the terminal error available on every page.
+func (s *SQLite) InspectWindowEvents(ctx context.Context, id string, offset, limit int) ([]engine.Event, error) {
+	events, err := readEvents(ctx, s.readers, id)
+	if err != nil {
 		return events, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,value FROM previews WHERE run=? AND seq<=?`, id, len(events))
+	visible := func(id engine.ID) bool { return limit == 0 || int(id) > offset && int(id)-offset <= limit }
+	rows, err := s.readers.QueryContext(ctx, `SELECT seq,value FROM previews WHERE run=? AND seq<=?`, id, len(events))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var seq int
-		var b []byte
+		var b sql.RawBytes
 		if err := rows.Scan(&seq, &b); err != nil {
 			return nil, err
 		}
-		var p previews
-		if seq < 1 || json.Unmarshal(b, &p) != nil {
+		if seq < 1 {
 			continue
 		}
 		e := &events[seq-1]
+		// Old deliveries use positional results. Recover their invocation
+		// IDs before deciding which previews belong to this window.
+		if limit != 0 && len(e.Results) > 0 && e.Results[0].Invocation == 0 {
+			*e = engine.EventAt(events, seq-1)
+		}
+		if limit != 0 && e.FailureHash == "" &&
+			!slices.ContainsFunc(e.Attempts, func(a engine.Attempt) bool { return visible(a.Invocation) }) &&
+			!slices.ContainsFunc(e.Results, func(r engine.Result) bool { return visible(r.Invocation) }) {
+			continue
+		}
+		var p previews
+		if json.Unmarshal(b, &p) != nil {
+			continue
+		}
 		for i, input := range p.Inputs {
-			if i < len(e.Attempts) && len(input) <= engine.PreviewLimit && json.Valid(input) && hash(input) == e.Attempts[i].InputHash {
+			if i < len(e.Attempts) && visible(e.Attempts[i].Invocation) && len(input) <= engine.PreviewLimit && json.Valid(input) && hash(input) == e.Attempts[i].InputHash {
 				e.Attempts[i].Input = input
 			}
 		}
@@ -219,7 +244,7 @@ func (s *SQLite) InspectEvents(ctx context.Context, id string, includePreviews b
 				continue
 			}
 			r := &e.Results[i]
-			if r.Checkpoint == nil || r.Checkpoint.Hash != hash(result) {
+			if !visible(r.Invocation) || r.Checkpoint == nil || r.Checkpoint.Hash != hash(result) {
 				continue
 			}
 			if r.Error != "" {

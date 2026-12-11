@@ -20,6 +20,8 @@ type Session struct {
 	stop     func() bool
 	limit    int
 	ready    []*ticket
+	list     *heads
+	index    int
 	byPermit map[*group]int // waiting tickets only, across all submitted turns
 	reserved []*Lease
 	wake     chan struct{}
@@ -47,6 +49,11 @@ type ticket struct {
 	*readyBatch
 	seq   uint64
 	width int // adjacent requests with identical placement and permit constraints
+}
+
+// Input locality only breaks ties between eligible agents.
+func (a *ticket) equivalent(b *ticket) bool {
+	return a.Handler == b.Handler && a.Affinity == b.Affinity && a.Options.Equal(b.Options)
 }
 
 // Lease reserves capacity, not permission to execute. The recipient owns
@@ -176,13 +183,15 @@ func (c *Session) Submit(requests []Request) error {
 	// blocked, e.g. a fan-out of thousands sharing one permit.
 	for i := len(c.ready) - 2; i >= len(c.ready)-len(requests); i-- {
 		a, b := c.ready[i], c.ready[i+1]
-		// Locality only breaks ties between eligible agents.
-		if a.Handler == b.Handler && a.Affinity == b.Affinity && a.Options.Equal(b.Options) {
+		if a.equivalent(b) {
 			a.width += b.width
 		}
 	}
 	q.waiting += len(requests)
 	s.waiting += len(requests)
+	if c.list == nil && len(c.ready) != 0 {
+		c.indexReady()
+	}
 	s.schedule()
 	return nil
 }
@@ -240,6 +249,7 @@ func (c *Session) closeLocked(err error) {
 	c.s.waiting -= len(c.ready)
 	c.run.queue.waiting -= len(c.ready)
 	c.ready = nil
+	c.indexReady()
 	c.byPermit = nil
 	for _, l := range c.reserved {
 		l.releaseLocked()
@@ -294,6 +304,9 @@ func (l *Lease) releaseLocked() {
 	r.active--
 	if r.active == 0 {
 		r.queue.activeRuns--
+		if r.session != nil && len(r.session.ready) != 0 {
+			r.session.indexReady()
+		}
 	}
 	if name := l.ticket.Options.Concurrency.Group; name != "" {
 		s.groups[name].active--

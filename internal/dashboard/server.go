@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -43,13 +44,21 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 	}
 	files, _ := fs.Sub(assets, "dist")
 	mux.Handle("/", http.FileServerFS(files))
+	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, r *http.Request) {
+		q, ok := pageQuery(w, r)
+		if !ok {
+			return
+		}
+		page, err := service.Page(r.Context(), q)
+		respond(w, page, err)
+	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
-		stream(r.Context(), w, service, database, catalogVersion, runner, revision)
+		q, ok := pageQuery(w, r)
+		if ok {
+			stream(w, r, service, database, catalogVersion, runner, revision, q)
+		}
 	})
-	mux.HandleFunc("GET /api/run", func(w http.ResponseWriter, r *http.Request) {
-		detail, err := service.Inspect(r.Context(), r.URL.Query().Get("id"), true)
-		respond(w, detail, err)
-	})
+	mux.HandleFunc("GET /api/run", inspect(service))
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		var after int64
@@ -104,15 +113,84 @@ func respond(w http.ResponseWriter, body any, err error) {
 	}
 }
 
-// Send an initial snapshot on every (re)connect. Poll a single SQLite counter
-// while idle, refreshing active runs on heartbeat expiry even after a crash.
-func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, database string, catalogVersion func() uint64, runner bool, revision func(context.Context) (int64, error)) {
+func pageQuery(w http.ResponseWriter, r *http.Request) (runs.PageQuery, bool) {
+	v := r.URL.Query()
+	q := runs.PageQuery{Limit: 50, ID: v.Get("id"), Project: v.Get("project"), Pipeline: v.Get("pipeline"),
+		Search: v.Get("q"), Status: v.Get("status")}
+	if v.Has("limit") {
+		q.Limit, _ = strconv.Atoi(v.Get("limit"))
+	}
+	if q.Limit < 1 || q.Limit > 200 {
+		http.Error(w, "expected a page size between 1 and 200", http.StatusBadRequest)
+		return q, false
+	}
+	if v.Has("before") || v.Has("beforeID") {
+		start, err := strconv.ParseInt(v.Get("before"), 10, 64)
+		if err != nil || v.Get("beforeID") == "" {
+			http.Error(w, "invalid run cursor", http.StatusBadRequest)
+			return q, false
+		}
+		q.Before = &runs.Cursor{StartedAt: start, ID: v.Get("beforeID")}
+	}
+	return q, true
+}
+
+type snapshot struct {
+	runs.Page
+	Database    string        `json:"database"`
+	Coordinator bool          `json:"coordinator,omitempty"`
+	Catalog     uint64        `json:"catalog,omitempty"`
+	Runner      bool          `json:"runner"`
+	Selected    *runs.Summary `json:"selected,omitempty"`
+}
+
+// Each connection starts with a self-contained snapshot. If membership and
+// order are stable, send just the rows that changed. On reconnect the client
+// never has to recover lost deltas or supply an event counter.
+func (s snapshot) message(prev *snapshot) any {
+	if prev == nil || prev.Catalog != s.Catalog || !same(prev.Next, s.Next) ||
+		(prev.Selected == nil) != (s.Selected == nil) ||
+		len(prev.Runs) != len(s.Runs) {
+		return s
+	}
+	var updates []runs.Summary
+	for i, run := range s.Runs {
+		if run.ID != prev.Runs[i].ID {
+			return s
+		}
+		if run != prev.Runs[i] {
+			updates = append(updates, run)
+		}
+	}
+	var selected *runs.Summary
+	if !same(prev.Selected, s.Selected) {
+		selected = s.Selected
+	}
+	if len(updates) == 0 && selected == nil {
+		return nil
+	}
+	return struct {
+		Updates  []runs.Summary `json:"updates"`
+		Selected *runs.Summary  `json:"selected,omitempty"`
+	}{updates, selected}
+}
+
+func same[T comparable](a, b *T) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
+// Poll a single SQLite counter while idle, refreshing active runs on
+// heartbeat expiry even after a crash. A pinned run can leave the window.
+func stream(w http.ResponseWriter, r *http.Request, service runs.Service, database string, catalogVersion func() uint64, runner bool, revision func(context.Context) (int64, error), q runs.PageQuery) {
+	ctx := r.Context()
+	watch, delta := r.URL.Query().Get("watch"), r.URL.Query().Has("delta")
 	w.Header().Set("Content-Type", "text/event-stream")
 	controller := http.NewResponseController(w)
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
 	var previous int64 = -1
 	var current, previousCatalog uint64
+	var last *snapshot
 	var check time.Time
 	for {
 		version, err := revision(ctx)
@@ -123,30 +201,36 @@ func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, da
 			current = catalogVersion()
 		}
 		if current != previousCatalog || version != previous || (!check.IsZero() && time.Now().After(check)) {
-			list, err := service.List(ctx)
+			page, err := service.Page(ctx, q)
 			if err != nil {
 				return
 			}
-			previous, check = version, time.Time{}
-			previousCatalog = current
-			for _, run := range list {
-				if run.Status == "running" {
-					check = time.Now().Add(time.Second)
-					break
+			s := snapshot{Page: page, Database: database, Coordinator: catalogVersion != nil, Catalog: current, Runner: runner}
+			check = page.RefreshAt
+			if watch != "" && !slices.ContainsFunc(page.Runs, func(x runs.Summary) bool { return x.ID == watch }) {
+				pinned, err := service.Page(ctx, runs.PageQuery{ID: watch, Limit: 1})
+				if err != nil {
+					return
+				}
+				if len(pinned.Runs) != 0 {
+					s.Selected = &pinned.Runs[0]
+					if !pinned.RefreshAt.IsZero() && (check.IsZero() || pinned.RefreshAt.Before(check)) {
+						check = pinned.RefreshAt
+					}
 				}
 			}
-			data, err := json.Marshal(struct {
-				Database    string         `json:"database"`
-				Runs        []runs.Summary `json:"runs"`
-				Coordinator bool           `json:"coordinator,omitempty"`
-				Catalog     uint64         `json:"catalog,omitempty"`
-				Runner      bool           `json:"runner"`
-			}{database, list, catalogVersion != nil, current, runner})
-			if err != nil {
-				return
+			previous, previousCatalog = version, current
+			if msg := s.message(last); msg != nil {
+				data, err := json.Marshal(msg)
+				if err != nil {
+					return
+				}
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil || controller.Flush() != nil {
+					return
+				}
 			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil || controller.Flush() != nil {
-				return
+			if delta {
+				last = &s
 			}
 		}
 		select {
