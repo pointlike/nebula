@@ -1158,10 +1158,14 @@ ten alternating pairs of `BenchmarkExecute` against the pre-12 engine gave
 median paired changes of +0.09% (one step) and +0.92% (64 steps) in memory,
 and +1.03% and −0.73% on SQLite on tmpfs. Host load varied between pairs.
 
-**Next:** scale and performance, followed by developer experience and the
-integration ecosystem. Optional production infrastructure such as PostgreSQL
-coordination and S3-compatible artifact storage can sit behind the same
-contracts later.
+**Milestone 13A** establishes a [reproducible benchmark suite](benchmarks/README.md),
+including a [kernel-style build](benchmarks/testdata/kernel/build.ts) with a
+native Make control. Large cases are opt-in. The [measured baseline](benchmarks/baseline.md)
+prioritizes improvements that preserve authorization, result commits and
+replay order. Developer experience and the integration ecosystem remain
+longer-term priorities.
+Optional production infrastructure such as PostgreSQL coordination and
+S3-compatible artifact storage can sit behind the same contracts later.
 
 Use these five scenarios as acceptance criteria:
 
