@@ -9,6 +9,11 @@ import (
 const (
 	ageInterval  = 30 * time.Second
 	maxBackfills = 8
+
+	canceled    = "canceled"
+	queuePaused = "queue paused"
+	queueLimit  = "queue run limit"
+	runLimit    = "run parallelism limit"
 )
 
 func (t *ticket) priority(now int64) int {
@@ -36,13 +41,13 @@ func (c *Session) blocked() string {
 	r, q := c.run, c.run.queue
 	switch {
 	case c.ctx.Err() != nil:
-		return "canceled"
+		return canceled
 	case q.paused:
-		return "queue paused"
+		return queuePaused
 	case r.active == 0 && q.MaxConcurrentRuns > 0 && q.activeRuns >= q.MaxConcurrentRuns:
-		return "queue run limit"
+		return queueLimit
 	case c.limit > 0 && r.active >= c.limit:
-		return "run parallelism limit"
+		return runLimit
 	}
 	return ""
 }
@@ -84,22 +89,32 @@ func (s *Scheduler) pick(now int64) candidate {
 	}
 	var best candidate
 	var protect *ticket
+	var blocked BlockedStats
 	for _, r := range s.runs {
 		c := r.session
-		if c == nil || len(c.ready) == 0 || c.blocked() != "" || c.permitsFull() {
+		if c == nil || len(c.ready) == 0 {
+			continue
+		}
+		if reason := c.blocked(); reason != "" {
+			blocked.add(reason, len(c.ready))
+			continue
+		}
+		if c.permitsFull() {
+			blocked.Concurrency += len(c.ready)
 			continue
 		}
 		for i := 0; i < len(c.ready); i += c.ready[i].width {
 			t := c.ready[i]
-			free, possible, _ := s.placement(t, held)
+			free, possible, reason := s.placement(t, held)
 			if free != nil {
 				if best.t == nil || t.before(best.t, now) {
 					best = candidate{t, i, free}
 				}
 				break
 			}
+			blocked.add(reason, t.width)
 			if held == nil && possible != nil && t.class() != 0 &&
-				(s.grants-t.after >= maxBackfills || now-t.QueuedAt >= ageInterval.Microseconds()) &&
+				(s.grants-t.batch.after >= maxBackfills || now-t.QueuedAt >= ageInterval.Microseconds()) &&
 				(protect == nil || t.seq < protect.seq) {
 				protect = t
 			}
@@ -112,24 +127,45 @@ func (s *Scheduler) pick(now int64) candidate {
 		s.protect = protect
 		return s.pick(now)
 	}
+	// Only the final unsuccessful pass has seen every remaining request.
+	if best.t == nil {
+		s.blocked = blocked
+	}
 	return best
 }
 
 func (s *Scheduler) schedule() {
+	s.blocked = BlockedStats{}
 	if s.waiting == 0 {
 		return
 	}
-	now := s.now().UnixMicro()
+	// Time an entire scheduling pass with the monotonic clock, even when
+	// the policy clock is virtual. A single pass may issue many grants.
+	start := time.Now()
+	defer func() { s.decisionDuration.Observe(time.Since(start)) }()
+	now := start.UnixMicro()
+	if s.clock != nil {
+		now = s.clock().UnixMicro()
+	}
 	for s.waiting > 0 {
 		// Avoid scanning a wide backlog every time a fleet fills up.
-		space := false
+		var available, space bool
 		for _, a := range s.agents {
-			if !a.draining && (a.MaxConcurrent == 0 || a.active < a.MaxConcurrent) && a.used.CPUMillis < a.Capacity.CPUMillis {
+			if a.draining {
+				continue
+			}
+			available = true
+			if (a.MaxConcurrent == 0 || a.active < a.MaxConcurrent) && a.used.CPUMillis < a.Capacity.CPUMillis {
 				space = true
 				break
 			}
 		}
 		if !space {
+			if available {
+				s.blocked.Capacity = s.waiting
+			} else {
+				s.blocked.NoAgent = s.waiting
+			}
 			s.reclaim()
 			return
 		}
@@ -157,6 +193,7 @@ func (s *Scheduler) reserve(w candidate, now int64) {
 	if s.protect == t {
 		s.protect = nil
 	}
+	s.dequeue(t)
 	q.waiting--
 	s.waiting--
 	s.grants++

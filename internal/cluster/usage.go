@@ -1,0 +1,190 @@
+package cluster
+
+import (
+	"cmp"
+	"container/list"
+	"context"
+	"encoding/json"
+	"slices"
+	"sync"
+	"time"
+
+	"nebula/internal/engine"
+	"nebula/internal/local"
+	"nebula/internal/resource"
+)
+
+// LiveUsage is an advisory snapshot. Identity and receipt time are always
+// assigned by the coordinator, never taken from an agent's report.
+type LiveUsage struct {
+	Agent      string         `json:"agent"`
+	Run        string         `json:"run"`
+	Invocation int            `json:"invocation"`
+	Attempt    int            `json:"attempt"`
+	At         int64          `json:"at"`
+	Usage      resource.Usage `json:"usage"`
+}
+
+type report struct {
+	Token string         `json:"token"`
+	Usage resource.Usage `json:"usage"`
+}
+
+type reportBatch []report
+
+// Keep optional samples small even on input. A malformed batch is discarded
+// without turning a heartbeat into a transport error.
+func (b *reportBatch) UnmarshalJSON(data []byte) error {
+	*b = nil
+	if len(data) <= maxReports*512 {
+		var rows []report
+		if json.Unmarshal(data, &rows) == nil && len(rows) <= maxReports {
+			*b = slices.DeleteFunc(rows, func(r report) bool { return !r.Usage.Valid() })
+		}
+	}
+	return nil
+}
+
+type probe struct {
+	read   func() resource.Usage
+	token  string    // remote: correlate with the existing offer
+	latest LiveUsage // embedded: read directly by the coordinator
+}
+
+// One round-robin sampler per agent bounds both procfs work and wire traffic.
+// No file access or channel sends under the registry lock.
+const maxReports = 32
+
+type sampler struct {
+	mu     sync.Mutex
+	active list.List // *probe
+}
+
+func (s *sampler) add(p *probe) func() {
+	s.mu.Lock()
+	e := s.active.PushBack(p)
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.active.Remove(e)
+		s.mu.Unlock()
+	}
+}
+
+func (s *sampler) run(ctx context.Context, send func([]report)) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if reports := s.sample(); len(reports) > 0 {
+				send(reports)
+			}
+		}
+	}
+}
+
+func (s *sampler) sample() []report {
+	var batch [maxReports]*probe
+	s.mu.Lock()
+	n := min(len(batch), s.active.Len())
+	for i := range n {
+		e := s.active.Front()
+		batch[i] = e.Value.(*probe)
+		s.active.MoveToBack(e)
+	}
+	s.mu.Unlock()
+
+	var reports []report
+	for _, p := range batch[:n] {
+		u := p.read()
+		if p.token != "" {
+			if reports == nil {
+				reports = make([]report, 0, n)
+			}
+			reports = append(reports, report{Token: p.token, Usage: u})
+		} else {
+			s.mu.Lock()
+			p.latest.At, p.latest.Usage = time.Now().UnixMicro(), u
+			s.mu.Unlock()
+		}
+	}
+	return reports
+}
+
+// Drop the entire sample unless the writer is idle. In particular never use
+// link.send, which reserves queue space for control and fences a wedged peer.
+func (a *Agent) sendUsage(reports []report) {
+	if !a.mu.TryLock() {
+		return
+	}
+	l := a.conn
+	a.mu.Unlock()
+	if l != nil {
+		select {
+		case l.reports <- reports:
+		default:
+		}
+	}
+}
+
+func (h *Hub) recordUsage(p *peer, reports []report) {
+	if !h.mu.TryLock() {
+		return
+	}
+	defer h.mu.Unlock()
+	at := time.Now().UnixMicro()
+	for _, r := range reports {
+		if o := p.pending[r.Token]; o != nil && o.started && o.live != nil {
+			o.live.At, o.live.Usage = at, r.Usage
+		}
+	}
+}
+
+// WithLocalUsage binds the embedded agent's sampler to the coordinator
+// lifetime. Call once at startup and pass the context to observed runs.
+func (h *Hub) WithLocalUsage(ctx context.Context) context.Context {
+	go h.local.run(ctx, nil)
+	return local.WithSampler(ctx, func(ctx context.Context, read func() resource.Usage) func() {
+		run, id, attempt := engine.ObservedAttempt(ctx)
+		if id == 0 {
+			return func() {}
+		}
+		return h.local.add(&probe{
+			read:   read,
+			latest: LiveUsage{Agent: "local", Run: run, Invocation: int(id), Attempt: attempt},
+		})
+	})
+}
+
+// LiveUsage returns recent samples for active attempts, optionally by run.
+// It performs no sampling and never includes credentials or host identifiers.
+func (h *Hub) LiveUsage(run string) []LiveUsage {
+	var out []LiveUsage
+	cutoff := time.Now().Add(-3 * heartbeat).UnixMicro()
+	include := func(v *LiveUsage) {
+		if v != nil && v.At > cutoff && (run == "" || v.Run == run) {
+			out = append(out, *v)
+		}
+	}
+	h.local.mu.Lock()
+	for e := h.local.active.Front(); e != nil; e = e.Next() {
+		include(&e.Value.(*probe).latest)
+	}
+	h.local.mu.Unlock()
+	h.mu.Lock()
+	for _, p := range h.peers {
+		if p.conn != nil {
+			for _, o := range p.pending {
+				include(o.live)
+			}
+		}
+	}
+	h.mu.Unlock()
+	slices.SortFunc(out, func(a, b LiveUsage) int {
+		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Invocation, b.Invocation), cmp.Compare(a.Attempt, b.Attempt))
+	})
+	return out
+}

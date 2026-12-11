@@ -6,7 +6,8 @@ and dispatches named steps. Only the steps have access to host I/O.
 
 **Status: early implementation.** Run local builds in private workspaces,
 [publish and launch pipelines from a browser](#manage-pipelines-from-the-dashboard),
-resume workflows across restarts and schedule work across agents. See the
+resume workflows across restarts, schedule work across agents and
+[compare run performance locally](#inspect-performance-and-telemetry). See the
 [architecture](ARCHITECTURE.md) for the execution model.
 
 ## Run a pipeline
@@ -135,6 +136,7 @@ build must use exactly the same application inputs.
 ### Operate a pipeline
 
 - **Overview** and **Runs** show history for the selected project and pipeline.
+- **Insights** shows execution trends, resource use and comparisons for administrators.
   **Revisions** compares changed source files, runs a particular revision or
   makes it current. Publishing again moves the current pointer and retains
   operator settings. A watched directory also publishes on service startup.
@@ -525,7 +527,8 @@ Use an array for a variable-length list or an options object for optional fields
 The CLI passes one JSON value to the default export via `--input`.
 
 The CLI bundles static relative imports and re-exports with explicit `.ts` or
-`.js` extensions, plus `@nebula/sdk` and `@nebula/sdk/build`. The entry file's
+`.js` extensions, plus `@nebula/sdk`, `@nebula/sdk/build` and
+`@nebula/sdk/telemetry`. The entry file's
 directory is the default module root. Use `--module-root .` to share helpers
 under the current directory. Module paths cannot traverse symlinks or
 `node_modules`. The module root controls which files can be bundled;
@@ -859,7 +862,7 @@ and filter by status.
   dashed lines. Drag to pan, scroll to zoom, or use the fit button.
 - **Timeline** shows queues, attempts and sleeps. Select a step in either view
   for its retry history, deadline, cache decision, logs and available previews.
-- **Logs** shows output across steps. Search by text or step and filter by stream.
+- **Logs** shows output across steps. Search by text and filter by step, attempt and stream.
 - **Artifacts** lists previewed snapshots with their producer, size and digest.
 
 **Cancel run** is available while waiting or after an active writer's first
@@ -870,6 +873,155 @@ heartbeat marks an active run **Interrupted**. Check its history before resuming
 The server binds to loopback. `--db` defaults to `runs.db`; `--port 0` selects
 a free port. The binary includes the UI, icons and font. No Node installation
 or internet access is required to use it.
+
+## Inspect performance and telemetry
+
+Open **Insights** in the standalone dashboard or coordinator. Pick a time
+window, narrow it to a pipeline, open an individual run or compare two runs.
+The [bundle budget example](examples/telemetry/budget.ts) needs no handlers,
+checkout or process grants:
+
+```sh
+go run ./cmd/nebula run --db demo.db --id web-1 examples/telemetry/budget.ts
+go run ./cmd/nebula run --db demo.db --id web-2 \
+  --input '{"sizeKiB":560}' examples/telemetry/budget.ts
+go run ./cmd/nebula insights --db demo.db --since 24h
+go run ./cmd/nebula insights --db demo.db web-1
+go run ./cmd/nebula compare --db demo.db web-1 web-2
+go run ./cmd/nebula ui --db demo.db
+```
+
+The CLI returns JSON. `insights` also accepts `--project` and `--pipeline`.
+The overview counts terminal runs **started** during the window. It excludes
+cancellations from the success-rate denominator and reports nearest-rank
+p50/p95/p99. The server indexes completions asynchronously. The CLI catches
+up before reporting; individual run analysis and comparison work immediately.
+Comparisons match qualified step names and occurrence, even if a revision
+renumbered the graph.
+
+The same reports are available over HTTP:
+
+| GET | Parameters |
+| --- | --- |
+| `/api/insights` | Optional `project`, `pipeline`, `from` and `to` |
+| `/api/insights/run` | `id` |
+| `/api/insights/compare` | `first` (baseline), `second` (candidate) |
+| `/api/insights/system` | Optional `from` and `to` |
+
+Time ranges use Unix microseconds, inclusive start and exclusive end,
+defaulting to the last 24 hours. The maximum range is 366 days. The overview
+lists up to 20 recent runs, 20 busiest pipelines and 20 steps with the most
+total execution time. Select a pipeline to narrow those results.
+
+Run duration is elapsed time, including durable sleeps. Execution and queue
+times are sums across physical attempts, so parallel work can exceed wall time.
+The highlighted dependency path maximizes measured execution time; queue
+contention, timers and retry delays aren't dependency edges. For the most
+active pipelines, Insights flags two or more failures in the latest ten
+decided runs, or a successful-run median rising by at least 30% and 100 ms
+between successive groups of five within the window.
+
+For `exec` and `workspace.exec`, compare measured CPU time, peak resident
+memory and storage I/O with requested resources. A run's peak is the **largest
+measured attempt peak**, not the sum of overlapping processes. On Linux,
+delegated cgroup v2 measurements include the group; fallback accounting uses
+the process's wait result and live procfs data for the driver. Unsupported
+counters are unavailable. A live sample can miss a short command; its final
+measurements still travel with the outcome, including on remote agents.
+
+### Application metrics and logs
+
+```ts
+import { counter, gauge, histogram, log } from "@nebula/sdk/telemetry"
+
+const checks = counter("checks", { labels: ["target"] })
+const size = gauge("bundle.bytes")
+const latency = histogram("request.ms")
+
+// Inside a pipeline:
+await checks.inc({ target: "web" })
+await size.set(1048576)
+await latency.observe(23)
+await log.info("Bundle checked", { target: "web", cached: false })
+```
+
+`add(n)` accepts a nonnegative counter delta. Gauges and histograms accept
+finite numbers. Labels are inferred from the declaration and must be strings.
+`log.debug`, `info`, `warn` and `error` take a message and optional flat JSON
+fields. Each call creates a lazy handle: awaiting the same handle twice records
+one observation. They use no execution slots. `simulate()` returns inspectable
+`measurements` and `logs`; see the [tests](sdk/telemetry.test.ts).
+
+**Explicit observations are public run data**, retained with named runs even
+without `--previews`. Keep secrets out of messages, labels and fields.
+Names and field keys start with an ASCII letter and contain up to 64 letters,
+digits, dots, underscores or hyphens. Per run: 256 distinct metric series,
+8 labels per series, 4,096 records, 8 KiB per JSON record and 1 MiB total.
+Instrument declarations validate immediately; malformed or over-budget
+measurements reject on demand. Replay verifies
+committed records without emitting them again.
+
+### Coordinator monitoring
+
+```sh
+go run ./cmd/nebula serve --project examples/telemetry --db demo.db \
+  --metrics --log-json
+```
+
+`GET /healthz` and `GET /readyz` return 204 for a live coordinator and a
+responsive history database respectively. `GET /api/telemetry` returns
+live JSON; `--metrics` adds Prometheus text at `GET /metrics`. Insights,
+health and monitoring endpoints use the coordinator's administrator access
+rules. Set `NEBULA_TOKEN` and use bearer authentication when scraping a
+protected coordinator. Runner, agent and source credentials don't grant access.
+
+```promql
+sum(rate(nebula_runs_failed_total[5m]))
+histogram_quantile(0.95, rate(nebula_step_queue_seconds_bucket[5m]))
+nebula_scheduler_blocked{reason="no_agent"}
+nebula_sources_pending_bytes
+```
+
+The [metric definitions](internal/telemetry/visit.go) list all names and units.
+`nebula_steps_attempts_total` counts completed physical attempts, including
+failures. A failed attempt followed by a successful retry increments
+`nebula_steps_failed_total` and `nebula_steps_passed_logical_total` once each.
+`nebula_steps_retries_total` counts scheduled retries; the historical report
+counts retries that returned an outcome. A canceled backoff can make these differ.
+`nebula_recovery_refusals_total` counts recovery requests stopped by a missing
+or unverifiable outcome. A refusal does not count as another attempt.
+
+The System view flags work with no eligible agent, ready work or pending
+deliveries older than five minutes, and uncertain outcomes or telemetry
+drops recorded since startup. Open **Cluster** for individual placement
+decisions and live process samples. CPU and memory reservations are scheduling
+requests; sampled and final usage measure consumption.
+
+Add `--otlp http://127.0.0.1:4318` to export OTLP/HTTP JSON to a collector
+(HTTPS required off loopback). Metrics default to `--otlp-interval 15s`.
+Active run segments and attempt spans share a trace ID across restarts;
+direct launches and shared-source receipts can link an incoming W3C
+`traceparent`. Trigger deliveries link the receipt to each new run.
+`--trace-context` additionally passes `TRACEPARENT` to local and remote
+commands, unless the command specifies it explicitly. Structured lifecycle
+logs accompany the spans. These include run and agent identifiers, not
+command lines, step payloads, application logs or process output. Export is
+asynchronous and best-effort: check `nebula_telemetry_dropped_total` for
+queue overflow, failed batches and sampling failures.
+
+Operational counters reset on coordinator restart. By default, exporters
+only receive system metrics. `--export-app-metrics` explicitly includes
+application names and label values in `nebula_app_counter_total`,
+`nebula_app_gauge` and `nebula_app_histogram` (label `name` and prefixed
+`tag_` keys). These aggregate across runs on this coordinator, capped at 256
+series; use distinct names for distinct units. In label keys, `_` becomes
+`__`, `.` becomes `_d` and `-` becomes `_h`. Overflow affects only export.
+No external service is contacted unless configured.
+
+The coordinator retains system gauge averages in SQLite at 5-second
+resolution for 6 hours, then 1-minute for 7 days, hourly for 90 days and
+daily for a year. `nebula ui` can read these samples without a coordinator.
+Execution summaries and recorded observations follow run history.
 
 ## Build and test a C program
 

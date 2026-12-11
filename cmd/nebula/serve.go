@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"runtime"
 	"time"
 
@@ -31,12 +32,21 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	if flags.NArg() != 0 || *path == "" || *timeout <= 0 {
 		return errors.New("usage: nebula serve [--db PATH] [--timeout DURATION] [grants]")
 	}
+	if options.telemetry.application && !options.telemetry.metrics && options.telemetry.endpoint == "" {
+		return errors.New("--export-app-metrics requires --metrics or --otlp")
+	}
+	if options.telemetry.propagate && options.telemetry.endpoint == "" {
+		return errors.New("--trace-context requires --otlp")
+	}
 	store, err := history.Open(ctx, *path)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
 	logs = &lockedWriter{out: logs}
+	if options.telemetry.jsonLogs {
+		logs = diagnosticWriter{slog.New(slog.NewJSONHandler(logs, nil))}
+	}
 	// A portable bundle does not reopen a project directory. Never use
 	// the service's working directory as a project's cache namespace.
 	host.noCache = true
@@ -50,6 +60,9 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	}
 	if options.listen != "" {
 		return coordinate(ctx, options, store, *path, host, profile, *timeout, logs)
+	}
+	if options.telemetry.metrics || options.telemetry.endpoint != "" {
+		return errors.New("metrics and OTLP export require --listen or --project")
 	}
 	for ctx.Err() == nil {
 		wake, err := store.NextWake(ctx, profile.ResumeKey)

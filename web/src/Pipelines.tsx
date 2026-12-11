@@ -3,6 +3,7 @@ import { ArrowRight, ChevronRight, CircleCheck, Folder, GitCommitHorizontal, Pla
 import { api, href, key, post, short, title, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { CopyButton, dateTime, duration, elapsed, label, request, Status, type Run } from "./model"
 import { ExecutionDefaults, LaunchForm } from "./Launch"
+import { Insights } from "./insightRoutes"
 import "./pipelines.css"
 
 const Triggers = lazy(() => import("./Triggers"))
@@ -227,11 +228,16 @@ function Details(p: Selected) {
     <div class="catalog-title"><h1>{title(p.pipe)}</h1><Start pipe={p.pipe} admin={p.admin} /></div>
     <p>{p.pipe.metadata.description || p.pipe.entry}</p>
     <div class="subnav">
-      <For each={["overview","runs","revisions",...p.admin ? ["triggers","settings"] : []]}>{tab =>
+      <For each={p.admin ? ["overview","runs","insights","revisions","triggers","settings"] : ["overview","runs","revisions"]}>{tab =>
         <a href={`${href(p.pipe)}/${tab}`} aria-current={page()===tab ? "page" : undefined}>{label(tab)}</a>
       }</For>
     </div>
     <Switch fallback={<History {...p} overview={page()!=="runs"} />}>
+      <Match when={page()==="insights"}>
+        <Show when={p.admin} fallback={<p>Insights require administrator access.</p>}>
+          <Insights hash={p.hash} runs={p.runs} pipe={p.pipe} coordinator />
+        </Show>
+      </Match>
       <Match when={page()==="triggers" && p.admin}><Triggers catalog={p.catalog} hash={p.hash} pipe={p.pipe} /></Match>
       <Match when={page()==="settings" && p.admin}><Settings {...p} /></Match>
       <Match when={page()==="revisions"}><Show when={entries()}>{list => <Revisions {...p} entries={list()} />}</Show></Match>

@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
 import { ChevronDown, ChevronUp, Clock3, FileBox, Search, X } from "lucide-solid"
-import { Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, Selection, size, Status, Step, StepIcon, stepType, time, Values } from "./model"
+import { Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, Selection, size, Status, Step, StepIcon, stepType, time, UsageDetails, UsageDisclosure, Values } from "./model"
 
 export function Timeline(p: Selection & { run: Detail }) {
   const start = () => p.run.startedAt || 0
@@ -47,22 +47,55 @@ export function Timeline(p: Selection & { run: Detail }) {
 export function Logs(p: { logs: Log[]; nodes?: Step[] }) {
   const [search, setSearch] = createSignal("")
   const [stream, setStream] = createSignal("")
-  const entries = createMemo(() => p.logs.filter(log =>
-    (!stream() || log.stream === stream()) && `${p.nodes?.[log.id - 1]?.name || ""} ${log.text}`.toLowerCase().includes(search().toLowerCase())))
+  const [step, setStep] = createSignal("")
+  const [attempt, setAttempt] = createSignal("")
+  const plain = (text: string) => text.replace(/\x1b\[[\d;]*m/g, "").replace(/\r?\n$/, "")
+  const options = createMemo(() => {
+    const streams = new Set<string>(), steps = new Set<number>(), attempts = new Set<number>()
+    for (const log of p.logs) {
+      streams.add(log.stream)
+      steps.add(log.id)
+      if (log.attempt) attempts.add(log.attempt)
+    }
+    return { streams: [...streams], steps: [...steps], attempts: [...attempts].sort((a,b) => a - b) }
+  })
+  const filtering = () => search().trim() || stream() || step() || attempt()
+  const entries = createMemo(() => {
+    if (!filtering()) return p.logs
+    const q = search().trim().toLowerCase(), source = stream(), id = Number(step()), n = Number(attempt())
+    return p.logs.filter(log => (!source || log.stream === source) && (!id || log.id === id) &&
+      (!n || log.attempt === n) && (!q || `${p.nodes?.[log.id - 1]?.name || ""} ${plain(log.text)}`.toLowerCase().includes(q)))
+  })
+  function clear() { setSearch(""); setStream(""); setStep(""); setAttempt("") }
   let box!: HTMLDivElement
   let follow = true
   createEffect(() => {
     if (entries().length && follow) queueMicrotask(() => { box.scrollTop = box.scrollHeight })
   })
   return <div class="logs">
-    <Show when={p.nodes}>
+    <Show when={p.nodes || p.logs.length}>
       <div class="tools">
-        <label class="search"><Search /><input type="search" placeholder="Search logs or steps" aria-label="Search logs"
+        <label class="search"><Search /><input type="search" placeholder={p.nodes ? "Search logs or steps" : "Search logs"} aria-label="Search logs"
           value={search()} onInput={e => setSearch(e.currentTarget.value)} /></label>
-        <select aria-label="Filter log stream" onChange={e => setStream(e.currentTarget.value)}>
+        <Show when={p.nodes}>
+          <select aria-label="Filter log step" value={step()} onChange={e => setStep(e.currentTarget.value)}>
+            <option value="">All steps</option>
+            <For each={options().steps}>{id => <option value={id}>#{id} {p.nodes?.[id - 1]?.name}</option>}</For>
+          </select>
+        </Show>
+        <select aria-label="Filter log stream" value={stream()} onChange={e => setStream(e.currentTarget.value)}>
           <option value="">All streams</option>
-          <For each={[...new Set(p.logs.map(l => l.stream))]}>{name => <option>{name}</option>}</For>
+          <For each={options().streams}>{name => <option>{name}</option>}</For>
         </select>
+        <Show when={options().attempts.length > 1}>
+          <select aria-label="Filter log attempt" value={attempt()} onChange={e => setAttempt(e.currentTarget.value)}>
+            <option value="">All attempts</option>
+            <For each={options().attempts}>{n => <option value={n}>Attempt {n}</option>}</For>
+          </select>
+        </Show>
+        <Show when={filtering()}>
+          <button class="link" onClick={clear} title="Clear log filters">{entries().length} {entries().length === 1 ? "match" : "matches"} <X /></button>
+        </Show>
         <CopyButton what="logs" value={entries().map(l => l.text).join("")} />
       </div>
     </Show>
@@ -73,7 +106,7 @@ export function Logs(p: { logs: Log[]; nodes?: Step[] }) {
           <Show when={p.nodes}><b>{p.nodes?.[log.id - 1]?.name}</b></Show>
           <Show when={log.attempt}><span class="attempt">#{log.attempt}</span></Show>
           <span class={log.stream}>{log.stream}</span>
-          <code>{log.text.replace(/\x1b\[[\d;]*m/g, "").replace(/\r?\n$/, "")}</code>
+          <code>{plain(log.text)}</code>
         </div>}
       </For>
     </div>
@@ -117,7 +150,7 @@ export function Inspector(p: {
     if (stepType(p.node) !== "exec" || !Array.isArray(argv)) return
     return argv.map(arg => /^[\w./:=+-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" ")
   })
-  return <Tabs.Root class="inspector" classList={{ expanded: expanded() }} defaultValue="Overview">
+  return <Tabs.Root class="inspector" classList={{ expanded: expanded() }} defaultValue="Overview" lazyMount>
     <div class="inspector-head">
       <div class="step-title"><StepIcon node={p.node} /><strong title={p.node.name}>{p.node.name}</strong>
         <Status value={p.node.status} badge />
@@ -151,6 +184,9 @@ export function Inspector(p: {
               <Show when={attempt.retryAt}>{at =>
                 <span>Retry scheduled for {dateTime(at())}</span>
               }</Show>
+              <Show when={attempt.usage}>{usage =>
+                <UsageDisclosure usage={usage()} summary="Resources & timing" open={attempt.number === p.node.attempts} />
+              }</Show>
             </div>
           }</For>
         </div>
@@ -161,6 +197,9 @@ export function Inspector(p: {
       <Show when={command()}>{argv =>
         <div class="command"><code>{argv()}</code><CopyButton what="command" value={argv()} /></div>
       }</Show>
+      <Show when={p.node.usage && !p.node.history?.some(a => a.usage && a.number === p.node.attempts)}>
+        <UsageDetails usage={p.node.usage!} />
+      </Show>
       <dl>
         <div><dt>Handler</dt><dd>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</dd></div>
         <div><dt>Started</dt><dd>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>

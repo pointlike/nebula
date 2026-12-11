@@ -95,7 +95,7 @@ func TestIdenticalBuildsShareOneProcessAndRepairStaleObjects(t *testing.T) {
 		t.Fatalf("expected one launch, got %q: %v", calls, err)
 	}
 	warm, err := handle(t.Context(), payload)
-	if err != nil || warm.Cache.Status != "hit" {
+	if err != nil || warm.Cache.Status != "hit" || warm.Usage != nil {
 		t.Fatalf("expected hit: %+v, %v", warm, err)
 	}
 	var ref artifact.Ref
@@ -125,7 +125,8 @@ func TestIdenticalBuildsShareOneProcessAndRepairStaleObjects(t *testing.T) {
 func TestFailuresAndBypassDoNotPopulateCache(t *testing.T) {
 	r := testRunner(t)
 	ok := json.RawMessage(`{"argv":["sh","-c","echo ok > out"],"outputs":["out"],"cache":{}}`)
-	if result, err := r.Handler("demo", true)(t.Context(), ok); err != nil || result.Cache.Status != "bypass" {
+	if result, err := r.Handler("demo", true)(t.Context(), ok); err != nil || result.Cache.Status != "bypass" ||
+		result.Usage == nil || result.Usage.CPUSource == "" || result.Usage.ProcessUs <= 0 || result.Usage.ArtifactUs <= 0 {
 		t.Fatalf("disabled: %+v, %v", result.Cache, err)
 	}
 	handle := r.Handler("demo", false)

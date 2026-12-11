@@ -35,8 +35,10 @@ func ui(ctx context.Context, args []string, logs io.Writer) error {
 	if err != nil {
 		return err
 	}
+	api, closeInsights := startInsights(ctx, *path, logs, nil)
+	defer closeInsights()
 	server := http.Server{
-		Handler:           dashboard.Handler(runs.Service{Store: store}, *path),
+		Handler:           dashboard.WithInsights(runs.Service{Store: store}, *path, api),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}

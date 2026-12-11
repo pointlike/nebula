@@ -2,8 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import { createResolver, type Args, type Kind, type Task } from "../internal/orchestration/sdk.ts"
 import type { Retry } from "../internal/orchestration/durable.ts"
 import type { Reference } from "./index.ts"
+import type { LogEntry, Measurement } from "./telemetry.ts"
 import { handler, runtime, type Host } from "./runtime.ts"
 
+export type { LogEntry, Measurement } from "./telemetry.ts"
 export {
   simulateTrigger, simulateSource, simulateEvent, type TriggerResult, type SourceResult,
 } from "../internal/orchestration/project.ts"
@@ -130,6 +132,10 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
   }
 
   const trace: Invocation[] = []
+  const measurements: Measurement[] = []
+  const logs: LogEntry[] = []
+  let series: Set<string> | undefined
+  let bytes = 0
   const history: History = new Map()
   const queue: Request[] = []
   const policies = new Map<number, Retry>()
@@ -149,6 +155,25 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
     },
     settle(id, status) {
       if (!closed) trace[id - 1].status = status
+    },
+    observe(raw) {
+      if (closed) throw new Error("Simulation has finished")
+      const size = Buffer.byteLength(raw)
+      if (size > 8192 || bytes + size > (1 << 20) || measurements.length + logs.length >= 4096) {
+        throw new RangeError("Telemetry limit exceeded")
+      }
+      const entry: Measurement | LogEntry = JSON.parse(raw)
+      if (entry.kind === "log") {
+        logs.push(entry)
+      } else {
+        // The SDK emits label keys in sorted order.
+        const key = JSON.stringify([entry.kind, entry.name, entry.labels])
+        series ??= new Set()
+        if (series.size >= 256 && !series.has(key)) throw new RangeError("Metric series limit exceeded")
+        series.add(key)
+        measurements.push(entry)
+      }
+      bytes += size
     },
     retry(id, policy) {
       policies.set(id, policy)
@@ -302,5 +327,5 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
   if (result.status === "failed") {
     for (const row of trace) if (row.status === "pending") row.status = "blocked"
   }
-  return { ...result, elapsedMs, trace, calls: callsFor(history) }
+  return { ...result, elapsedMs, trace, measurements, logs, calls: callsFor(history) }
 }

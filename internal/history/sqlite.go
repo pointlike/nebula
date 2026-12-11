@@ -15,7 +15,23 @@ import (
 )
 
 type SQLite struct {
-	db *sql.DB
+	db        *sql.DB
+	stats     statsCursor
+	analytics bool
+	// OnWaitingCanceled observes a committed terminal event written directly
+	// by RequestCancel, outside the engine's active execution recorder.
+	OnWaitingCanceled func(id string, started, ended int64, seq int)
+}
+
+// OpenAnalytics dedicates one connection to projections and samples. It
+// observes journal commits from other connections, never its own writes.
+func OpenAnalytics(ctx context.Context, path string) (*SQLite, error) {
+	s, err := Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	s.analytics = true
+	return s, nil
 }
 
 func Open(ctx context.Context, path string) (*SQLite, error) {

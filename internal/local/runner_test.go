@@ -5,6 +5,7 @@ package local_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"nebula/internal/artifact"
 	"nebula/internal/local"
+	"nebula/internal/resource"
 )
 
 func TestCommandArgumentsAndCleanup(t *testing.T) {
@@ -51,13 +53,40 @@ func TestCancellationStopsChildBeforeCleanup(t *testing.T) {
 	}
 	runner := local.Runner{Store: store, TempDir: dir, Logs: cancelOnOutput{cancel}}
 	start := time.Now()
-	_, err = runner.Exec(ctx, local.Command{
-		Argv: []string{"sh", "-c", `sleep 10 & echo ready; wait`},
-	})
+	result, err := runner.Handler("test", false)(ctx, json.RawMessage(`{"argv":["sh","-c","sleep 10 & echo ready; wait"]}`))
 	if !errors.Is(err, context.Canceled) || time.Since(start) >= 2*time.Second {
 		t.Fatalf("process group did not stop promptly: %v", err)
 	}
+	if result.Usage == nil || result.Usage.CPUSource != resource.Rusage || result.Usage.ProcessUs <= 0 {
+		t.Fatalf("canceled process not measured: %+v", result.Usage)
+	}
 	assertClean(t, dir)
+}
+
+func TestWorkspaceUsageBelongsToEachCommand(t *testing.T) {
+	r := testRunner(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "in"), []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input, err := r.Store.Snapshot(t.Context(), dir, []string{"."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := r.Workspace()
+	defer scope.Close()
+	var previous *resource.Usage
+	for i, script := range []string{"cp in out", "exit 5"} {
+		raw, err := json.Marshal(local.Command{Input: &input, Argv: []string{"sh", "-c", script}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := scope.Steps["workspace.exec"](t.Context(), raw)
+		if (err != nil) != (i == 1) || got.Usage == nil || got.Usage == previous || got.Usage.CPUSource != resource.Rusage || got.Usage.ProcessUs <= 0 {
+			t.Fatalf("command %d: %+v, %v", i, got.Usage, err)
+		}
+		previous = got.Usage
+	}
 }
 
 type cancelOnOutput struct{ cancel context.CancelFunc }

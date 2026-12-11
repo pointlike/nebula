@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"nebula/internal/engine"
 	"nebula/internal/history"
+	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
 
@@ -93,9 +94,10 @@ func TestReconnectOnlyAcceptsUnexpiredOwnedReceipt(t *testing.T) {
 		}
 		return ws
 	}
+	usage := &resource.Usage{CPUSource: resource.Rusage, CPUUs: 1123}
 	send := func(ws *websocket.Conn, id, output string) {
 		t.Helper()
-		if err := wsjson.Write(ctx, ws, frame{Type: "completed", Outcome: &outcome{Output: json.RawMessage(output)}, Token: id}); err != nil {
+		if err := wsjson.Write(ctx, ws, frame{Type: "completed", Outcome: &outcome{Output: json.RawMessage(output), Usage: usage}, Token: id}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,7 +110,7 @@ func TestReconnectOnlyAcceptsUnexpiredOwnedReceipt(t *testing.T) {
 	send(right, owner, "42")
 	send(right, owner, "43")
 	got, err := hub.Reconcile(ctx, "active", n)
-	if err != nil || string(got.Output) != "42" {
+	if err != nil || string(got.Output) != "42" || got.Usage == nil || *got.Usage != *usage {
 		t.Fatalf("receipt %+v err=%v", got, err)
 	}
 	grants, err := waiter.Take()

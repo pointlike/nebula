@@ -3,11 +3,14 @@ package engine
 import (
 	"context"
 	"encoding/json"
+
+	"nebula/internal/resource"
 )
 
 // Receipt is evidence for an existing authorization, never a new attempt.
 type Receipt struct {
 	Output    json.RawMessage
+	Usage     *resource.Usage
 	Failure   error
 	Committed func()
 }
@@ -29,7 +32,7 @@ func (j *journal) reconcilePending(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		r := Result{Invocation: n.ID, Attempt: n.Attempts, Output: receipt.Output}
+		r := Result{Invocation: n.ID, Attempt: n.Attempts, Output: receipt.Output, Usage: receipt.Usage}
 		if receipt.Failure != nil {
 			r.Error = receipt.Failure.Error()
 			r.Failure = classify(receipt.Failure)

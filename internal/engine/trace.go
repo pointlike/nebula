@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
 
@@ -33,9 +34,10 @@ type AttemptDetail struct {
 	Status       string `json:"status"`
 	QueuedAt     int64  `json:"queuedAt,omitempty"`
 	*Timing
-	Error   string   `json:"error,omitempty"`
-	Failure *Failure `json:"failure,omitempty"`
-	RetryAt int64    `json:"retryAt,omitempty"`
+	Usage   *resource.Usage `json:"usage,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	Failure *Failure        `json:"failure,omitempty"`
+	RetryAt int64           `json:"retryAt,omitempty"`
 }
 
 type Node struct {
@@ -46,13 +48,17 @@ type Node struct {
 	Deadline     int64              `json:"deadline,omitempty"`
 	Retry        *Retry             `json:"retry,omitempty"`
 	History      []AttemptDetail    `json:"history,omitempty"`
+	Usage        *resource.Usage    `json:"usage,omitempty"`
 	Invocation
-	Status   string     `json:"status"`
-	Attempts int        `json:"attempts,omitempty"`
-	Error    string     `json:"error,omitempty"`
-	Cache    *CacheInfo `json:"cache,omitempty"`
-	Failure  *Failure   `json:"failure,omitempty"`
-	QueuedAt int64      `json:"queuedAt,omitempty"`
+	Status string `json:"status"`
+	// Attempts is the current dispatch number, even while queued.
+	// CompletedAttempts counts physical outcomes, excluding canceled queue entries.
+	Attempts          int        `json:"attempts,omitempty"`
+	CompletedAttempts int        `json:"-"`
+	Error             string     `json:"error,omitempty"`
+	Cache             *CacheInfo `json:"cache,omitempty"`
+	Failure           *Failure   `json:"failure,omitempty"`
+	QueuedAt          int64      `json:"queuedAt,omitempty"`
 	*Timing
 	QueueUs    int64 `json:"queueUs,omitempty"`
 	DurationUs int64 `json:"durationUs,omitempty"`
@@ -110,7 +116,7 @@ func (t *Trace) apply(e Event) error {
 		}
 		return t.dispatch(e.Attempts, e.At, e.Kind == Ready)
 	case Advanced:
-		if (t.pending == 0 && len(t.timers) == 0) || (len(e.Invocations) == 0 && len(e.Settled) == 0) {
+		if (t.pending == 0 && len(t.timers) == 0) || (len(e.Invocations) == 0 && len(e.Settled) == 0 && len(e.Observations) == 0) {
 			return errors.New("unexpected orchestration changes")
 		}
 		return t.update(e.Changes)
@@ -233,6 +239,7 @@ func (t *Trace) dispatch(attempts []Attempt, at int64, queued bool) error {
 		}
 		if a.Number > 1 {
 			n.Error, n.Failure, n.Timing, n.Cache = "", nil, nil, nil
+			n.Usage = nil
 			n.QueueUs, n.DurationUs = 0, 0
 		}
 		n.Retry, n.Options = a.Retry, a.Options
@@ -277,6 +284,7 @@ func (t *Trace) complete(e Event) error {
 			return fmt.Errorf("unexpected attempt result for invocation %d", id)
 		}
 		node.Cache = result.Cache
+		node.Usage = result.Usage
 		node.Timing, node.Failure = result.Timing, result.Failure
 		if result.Timing != nil {
 			node.DurationUs = max(0, node.EndedAt-node.StartedAt)
@@ -292,6 +300,11 @@ func (t *Trace) complete(e Event) error {
 			node.Status = "passed"
 		default:
 			return fmt.Errorf("step %q: invalid recorded result", node.Name)
+		}
+		// Old deliveries lack an attempt number; a synthetic notStarted
+		// cancellation lacks both an attempt number and timing.
+		if node.Status != Canceled || result.Attempt != 0 || result.Timing != nil {
+			node.CompletedAttempts++
 		}
 		var retryAt int64
 		if e.Kind == Completed {
@@ -309,7 +322,7 @@ func (t *Trace) complete(e Event) error {
 		}
 		if node.Retry != nil || node.Options != nil && node.Options.Preemption == "restart" {
 			node.History = append(node.History, AttemptDetail{
-				Agent: node.Agent, AuthorizedAt: node.AuthorizedAt,
+				Agent: node.Agent, AuthorizedAt: node.AuthorizedAt, Usage: node.Usage,
 				Number: node.Attempts, Status: node.Status, QueuedAt: node.QueuedAt, Timing: node.Timing, Error: node.Error, Failure: node.Failure, RetryAt: retryAt,
 			})
 		}

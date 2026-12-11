@@ -12,7 +12,7 @@ import (
 // All state transitions, including reservations and their notifications,
 // happen under one mutex. No user code or I/O runs with the mutex held.
 type Scheduler struct {
-	now                func() time.Time
+	clock              func() time.Time
 	preemptForCritical bool
 	mu                 sync.Mutex
 	queues             map[string]*queue
@@ -24,6 +24,9 @@ type Scheduler struct {
 	sequence, grants   uint64
 	virtual            float64
 	protect            *ticket
+	batches            readyBatches
+	blocked            BlockedStats
+	decisionDuration   DurationHistogram
 }
 
 type runner struct {
@@ -61,11 +64,8 @@ type group struct {
 var priorities = [...]string{"idle", "low", "normal", "high", "critical"}
 
 func New(config Config) *Scheduler {
-	if config.Now == nil {
-		config.Now = time.Now
-	}
 	s := &Scheduler{
-		now: config.Now, preemptForCritical: config.PreemptForCritical,
+		clock: config.Now, preemptForCritical: config.PreemptForCritical,
 		queues: make(map[string]*queue), runs: make(map[string]*run), agents: make(map[string]*runner),
 		groups: make(map[string]*group), active: make(map[*Lease]struct{}), maxReady: config.MaxReady,
 	}
@@ -77,6 +77,13 @@ func New(config Config) *Scheduler {
 		s.queues["default"] = &queue{name: "default", Queue: Queue{Weight: 1}}
 	}
 	return s
+}
+
+func (s *Scheduler) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 func (s *Scheduler) Register(agent Agent) error {

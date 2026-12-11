@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -65,11 +67,25 @@ type Settlement struct {
 	Status string `json:"status"`
 }
 
+// ObservationRecord is explicit, public application telemetry. The owning
+// event supplies its time and position; it never schedules an attempt.
+type ObservationRecord struct {
+	Kind        string            `json:"kind"`
+	Name        string            `json:"name,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Value       float64           `json:"value"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Level       string            `json:"level,omitempty"`
+	Message     string            `json:"message,omitempty"`
+	Fields      json.RawMessage   `json:"fields,omitempty"`
+}
+
 // Changes describes orchestration work since the last turn. Executor outcomes
 // are separate: they must be committed before the next continuation runs.
 type Changes struct {
-	Invocations []Invocation `json:"invocations,omitempty"`
-	Settled     []Settlement `json:"settled,omitempty"`
+	Invocations  []Invocation        `json:"invocations,omitempty"`
+	Settled      []Settlement        `json:"settled,omitempty"`
+	Observations []ObservationRecord `json:"observations,omitempty"`
 }
 
 type Event struct {
@@ -184,6 +200,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 			want.WakeAt != event.WakeAt || !slices.Equal(want.Timers, event.Timers) ||
 			want.OutputHash != event.OutputHash || want.Failure != event.Failure ||
 			!slices.EqualFunc(want.Attempts, event.Attempts, sameAttempt) || !slices.Equal(want.Settled, event.Settled) ||
+			!slices.EqualFunc(want.Observations, event.Observations, sameObservation) ||
 			!slices.EqualFunc(want.Invocations, event.Invocations, sameInvocation) {
 			return fmt.Errorf("%w at event %d (%s)", ErrDiverged, j.version+1, want.Kind)
 		}
@@ -268,6 +285,12 @@ func sameOptions(a, b *scheduler.Options) bool {
 func sameInvocation(a, b Invocation) bool {
 	return a.ID == b.ID && a.Kind == b.Kind && a.Name == b.Name && a.Handler == b.Handler && a.Parent == b.Parent &&
 		slices.Equal(a.Data, b.Data) && slices.Equal(a.Control, b.Control)
+}
+
+func sameObservation(a, b ObservationRecord) bool {
+	return a.Kind == b.Kind && a.Name == b.Name && a.Description == b.Description &&
+		a.Value == b.Value && maps.Equal(a.Labels, b.Labels) &&
+		a.Level == b.Level && a.Message == b.Message && bytes.Equal(a.Fields, b.Fields)
 }
 
 func (j *journal) finish(ctx context.Context, turn Turn, failure, cleanup error, remaining []Result) (json.RawMessage, error) {

@@ -98,7 +98,8 @@ confines reads to the entry directory or an explicit `--module-root`. Relative
 imports of the same module share module-level task handles. `Compile` still
 accepts an isolated source string.
 
-The compiler supplies `@nebula/sdk` and `@nebula/sdk/build`. It has no fallback
+The compiler supplies `@nebula/sdk`, `@nebula/sdk/build` and the opt-in
+`@nebula/sdk/telemetry`. It has no fallback
 to Node package resolution. Neither module loading nor a `--source` grant
 gives the VM a filesystem API. A future executor can launch a separate Node
 step for handlers that need npm dependencies or direct I/O.
@@ -404,6 +405,109 @@ activity row. For waiting runs, cancellation competes directly with the
 next firing by appending a terminal event and deleting the wake-up in one
 transaction. The dashboard never executes pipeline code or resolves artifact
 paths.
+
+### Observability and execution analytics (9E)
+
+History establishes execution facts. Telemetry measures the running system,
+resource accounting measures work, and Insights analyzes executions. None of
+the three authorizes a step or decides whether to retry it.
+
+**Operational measurements.** The coordinator owns one
+[metrics instance](internal/telemetry/metrics.go). The
+[history observer](cmd/nebula/observed_history.go) measures append latency
+and errors around the existing write. It publishes execution counters and
+application samples **after** success. Loading a committed prefix recovers
+timing and placement context; it cannot increment the execution counters.
+An unresolved authorization can stop replay before the first new event.
+Count the recovery refusal separately from any committed attempt outcome.
+Direct cancellation of a waiting run and pre-engine catalog failures report
+only after their transactions commit. No exporter does network I/O in a
+handler, under a scheduler lock or on the journal writer.
+
+Duration histograms increment one fixed, disjoint atomic bucket. Snapshots
+compute cumulative counts and sample the sum independently.
+[`Scheduler.Stats`](internal/scheduler/stats.go) visits only registered
+agents and configured queues. A heap tracks the oldest outstanding submission
+batch, including restored queue times. Blocking reasons come from the last
+scheduling pass, which can stop at a fleet-wide capacity gate. `Inspect`
+remains the more expensive per-request explanation. Neither arbitrary IDs
+nor user strings become labels on system metrics.
+
+**Resource accounting.** A process attempt carries optional
+[usage](internal/resource/usage.go) with its result, including in an agent's
+spooled completion. Measure setup, process, artifact and cleanup wall time
+separately. Read available cgroup v2 counters before deleting the group.
+Fall back per counter to the child's wait result, never process-wide child
+totals. The source distinguishes a measured zero from an unavailable value.
+Linux process I/O counts storage blocks rather than bytes passed to `read`
+or `write`; a live procfs sample covers the driver, not all descendants.
+Usage data is advisory, excluded from replay decisions and command outputs.
+
+One [sampler per agent](internal/cluster/usage.go) visits up to 32 live probes
+per second in round-robin order. It reads outside the registry lock. A
+remote sample uses an idle WebSocket writer and an existing opaque offer
+token; the coordinator assigns the attempt identity and receipt time.
+Samples expire after three heartbeat intervals. Completion and control
+traffic have priority. Standalone commands collect final usage without polling.
+
+**Insights.** [The CLI and dashboard](cmd/nebula/insights.go) share an
+[analysis service](internal/insights/service.go). The background projector
+uses a separate SQLite connection and a bounded channel of completed run IDs.
+A paged sweep repairs missed notifications and backfills older databases.
+It decodes public events outside the write transaction and inserts at most
+one immutable `execution_stats` row per terminal run. The table and its
+indexes are disposable; dropping the table while stopped and reopening
+Insights rebuilds it. The CLI catches up before an overview. Per-run and
+comparison requests read public history directly, without recovery payloads
+or previews. A projection includes durations, counts and resource totals,
+never application log messages or metric labels.
+
+The overview scans the indexed start-time window newest first. It retains
+individual durations for exact nearest-rank percentiles, so memory scales
+with matching samples. It returns at most 60 time buckets and 20 rows per
+ranking. A step's attempt history includes its latest result: aggregate
+either that history or the single result. CPU, storage I/O and worker time
+add across attempts; peak memory is the maximum measured attempt peak.
+The [critical path](internal/insights/path.go) follows settlement order with
+distinct pipeline entry and exit paths. Joins and timers carry dependencies
+but have zero weight. A late sibling cannot extend an already-settled
+pipeline's downstream path. Comparisons pair qualified names by occurrence
+in first-demand order.
+
+Coordinator gauges have a separate, lossy lifetime. Every five seconds
+[one transaction](internal/history/samples.go) adds each gauge and its sample
+count to four resolutions and expires old buckets. Queries divide sums by
+counts so sparse periods are not overweighted. Retention is six hours at
+five seconds, seven days at one minute, 90 days at one hour and a year at
+one day. The dashboard reads a single resolution per window and coalesces
+points for plotting. Reservations are distinct from measured consumption.
+The run list and projection sweep poll `data_version` on the analytics
+connection. Its own writes cannot trigger a new sweep or full run-list refresh.
+
+**Application observations.** The optional
+[TypeScript module](internal/orchestration/telemetry.ts) leaves existing
+bundle fingerprints intact. A lazy handle delivers once per execution
+through a per-VM hook or simulator sink. The bridge enforces byte, record
+and series limits. Observations belong to the owning orchestration turn
+and inherit its timestamp. Replay compares the ordered records, including
+canonical JSON fields. They consume no worker slots and create no graph
+nodes. These are explicit public journal data even when previews are off.
+Process logs use the separate bounded recorder described above.
+
+**Export.** Prometheus and OTLP use the same
+[metric families](internal/telemetry/visit.go). Application export requires
+an additional opt-in and has its own 256-series cap per coordinator. The
+[OTLP/HTTP JSON writer](internal/telemetry/export/otlp/export.go) queues up
+to 2,048 completed spans, batches up to 256 and bounds requests to three
+seconds. It drops on overload or delivery failure, with no durable outbox.
+External logs contain lifecycle metadata only. Stable trace IDs derive from
+run identity and start time. A new active segment after a durable sleep
+shares that trace ID without keeping a span alive during the wait. Attempt
+IDs include the invocation and physical attempt number. W3C links correlate
+incoming requests, source receipts, deliveries and runs; command environment
+propagation is separately opt-in. See the
+[operator guide](README.md#inspect-performance-and-telemetry) for privacy,
+thresholds, limits and flags.
 
 ### Projects, revisions and catalog launches
 
@@ -855,6 +959,34 @@ expiration, duplicates and incorrect agent identity.
 revision pinning, transactional admission, downstream completion and retention.
 [Hook tests](cmd/nebula/triggers_test.go) exercise authentication, provider
 filtering and concurrent retries.
+
+[Observation tests](cmd/nebula/telemetry_test.go) cover commit conflicts,
+replay, administrator access and CLI parity. The
+[projection tests](internal/history/statistics_test.go) exercise restart,
+concurrent rebuilds and late completions. [Agent tests](internal/cluster/usage_linux_test.go)
+measure a real process across cancellation and spooling. The scheduler
+and telemetry packages include allocation benchmarks for high fan-out and
+snapshot collection.
+
+```sh
+go test -run '^$' -bench 'Benchmark(Stats|Observe|Snapshot|ExecutionOverview)$' \
+  -benchmem ./internal/scheduler ./internal/telemetry ./internal/history
+```
+
+In the 9E Linux measurements, `Stats` took about 340 ns with one or 100,000
+ready requests and allocated nothing. A histogram observation took about
+12 ns with no allocation. An overview of 1,000 indexed runs containing
+20,000 step durations took about 5.7 ms. Measure end-to-end overhead
+separately: compare identical pipelines and host grants with fresh databases,
+alternate the binaries, and report both CPU time and elapsed time. The
+default budget is under 2% with optional exporters disabled.
+
+For the source fan-out check, 12 clients submitted 500 events to two
+subscriptions, producing 1,000 lightweight runs per trial. Across eight
+alternating pairs on four Linux cores, the median paired change was +0.93%
+elapsed and +0.85% coordinator CPU time. All runs passed with no pending
+payloads. Individual timings varied substantially with host load; these
+figures describe this workload, not an upper bound.
 
 **Next:** reuse the shared source intake for signals and approvals that
 continue existing runs, then add explicit idempotency and recovery policies

@@ -1,15 +1,16 @@
-import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore, reconcile } from "solid-js/store"
 import { Tabs } from "@ark-ui/solid/tabs"
 import {
-  Boxes, CalendarDays, ChartNoAxesGantt, CheckCheck, ChevronRight, Clock3, Database, ListFilter,
+  Boxes, CalendarDays, ChartNoAxesGantt, ChartSpline, CheckCheck, ChevronRight, Clock3, Database, ListFilter,
   Moon, Network, PanelLeft, Search, SquareTerminal, Sun, X, Zap,
 } from "lucide-solid"
 import { CopyButton, dateTime, Detail, elapsed, label, Log, request, Run, Status, Step, time } from "./model"
 import { Graph } from "./Graph"
 import { Cluster } from "./Cluster"
 import { Pipelines } from "./Pipelines"
+import { analysisHref, Insights } from "./insightRoutes"
 import { RunActions } from "./Launch"
 import { post, type Catalog } from "./catalog"
 import { artifacts, Artifacts, Inspector, Logs, Timeline } from "./Views"
@@ -153,6 +154,7 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
         </>}</Show>
         <span><CheckCheck />{steps().filter(n => n.status === "passed").length} / {steps().length} steps passed</span>
         <Show when={hits()}><span><Zap />{hits()} cached</span></Show>
+        <Show when={!p.runner}><a class="link" href={analysisHref(p.id)}><ChartSpline />Run analysis</a></Show>
       </div>
       <Show when={error() || detail.error || p.run.status === "interrupted"}>
         <div class="error">{error() || detail.error || "No recent heartbeat. Dispatched steps may have unknown outcomes."}</div>
@@ -195,6 +197,7 @@ function Empty(p: { db: string; coordinator?: boolean }) {
 function App() {
   const [data, setData] = createStore<{ runs: Run[]; database: string; coordinator?: boolean; catalog?: number; runner?: boolean }>({ runs: [], database: "" })
   const [connected, setConnected] = createSignal(false)
+  const [ready, setReady] = createSignal(false)
   const [open, setOpen] = createSignal(!matchMedia("(max-width: 760px)").matches)
   const [dark, setDark] = createSignal(localStorage.theme === "dark")
   const [hash, setHash] = createSignal(location.hash.slice(1))
@@ -204,17 +207,22 @@ function App() {
   const sources = () => admin() && (hash() === "@sources" || hash().startsWith("@sources?"))
   const triggers = () => sources() || admin() && (hash() === "@triggers" || hash().startsWith("@triggers?"))
   const pipelines = () => data.coordinator && (!hash() || hash() === "@pipelines" || hash().startsWith("@pipelines/"))
-  const atRuns = () => !cluster() && !pipelines() && !triggers()
+  const insights = () => /^@insights(?:[/?]|$)/.test(hash())
+  const atRuns = () => !insights() && !cluster() && !pipelines() && !triggers()
   const [now, setNow] = createSignal(Date.now() * 1000)
-  const current = createMemo(() => !hash() || hash() === "@runs" ? data.runs[0] : data.runs.find(r => encodeURIComponent(r.id) === hash()))
+  const current = createMemo(() => {
+    if (!atRuns()) return
+    return !hash() || hash() === "@runs" ? data.runs[0] : data.runs.find(r => encodeURIComponent(r.id) === hash())
+  })
   createEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
-    document.title = `${pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
+    document.title = `${insights() ? "Insights" : pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
   })
   onMount(() => {
     const feed = new EventSource("/api/events")
     feed.onmessage = e => {
       setData(reconcile(JSON.parse(e.data)))
+      setReady(true)
       setConnected(true)
     }
     feed.onerror = () => setConnected(false)
@@ -234,20 +242,23 @@ function App() {
   return <>
     <Show when={open()}>
       <button class="scrim" aria-label="Dismiss run history" onClick={() => setOpen(false)} />
-      <Sidebar runs={data.runs} current={atRuns() ? current()?.id : undefined} now={now()} db={data.database} close={() => setOpen(false)} />
+      <Sidebar runs={data.runs} current={current()?.id} now={now()} db={data.database} close={() => setOpen(false)} />
     </Show>
     <main>
       <header>
         <Show when={!open()}>
           <button class="icon" title="Show run history" onClick={() => setOpen(true)}><PanelLeft /></button>
         </Show>
-        <Show when={data.coordinator}><a href="#@pipelines" aria-current={pipelines() ? "page" : undefined}>Pipelines</a></Show>
-        <a href="#@runs" aria-current={atRuns() ? "page" : undefined}>Runs</a>
-        <Show when={admin()}>
-          <a href="#@triggers" aria-current={triggers() ? "page" : undefined}>Triggers</a>
-          <a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a>
-        </Show>
-        <Show when={atRuns() && current()}>{run => <>
+        <div class="topnav">
+          <Show when={data.coordinator}><a href="#@pipelines" aria-current={pipelines() ? "page" : undefined}>Pipelines</a></Show>
+          <a href="#@runs" aria-current={atRuns() ? "page" : undefined}>Runs</a>
+          <Show when={ready() && !data.runner}><a href="#@insights" aria-current={insights() ? "page" : undefined}>Insights</a></Show>
+          <Show when={admin()}>
+            <a href="#@triggers" aria-current={triggers() ? "page" : undefined}>Triggers</a>
+            <a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a>
+          </Show>
+        </div>
+        <Show when={current()}>{run => <>
           <ChevronRight /><code title={run().id}>{run().id}</code><CopyButton what="run ID" value={run().id} />
         </>}</Show>
         <span class="connection" classList={{ offline: !connected() }}>{connected() ? "Live" : "Connecting…"}</span>
@@ -255,23 +266,28 @@ function App() {
           <Show when={dark()} fallback={<Moon />}><Sun /></Show>
         </button>
       </header>
-      <Show when={!pipelines() && !triggers()} fallback={
-        <ErrorBoundary fallback={(err,reset) => <div class="error">{err.message} <button onClick={() => {void refetch();reset()}}>Retry</button></div>}>
-          <Show when={catalog()} fallback={<div class="blank">Loading pipelines…</div>}>{result =>
-            <Pipelines catalog={result()} runs={data.runs} now={now()} hash={hash()} admin={!data.runner} refresh={() => void refetch()} />
-          }</Show>
-        </ErrorBoundary>
-      }>
-      <Show when={!cluster()} fallback={<Cluster />}>
-      <Show when={current()?.id} keyed fallback={
-        <Show when={data.database} fallback={<div class="blank">Connecting to run history…</div>}>
-          <Show when={!hash() || hash()==="@runs"} fallback={<div class="blank">Waiting for run history… <a href="#@runs">View all runs</a></div>}>
-            <Empty db={data.database} coordinator={data.coordinator} />
+      <Switch fallback={<div class="blank">Waiting for run history… <a href="#@runs">View all runs</a></div>}>
+        <Match when={!ready()}><div class="blank">Connecting to run history…</div></Match>
+        <Match when={insights()}>
+          <Show when={!data.runner} fallback={<div class="blank">Insights require administrator access. <a class="link" href="#@runs">View runs</a></div>}>
+            <Suspense fallback={<div class="blank">Loading insights…</div>}>
+              <Insights hash={hash()} runs={data.runs} coordinator={data.coordinator} />
+            </Suspense>
           </Show>
-        </Show>
-      }>{id => <RunView id={id} run={current()!} now={now()} coordinator={data.coordinator} runner={data.runner} />}</Show>
-      </Show>
-      </Show>
+        </Match>
+        <Match when={pipelines() || triggers()}>
+          <ErrorBoundary fallback={(err,reset) => <div class="error">{err.message} <button onClick={() => {void refetch();reset()}}>Retry</button></div>}>
+            <Show when={catalog()} fallback={<div class="blank">Loading pipelines…</div>}>{result =>
+              <Pipelines catalog={result()} runs={data.runs} now={now()} hash={hash()} admin={!data.runner} refresh={() => void refetch()} />
+            }</Show>
+          </ErrorBoundary>
+        </Match>
+        <Match when={cluster()}><Cluster /></Match>
+        <Match when={current()?.id} keyed>{id =>
+          <RunView id={id} run={current()!} now={now()} coordinator={data.coordinator} runner={data.runner} />
+        }</Match>
+        <Match when={!hash() || hash() === "@runs"}><Empty db={data.database} coordinator={data.coordinator} /></Match>
+      </Switch>
     </main>
   </>
 }

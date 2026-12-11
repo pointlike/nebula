@@ -11,6 +11,7 @@ import (
 
 	"modernc.org/sqlite"
 	"nebula/internal/catalog"
+	"nebula/internal/telemetry/export/otlp"
 	"nebula/internal/trigger"
 )
 
@@ -100,7 +101,11 @@ func (c *coordinator) prepareDelivery(ctx context.Context, w trigger.Work) (*cat
 }
 
 func (c *coordinator) deliver(w trigger.Work) error {
+	start := time.Now()
 	plan, err := c.prepareDelivery(c.ctx, w)
+	if c.obs != nil {
+		c.obs.TriggerTime.Observe(time.Since(start))
+	}
 	if c.ctx.Err() != nil {
 		return c.ctx.Err()
 	}
@@ -115,7 +120,25 @@ func (c *coordinator) deliver(w trigger.Work) error {
 		return c.ledger.Catalog.Triggers.Reject(c.ctx, w, "filtered", "")
 	}
 	plan.Delivery = &w
-	_, err = c.launch(newRunID(), plan.Program, admission{fresh: true, launch: plan})
+	a := admission{fresh: true, launch: plan}
+	if c.obs != nil && c.obs.traces != nil {
+		a.link = otlp.EventParent("nebula.delivery", w.ID)
+	}
+	_, err = c.launch(newRunID(), plan.Program, a)
+	if err == nil && c.obs != nil {
+		if c.obs.traces != nil {
+			span := otlp.Span{Operation: "nebula.delivery", EventID: w.ID, Status: "submitted",
+				Start: start.UnixMicro(), End: time.Now().UnixMicro()}
+			if w.Receipt != "" {
+				span.Link = otlp.EventParent("nebula.ingest", w.Receipt)
+			}
+			c.obs.traces.Record(span)
+		}
+		c.obs.DeliveryLag.Observe(elapsed(w.Received, time.Now().UnixMicro()))
+		if w.Scheduled != 0 {
+			c.obs.ScheduleLag.Observe(elapsed(w.Scheduled, w.Received))
+		}
+	}
 	return err
 }
 

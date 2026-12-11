@@ -69,9 +69,17 @@ type Observation struct {
 type observerKey struct{}
 
 type observer struct {
+	run     string
 	attempt int
 	id      ID
 	emit    func(Observation)
+}
+
+// ObservedAttempt identifies the local work behind an observed handler call.
+// Remote agents correlate their progress with opaque execution tokens instead.
+func ObservedAttempt(ctx context.Context) (run string, id ID, attempt int) {
+	o, _ := ctx.Value(observerKey{}).(observer)
+	return o.run, o.id, o.attempt
 }
 
 type logWriter struct {

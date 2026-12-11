@@ -95,7 +95,7 @@ func (h *Hub) Reconcile(ctx context.Context, run string, n engine.Node) (engine.
 		if errors.Is(err, engine.ErrIndeterminate) {
 			return engine.Receipt{}, err
 		}
-		return engine.Receipt{Output: result.Output, Failure: err, Committed: func() {
+		return engine.Receipt{Output: result.Output, Usage: result.Usage, Failure: err, Committed: func() {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			if p := h.peers[n.Agent]; p != nil && p.conn != nil {
@@ -109,25 +109,30 @@ func (h *Hub) decode(ctx context.Context, handler string, result outcome) (engin
 	if result.Lost {
 		return engine.Result{}, engine.ErrIndeterminate
 	}
+	var r engine.Result
+	if result.Usage != nil && result.Usage.Valid() {
+		r.Usage = result.Usage
+	}
 	if result.Error != "" {
 		if result.Canceled {
-			return engine.Result{}, context.Canceled
+			return r, context.Canceled
 		}
 		if result.Invalid {
-			return engine.Result{}, engine.InvalidInput(errors.New(result.Error))
+			return r, engine.InvalidInput(errors.New(result.Error))
 		}
 		if result.Code != nil {
-			return engine.Result{}, processError{result.Error, *result.Code}
+			return r, processError{result.Error, *result.Code}
 		}
-		return engine.Result{}, errors.New(result.Error)
+		return r, errors.New(result.Error)
 	}
 	if !json.Valid(result.Output) {
-		return engine.Result{}, engine.ErrIndeterminate
+		return r, engine.ErrIndeterminate
 	}
 	if h.Verify != nil {
 		if err := h.Verify(ctx, handler, result.Output); err != nil {
-			return engine.Result{}, fmt.Errorf("%w: %v", engine.ErrIndeterminate, err)
+			return r, fmt.Errorf("%w: %v", engine.ErrIndeterminate, err)
 		}
 	}
-	return engine.Result{Output: result.Output}, nil
+	r.Output = result.Output
+	return r, nil
 }

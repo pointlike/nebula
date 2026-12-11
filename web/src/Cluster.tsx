@@ -1,7 +1,7 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { Cpu, Layers3, ListOrdered, Workflow } from "lucide-solid"
-import { duration, label, request } from "./model"
+import { duration, label, measured, request, size, time, type Usage, UsageDisclosure } from "./model"
 import { priorities } from "./catalog"
 
 type Resources = { cpuMillis: number, memory: number, disk: number }
@@ -17,7 +17,9 @@ type Work = {
   priority: string; effectivePriority: string; preemptible?: boolean; preemptions?: number
   options: { resources: Resources; preferredCPUMillis?: number; concurrency?: { group?: string } }
 }
-type State = { agents: Agent[]; queues: Queue[]; runs: Live[]; waiting: Work[]; active: Work[]; total?: number }
+type Sample = { run: string; invocation: number; attempt: number; agent: string; at: number; usage: Usage }
+type State = { agents: Agent[]; queues: Queue[]; runs: Live[]; waiting: Work[]; active: Work[]; total?: number; usage?: Sample[] }
+const attemptKey = (w: Work | Sample) => JSON.stringify([w.run, w.invocation, w.attempt, w.agent])
 const cores = (r?: Resources) => (r?.cpuMillis || 0) / 1000
 const gib = (n: number) => +(n / 2 ** 30).toFixed(2)
 const link = (id: string) => `#${encodeURIComponent(id)}`
@@ -26,6 +28,7 @@ export function Cluster() {
   const [data, set] = createStore<State>({ agents: [], queues: [], runs: [], waiting: [], active: [] })
   const [error, fail] = createSignal("")
   const [now, setNow] = createSignal(Date.now() * 1000)
+  const samples = createMemo(() => new Map(data.usage?.map(s => [attemptKey(s),s])))
   let pending: AbortController | undefined
   async function refresh() {
     pending?.abort()
@@ -59,9 +62,10 @@ export function Cluster() {
       <span>{data.agents.length} {data.agents.length === 1 ? "agent" : "agents"}</span>
       <span>{data.active.length} active</span>
       <span>{data.total ?? 0} queued</span>
+      <a href="#@insights/system">System metrics</a>
     </div>
     <Show when={error()}><div class="error">{error()}</div></Show>
-    <h2><Cpu /> Agents</h2>
+    <h2><Cpu /> Agents <small>Allocated / capacity</small></h2>
     <div class="scroll"><table>
       <thead><tr><th>Agent</th><th>Pool</th><th>CPU</th><th>Memory (GiB)</th><th>Disk (GiB)</th><th>Tasks</th><th>Admission</th></tr></thead>
       <tbody><For each={data.agents}>{a => <tr>
@@ -103,7 +107,7 @@ export function Cluster() {
     </Show>
     <h2><ListOrdered /> Execution</h2>
     <Show when={data.waiting?.length || data.active?.length} fallback={<p>No ready or running attempts</p>}>
-      <div class="scroll"><table><thead><tr><th>Run</th><th>Step</th><th>State</th><th>Request</th><th>Placement</th><th>Elapsed</th></tr></thead>
+      <div class="scroll"><table><thead><tr><th>Run</th><th>Step</th><th>State</th><th>Request</th><th>Placement</th><th>Live usage</th><th>Elapsed</th></tr></thead>
         <tbody><For each={[...data.active, ...data.waiting]}>{w => <tr>
           <td><a href={link(w.run)}>{w.run}</a></td><td>{w.handler} #{w.invocation}<p>Attempt {w.attempt}</p></td>
           <td>{label(w.state)}
@@ -120,7 +124,16 @@ export function Cluster() {
           <td><Show when={w.blocked} fallback={w.agent || w.reason}>{blocked => <details>
             <summary>{w.reason || "Queued"}</summary>
             <For each={Object.entries(blocked())}>{([agent, reason]) => <p>{agent}: {reason}</p>}</For>
-          </details>}</Show></td><td>{duration(now() - w.since)}</td>
+          </details>}</Show></td>
+          <td><Show when={samples().get(attemptKey(w))} fallback="—">{sample => {
+            const u = () => sample().usage
+            return <>
+              CPU time {duration(measured(u().cpuUs, u().cpuSource))}
+              <p>Memory {size(measured(u().memoryBytes, u().memorySource))}</p>
+              <UsageDisclosure summary={`Sample at ${time(sample().at)}`} usage={u()} />
+            </>
+          }}</Show></td>
+          <td>{duration(now() - w.since)}</td>
         </tr>}</For></tbody>
       </table></div>
       <Show when={(data.total ?? 0) > data.waiting.length}><p>Showing the first {data.waiting.length} queued attempts.</p></Show>

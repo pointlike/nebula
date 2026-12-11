@@ -1,0 +1,112 @@
+// Package insights derives execution statistics from the engine's public
+// trace. Only terminal runs contribute to historical statistics.
+package insights
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"nebula/internal/engine"
+	"nebula/internal/runs"
+)
+
+type Store interface {
+	InspectEvents(context.Context, string, bool) ([]engine.Event, error)
+	LaunchFailure(context.Context, string) (runs.Detail, error)
+	RunIdentity(context.Context, string) (Identity, error)
+	ScanStats(context.Context, Query, func(Projection)) error
+}
+
+type Service struct{ Store Store }
+
+type Query struct {
+	From, To          int64 // startedAt in [From, To), Unix microseconds
+	Project, Pipeline string
+}
+
+var ErrInvalidRange = errors.New("expected 0 <= from < to")
+
+func (s Service) Overview(ctx context.Context, q Query) (Overview, error) {
+	if q.To == 0 {
+		q.To = time.Now().UnixMicro()
+	}
+	if q.From < 0 || q.To <= q.From {
+		return Overview{}, ErrInvalidRange
+	}
+	rollup := newRollup(q)
+	if err := s.Store.ScanStats(ctx, q, rollup.add); err != nil {
+		return Overview{}, err
+	}
+	return rollup.overview(), nil
+}
+
+type execution struct {
+	summary Analysis
+	nodes   []engine.Node
+	events  []engine.Event
+}
+
+// Reading a specific run needs neither private checkpoints nor previews.
+func (s Service) read(ctx context.Context, id string) (execution, error) {
+	events, err := s.Store.InspectEvents(ctx, id, false)
+	if err != nil {
+		return execution{}, err
+	}
+	var trace engine.Trace
+	if len(events) == 0 {
+		d, err := s.Store.LaunchFailure(ctx, id)
+		if err != nil {
+			return execution{}, err
+		}
+		trace = d.Trace
+	} else if trace, err = engine.Inspect(events); err != nil {
+		return execution{}, err
+	}
+	identity, err := s.Store.RunIdentity(ctx, id)
+	if err != nil {
+		return execution{}, err
+	}
+	if identity.Pipeline == "" && len(trace.Nodes) != 0 {
+		identity.Pipeline = trace.Nodes[0].Name
+	}
+	return execution{summarize(id, identity, trace), trace.Nodes, events}, nil
+}
+
+// Project is for the background indexer. A run in progress has no final
+// statistics. Critical paths and application records are only read on demand.
+func (s Service) Project(ctx context.Context, id string) (Projection, error) {
+	x, err := s.read(ctx, id)
+	if err != nil {
+		return Projection{}, err
+	}
+	return project(x.summary), nil
+}
+
+func (s Service) Analyze(ctx context.Context, id string) (Analysis, error) {
+	return s.analyze(ctx, id, true)
+}
+
+func (s Service) analyze(ctx context.Context, id string, observations bool) (Analysis, error) {
+	x, err := s.read(ctx, id)
+	if err != nil {
+		return Analysis{}, err
+	}
+	if observations {
+		x.summary.Observations = []Observation{}
+	}
+	x.summary.criticalPath(x.nodes, x.events, observations)
+	return x.summary, nil
+}
+
+func (s Service) Compare(ctx context.Context, first, second string) (Comparison, error) {
+	baseline, err := s.analyze(ctx, first, false)
+	if err != nil {
+		return Comparison{}, err
+	}
+	candidate, err := s.analyze(ctx, second, false)
+	if err != nil {
+		return Comparison{}, err
+	}
+	return compare(baseline, candidate), nil
+}

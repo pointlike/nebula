@@ -18,6 +18,7 @@ import (
 
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
+	"nebula/internal/resource"
 )
 
 type Runner struct {
@@ -63,24 +64,30 @@ func (r Runner) Exec(ctx context.Context, spec Command) (*artifact.Ref, error) {
 	if err := spec.validate(); err != nil {
 		return nil, err
 	}
-	return r.execute(ctx, spec)
+	return r.execute(ctx, spec, &resource.Usage{})
 }
 
-func (r Runner) execute(ctx context.Context, spec Command) (result *artifact.Ref, err error) {
+func (r Runner) execute(ctx context.Context, spec Command, u *resource.Usage) (result *artifact.Ref, err error) {
+	start := time.Now()
 	dir, err := r.materialize(ctx, spec.Input)
+	u.SetupUs = time.Since(start).Microseconds()
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
+		start := time.Now()
 		err = errors.Join(err, dir.close())
+		u.CleanupUs += time.Since(start).Microseconds()
 	}()
-	if err := r.runProcess(ctx, spec, dir); err != nil {
+	if err := r.runProcess(ctx, spec, dir, u); err != nil {
 		return nil, err
 	}
 	if len(spec.Outputs) == 0 {
 		return nil, nil
 	}
+	start = time.Now()
 	ref, err := r.Store.Snapshot(ctx, dir.work, spec.Outputs)
+	u.ArtifactUs = time.Since(start).Microseconds()
 	if err != nil {
 		return nil, err
 	}
@@ -125,8 +132,8 @@ func (r Runner) materialize(ctx context.Context, input *artifact.Ref) (workdir, 
 	return dir, nil
 }
 
-func (r Runner) runProcess(ctx context.Context, spec Command, dir workdir) error {
-	err := r.launch(ctx, spec, dir)
+func (r Runner) runProcess(ctx context.Context, spec Command, dir workdir, u *resource.Usage) error {
+	err := r.launch(ctx, spec, dir, u)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -136,8 +143,12 @@ func (r Runner) runProcess(ctx context.Context, spec Command, dir workdir) error
 	return nil
 }
 
-func (r Runner) launch(ctx context.Context, spec Command, dir workdir) error {
+func (r Runner) launch(ctx context.Context, spec Command, dir workdir, u *resource.Usage) error {
+	setup := time.Now()
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir.tmp, "TMPDIR=" + dir.tmp}
+	if parent := TraceParent(ctx); parent != "" {
+		env = append(env, "TRACEPARENT="+parent)
+	}
 	for _, key := range slices.Sorted(maps.Keys(spec.Env)) {
 		env = append(env, key+"="+spec.Env[key])
 	}
@@ -151,15 +162,26 @@ func (r Runner) launch(ctx context.Context, spec Command, dir workdir) error {
 		}
 		cmd.WaitDelay = 2 * time.Second
 		configureProcess(cmd)
-		release, err := constrain(ctx, cmd)
+		group, release, err := constrain(ctx, cmd)
 		if err != nil {
 			return engine.InvalidInput(err)
 		}
+		start := time.Now()
 		err = cmd.Start()
 		if err == nil {
+			u.SetupUs += start.Sub(setup).Microseconds()
+			stop := watch(ctx, cmd.Process.Pid, group, start)
 			err = cmd.Wait()
+			u.ProcessUs = time.Since(start).Microseconds()
+			if stop != nil {
+				stop()
+			}
+			u.Finish(cmd.ProcessState, group)
 			if release != nil {
-				if cleanup := release(); cleanup != nil {
+				start := time.Now()
+				cleanup := release()
+				u.CleanupUs += time.Since(start).Microseconds()
+				if cleanup != nil {
 					return engine.InvalidInput(errors.Join(err, cleanup))
 				}
 			}

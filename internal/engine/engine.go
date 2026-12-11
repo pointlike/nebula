@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
 
@@ -86,6 +87,7 @@ type Result struct {
 	Output     json.RawMessage `json:"output,omitempty"`
 	Error      string          `json:"error,omitempty"`
 	Cache      *CacheInfo      `json:"cache,omitempty"`
+	Usage      *resource.Usage `json:"usage,omitempty"`
 	Timing     *Timing         `json:"timing,omitempty"`
 	Failure    *Failure        `json:"failure,omitempty"`
 }
@@ -200,7 +202,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 			if err != nil {
 				return nil, err
 			}
-		} else if len(turn.Invocations) != 0 || len(turn.Settled) != 0 {
+		} else if len(turn.Invocations) != 0 || len(turn.Settled) != 0 || len(turn.Observations) != 0 {
 			// A branch can settle without making another request.
 			if err := j.commit(ctx, Event{Kind: Advanced, Changes: turn.Changes}); err != nil {
 				return nil, err
@@ -265,9 +267,9 @@ func execute(ctx context.Context, handler Handler, input json.RawMessage) Result
 	result, err := handler(ctx, input)
 	switch {
 	case err != nil:
-		return Result{Error: cmp.Or(err.Error(), "step failed"), Cache: result.Cache, Failure: classify(err)}
+		return Result{Error: cmp.Or(err.Error(), "step failed"), Cache: result.Cache, Usage: result.Usage, Failure: classify(err)}
 	case !json.Valid(result.Output):
-		return Result{Error: "invalid JSON result", Cache: result.Cache, Failure: &Failure{Kind: "invalid-result"}}
+		return Result{Error: "invalid JSON result", Cache: result.Cache, Usage: result.Usage, Failure: &Failure{Kind: "invalid-result"}}
 	default:
 		return result
 	}
@@ -288,7 +290,7 @@ func (r Run) work(ctx context.Context, cmd Command, handler Handler) Result {
 	}
 	if r.Observe != nil {
 		r.Observe(Observation{Attempt: attempt, ID: cmd.ID, At: timing.StartedAt, Status: "running"})
-		ctx = context.WithValue(ctx, observerKey{}, observer{attempt, cmd.ID, r.Observe})
+		ctx = context.WithValue(ctx, observerKey{}, observer{r.ID, attempt, cmd.ID, r.Observe})
 	}
 	if cmd.Retry != nil || cmd.restartable() {
 		// A handler may use the input buffer as scratch space. Every

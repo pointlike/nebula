@@ -15,8 +15,9 @@ import (
 // The journal remains authoritative. This small, private index binds opaque
 // tokens to their durable attempt identities for acknowledgement recovery.
 type Ledger struct {
-	db      *sql.DB
-	Catalog *catalog.Store
+	db              *sql.DB
+	Catalog         *catalog.Store
+	OnLaunchFailure func(string)
 }
 
 func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
@@ -51,7 +52,7 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Ledger{db, pipelines}, nil
+	return &Ledger{db: db, Catalog: pipelines}, nil
 }
 func (l *Ledger) Close() error { return l.db.Close() }
 func (l *Ledger) authorize(ctx context.Context, id, generation string, a engine.Assignment) error {
@@ -126,7 +127,7 @@ func (l *Ledger) Fail(ctx context.Context, id string, cause error) error {
 	} else if errors.Is(cause, context.Canceled) {
 		message = "Execution was canceled before the pipeline started."
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO launch_failures(run,accepted,ended,message)
+	insert, err := tx.ExecContext(ctx, `INSERT INTO launch_failures(run,accepted,ended,message)
 		SELECT run,created,?,? FROM submissions JOIN pipeline_runs USING(run)
 		WHERE run=? AND NOT EXISTS (SELECT 1 FROM events WHERE run=?)`, time.Now().UnixMicro(), message, id, id)
 	if err != nil {
@@ -135,7 +136,13 @@ func (l *Ledger) Fail(ctx context.Context, id string, cause error) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM submissions WHERE run=?", id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if n, _ := insert.RowsAffected(); n > 0 && l.OnLaunchFailure != nil {
+		l.OnLaunchFailure(id)
+	}
+	return nil
 }
 
 type Saved struct {

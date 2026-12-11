@@ -19,6 +19,7 @@ import (
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
 	"nebula/internal/local"
+	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
 
@@ -36,6 +37,7 @@ type Agent struct {
 	jobs    map[string]*task
 	scopes  map[scopeKey]*engine.Scope
 	wg      sync.WaitGroup
+	samples sampler
 }
 
 type scopeKey struct {
@@ -56,6 +58,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.jobs = make(map[string]*task)
 	a.scopes = make(map[scopeKey]*engine.Scope)
 	defer a.clear()
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go a.samples.run(ctx, a.sendUsage)
 	var disconnected time.Time
 	backoff := 200 * time.Millisecond
 	for ctx.Err() == nil {
@@ -214,6 +219,9 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 			if j != nil && j.cancel == nil {
 				var run context.Context
 				run, j.cancel = context.WithCancel(ctx)
+				if parent := m.TraceParent; len(parent) == 55 && !strings.ContainsRune(parent, 0) {
+					run = local.WithTraceParent(run, func(context.Context) string { return parent })
+				}
 				j.done = make(chan struct{})
 				a.wg.Go(func() { defer j.cancel(); a.execute(run, j) })
 			} else if j == nil {
@@ -329,7 +337,7 @@ func (a *Agent) execute(ctx context.Context, job *task) {
 	m := job.offer
 	result, err := a.invoke(ctx, m)
 
-	o := outcome{Output: result.Output}
+	o := outcome{Output: result.Output, Usage: result.Usage}
 	if err != nil {
 		o.Error = err.Error()
 		o.Canceled = ctx.Err() != nil
@@ -342,6 +350,12 @@ func (a *Agent) execute(ctx context.Context, job *task) {
 	}
 	receipt := frame{Type: "completed", Token: m.Token, Outcome: &o}
 	data, err := json.Marshal(receipt)
+	if o.Usage != nil && len(data) >= maxFrame {
+		// wsjson writes a trailing newline. Optional measurements must
+		// never push a previously valid receipt over the wire limit.
+		o.Usage = nil
+		data, err = json.Marshal(receipt)
+	}
 	if err == nil {
 		err = spool(a.path(m.Token), data)
 	}
@@ -405,14 +419,18 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 		return engine.Result{}, engine.InvalidInput(errors.New("handler unavailable"))
 	}
 	build := m.Handler == "exec" || strings.HasPrefix(m.Handler, "workspace.")
+	var transferUs int64
 	if build && first {
 		var input struct{ Input *artifact.Ref }
 		if err := json.Unmarshal(m.Input, &input); err != nil {
 			return engine.Result{}, engine.InvalidInput(err)
 		}
 		if input.Input != nil {
-			if err := a.transfer(ctx, *input.Input, false); err != nil {
-				return engine.Result{}, err
+			start := time.Now()
+			err := a.transfer(ctx, *input.Input, false)
+			transferUs = time.Since(start).Microseconds()
+			if err != nil {
+				return engine.Result{Usage: &resource.Usage{ArtifactUs: transferUs}}, err
 			}
 		}
 	}
@@ -420,6 +438,11 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 	stderr := &stream{a, m.Token, "stderr", 1 << 20}
 	ctx = local.WithStreams(ctx, stdout, stderr)
 	ctx = engine.WithPlacement(ctx, *m.Options)
+	if m.Handler == "exec" || m.Handler == "workspace.exec" {
+		ctx = local.WithSampler(ctx, func(_ context.Context, read func() resource.Usage) func() {
+			return a.samples.add(&probe{token: m.Token, read: read})
+		})
+	}
 	if m.Handler == "log" {
 		var msg string
 		if err := json.Unmarshal(m.Input, &msg); err != nil {
@@ -432,12 +455,22 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 	if err == nil && build {
 		var ref *artifact.Ref
 		if err = json.Unmarshal(r.Output, &ref); err == nil && ref != nil {
-			if err = a.transfer(ctx, *ref, true); err != nil {
+			start := time.Now()
+			err = a.transfer(ctx, *ref, true)
+			transferUs += time.Since(start).Microseconds()
+			if err != nil {
 				// The process has already succeeded. An upload failure is
 				// never a retryable process failure.
-				return engine.Result{}, engine.InvalidInput(fmt.Errorf("publish output: %w", err))
+				r.Output = nil
+				err = engine.InvalidInput(fmt.Errorf("publish output: %w", err))
 			}
 		}
+	}
+	if transferUs > 0 {
+		if r.Usage == nil {
+			r.Usage = &resource.Usage{}
+		}
+		r.Usage.ArtifactUs += transferUs
 	}
 	return r, err
 }

@@ -20,20 +20,31 @@ import (
 var assets embed.FS
 
 func Handler(service runs.Service, database string) http.Handler {
-	return handler(service, database, nil, false)
+	return handler(service, database, nil, false, nil)
+}
+
+func WithInsights(service runs.Service, database string, api *Insights) http.Handler {
+	return handler(service, database, nil, false, api)
 }
 
 // CoordinatorHandler is mounted behind the coordinator's host and credential checks.
-func CoordinatorHandler(service runs.Service, database string, catalogVersion func() uint64, runner bool) http.Handler {
-	return handler(service, database, catalogVersion, runner)
+func CoordinatorHandler(service runs.Service, database string, catalogVersion func() uint64, runner bool, api *Insights) http.Handler {
+	return handler(service, database, catalogVersion, runner, api)
 }
 
-func handler(service runs.Service, database string, catalogVersion func() uint64, runner bool) http.Handler {
+func handler(service runs.Service, database string, catalogVersion func() uint64, runner bool, api *Insights) http.Handler {
 	mux := http.NewServeMux()
+	revision := service.Store.Revision
+	if api != nil && api.Revision != nil {
+		revision = api.Revision
+	}
+	if api != nil && !runner {
+		api.routes(mux)
+	}
 	files, _ := fs.Sub(assets, "dist")
 	mux.Handle("/", http.FileServerFS(files))
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
-		stream(r.Context(), w, service, database, catalogVersion, runner)
+		stream(r.Context(), w, service, database, catalogVersion, runner, revision)
 	})
 	mux.HandleFunc("GET /api/run", func(w http.ResponseWriter, r *http.Request) {
 		detail, err := service.Inspect(r.Context(), r.URL.Query().Get("id"), true)
@@ -95,7 +106,7 @@ func respond(w http.ResponseWriter, body any, err error) {
 
 // Send an initial snapshot on every (re)connect. Poll a single SQLite counter
 // while idle, refreshing active runs on heartbeat expiry even after a crash.
-func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, database string, catalogVersion func() uint64, runner bool) {
+func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, database string, catalogVersion func() uint64, runner bool, revision func(context.Context) (int64, error)) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	controller := http.NewResponseController(w)
 	ticker := time.NewTicker(350 * time.Millisecond)
@@ -104,7 +115,7 @@ func stream(ctx context.Context, w http.ResponseWriter, service runs.Service, da
 	var current, previousCatalog uint64
 	var check time.Time
 	for {
-		version, err := service.Store.Revision(ctx)
+		version, err := revision(ctx)
 		if err != nil {
 			return
 		}

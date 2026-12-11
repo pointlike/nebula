@@ -5,6 +5,12 @@ import (
 	"slices"
 )
 
+const (
+	groupLimit = "concurrency group limit"
+	noMatch    = "no matching agent"
+	draining   = "matching agent draining"
+)
+
 // A disk hold outlives a worker slot. Only the increase over an existing
 // reservation is charged when the next operation in the scope is admitted.
 type diskHold struct {
@@ -74,7 +80,7 @@ func (a *runner) static(t *ticket) string {
 	case req.Arch != "" && req.Arch != a.Arch:
 		return "architecture mismatch"
 	case a.draining:
-		return "matching agent draining"
+		return draining
 	}
 	for _, label := range req.Labels {
 		if !slices.Contains(a.Labels, label) {
@@ -119,12 +125,12 @@ func (a *runner) blocked(t *ticket, held *runner) string {
 
 func (s *Scheduler) placement(t *ticket, held *runner) (free, feasible *runner, reason string) {
 	if g := s.groups[t.Options.Concurrency.Group]; g != nil && g.active >= g.limit {
-		return nil, nil, "concurrency group limit"
+		return nil, nil, groupLimit
 	}
-	reason = "no matching agent"
+	reason = noMatch
 	for _, a := range s.agents {
 		if why := a.static(t); why != "" {
-			if feasible == nil && (why == "matching agent draining" || why == "request exceeds agent capacity" || why == "workspace disk reserved" || why == "reserved for critical work") && (reason == "no matching agent" || why < reason) {
+			if feasible == nil && (why == draining || why == "request exceeds agent capacity" || why == "workspace disk reserved" || why == "reserved for critical work") && (reason == noMatch || why < reason) {
 				reason = why
 			}
 			continue

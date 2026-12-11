@@ -147,6 +147,11 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, portabl
 	}
 
 	var turn engine.Turn
+	if p.telemetry {
+		if err := installTelemetry(vm, &turn); err != nil {
+			return nil, err
+		}
+	}
 	var lastID engine.ID
 	pending := make(map[engine.ID]reply)
 	if err := vm.Set("__nebulaScope", func(call sobek.FunctionCall) sobek.Value {

@@ -1,0 +1,189 @@
+import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
+import { RefreshCw } from "lucide-solid"
+import { dateTime, request, time } from "./model"
+
+export const runHref = (id: string) => `#${encodeURIComponent(id)}`
+const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 })
+export const number = (n: number) => numbers.format(n)
+export const stamp = (at: number) => `${time(at)}.${String(Math.floor(at / 1000) % 1000).padStart(3, "0")}`
+
+// Each report belongs to one hash route. Only the live system view polls.
+export function Report<T>(p: { url: () => string; live?: boolean; tools?: JSX.Element; children: (data: T) => JSX.Element }) {
+  const [data, setData] = createSignal<T>()
+  const [error, fail] = createSignal("")
+  const [loading, setLoading] = createSignal(false)
+  const controller = new AbortController()
+  async function refresh() {
+    if (loading()) return
+    setLoading(true)
+    try {
+      const result = await request<T>(p.url(), { signal: controller.signal })
+      if (!controller.signal.aborted) {
+        setData(() => result)
+        fail("")
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) fail((e as Error).message)
+    } finally { setLoading(false) }
+  }
+  onMount(() => {
+    void refresh()
+    if (p.live) {
+      const timer = setInterval(() => { if (!document.hidden) void refresh() }, 15000)
+      onCleanup(() => clearInterval(timer))
+    }
+  })
+  onCleanup(() => controller.abort())
+  return <>
+    <div class="report-tools">
+      {p.tools}
+      <button class="icon" title="Refresh data" aria-label="Refresh data" disabled={loading()} onClick={refresh}>
+        <RefreshCw classList={{ spin: loading() }} />
+      </button>
+    </div>
+    <Show when={error()}><div role="alert" class="error">{error()} <button onClick={refresh}>Retry</button></div></Show>
+    <Show when={data()} keyed fallback={<Show when={loading()}><p role="status">Loading insights…</p></Show>}>
+      {result => p.children(result)}
+    </Show>
+  </>
+}
+
+export function Measures(p: { items: [string, JSX.Element, JSX.Element?][] }) {
+  return <dl class="sheet measures">
+    <For each={p.items}>{([name, value, hint]) => <div>
+      <dt>{name}</dt><dd>{value}</dd><Show when={hint}><p class="hint">{hint}</p></Show>
+    </div>}</For>
+  </dl>
+}
+
+export function DataTable<T>(p: {
+  columns: string[]; rows: T[]; children: (row: T) => JSX.Element; empty?: string; limit?: number
+}) {
+  const limit = p.limit || 30
+  const [count, setCount] = createSignal(limit)
+  return <div class="sheet rows">
+    <Show when={p.rows.length} fallback={<p class="missing">{p.empty || "No data recorded."}</p>}>
+      <div class="scroll">
+        <table>
+          <thead><tr><For each={p.columns}>{name => <th scope="col">{name}</th>}</For></tr></thead>
+          <tbody><For each={p.rows.slice(0, count())}>{row => <tr>{p.children(row)}</tr>}</For></tbody>
+        </table>
+      </div>
+      <Show when={p.rows.length > count()}>
+        <button class="more" onClick={() => setCount(n => n + limit)}>Show more · {count()} of {p.rows.length}</button>
+      </Show>
+    </Show>
+  </div>
+}
+
+type Line<T> = [label: string, color: string, value: (row: T) => number]
+const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
+
+// One SVG path per series, including stacked bars. Empty buckets break a line
+// rather than implying a measured zero.
+export function Trend<T extends { at: number }>(p: {
+  title: string; rows: T[]; lines: Line<T>[]; format?: (n: number) => string; stacked?: boolean
+  defined?: (row: T) => boolean
+}) {
+  const [cursor, setCursor] = createSignal<number>()
+  const format = (n: number) => (p.format || number)(n)
+  const chart = createMemo(() => {
+    const rows = [...p.rows].sort((a,b) => a.at - b.at)
+    const last = rows.length - 1
+    const start = rows[0]?.at, end = rows[last]?.at
+    const span = end - start
+    const width = Math.min(42, 480 / rows.length)
+    const inset = p.stacked ? width / 2 : 0
+    const defined = rows.map(r => !p.defined || p.defined(r))
+    const latest = defined.lastIndexOf(true)
+    const x = rows.map((r,i) => {
+      const t = span ? (r.at - start) / span : last ? i / last : 0.5
+      return inset + t * (600 - inset * 2)
+    })
+    let min = 0, max = 0
+    const base = rows.map(() => 0)
+    for (const [, , read] of p.lines) rows.forEach((row,i) => {
+      if (!defined[i]) return
+      const n = p.stacked ? (base[i] += read(row)) : read(row)
+      min = Math.min(min, n)
+      max = Math.max(max, n)
+    })
+    if (max === min) max = 1
+    const y = (v: number) => 140 * (max - v) / (max - min)
+    base.fill(0)
+    const paths = p.lines.map(([label, color, read]) => {
+      const path = rows.map((row,i) => {
+        if (!defined[i]) return ""
+        const n = read(row)
+        if (!p.stacked) {
+          if (!defined[i-1] && !defined[i+1]) return `M${x[i]-2},${y(n)}h4`
+          return `${defined[i-1] ? "L" : "M"}${x[i]},${y(n)}`
+        }
+        if (!n) return ""
+        const bottom = y(base[i])
+        base[i] += n
+        return `M${x[i] - width/2},${y(base[i])}h${width}V${bottom}h${-width}Z`
+      }).join("")
+      return { label, color: `var(--${color})`, read, path }
+    })
+    return { rows, last, latest, defined, min, max, x, y, paths, span }
+  })
+  const index = () => Math.min(cursor() ?? chart().latest, chart().last)
+  const row = () => chart().rows[index()]
+  const value = (read: (row: T) => number) => chart().defined[index()] ? format(read(row())) : "—"
+  const axis = (at: number) => chart().span >= 86400e6 ? day.format(at / 1000) : chart().span < 1e6 ? stamp(at) : time(at)
+  function point(e: PointerEvent & {currentTarget: HTMLDivElement}) {
+    const rect = e.currentTarget.getBoundingClientRect()
+    const pos = (e.clientX - rect.left) / rect.width * 600
+    const { x, last } = chart()
+    let lo = 0, hi = last
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (pos > (x[mid] + x[mid + 1]) / 2) lo = mid + 1
+      else hi = mid
+    }
+    setCursor(lo)
+  }
+  function key(e: KeyboardEvent) {
+    const last = chart().last
+    if (e.key === "ArrowLeft") setCursor(Math.max(0, index()-1))
+    else if (e.key === "ArrowRight") setCursor(Math.min(last, index()+1))
+    else if (e.key === "Home") setCursor(0)
+    else if (e.key === "End") setCursor(last)
+    else return
+    e.preventDefault()
+  }
+  return <section class="sheet trend">
+    <div class="trend-title"><h3>{p.title}</h3><Show when={row()}><time>{dateTime(row().at)}</time></Show></div>
+    <Show when={row()} fallback={<p class="missing">No samples in this period.</p>}>
+      <div class="trend-key">
+        <For each={chart().paths}>{line => <span>
+          <i style={{ background: line.color }} />{line.label} <strong>{value(line.read)}</strong>
+        </span>}</For>
+      </div>
+      <div class="trend-grid">
+        <div class="y-axis"><span>{format(chart().max)}</span><span>{format(chart().min)}</span></div>
+        <div class="plot" role="slider" tabIndex={0} aria-label={p.title} aria-valuemin={0} aria-valuemax={chart().last}
+          aria-valuenow={index()} aria-valuetext={`${dateTime(row().at)} ${chart().paths.map(l => `${l.label}: ${value(l.read)}`).join(", ")}`}
+          onPointerDown={point} onPointerMove={point} onPointerLeave={e => { if (e.pointerType === "mouse") setCursor() }}
+          onKeyDown={key} onBlur={() => setCursor()}>
+          <svg viewBox="0 0 600 140" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0 0H600 M0 35H600 M0 70H600 M0 105H600 M0 140H600" stroke="var(--edge)" vector-effect="non-scaling-stroke" />
+            <For each={chart().paths}>{line =>
+              <path d={line.path} stroke={p.stacked ? "none" : line.color} stroke-linejoin="round" stroke-linecap="round"
+                fill={p.stacked ? line.color : "none"} vector-effect="non-scaling-stroke" />
+            }</For>
+          </svg>
+          <div class="crosshair" style={{ left: `${chart().x[index()] / 6}%` }}>
+            <Show when={!p.stacked && chart().defined[index()]}><For each={chart().paths}>{line =>
+              <i style={{ top: `${chart().y(line.read(row())) / 1.4}%`, background: line.color }} />
+            }</For></Show>
+          </div>
+        </div>
+        <div class="x-axis"><span>{axis(chart().rows[0].at)}</span>
+          <Show when={chart().span > 0}><span>{axis(chart().rows[chart().last].at)}</span></Show>
+        </div>
+      </div>
+    </Show>
+  </section>
+}

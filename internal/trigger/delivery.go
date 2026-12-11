@@ -234,20 +234,23 @@ func (s *Store) Advance(ctx context.Context, now time.Time) (time.Time, error) {
 }
 
 type Work struct {
-	Trigger      Trigger
-	ID, Revision string
-	Event        json.RawMessage
+	Receipt             string
+	Trigger             Trigger
+	ID, Revision        string
+	Received, Scheduled int64
+	Event               json.RawMessage
 }
 
 func (s *Store) Pending(ctx context.Context) (Work, error) {
 	var w Work
 	var spec []byte
 	t := &w.Trigger
-	err := s.db.QueryRowContext(ctx, `SELECT d.id,d.trigger_id,d.version,d.project,d.revision,coalesce(d.payload,e.payload),d.config,c.spec
+	err := s.db.QueryRowContext(ctx, `SELECT d.id,d.trigger_id,d.version,d.project,d.revision,coalesce(d.payload,e.payload),d.config,c.spec,
+		d.received,CASE WHEN d.dedupe GLOB 'time:*' THEN d.scheduled ELSE 0 END,coalesce(r.receipt,'')
 		FROM trigger_deliveries d JOIN triggers t ON t.id=d.trigger_id JOIN trigger_configs c ON c.hash=d.config
 		LEFT JOIN source_routes r ON r.delivery=d.id LEFT JOIN source_events e ON e.receipt=r.receipt
 		WHERE d.status='pending' AND t.paused=0 ORDER BY d.received,d.rowid LIMIT 1`).
-		Scan(&w.ID, &t.ID, &t.Version, &t.Project, &w.Revision, (*[]byte)(&w.Event), &t.config, &spec)
+		Scan(&w.ID, &t.ID, &t.Version, &t.Project, &w.Revision, (*[]byte)(&w.Event), &t.config, &spec, &w.Received, &w.Scheduled, &w.Receipt)
 	if err == nil {
 		err = json.Unmarshal(spec, &t.TriggerSpec)
 	}

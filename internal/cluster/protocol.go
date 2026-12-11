@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
+	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
 
@@ -31,26 +32,29 @@ const (
 )
 
 type frame struct {
-	Pool    string             `json:"pool,omitempty"`
-	Tokens  []string           `json:"tokens,omitempty"`
-	Resume  bool               `json:"resume,omitempty"`
-	Type    string             `json:"type"`
-	Version int                `json:"version,omitempty"`
-	Agent   *scheduler.Agent   `json:"agent,omitempty"`
-	Session string             `json:"session,omitempty"`
-	Token   string             `json:"token,omitempty"`
-	Run     string             `json:"run,omitempty"`
-	Scope   engine.ID          `json:"scope,omitempty"`
-	Handler string             `json:"handler,omitempty"`
-	Input   json.RawMessage    `json:"input,omitempty"`
-	Options *scheduler.Options `json:"options,omitempty"`
-	Stream  string             `json:"stream,omitempty"`
-	Text    string             `json:"text,omitempty"`
-	Outcome *outcome           `json:"outcome,omitempty"`
-	Error   string             `json:"error,omitempty"`
+	Pool        string             `json:"pool,omitempty"`
+	Tokens      []string           `json:"tokens,omitempty"`
+	Resume      bool               `json:"resume,omitempty"`
+	Type        string             `json:"type"`
+	Version     int                `json:"version,omitempty"`
+	Agent       *scheduler.Agent   `json:"agent,omitempty"`
+	Session     string             `json:"session,omitempty"`
+	Token       string             `json:"token,omitempty"`
+	TraceParent string             `json:"traceparent,omitempty"`
+	Run         string             `json:"run,omitempty"`
+	Scope       engine.ID          `json:"scope,omitempty"`
+	Handler     string             `json:"handler,omitempty"`
+	Input       json.RawMessage    `json:"input,omitempty"`
+	Options     *scheduler.Options `json:"options,omitempty"`
+	Stream      string             `json:"stream,omitempty"`
+	Text        string             `json:"text,omitempty"`
+	Outcome     *outcome           `json:"outcome,omitempty"`
+	Reports     reportBatch        `json:"reports,omitempty"`
+	Error       string             `json:"error,omitempty"`
 }
 
 type outcome struct {
+	Usage    *resource.Usage `json:"usage,omitempty"`
 	Lost     bool            `json:"lost,omitempty"`
 	Output   json.RawMessage `json:"output,omitempty"`
 	Error    string          `json:"error,omitempty"`
@@ -86,12 +90,17 @@ type link struct {
 	ws      *websocket.Conn
 	control chan frame
 	logs    chan frame
+	reports chan []report
 }
 
 func connect(ctx context.Context, ws *websocket.Conn) *link {
 	ctx, stop := context.WithCancel(ctx)
 	ws.SetReadLimit(maxFrame)
-	l := &link{ctx, stop, ws, make(chan frame, 128), make(chan frame, 64)}
+	l := &link{
+		ctx: ctx, stop: stop, ws: ws,
+		control: make(chan frame, 128), logs: make(chan frame, 64),
+		reports: make(chan []report),
+	}
 	go l.writeLoop()
 	return l
 }
@@ -125,6 +134,9 @@ func (l *link) writeLoop() {
 				return
 			case m = <-l.control:
 			case m = <-l.logs:
+			case m.Reports = <-l.reports:
+				// Optional heartbeat data is ignored by older coordinators.
+				m.Type = "heartbeat"
 			case <-tick.C:
 				m.Type = "heartbeat"
 			}

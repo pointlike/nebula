@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"nebula/internal/project"
+	"nebula/internal/telemetry/export/otlp"
 	"nebula/internal/trigger"
 )
 
@@ -122,6 +124,7 @@ func webhookEvent(src trigger.Source, header http.Header, body json.RawMessage) 
 func (c *coordinator) ingest(kind string) http.HandlerFunc {
 	store := c.ledger.Catalog.Triggers
 	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		w.Header().Set("Cache-Control", "no-store")
 		ctx := r.Context()
 		src, err := store.GetSource(ctx, r.PathValue("id"))
@@ -169,6 +172,21 @@ func (c *coordinator) ingest(kind string) http.HandlerFunc {
 		receipt, err := store.Ingest(ctx, src, key, raw, trigger.Limits{Events: c.cfg.MaxPendingEvents, Bytes: c.cfg.MaxPendingBytes})
 		switch {
 		case err == nil:
+			if c.obs != nil {
+				if receipt.Status == "duplicate" {
+					c.obs.Sources.Duplicates.Add(1)
+				} else {
+					c.obs.Sources.Accepted.Add(1)
+					if c.obs.traces != nil {
+						span := otlp.Span{Operation: "nebula.ingest", EventID: receipt.ReceiptID, Status: "accepted",
+							Start: start.UnixMicro(), End: time.Now().UnixMicro()}
+						if header := r.Header.Get("traceparent"); len(header) == 55 {
+							span.Link = header
+						}
+						c.obs.traces.Record(span)
+					}
+				}
+			}
 			catalogResponse(w, http.StatusAccepted, receipt, nil)
 		case errors.Is(err, trigger.ErrEventID):
 			http.Error(w, trigger.ErrEventID.Error(), 409)

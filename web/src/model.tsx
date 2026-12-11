@@ -1,4 +1,4 @@
-import { createSignal, Match, onCleanup, Show, Switch } from "solid-js"
+import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
   Ban, Check, Circle, Clock3, Copy, Folder, GitMerge, LoaderCircle, Package,
   SquareFunction, Terminal, Workflow, X,
@@ -11,13 +11,19 @@ export type Run = Times & {
   version: number; logCursor: number
 }
 type Failure = { kind: string; exitCode?: number }
-type Attempt = Times & { number: number; queuedAt?: number; error?: string; failure?: Failure; retryAt?: number; agent?: string }
+type Attempt = Times & { number: number; queuedAt?: number; error?: string; failure?: Failure; retryAt?: number; agent?: string; usage?: Usage }
+export type Usage = {
+  cpuUs?: number; peakMemoryBytes?: number; memoryBytes?: number; readBytes?: number; writtenBytes?: number; throttledUs?: number
+  cpuSource?: string; peakMemorySource?: string; memorySource?: string; ioSource?: string; throttledSource?: string
+  setupUs?: number; processUs?: number; cleanupUs?: number; artifactUs?: number
+}
 export type Step = Times & {
   id: number; name: string; kind: string; handler?: string; parent?: number
   agent?: string; authorizedAt?: number; preemptions?: number
   options?: { resources?: { cpuMillis: number, memory: number, disk: number }; concurrency?: { group?: string } }
   data?: number[]; control?: number[]; queuedAt?: number; attempts?: number
   queueUs?: number; durationUs?: number; error?: string
+  usage?: Usage
   failure?: Failure; deadline?: number; history?: Attempt[]; retry?: { attempts: number }
   cache?: { status: string; key?: string; reason?: string }
 }
@@ -49,8 +55,49 @@ export function elapsed(item: Times, now: number) {
   return item.startedAt && end ? duration(end - item.startedAt) : "—"
 }
 
-export function size(bytes: number) {
-  return bytes < 1024 ? `${bytes} B` : `${+(bytes / 1024).toFixed(1)} KiB`
+export function size(bytes?: number) {
+  if (bytes == null) return "—"
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"]
+  const index = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, bytes)) / 10))
+  return `${+(bytes / 1024 ** index).toFixed(1)} ${units[index]}`
+}
+
+// Zero counters are omitted on the wire, but their measurement source is present.
+export const measured = (n?: number, source?: string) => n ?? (source ? 0 : undefined)
+
+export function UsageDetails(p: { usage: Usage }) {
+  const entries = () => {
+    const u = p.usage
+    const rows: [string, string, string?][] = []
+    function add(name: string, value: number | undefined, format: (n: number) => string, source?: string) {
+      const n = measured(value, source)
+      if (n != null) rows.push([name, format(n), source])
+    }
+    add("CPU time", u.cpuUs, duration, u.cpuSource)
+    add("Memory", u.memoryBytes, size, u.memorySource)
+    add("Peak memory", u.peakMemoryBytes, size, u.peakMemorySource)
+    add("Throttled", u.throttledUs, duration, u.throttledSource)
+    add("Read", u.readBytes, size, u.ioSource)
+    add("Written", u.writtenBytes, size, u.ioSource)
+    add("Setup", u.setupUs, duration)
+    add("Process", u.processUs, duration)
+    add("Cleanup", u.cleanupUs, duration)
+    add("Artifacts", u.artifactUs, duration)
+    return rows
+  }
+  return <dl class="usage-details">
+    <For each={entries()}>{([name,value,source]) =>
+      <div title={source}><dt>{name}</dt><dd>{value}</dd></div>
+    }</For>
+  </dl>
+}
+
+export function UsageDisclosure(p: { usage: Usage; summary: string; open?: boolean }) {
+  const [expanded, setExpanded] = createSignal(p.open)
+  return <details open={p.open} onToggle={e => setExpanded(e.currentTarget.open)}>
+    <summary>{p.summary}</summary>
+    <Show when={expanded()}><UsageDetails usage={p.usage} /></Show>
+  </details>
 }
 
 export const dateTime = (us: number) => new Date(us / 1000).toLocaleString()

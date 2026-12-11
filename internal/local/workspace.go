@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"time"
 
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
+	"nebula/internal/resource"
 )
 
 // Workspace binds handlers to one private working copy. The scheduler
@@ -16,7 +18,9 @@ func (r Runner) Workspace() *engine.Scope {
 	var root os.FileInfo
 	var source *artifact.Ref
 	var initErr error
-	ensure := func(ctx context.Context, input artifact.Ref) error {
+	ensure := func(ctx context.Context, input artifact.Ref, u *resource.Usage) error {
+		start := time.Now()
+		defer func() { u.SetupUs = time.Since(start).Microseconds() }()
 		if source == nil {
 			source = &input
 			dir, initErr = r.materialize(ctx, source)
@@ -47,27 +51,30 @@ func (r Runner) Workspace() *engine.Scope {
 	}
 	return &engine.Scope{
 		Steps: engine.Registry{
-			"workspace.exec": engine.Step(func(ctx context.Context, cmd command) (any, error) {
+			"workspace.exec": measured(func(ctx context.Context, cmd command, u *resource.Usage) (any, error) {
 				spec := Command{Argv: cmd.Argv}
 				if err := spec.validate(); err != nil {
 					return nil, err
 				}
-				if err := ensure(ctx, cmd.Input); err != nil {
+				if err := ensure(ctx, cmd.Input, u); err != nil {
 					return nil, err
 				}
-				return nil, r.runProcess(ctx, spec, dir)
+				return nil, r.runProcess(ctx, spec, dir, u)
 			}),
-			"workspace.snapshot": engine.Step(func(ctx context.Context, sel selection) (artifact.Ref, error) {
+			"workspace.snapshot": measured(func(ctx context.Context, sel selection, u *resource.Usage) (artifact.Ref, error) {
 				if len(sel.Paths) == 0 {
 					return artifact.Ref{}, errors.New("workspace snapshot requires at least one path")
 				}
 				if err := artifact.Validate(sel.Paths); err != nil {
 					return artifact.Ref{}, err
 				}
-				if err := ensure(ctx, sel.Input); err != nil {
+				if err := ensure(ctx, sel.Input, u); err != nil {
 					return artifact.Ref{}, err
 				}
-				return r.Store.Snapshot(ctx, dir.work, sel.Paths)
+				start := time.Now()
+				ref, err := r.Store.Snapshot(ctx, dir.work, sel.Paths)
+				u.ArtifactUs = time.Since(start).Microseconds()
+				return ref, err
 			}),
 		},
 		Close: func() error {

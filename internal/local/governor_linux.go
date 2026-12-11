@@ -97,10 +97,10 @@ func (g *Governor) release(q *quota) error {
 	return errors.Join(os.Remove(q.path), g.balance())
 }
 
-func constrain(ctx context.Context, cmd *exec.Cmd) (func() error, error) {
+func constrain(ctx context.Context, cmd *exec.Cmd) (string, func() error, error) {
 	g, _ := ctx.Value(governorKey{}).(*Governor)
 	if g == nil {
-		return nil, nil
+		return "", nil, nil
 	}
 	req := engine.Placement(ctx)
 	cpu := req.Resources.CPUMillis
@@ -109,7 +109,7 @@ func constrain(ctx context.Context, cmd *exec.Cmd) (func() error, error) {
 	}
 	path, err := os.MkdirTemp(g.root, "nebula-")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	q := &quota{path: path, min: cpu, preferred: max(cpu, req.PreferredCPUMillis)}
 	g.mu.Lock()
@@ -117,21 +117,21 @@ func constrain(ctx context.Context, cmd *exec.Cmd) (func() error, error) {
 	err = g.balance()
 	g.mu.Unlock()
 	if err != nil {
-		return nil, errors.Join(err, g.release(q))
+		return "", nil, errors.Join(err, g.release(q))
 	}
 	if n := req.Resources.Memory; n > 0 {
 		if err := os.WriteFile(filepath.Join(path, "memory.max"), []byte(strconv.FormatInt(n, 10)), 0600); err != nil {
-			return nil, errors.Join(err, g.release(q))
+			return "", nil, errors.Join(err, g.release(q))
 		}
 	}
 	group, err := os.Open(path)
 	if err != nil {
-		return nil, errors.Join(err, g.release(q))
+		return "", nil, errors.Join(err, g.release(q))
 	}
 	// clone3 places the child in its cgroup before any user code runs.
 	cmd.SysProcAttr.UseCgroupFD = true
 	cmd.SysProcAttr.CgroupFD = int(group.Fd())
-	return func() error {
+	return path, func() error {
 		group.Close()
 		// A build may have left descendants even after its driver returned.
 		os.WriteFile(filepath.Join(path, "cgroup.kill"), []byte("1"), 0600)

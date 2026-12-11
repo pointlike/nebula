@@ -294,8 +294,20 @@ func TestPublishLaunchAndRerun(t *testing.T) {
 		if msg := query(409, "admin", "/api/resume", `{"id":"authorized","version":3}`); !strings.Contains(msg, "refusing to repeat") {
 			t.Fatal(msg)
 		}
+		if report := query(200, "admin", "/api/insights/system", ""); !strings.Contains(report, `"kind":"recovery"`) {
+			t.Fatalf("no alert for missing outcome: %s", report)
+		}
 		query(202, "admin", "/api/resume", `{"id":"ready","version":2}`)
 		log.expect(t, `run "ready" finished`)
 		query(409, "admin", "/api/resume", `{"id":"ready","version":2}`)
+		var stats struct {
+			RecoveryRefusals int
+			Steps            struct{ Attempts int }
+			ReplayTime       struct{ Count int }
+		}
+		raw := query(200, "admin", "/api/telemetry", "")
+		if json.Unmarshal([]byte(raw), &stats) != nil || stats.RecoveryRefusals != 1 || stats.Steps.Attempts != 4 || stats.ReplayTime.Count != 1 {
+			t.Fatalf("refusal or replay counted as new work: %+v", stats)
+		}
 	})
 }

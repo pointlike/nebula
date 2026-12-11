@@ -31,6 +31,11 @@ var schedulingSource string
 //go:embed inputs.ts
 var inputsSource string
 
+//go:embed telemetry.ts
+var telemetrySource string
+
+const telemetryModule = "@nebula/sdk/telemetry"
+
 //go:embed v3/scheduling.ts
 var previousScheduling string
 
@@ -45,7 +50,7 @@ var previousBuild string
 //go:embed v2/workspace.ts
 var previousWorkspace string
 
-// Both public entry points share a single resolver, including its private
+// The public entry points share a single resolver, including its private
 // scheduling symbol. The Node adapter is replaced at the module boundary.
 const originalSDK = `export { step, pipeline, all } from "./sdk.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
 
@@ -58,6 +63,7 @@ const exportWorkspace = `export { __nebulaWorkspace as workspace } from "./works
 var sdkGenerations = [...]map[string]string{
 	{
 		"@nebula/sdk":          schedulingSDK + `; export { input } from "./inputs.ts"`,
+		telemetryModule:        telemetrySource,
 		"./inputs.ts":          inputsSource,
 		"./scheduling.ts":      schedulingSource,
 		"./durable.ts":         durableSource,
@@ -88,11 +94,6 @@ type moduleLoader struct {
 	sdk           int
 }
 
-func (m moduleLoader) setup(build api.PluginBuild) {
-	build.OnResolve(api.OnResolveOptions{Filter: ".*"}, m.resolve)
-	build.OnLoad(api.OnLoadOptions{Filter: ".*"}, m.load)
-}
-
 func (m moduleLoader) resolve(a api.OnResolveArgs) (api.OnResolveResult, error) {
 	if a.Kind == api.ResolveEntryPoint {
 		return api.OnResolveResult{Namespace: "pipeline", Path: m.entry}, nil
@@ -100,7 +101,7 @@ func (m moduleLoader) resolve(a api.OnResolveArgs) (api.OnResolveResult, error) 
 	if a.Kind != api.ResolveJSImportStatement || len(a.With) != 0 {
 		return api.OnResolveResult{}, fmt.Errorf("only static imports are supported, got %q", a.Path)
 	}
-	if a.Namespace == "sdk" || a.Path == "@nebula/sdk" || a.Path == "@nebula/sdk/build" {
+	if a.Namespace == "sdk" || a.Path == "@nebula/sdk" || a.Path == "@nebula/sdk/build" || a.Path == telemetryModule {
 		return api.OnResolveResult{Namespace: "sdk", Path: a.Path}, nil
 	}
 	if (m.fsys == nil && m.sources == nil) || !(strings.HasPrefix(a.Path, "./") || strings.HasPrefix(a.Path, "../")) {

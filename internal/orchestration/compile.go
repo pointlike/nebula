@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/grafana/sobek"
@@ -19,8 +20,9 @@ import (
 const currentVersion = "sobek-v2"
 
 type Program struct {
-	code   *sobek.Program
-	digest [sha256.Size]byte
+	code      *sobek.Program
+	digest    [sha256.Size]byte
+	telemetry bool
 
 	// v1 pinned the exact entry spelling and used a single source file.
 	filename string
@@ -94,14 +96,30 @@ func compile(fsys fs.FS, entry, filename, source string) (*Program, error) {
 }
 
 func (modules moduleLoader) bundle() (*Program, error) {
-	plugin := api.Plugin{Name: "nebula", Setup: modules.setup}
+	// Keep the runtime globals of existing pipelines unchanged as well as
+	// their bundle bytes. esbuild can load transitive imports concurrently.
+	var telemetry atomic.Bool
+	plugin := api.Plugin{Name: "nebula", Setup: func(build api.PluginBuild) {
+		build.OnResolve(api.OnResolveOptions{Filter: ".*"}, modules.resolve)
+		build.OnLoad(api.OnLoadOptions{Filter: ".*"}, func(a api.OnLoadArgs) (api.OnLoadResult, error) {
+			if a.Namespace == "sdk" && a.Path == telemetryModule {
+				telemetry.Store(true)
+			}
+			return modules.load(a)
+		})
+	}}
 	// A fixed virtual entry keeps esbuild from probing the user's entry path
 	// as a file or glob. All module identities are relative to the granted FS.
-	return buildProgram(modules.entry, api.BuildOptions{
+	p, err := buildProgram(modules.entry, api.BuildOptions{
 		EntryPoints: []string{"entry"}, Plugins: []api.Plugin{plugin},
 		TsconfigRaw: `{"compilerOptions":{"verbatimModuleSyntax":true}}`,
 		LogOverride: importErrors,
 	})
+	if err != nil {
+		return nil, err
+	}
+	p.telemetry = telemetry.Load()
+	return p, nil
 }
 
 func buildProgram(filename string, options api.BuildOptions) (*Program, error) {

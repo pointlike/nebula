@@ -116,6 +116,8 @@ footer { display: flex; gap: 10px; align-items: center; padding: 18px 22px; bord
 footer span, header code, h1, .node strong, .step-title strong, .track + span, .time-grid strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 
 header { padding: 0 var(--pad); gap: 10px; font-size: 13px; font-weight: 500; color: var(--secondary) }
+.topnav { display: flex; gap: 16px; overflow-x: auto; flex: none; max-width: 100% }
+.topnav a { padding-block: 10px }
 header > svg { width: 14px; color: var(--line) }
 header code { color: var(--text) }
 header code + .icon { margin-left: -6px }
@@ -129,6 +131,8 @@ header code + .icon svg { width: 14px }
 h1 { font-size: 29px; font-weight: 670; letter-spacing: -1.05px; line-height: 1.26 }
 .metrics { margin-top: 12px; gap: 10px 21px; font-size: 13px; flex-wrap: wrap; color: var(--secondary) }
 .metrics span { gap: 7px }
+.metrics a { display: inline-flex; align-items: center; gap: 7px; font-weight: 540 }
+.metrics a svg { color: currentColor }
 .metrics svg { width: 15px; height: 15px; color: var(--mute) }
 .cancel { margin-left: auto; flex: none; color: var(--red); padding: 0 12px }
 .cancel:hover { color: var(--red); background: var(--red-bg) }
@@ -152,6 +156,15 @@ h1 { font-size: 29px; font-weight: 670; letter-spacing: -1.05px; line-height: 1.
 .attempts > div { color: var(--secondary); font-size: 12px }
 .attempts strong { color: var(--text) }
 .attempts > div > span:last-child:not(:first-child) { margin-left: auto }
+.attempts details { margin-left: auto }
+.attempts details[open] { width: 100% }
+.attempts summary { cursor: pointer; color: var(--accent) }
+.usage-details { display: flex; padding: 0; gap: 8px 20px; flex-wrap: wrap }
+.usage-details > div { display: flex; align-items: baseline; gap: 6px }
+.usage-details dt { margin: 0 }
+.usage-details dd { font-size: 12px; color: var(--text) }
+.inspector [data-part=content] > .usage-details { margin: 14px var(--pad) 0; padding: 12px; background: var(--side); border-radius: 8px }
+.attempts .usage-details, .cluster .usage-details { margin-top: 8px }
 .spin { animation: spin 1s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }
 [data-part="list"] { display: flex; align-items: stretch; gap: 28px }
@@ -235,10 +248,21 @@ dd .icon { height: 16px }
 .payload pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--secondary); font-size: 13px; line-height: 1.65 }
 .payload .icon { position: sticky; top: 10px }
 .logs, .timeline, .artifacts { height: 100% }
-.tools { padding: 14px var(--pad); border-bottom: 1px solid var(--edge) }
-.tools .search { max-width: 350px }
-.tools select { padding: 0 8px }
+.logs { container-type: inline-size }
+.tools { padding: 12px var(--pad); border-bottom: 1px solid var(--edge); flex-wrap: wrap }
+.tools .search { max-width: 350px; flex-basis: 145px }
+.tools select { padding: 0 8px; max-width: min(200px, 30%) }
+.tools .link { font-size: 12px }
+.tools .link svg { width: 13px }
 .tools .icon { margin-left: auto }
+.inspector .tools { padding-block: 6px }
+@container (max-width: 640px) {
+  .tools { gap: 6px; padding-block: 8px }
+  .tools .search { order: -2; max-width: none; flex-basis: calc(100% - 40px) }
+  .tools .icon { order: -1 }
+  .tools select { flex: 1; min-width: 0; max-width: none; padding: 0 3px; font-size: 12px }
+  .tools .link { flex-basis: 100%; justify-content: flex-start }
+}
 .console { padding: 13px 0 }
 .line { padding: 2px var(--pad); display: flex; gap: 15px; align-items: baseline; font: 12.5px/1.65 var(--mono) }
 .line:hover { background: var(--side) }
@@ -285,6 +309,14 @@ dd .icon { height: 16px }
   .inspector { height: 32vh }
   .line { gap: 9px }
 }
+@media (max-width: 920px) {
+  .topnav { gap: 10px }
+  header:has(a[href="#@cluster"]) > svg, header:has(a[href="#@cluster"]) code { display: none }
+}
+@media (min-width: 761px) and (max-width: 850px), (max-width: 550px) {
+  header:has(a[href="#@cluster"]) code + .icon { display: none }
+  .connection { font-size: 0; gap: 0; padding-right: 10px }
+}
 @media (max-height: 820px) {
   .inspector { height: 245px }
   dl { gap: 14px 24px; padding-block: 16px }
@@ -313,6 +345,7 @@ dd .icon { height: 16px }
   header > svg, header code { display: none }
   header code + .icon { margin-left: 0 }
   .connection { font-size: 0; gap: 0; padding-right: 12px }
+  .topnav { font-size: 12px; gap: 8px }
   .workspace > [data-part=list] { justify-content: space-between; gap: 8px }
   .workspace > [data-part=list] svg { display: none }
 }
@@ -320,6 +353,11 @@ dd .icon { height: 16px }
   header { gap: 5px; padding: 0 7px; font-size: 12px }
   header code + .icon { display: none }
   .connection { padding-right: 5px; border: 0 }
+  .topnav { font-size: 11.5px; gap: 6px; flex-shrink: 1 }
+}
+@media (max-width: 340px) {
+  header { gap: 3px; padding-inline: 5px }
+  header .icon { width: 26px }
 }
 
 .cluster { padding: 26px var(--pad) 48px; background: var(--side); flex: 1 }
@@ -335,6 +373,9 @@ dd .icon { height: 16px }
 .cluster p { font-size: 12px; color: var(--mute); margin-top: 4px }
 .cluster progress { display: block; width: 93px; height: 6px; margin-top: 5px; accent-color: var(--accent) }
 .cluster summary { cursor: pointer; color: var(--secondary) }
+.cluster td details { font-size: 12px; margin-top: 4px }
+.cluster .usage-details { display: grid; grid-template-columns: 1fr; gap: 5px }
+.cluster .usage-details > div { justify-content: space-between }
 .cluster button:hover { color: var(--accent); background: var(--tint) }
 .cluster td button { margin-left: 8px }
 .state.ready, .state.preempted { color: var(--accent) }

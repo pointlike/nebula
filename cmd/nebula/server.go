@@ -22,12 +22,14 @@ import (
 	"nebula/internal/history"
 	"nebula/internal/local"
 	"nebula/internal/scheduler"
+	"nebula/internal/telemetry"
 )
 
 type serverOptions struct {
 	projects                         []string
 	listen, configuration, cert, key string
 	capacity                         capacityFlags
+	telemetry                        telemetryOptions
 	noLocal                          bool
 }
 
@@ -49,6 +51,7 @@ func (s *serverOptions) flags(f *flag.FlagSet) {
 	f.StringVar(&s.key, "tls-key", "", "TLS key")
 	f.BoolVar(&s.noLocal, "no-local-exec", false, "reserve process execution for connected agents")
 	s.capacity.flags(f)
+	s.telemetry.flags(f)
 }
 
 func coordinate(parent context.Context, options serverOptions, store *history.SQLite, path string, host grants, profile engine.Run, timeout time.Duration, logs io.Writer) error {
@@ -96,6 +99,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	ctx, cancel := context.WithCancel(governor.Context(parent))
 	defer cancel()
 	hub := cluster.NewHub(sch, ledger, store)
+	ctx = hub.WithLocalUsage(ctx)
 	hub.Verify = profile.Verify
 	profile.Locality = cluster.InputDigest
 	// Both manual replay (Definition) and automatic recovery (ResumeKey)
@@ -109,9 +113,28 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	profile.ResumeKey = domain + profile.ResumeKey
 	c := &coordinator{ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout,
 		live: map[string]*running{}, groups: map[string][]*running{}, wake: make(chan struct{}, 1)}
+	c.obs = &observation{Metrics: telemetry.New(), scheduler: sch}
+	if w, ok := logs.(diagnosticWriter); ok {
+		c.obs.log = w.Logger
+	}
+	store.OnWaitingCanceled = func(id string, started, ended int64, seq int) {
+		c.obs.canceledRun(id, started, ended, seq)
+		if c.obs.log != nil {
+			c.obs.log.Info("run canceled", "run", id)
+		}
+	}
+	ledger.OnLaunchFailure = func(id string) {
+		c.obs.Runs.LaunchFailures.Add(1)
+		c.obs.completedRun(id)
+	}
+	api, closeInsights := startInsights(ctx, path, logs, c.obs)
+	defer closeInsights()
 	defer func() { cancel(); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
 	catalog := newCatalogAPI(c, options.projects)
-	mux := catalog.routes(path, true)
+	mux := catalog.routes(path, true, api)
+	if err := c.obs.routes(c, mux, options.telemetry); err != nil {
+		return err
+	}
 	c.triggerRoutes(mux)
 	hooks := http.NewServeMux()
 	hooks.HandleFunc("POST /hooks/{id}", c.hook)
@@ -120,7 +143,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	// and future administrative operations, including arbitrary source upload.
 	var restricted *http.ServeMux
 	if runner != "" {
-		restricted = catalog.routes(path, false)
+		restricted = catalog.routes(path, false, api)
 	}
 	mux.HandleFunc("GET /api/cluster", c.snapshot)
 	mux.HandleFunc("POST /api/submit", c.submission)
@@ -195,7 +218,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		target.ServeHTTP(w, r)
 	})
-	server := http.Server{Handler: router, ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := http.Server{Handler: c.obs.http(router), ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
 	if err := c.recover(); err != nil {
 		return err
 	}
@@ -247,8 +270,9 @@ func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
 	snap := c.scheduler.Inspect(runID, limit)
 	result := struct {
 		scheduler.Snapshot
-		Runs []running `json:"runs"`
-	}{snap, live}
+		Runs  []running           `json:"runs"`
+		Usage []cluster.LiveUsage `json:"usage,omitempty"`
+	}{snap, live, c.hub.LiveUsage(runID)}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
 }
@@ -260,7 +284,7 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	done, err := c.launch(b.ID, b.Program, admission{fresh: true})
+	done, err := c.launch(b.ID, b.Program, admission{fresh: true, link: r.Header.Get("traceparent")})
 	if err != nil {
 		http.Error(w, err.Error(), 409)
 		return

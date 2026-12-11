@@ -17,6 +17,7 @@ import (
 
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
+	"nebula/internal/resource"
 )
 
 type CacheOptions struct {
@@ -43,17 +44,21 @@ func (r Runner) Handler(project string, disabled bool) engine.Handler {
 			return engine.Result{}, engine.InvalidInput(err)
 		}
 		var result engine.Result
+		var usage resource.Usage
 		var ref *artifact.Ref
 		var err error
 		switch {
 		case spec.Cache == nil:
-			ref, err = r.execute(ctx, spec)
+			ref, err = r.execute(ctx, spec, &usage)
 		case disabled:
 			result.Cache = &engine.CacheInfo{Status: "bypass", Reason: "disabled"}
-			ref, err = r.execute(ctx, spec)
+			ref, err = r.execute(ctx, spec, &usage)
 		default:
 			result.Cache = &engine.CacheInfo{}
-			ref, err = cache.build(ctx, r, spec, result.Cache)
+			ref, err = cache.build(ctx, r, spec, result.Cache, &usage)
+		}
+		if usage != (resource.Usage{}) {
+			result.Usage = &usage
 		}
 		if err == nil {
 			result.Output, err = json.Marshal(ref)
@@ -62,14 +67,14 @@ func (r Runner) Handler(project string, disabled bool) engine.Handler {
 	}
 }
 
-func (c *buildCache) build(ctx context.Context, r Runner, spec Command, info *engine.CacheInfo) (*artifact.Ref, error) {
+func (c *buildCache) build(ctx context.Context, r Runner, spec Command, info *engine.CacheInfo, usage *resource.Usage) (*artifact.Ref, error) {
 	key, err := c.key(ctx, spec)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
 		info.Status, info.Reason = "bypass", err.Error()
-		return r.execute(ctx, spec)
+		return r.execute(ctx, spec, usage)
 	}
 	// The lock covers lookup through publication. A second consumer of the
 	// same key sees the first result without opening another workspace.
@@ -91,7 +96,7 @@ func (c *buildCache) build(ctx context.Context, r Runner, spec Command, info *en
 		return &cached, nil
 	}
 	info.Status, info.Reason = "miss", reason
-	ref, err := r.execute(ctx, spec)
+	ref, err := r.execute(ctx, spec, usage)
 	if err != nil {
 		return nil, err
 	}

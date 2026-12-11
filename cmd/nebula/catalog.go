@@ -151,9 +151,9 @@ func catalogResponse(w http.ResponseWriter, status int, data any, err error) {
 
 const pipelinePath = "/api/pipelines/{project}/{pipeline}"
 
-func (a *catalogAPI) routes(db string, admin bool) *http.ServeMux {
+func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *http.ServeMux {
 	mux := http.NewServeMux()
-	view := dashboard.CoordinatorHandler(runs.Service{Store: a.c.store}, db, a.version, !admin)
+	view := dashboard.CoordinatorHandler(runs.Service{Store: a.c.store}, db, a.version, !admin, api)
 	mux.Handle("GET /", view)
 	mux.HandleFunc("GET /api/pipelines", func(w http.ResponseWriter, r *http.Request) {
 		items, err := a.store.List(r.Context())
@@ -271,7 +271,7 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 	if req.ID == "" {
 		req.ID = newRunID()
 	}
-	if _, err := a.c.launch(req.ID, launch.Program, admission{fresh: true, launch: launch}); err != nil {
+	if _, err := a.c.launch(req.ID, launch.Program, admission{fresh: true, launch: launch, link: r.Header.Get("traceparent")}); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}

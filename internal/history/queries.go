@@ -12,10 +12,15 @@ import (
 )
 
 // One connection per SQLite adapter makes data_version a cheap change signal
-// for external commits. Include this connection's own cancellations too.
+// for external commits. A normal writer must include its own cancellations
+// too. Analytics writes must not wake idle dashboards or restart sweeps.
 func (s *SQLite) Revision(ctx context.Context) (int64, error) {
 	var version int64
-	err := s.db.QueryRowContext(ctx, `SELECT data_version + total_changes() FROM pragma_data_version`).Scan(&version)
+	query := `SELECT data_version + total_changes() FROM pragma_data_version`
+	if s.analytics {
+		query = `PRAGMA data_version`
+	}
+	err := s.db.QueryRowContext(ctx, query).Scan(&version)
 	return version, err
 }
 
@@ -131,32 +136,38 @@ func (s *SQLite) RequestCancel(ctx context.Context, id string, cutoff int64) (bo
 	if err != nil {
 		return false, err
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO events(run,seq,body)
+	var started int64
+	var seq int
+	err = tx.QueryRowContext(ctx, `INSERT INTO events(run,seq,body)
 		SELECT run,seq+1,?2 FROM events WHERE run=?1 AND seq=(SELECT max(seq) FROM events WHERE run=?1)
-		AND json_extract(CAST(body AS TEXT),'$.kind')='waiting'`, id, body)
-	if err != nil {
+		AND json_extract(CAST(body AS TEXT),'$.kind')='waiting'
+		RETURNING seq,coalesce((SELECT cast(json_extract(CAST(body AS TEXT),'$.at') AS INTEGER)
+			FROM events WHERE run=?1 AND seq=1),0)`, id, body).Scan(&seq, &started)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if n == 1 {
+	if err == nil {
 		if err := recordEnd(ctx, tx, id, end); err != nil {
 			return false, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM wakeups WHERE run=?`, id); err != nil {
 			return false, err
 		}
-		return true, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		if s.OnWaitingCanceled != nil {
+			s.OnWaitingCanceled(id, started, end.At, seq)
+		}
+		return true, nil
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE activity SET cancel=1 WHERE run=?1 AND at>=?2
+	result, err := tx.ExecContext(ctx, `UPDATE activity SET cancel=1 WHERE run=?1 AND at>=?2
 		AND (SELECT json_extract(CAST(body AS TEXT), '$.kind') FROM events
 			WHERE run=?1 ORDER BY seq DESC LIMIT 1) NOT IN ('finished','canceled')`, id, cutoff)
 	if err != nil {
 		return false, err
 	}
-	n, err = result.RowsAffected()
+	n, err := result.RowsAffected()
 	if err != nil {
 		return false, err
 	}

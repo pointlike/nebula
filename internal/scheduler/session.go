@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"cmp"
+	"container/heap"
 	"context"
 	"errors"
 	"fmt"
@@ -45,7 +46,7 @@ type ticket struct {
 	Request
 	owner *Session
 	seq   uint64
-	after uint64
+	batch *readyBatch
 	width int // adjacent requests with identical placement and permit constraints
 }
 
@@ -147,6 +148,7 @@ func (c *Session) Submit(requests []Request) error {
 		q.pass = max(q.pass, s.virtual)
 	}
 	c.ready = slices.Grow(c.ready, len(requests))
+	var batch *readyBatch
 	for _, req := range requests {
 		if p := req.Options.Concurrency; p.Group != "" {
 			if s.groups[p.Group] == nil {
@@ -162,8 +164,13 @@ func (c *Session) Submit(requests []Request) error {
 		req.Options = req.Options.clone()
 		req.Options.Resources = req.Options.Resources.request()
 		req.QueuedAt = cmp.Or(req.QueuedAt, now)
+		if batch == nil || batch.queuedAt != req.QueuedAt {
+			batch = &readyBatch{queuedAt: req.QueuedAt, after: s.grants}
+			heap.Push(&s.batches, batch)
+		}
+		batch.remaining++
 		s.sequence++
-		c.ready = append(c.ready, &ticket{Request: req, owner: c, seq: s.sequence, after: s.grants, width: 1})
+		c.ready = append(c.ready, &ticket{Request: req, owner: c, seq: s.sequence, batch: batch, width: 1})
 	}
 	// Equivalent siblings become eligible together and are always served
 	// from the front. Skip the entire suffix in O(1) while the first is
@@ -228,6 +235,7 @@ func (c *Session) closeLocked(err error) {
 	c.err = err
 	c.run.session = nil
 	for _, t := range c.ready {
+		c.s.dequeue(t)
 		c.s.forget(t)
 	}
 	c.s.waiting -= len(c.ready)

@@ -1,0 +1,151 @@
+package insights
+
+import (
+	"strings"
+
+	"nebula/internal/engine"
+	"nebula/internal/resource"
+)
+
+type Identity struct {
+	Project  string `json:"project"`
+	Pipeline string `json:"pipeline"`
+	Revision string `json:"revision"`
+}
+
+// Work counts physical work, including failed attempts. It can exceed elapsed
+// time for parallel runs. Missing measurements are distinct from measured zero.
+type Work struct {
+	QueueUs         int64  `json:"queueUs"`
+	ExecutionUs     int64  `json:"executionUs"`
+	Retries         int    `json:"retries"`
+	Preemptions     int    `json:"preemptions"`
+	CPUUs           *int64 `json:"cpuUs,omitempty"`
+	PeakMemoryBytes *int64 `json:"peakMemoryBytes,omitempty"`
+	ReadBytes       *int64 `json:"readBytes,omitempty"`
+	WrittenBytes    *int64 `json:"writtenBytes,omitempty"`
+	ThrottledUs     *int64 `json:"throttledUs,omitempty"`
+}
+
+type Run struct {
+	Identity
+	ID         string `json:"id"`
+	Status     string `json:"status"`
+	StartedAt  int64  `json:"startedAt"`
+	DurationUs int64  `json:"durationUs"`
+	Work
+}
+
+type Step struct {
+	ID         engine.ID `json:"id"`
+	Name       string    `json:"name"`
+	Status     string    `json:"status"`
+	DurationUs int64     `json:"durationUs"`
+	Attempts   int       `json:"attempts"`
+	Agent      string    `json:"agent,omitempty"`
+	Work
+	timed bool
+}
+
+type Observation struct {
+	At int64 `json:"at"`
+	engine.ObservationRecord
+}
+
+type Analysis struct {
+	Run
+	CriticalPath []engine.ID   `json:"criticalPath"`
+	Steps        []Step        `json:"steps"`
+	Observations []Observation `json:"observations"`
+}
+
+func sum(dst **int64, value *int64) {
+	if value == nil {
+		return
+	}
+	if *dst == nil {
+		*dst = new(int64)
+	}
+	**dst += *value
+}
+
+func (w *Work) add(v Work) {
+	w.QueueUs += v.QueueUs
+	w.ExecutionUs += v.ExecutionUs
+	w.Retries += v.Retries
+	w.Preemptions += v.Preemptions
+	sum(&w.CPUUs, v.CPUUs)
+	sum(&w.ReadBytes, v.ReadBytes)
+	sum(&w.WrittenBytes, v.WrittenBytes)
+	sum(&w.ThrottledUs, v.ThrottledUs)
+	if v.PeakMemoryBytes != nil && (w.PeakMemoryBytes == nil || *v.PeakMemoryBytes > *w.PeakMemoryBytes) {
+		w.PeakMemoryBytes = v.PeakMemoryBytes
+	}
+}
+
+func (s *Step) attempt(queued int64, t *engine.Timing, u *resource.Usage) {
+	if t != nil && t.StartedAt != 0 {
+		if queued != 0 {
+			s.QueueUs += max(0, t.StartedAt-queued)
+		}
+		if t.EndedAt != 0 {
+			s.timed = true
+			s.ExecutionUs += max(0, t.EndedAt-t.StartedAt)
+		}
+	}
+	if u == nil {
+		return
+	}
+	if u.CPUSource != "" {
+		sum(&s.CPUUs, &u.CPUUs)
+	}
+	if u.IOSource != "" {
+		sum(&s.ReadBytes, &u.ReadBytes)
+		sum(&s.WrittenBytes, &u.WrittenBytes)
+	}
+	if u.ThrottledSource != "" {
+		sum(&s.ThrottledUs, &u.ThrottledUs)
+	}
+	if u.PeakMemorySource != "" && (s.PeakMemoryBytes == nil || u.PeakMemoryBytes > *s.PeakMemoryBytes) {
+		s.PeakMemoryBytes = &u.PeakMemoryBytes
+	}
+}
+
+// A slash in a user-supplied label must not alias a nested pipeline.
+var escape = strings.NewReplacer("~", "~0", "/", "~1")
+
+func summarize(id string, identity Identity, trace engine.Trace) Analysis {
+	a := Analysis{
+		Run:   Run{ID: id, Identity: identity, Status: trace.Status, StartedAt: trace.StartedAt, DurationUs: max(0, trace.DurationUs)},
+		Steps: []Step{},
+	}
+	prefix := make([]string, len(trace.Nodes)+1)
+	for i := range trace.Nodes {
+		n := &trace.Nodes[i]
+		if n.Kind == "pipeline" {
+			prefix[n.ID] = prefix[n.Parent] + escape.Replace(n.Name) + "/"
+			continue
+		}
+		if n.Kind != "step" {
+			continue
+		}
+		step := Step{ID: n.ID, Name: prefix[n.Parent] + escape.Replace(n.Name), Status: n.Status, Attempts: n.CompletedAttempts, Agent: n.Agent}
+		step.Preemptions = n.Preemptions
+		// History, when present, includes the latest completed attempt even
+		// during backoff. A restart is not a retry, and a canceled backoff
+		// is not another attempt.
+		if len(n.History) == 0 {
+			step.attempt(n.QueuedAt, n.Timing, n.Usage)
+		}
+		for _, h := range n.History {
+			step.attempt(h.QueuedAt, h.Timing, h.Usage)
+			if h.Number < step.Attempts && h.Status != "preempted" {
+				step.Retries++
+			}
+		}
+		step.DurationUs = step.ExecutionUs
+		a.Work.add(step.Work)
+		a.Steps = append(a.Steps, step)
+	}
+	return a
+}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"nebula/internal/engine"
+	"nebula/internal/local"
 	"nebula/internal/scheduler"
 )
 
@@ -28,6 +29,7 @@ type Hub struct {
 	drained   map[string]bool
 	owners    map[scopeKey]*peer
 	missing   map[string]*missing
+	local     sampler
 }
 type peer struct {
 	id, session  string
@@ -45,6 +47,7 @@ type offer struct {
 	started  bool
 	stopping bool
 	log      func(string, string)
+	live     *LiveUsage
 }
 
 func NewHub(s *scheduler.Scheduler, ledger *Ledger, h engine.History) *Hub {
@@ -117,6 +120,9 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 			known[id] = true
 		}
 		for id, o := range p.pending {
+			if o.live != nil {
+				o.live.At = 0 // Wait for this connection's first sample.
+			}
 			// A lost start message cannot be retransmitted blindly.
 			if o.started && !known[id] {
 				select {
@@ -152,6 +158,9 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 			renewed = time.Now()
 		}
 		if m.Type == "heartbeat" {
+			if len(m.Reports) != 0 {
+				h.recordUsage(p, m.Reports)
+			}
 			continue
 		}
 		if !validToken(m.Token) {
@@ -180,6 +189,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 				}
 			case "lost":
 				if o.started {
+					o.live = nil
 					select {
 					case o.complete <- outcome{Lost: true}:
 					default:
@@ -187,6 +197,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 				}
 			case "completed":
 				if m.Outcome != nil && o.started {
+					o.live = nil
 					select {
 					case o.complete <- *m.Outcome:
 					default:
@@ -314,12 +325,16 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		if err := h.Ledger.authorize(ctx, id, p.generation, a); err != nil {
 			return engine.Result{}, fmt.Errorf("%w: %v", engine.ErrIndeterminate, err)
 		}
+		parent := local.TraceParent(ctx)
 		h.mu.Lock()
 		if a.Scope != 0 {
 			h.owners[scopeKey{a.Run, a.Scope}] = p
 		}
 		o.log = func(stream, text string) { fmt.Fprint(engine.LogWriter(ctx, stream, io.Discard), text) }
-		o.started = p.conn == o.link && p.conn.send(frame{Type: "start", Token: id})
+		if a.Handler == "exec" || a.Handler == "workspace.exec" {
+			o.live = &LiveUsage{Agent: a.Agent, Run: a.Run, Invocation: int(a.Invocation), Attempt: a.Attempt}
+		}
+		o.started = p.conn == o.link && p.conn.send(frame{Type: "start", Token: id, TraceParent: parent})
 		h.mu.Unlock()
 		if !o.started {
 			return engine.Result{}, engine.ErrIndeterminate

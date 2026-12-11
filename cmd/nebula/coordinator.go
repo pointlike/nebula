@@ -14,6 +14,7 @@ import (
 	"nebula/internal/cluster"
 	"nebula/internal/engine"
 	"nebula/internal/history"
+	"nebula/internal/local"
 	"nebula/internal/orchestration"
 	"nebula/internal/runs"
 	"nebula/internal/scheduler"
@@ -22,6 +23,7 @@ import (
 // All admission is bounded, including runs blocked on an exclusive group.
 // Queueing for a run gate reserves no agent capacity or execution permits.
 type coordinator struct {
+	obs       *observation
 	ctx       context.Context
 	store     *history.SQLite
 	ledger    *cluster.Ledger
@@ -48,6 +50,7 @@ type running struct {
 	cancel   context.CancelFunc
 	open     chan struct{}
 	turn     chan struct{}
+	link     string
 }
 
 type reply struct {
@@ -56,6 +59,7 @@ type reply struct {
 }
 
 type admission struct {
+	link    string
 	fresh   bool
 	resume  bool
 	version int
@@ -101,6 +105,9 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, min(c.timeout, s.Timeout))
 	r := &running{ID: id, Queue: s.Queue, Priority: s.Priority, Status: "running", open: make(chan struct{}), cancel: cancel}
+	if len(a.link) == 55 {
+		r.link = a.link
+	}
 	r.turn = make(chan struct{})
 	if len(c.admitting) == 0 {
 		close(r.turn)
@@ -132,6 +139,9 @@ func (c *coordinator) resumeInterrupted(ctx context.Context, id string, version 
 	}
 	for _, n := range detail.Nodes {
 		if n.Status == engine.Dispatched {
+			if c.obs != nil {
+				c.obs.RecoveryRefusals.Add(1)
+			}
 			return engine.ErrIndeterminate
 		}
 	}
@@ -277,11 +287,7 @@ func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
 	if ctx.Err() != nil && c.ctx.Err() == nil && (errors.Is(err, ctx.Err()) || errors.As(err, &waiting)) {
 		err = c.cancelPending(r.ID, ctx.Err())
 	}
-	if err != nil && !errors.As(err, &waiting) && !errors.Is(err, engine.ErrConflict) {
-		fmt.Fprintf(c.logs, "run %q: %v\n", r.ID, err)
-	} else if err == nil {
-		fmt.Fprintf(c.logs, "run %q finished\n", r.ID)
-	}
+	c.logRun(r.ID, err)
 	// Keep the inbox through suspension: a crash can follow a Fired
 	// claim before its next ready attempt gets a chance to run.
 	if errors.As(err, &waiting) {
@@ -331,11 +337,18 @@ func (c *coordinator) cancelPending(id string, cause error) error {
 	if err := c.store.Append(c.ctx, id, len(events), stop); err != nil {
 		return err
 	}
+	if c.obs != nil {
+		c.obs.canceledRun(id, events[0].At, stop.At, len(events)+1)
+	}
 	return errors.Join(engine.ErrCanceled, cause)
 }
 
 func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.Snapshot, resume bool, version int) reply {
+	start := time.Now()
 	p, err := s.Compile()
+	if c.obs != nil {
+		c.obs.CompileTime.Observe(time.Since(start))
+	}
 	if err != nil {
 		return reply{err: err}
 	}
@@ -354,8 +367,20 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 	}
 	service := runs.Service{Store: c.store}
 	exec, flush := service.Record(ctx, &run)
+	var h *observedHistory
+	if c.obs != nil {
+		h = &observedHistory{History: run.History, o: c.obs}
+		h.segment.Link = r.link
+		run.History = h
+		if c.obs.propagate {
+			exec = local.WithTraceParent(exec, h.traceParent)
+		}
+	}
 	run.ApplyPolicy = func(raw string) error { return c.policy(exec, r, raw) }
 	out, err := p.Execute(exec, json.RawMessage(s.Input), run)
+	if resume && h != nil {
+		h.finishReplay(time.Now(), err)
+	}
 	return reply{out, errors.Join(err, flush())}
 }
 
