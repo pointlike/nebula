@@ -39,11 +39,15 @@ func client(ctx context.Context, server, path string, body any, out io.Writer) e
 	method := "GET"
 	var src io.Reader
 	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
+		var data bytes.Buffer
+		enc := json.NewEncoder(&data)
+		// JSON posted to the coordinator isn't HTML. Expanding characters
+		// like '<' could push an otherwise valid signal over its byte limit.
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(body); err != nil {
 			return err
 		}
-		method, src = "POST", bytes.NewReader(data)
+		method, src = "POST", &data
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+path, src)
 	if err != nil {

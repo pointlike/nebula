@@ -51,8 +51,7 @@ type Timer struct {
 	Deadline   int64 `json:"deadline"` // Unix microseconds
 }
 
-// WaitingError is a successful suspension. A fresh owner may replay the
-// prefix before the deadline, but must not append anything until it is due.
+// WaitingError is a successful suspension until a signal or the next deadline.
 type WaitingError struct {
 	WakeAt int64 `json:"wakeAt"`
 }
@@ -81,6 +80,22 @@ func (q *timers) Pop() any {
 	return item
 }
 
+func (t *Trace) hasWaits() bool { return len(t.timers) != 0 || len(t.signals) != 0 }
+
+func (n *Node) endWait(at int64) {
+	n.EndedAt, n.DurationUs = at, max(0, at-n.StartedAt)
+}
+
+func (t *Trace) deadline() int64 {
+	if len(t.signals) != 0 && (len(t.timers) == 0 || t.signals[0].Deadline <= t.timers[0].Deadline) {
+		return t.signals[0].Deadline
+	}
+	if len(t.timers) != 0 {
+		return t.timers[0].Deadline
+	}
+	return 0
+}
+
 func (t *Trace) schedule(timer Timer, at int64) error {
 	id := timer.Invocation
 	if id < 1 || int(id) > len(t.Nodes) || timer.Deadline < at || timer.Deadline-at > maxDelayMs*1000 {
@@ -99,24 +114,34 @@ func (t *Trace) schedule(timer Timer, at int64) error {
 	return nil
 }
 
-func (t *Trace) fire(e Event) error {
+func (t *Trace) checkTimer(e Event) error {
 	if len(e.Timers) != 1 || len(t.timers) == 0 || e.Timers[0] != t.timers[0] || e.At < t.timers[0].Deadline {
 		return errors.New("unexpected timer firing")
 	}
-	timer := heap.Pop(&t.timers).(Timer)
-	n := &t.Nodes[timer.Invocation-1]
-	t.Status, t.WakeAt = "running", 0
+	if len(t.signals) != 0 && t.signals[0].Deadline <= t.timers[0].Deadline {
+		return errors.New("timer fired before a due signal")
+	}
+	n := &t.Nodes[e.Timers[0].Invocation-1]
 	if n.Kind == "timer" {
 		if len(e.Attempts) != 0 {
 			return errors.New("unexpected attempt for sleep")
 		}
-		n.Status, n.EndedAt = "passed", e.At
-		n.DurationUs = e.At - n.StartedAt
 		return nil
 	}
 	if len(e.Attempts) != 1 || e.Attempts[0].Invocation != n.ID {
 		return errors.New("missing retry dispatch")
 	}
+	return t.checkAttempt(n, e.Attempts[0])
+}
+
+func (t *Trace) fire(e Event) {
+	timer := heap.Pop(&t.timers).(Timer)
+	n := &t.Nodes[timer.Invocation-1]
+	if n.Kind == "timer" {
+		n.Status = "passed"
+		n.endWait(e.At)
+		return
+	}
 	n.Status, n.Deadline = "pending", 0
-	return t.dispatch(e.Attempts, e.At, e.Queued)
+	t.startAttempt(n, e.Attempts[0], e.At, e.Queued)
 }

@@ -147,6 +147,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	}
 	mux.HandleFunc("GET /api/cluster", c.snapshot)
 	mux.HandleFunc("POST /api/submit", c.submission)
+	mux.HandleFunc("POST /api/signal", c.signal)
 	mux.HandleFunc("POST /api/control", func(w http.ResponseWriter, r *http.Request) {
 		var op change
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&op); err != nil {

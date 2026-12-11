@@ -52,6 +52,11 @@ func versionForRun(ctx context.Context, run *engine.Run) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		// The cached History adapter below would hide the store's optional
+		// inbox when a resumed execution reaches a live signal wait.
+		if run.Signals == nil {
+			run.Signals, _ = run.History.(engine.SignalReader)
+		}
 		run.History = loadedHistory{run.History, events}
 		if len(events) != 0 && strings.HasPrefix(events[0].Definition, legacyVersion+":") {
 			if run.ExpectedVersion != 0 {

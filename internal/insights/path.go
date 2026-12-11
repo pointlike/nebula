@@ -19,7 +19,7 @@ func (p path) longer(other path) path {
 }
 
 // criticalPath finds the longest execution-weighted dependency chain. Joins,
-// timers and pipeline boundaries carry dependencies but no worker time. Neither
+// waits and pipeline boundaries carry dependencies but no worker time. Neither
 // queue contention nor retry backoff creates a dependency between siblings.
 //
 // IDs follow first demand, not completion: publish(verify()) can be declared
@@ -77,6 +77,8 @@ func (a *Analysis) criticalPath(nodes []engine.Node, events []engine.Event, obse
 		}
 		// Only consume fields that engine.Inspect applied and validated.
 		switch e.Kind {
+		case engine.Signaled:
+			settle(e.Signal.Invocation)
 		case engine.Fired:
 			if len(e.Attempts) == 0 {
 				settle(e.Timers[0].Invocation)

@@ -152,6 +152,11 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, portabl
 			return nil, err
 		}
 	}
+	if p.events && run.ID != "" {
+		if err := vm.GlobalObject().DefineDataProperty("__nebulaRunID", vm.ToValue(run.ID), sobek.FLAG_FALSE, sobek.FLAG_FALSE, sobek.FLAG_FALSE); err != nil {
+			return nil, err
+		}
+	}
 	var lastID engine.ID
 	pending := make(map[engine.ID]reply)
 	if err := vm.Set("__nebulaScope", func(call sobek.FunctionCall) sobek.Value {

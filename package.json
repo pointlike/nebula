@@ -6,6 +6,7 @@
     ".": "./sdk/index.ts",
     "./build": "./sdk/build.ts",
     "./connector": "./sdk/connector.ts",
+    "./events": "./sdk/events.ts",
     "./project": "./sdk/project.ts",
     "./telemetry": "./sdk/telemetry.ts",
     "./testing": "./sdk/testing.ts"

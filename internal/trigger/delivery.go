@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"nebula/internal/orchestration"
 	"nebula/internal/schedule"
 )
 
@@ -55,20 +56,25 @@ func (s *Store) History(ctx context.Context, id string) ([]Delivery, error) {
 
 type SourceEvent struct {
 	Receipt
-	ID         string     `json:"id"`
-	Type       string     `json:"type"`
-	Version    int64      `json:"version"`
-	ReceivedAt int64      `json:"receivedAt"`
-	Duplicates int        `json:"duplicates"`
-	Deliveries []Delivery `json:"deliveries"`
+	ID         string                     `json:"id"`
+	Type       string                     `json:"type"`
+	Version    int64                      `json:"version"`
+	ReceivedAt int64                      `json:"receivedAt"`
+	Duplicates int                        `json:"duplicates"`
+	Signal     *orchestration.SignalRoute `json:"signal,omitempty"`
+	Deliveries []Delivery                 `json:"deliveries"`
 }
 
 // Two indexed reads, regardless of the number of receipts or subscriptions.
 // Neither query reads the private event payload.
 func (s *Store) SourceHistory(ctx context.Context, id string) ([]SourceEvent, error) {
+	// A route was applied atomically at intake. Read that version's
+	// destination, not the current source, even after a republish.
 	rows, err := s.db.QueryContext(ctx, `SELECT receipt,event_id,type,version,received,duplicates,
-		CASE WHEN remaining>0 THEN 'pending' WHEN type='' THEN 'ignored' ELSE 'processed' END
-		FROM source_events WHERE source_id=? ORDER BY received DESC LIMIT 100`, id)
+		CASE WHEN remaining>0 THEN 'pending' WHEN type='' THEN 'ignored' ELSE 'processed' END,
+		json_extract(CAST(c.spec AS TEXT),'$.signals."'||e.type||'"')
+		FROM source_events e JOIN trigger_configs c ON c.hash=e.config
+		WHERE source_id=? ORDER BY received DESC LIMIT 100`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -78,8 +84,14 @@ func (s *Store) SourceHistory(ctx context.Context, id string) ([]SourceEvent, er
 	index := map[string]int{}
 	for rows.Next() {
 		e := SourceEvent{Deliveries: []Delivery{}}
-		if err := rows.Scan(&e.ReceiptID, &e.ID, &e.Type, &e.Version, &e.ReceivedAt, &e.Duplicates, &e.Status); err != nil {
+		var route []byte
+		if err := rows.Scan(&e.ReceiptID, &e.ID, &e.Type, &e.Version, &e.ReceivedAt, &e.Duplicates, &e.Status, &route); err != nil {
 			return nil, err
+		}
+		if route != nil {
+			if err := json.Unmarshal(route, &e.Signal); err != nil {
+				return nil, err
+			}
 		}
 		index[e.ReceiptID] = len(out)
 		ids = append(ids, e.ReceiptID)

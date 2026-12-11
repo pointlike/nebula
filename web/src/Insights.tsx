@@ -3,7 +3,7 @@ import { Activity, ArrowRight, ChartSpline, CircleAlert, History, Layers3 } from
 import { href, short, type Identity } from "./catalog"
 import { dateTime, duration, request, size, Status, type Run } from "./model"
 import { analysisHref } from "./insightRoutes"
-import { DataTable, Measures, number, Report, runHref, Trend } from "./InsightUI"
+import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary, Trend } from "./InsightUI"
 import { Comparison, RunAnalysis } from "./RunAnalysis"
 import "./insights.css"
 
@@ -14,7 +14,7 @@ type Stats = {
 }
 type Alert = { kind: string; message: string }
 type Overview = {
-  from: number; to: number; totals: Stats; series: (Stats & { at: number })[]
+  from: number; to: number; totals: Stats & SignalStats; series: (Stats & { at: number })[]
   alerts?: Alert[]
   pipelines: (Stats & Identity)[]; steps: (Stats & { name: string })[]
   recent: (Identity & { id: string; revision: string; status: string; startedAt: number; durationUs: number })[]
@@ -117,6 +117,7 @@ function OverviewView(p: { data: Overview; pipe?: Identity; coordinator?: boolea
         ["Median duration", duration(t.p50Us), `P95 ${duration(t.p95Us)} · P99 ${duration(t.p99Us)}`],
         ["Total execution", duration(t.executionUs), `${duration(t.queueUs)} queued`],
       ]} />
+      <SignalSummary stats={t} />
       <div class="trend-pair">
         <Trend title="Run outcomes" rows={series || []} stacked lines={[
           ["Passed", "green", s => s.passed], ["Failed", "red", s => s.failed], ["Canceled", "line", s => s.canceled],

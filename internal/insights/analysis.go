@@ -13,11 +13,15 @@ type Identity struct {
 	Revision string `json:"revision"`
 }
 
-// Work counts physical work, including failed attempts. It can exceed elapsed
-// time for parallel runs. Missing measurements are distinct from measured zero.
+// Work counts physical work, including failed attempts, and separately
+// accounts for external waits. Sums can exceed elapsed time for parallel
+// runs. Missing measurements are distinct from measured zero.
 type Work struct {
 	QueueUs         int64  `json:"queueUs"`
 	ExecutionUs     int64  `json:"executionUs"`
+	SignalWaitUs    int64  `json:"signalWaitUs,omitempty"`
+	SignalsReceived int    `json:"signalsReceived,omitempty"`
+	SignalsTimedOut int    `json:"signalsTimedOut,omitempty"`
 	Retries         int    `json:"retries"`
 	Preemptions     int    `json:"preemptions"`
 	CPUUs           *int64 `json:"cpuUs,omitempty"`
@@ -72,6 +76,9 @@ func sum(dst **int64, value *int64) {
 func (w *Work) add(v Work) {
 	w.QueueUs += v.QueueUs
 	w.ExecutionUs += v.ExecutionUs
+	w.SignalWaitUs += v.SignalWaitUs
+	w.SignalsReceived += v.SignalsReceived
+	w.SignalsTimedOut += v.SignalsTimedOut
 	w.Retries += v.Retries
 	w.Preemptions += v.Preemptions
 	sum(&w.CPUUs, v.CPUUs)
@@ -124,6 +131,18 @@ func summarize(id string, identity Identity, trace engine.Trace) Analysis {
 		n := &trace.Nodes[i]
 		if n.Kind == "pipeline" {
 			prefix[n.ID] = prefix[n.Parent] + escape.Replace(n.Name) + "/"
+			continue
+		}
+		if n.Kind == "signal" {
+			if n.Timing != nil {
+				a.SignalWaitUs += n.DurationUs
+			}
+			switch n.SignalStatus {
+			case "received":
+				a.SignalsReceived++
+			case "timeout":
+				a.SignalsTimedOut++
+			}
 			continue
 		}
 		if n.Kind != "step" {

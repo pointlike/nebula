@@ -93,10 +93,12 @@ type Event struct {
 	At         int64  `json:"at,omitempty"`
 	Definition string `json:"definition,omitempty"`
 	Changes
-	Authorizations []Authorization `json:"authorizations,omitempty"`
-	Queued         bool            `json:"queued,omitempty"` // A fired retry requires separate authorization.
-	Timers         []Timer         `json:"timers,omitempty"`
-	WakeAt         int64           `json:"wakeAt,omitempty"`
+	Authorizations []Authorization   `json:"authorizations,omitempty"`
+	Queued         bool              `json:"queued,omitempty"` // A fired retry requires separate authorization.
+	Timers         []Timer           `json:"timers,omitempty"`
+	Signals        []SignalWait      `json:"signals,omitempty"`
+	Signal         *SignalResolution `json:"signal,omitempty"`
+	WakeAt         int64             `json:"wakeAt,omitempty"`
 	// Adapter data is private and is never part of the journal.
 	ResumeKey  string    `json:"-"`
 	ResumeData []byte    `json:"-"`
@@ -120,6 +122,7 @@ const (
 	Completed  = "completed"
 	Waiting    = "waiting"
 	Fired      = "fired"
+	Signaled   = "signaled"
 	Finished   = "finished"
 	Canceled   = "canceled"
 )
@@ -197,7 +200,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 		want := EventAt(j.past, j.version)
 		if want.Kind != event.Kind || want.Definition != event.Definition ||
 			want.Queued != event.Queued || !slices.Equal(want.Authorizations, event.Authorizations) ||
-			want.WakeAt != event.WakeAt || !slices.Equal(want.Timers, event.Timers) ||
+			want.WakeAt != event.WakeAt || !slices.Equal(want.Timers, event.Timers) || !slices.Equal(want.Signals, event.Signals) ||
 			want.OutputHash != event.OutputHash || want.Failure != event.Failure ||
 			!slices.EqualFunc(want.Attempts, event.Attempts, sameAttempt) || !slices.Equal(want.Settled, event.Settled) ||
 			!slices.EqualFunc(want.Observations, event.Observations, sameObservation) ||
@@ -208,7 +211,12 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 	} else if j.store != nil && event.At == 0 {
 		event.At = time.Now().UnixMicro()
 	}
-	if err := j.trace.apply(event); err != nil {
+	claim := j.store != nil && !j.replaying() && (event.Kind == Fired || event.Kind == Signaled)
+	if claim {
+		if err := j.trace.checkWake(event); err != nil {
+			return err
+		}
+	} else if err := j.trace.apply(event); err != nil {
 		return err
 	}
 	// Only authorizations (including legacy dispatches) fence recovery.
@@ -241,6 +249,9 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 		event.Private = j.private
 		if err := j.store.Append(ctx, j.id, j.version, event); err != nil {
 			return fmt.Errorf("record %s for run %q: %w", event.Kind, j.id, err)
+		}
+		if claim {
+			j.trace.applyWake(event)
 		}
 		for _, result := range event.Results {
 			if ack := j.committed[result.Invocation]; ack != nil {

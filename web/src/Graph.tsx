@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { Maximize, Minus, Plus, Zap } from "lucide-solid"
-import { elapsed, label, time, Selection, Status, Step, StepIcon } from "./model"
+import { elapsed, label, signalLabel, stepStatus, stepTitle, time, Selection, Status, Step, StepIcon } from "./model"
 
 // IDs are in topological order. Assign each invocation to the first column
 // after its dependencies, then center the columns on a common axis.
@@ -102,19 +102,21 @@ export function Graph(p: Selection) {
           </g>
         </svg>
         <For each={dag().cards}>{({ x, y, node }) =>
-          <button class="node" aria-pressed={p.selected === node.id} title={`${node.name} · ${label(node.status)}`}
+          <button class="node" aria-pressed={p.selected === node.id} title={stepTitle(node)}
             style={{ left: `${x}px`, top: `${y}px`, width: `${dag().cardWidth}px`, height: `${dag().cardHeight}px` }}
             onClick={() => p.select(node.id)}>
             <StepIcon node={node} />
             <div class="node-label">
               <strong>{node.name}</strong>
               <small>
-                <Show when={node.cache?.status === "hit"}><Zap />Cached · </Show>
-                {node.status === "waiting" && node.deadline ? `${node.kind === "timer" ? "Due" : "Retry"} ${time(node.deadline)}` :
-                  node.startedAt ? elapsed(node, p.now) : node.kind === "step" ? label(node.status) : label(node.kind)}
+                <Show when={node.kind !== "signal"} fallback={signalLabel(node)}>
+                  <Show when={node.cache?.status === "hit"}><Zap />Cached · </Show>
+                  {node.status === "waiting" && node.deadline ? `${node.kind === "timer" ? "Due" : "Retry"} ${time(node.deadline)}` :
+                    node.startedAt ? elapsed(node, p.now) : node.kind === "step" ? label(node.status) : label(node.kind)}
+                </Show>
               </small>
             </div>
-            <Status value={node.status} />
+            <Status value={stepStatus(node)} />
           </button>
         }</For>
       </div>

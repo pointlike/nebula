@@ -6,6 +6,7 @@ export const handler = Symbol("handler")
 // Sobek supplies hook functions on a fresh VM. In Node the test adapter
 // installs one async-context lookup; no run or mock registry is global.
 export type Host = {
+  runId: string
   resolve: ReturnType<typeof createResolver>
   tasks: WeakMap<Task<unknown>, Task<unknown>>
   scope: (next?: number) => number
@@ -28,6 +29,7 @@ function current() {
 }
 
 export const hooks = {
+  get __nebulaRunID() { return runtime.current()?.runId },
   __nebulaSchedule(id: number, options: string) { current().schedule(id, options) },
   __nebulaPolicy(_options: string) { /* admission belongs to the coordinator */ },
   get __nebulaScope() { return current().scope },

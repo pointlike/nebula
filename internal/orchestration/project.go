@@ -18,6 +18,14 @@ import (
 	"github.com/grafana/sobek"
 )
 
+// SignalRoute fixes the destination in code. Only the run, correlation key
+// and data come from the normalized event.
+type SignalRoute struct {
+	Name     string `json:"name"`
+	Pipeline string `json:"pipeline"`
+	Signal   string `json:"signal"`
+}
+
 // SourceSpec contains a verification policy, never the credential itself.
 // Only dynamic sources need to enter the project VM after authentication.
 type SourceSpec struct {
@@ -36,6 +44,9 @@ type SourceSpec struct {
 	Headers          []string `json:"headers,omitempty"`
 	Events           []string `json:"events,omitempty"`
 	Dynamic          bool     `json:"dynamic,omitempty"`
+	// Indexed by event type. A route edit versions the source along with
+	// its verification policy, even for static sources with no project VM.
+	Signals map[string]SignalRoute `json:"signals,omitempty"`
 }
 
 type TriggerSpec struct {
@@ -74,20 +85,21 @@ const ProjectEntry = "nebula.ts"
 //go:embed project.ts
 var projectSource string
 
+//go:embed v5/project.ts
+var projectSourceV5 string
+
 //go:embed v4/project.ts
-var previousProjectSource string
+var projectSourceV4 string
 
 // Keep both inputs to the project bundle pinned for pending deliveries.
 type projectSDK struct{ exports, source string }
 
-var currentProjectSDK = projectSDK{
-	`export { project, schedule, interval, webhook, git, onSuccess, onCompletion, source, defineWebhookProvider } from "./project.ts"`,
-	projectSource,
-}
+const projectExports = `export { project, schedule, interval, webhook, git, onSuccess, onCompletion, source, defineWebhookProvider } from "./project.ts"`
 
-var previousProjectSDK = projectSDK{
-	`export { project, schedule, interval, webhook, git, onSuccess, onCompletion } from "./project.ts"`,
-	previousProjectSource,
+var projectSDKs = [...]projectSDK{
+	{projectExports, projectSource},
+	{projectExports, projectSourceV5},
+	{`export { project, schedule, interval, webhook, git, onSuccess, onCompletion } from "./project.ts"`, projectSourceV4},
 }
 
 // The project entry imports ordinary modules through a virtual re-export.
@@ -160,7 +172,7 @@ func CaptureProject(ctx context.Context, tree fs.FS) (Snapshot, ProjectDefinitio
 		return Snapshot{}, ProjectDefinition{}, err
 	}
 	m := moduleLoader{fsys: tree, entry: ProjectEntry, source: source, imports: new(sync.Map)}
-	p, err := m.bundleProject(currentProjectSDK)
+	p, err := m.bundleProject(projectSDKs[0])
 	if err != nil {
 		return Snapshot{}, ProjectDefinition{}, err
 	}
@@ -219,7 +231,7 @@ func (s Snapshot) compileProject(ctx context.Context) (*Program, error) {
 		return nil, err
 	}
 	m := moduleLoader{entry: ProjectEntry, source: source, sources: s.Sources, imports: new(sync.Map)}
-	p, err := m.bundleProject(currentProjectSDK)
+	p, err := m.bundleProject(projectSDKs[0])
 	if err != nil {
 		return nil, err
 	}
@@ -234,11 +246,16 @@ func (s Snapshot) compileProject(ctx context.Context) (*Program, error) {
 	if s.Digest != "" && s.Digest != digest {
 		// Never silently upgrade a saved callback. Only an exact match
 		// against the same captured module graph can use the older SDK.
-		p, err = m.bundleProject(previousProjectSDK)
-		if err != nil || s.Digest != hex.EncodeToString(p.digest[:]) {
+		for _, sdk := range projectSDKs[1:] {
+			previous, err := m.bundleProject(sdk)
+			if err == nil && s.Digest == hex.EncodeToString(previous.digest[:]) {
+				p, digest = previous, s.Digest
+				break
+			}
+		}
+		if digest != s.Digest {
 			return nil, errors.New("project digest mismatch: sources, compiler or SDK changed")
 		}
-		digest = s.Digest
 	}
 	if size <= 512<<10 {
 		projectCache[int(digest[0])%len(projectCache)].Store(&cachedProject{digest, maps.Clone(s.Sources), p})

@@ -27,12 +27,14 @@ export type Trigger = TriggerConfig & {
   id: string; version: number; owner: "code" | "dashboard"
   nextAt?: number; dynamic?: boolean; secretReady?: boolean; error?: string; stream?: string
 }
+export type SignalRoute = { name: string; pipeline: string; signal: string }
 export type Source = {
   id: string; project: string; name: string; kind: "external" | "webhook"; version: number; paused: boolean
   secretEnv: string; secretReady: boolean; authentication: keyof typeof auth; provider?: string
   header?: string; prefix?: string; deliveryHeader?: string; eventHeader?: string; headers?: string[]; events?: string[]
   encoding?: "hex" | "base64"; timestampHeader?: string; toleranceSeconds?: number
   pending: number; pendingBytes: number; subscriptions: string[]; lastReceivedAt?: number
+  signals?: Record<string, SignalRoute>
 }
 export type Delivery = {
   id: string; triggerId: string; version: number; receivedAt: number; scheduledAt?: number

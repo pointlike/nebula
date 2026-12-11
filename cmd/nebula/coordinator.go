@@ -288,13 +288,10 @@ func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
 		err = c.cancelPending(r.ID, ctx.Err())
 	}
 	c.logRun(r.ID, err)
-	// Keep the inbox through suspension: a crash can follow a Fired
-	// claim before its next ready attempt gets a chance to run.
+	// Keep the submission through suspension: a crash can follow a timer
+	// or signal claim before its next ready attempt gets a chance to run.
 	if errors.As(err, &waiting) {
-		select {
-		case c.wake <- struct{}{}:
-		default:
-		}
+		c.notifyWake()
 		return err
 	}
 	if err == nil {
@@ -484,6 +481,15 @@ func (c *coordinator) recover() error {
 	return nil
 }
 
+// A hint only: the durable index is also checked after a restart and for
+// writers in other processes. Coalesce bursts without blocking producers.
+func (c *coordinator) notifyWake() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (c *coordinator) watch() error {
 	for c.ctx.Err() == nil {
 		w, err := c.store.NextWake(c.ctx, c.profile.ResumeKey)
@@ -497,7 +503,7 @@ func (c *coordinator) watch() error {
 			if err == nil {
 				_, err = c.launch(w.ID, s, admission{resume: true, version: w.Version})
 			}
-			// The firing deletes this version. Delay stale candidates without
+			// A resolution deletes this version. Delay stale candidates without
 			// blocking an unrelated run behind a slow worker.
 			if err == nil || errors.Is(err, engine.ErrConflict) {
 				delay = 250 * time.Millisecond

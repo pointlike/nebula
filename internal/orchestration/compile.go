@@ -23,6 +23,7 @@ type Program struct {
 	code      *sobek.Program
 	digest    [sha256.Size]byte
 	telemetry bool
+	events    bool
 
 	// v1 pinned the exact entry spelling and used a single source file.
 	filename string
@@ -98,12 +99,17 @@ func compile(fsys fs.FS, entry, filename, source string) (*Program, error) {
 func (modules moduleLoader) bundle() (*Program, error) {
 	// Keep the runtime globals of existing pipelines unchanged as well as
 	// their bundle bytes. esbuild can load transitive imports concurrently.
-	var telemetry atomic.Bool
+	var telemetry, events atomic.Bool
 	plugin := api.Plugin{Name: "nebula", Setup: func(build api.PluginBuild) {
 		build.OnResolve(api.OnResolveOptions{Filter: ".*"}, modules.resolve)
 		build.OnLoad(api.OnLoadOptions{Filter: ".*"}, func(a api.OnLoadArgs) (api.OnLoadResult, error) {
-			if a.Namespace == "sdk" && a.Path == telemetryModule {
-				telemetry.Store(true)
+			if a.Namespace == "sdk" {
+				switch a.Path {
+				case telemetryModule:
+					telemetry.Store(true)
+				case eventsModule:
+					events.Store(true)
+				}
 			}
 			return modules.load(a)
 		})
@@ -119,6 +125,7 @@ func (modules moduleLoader) bundle() (*Program, error) {
 		return nil, err
 	}
 	p.telemetry = telemetry.Load()
+	p.events = events.Load()
 	return p, nil
 }
 

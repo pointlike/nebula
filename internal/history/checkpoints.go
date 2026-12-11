@@ -35,6 +35,27 @@ func hash(b []byte) string {
 // delivery order, followed by any terminal error. Never mutate the live event.
 func split(e engine.Event) ([]byte, payloads, error) {
 	var values payloads
+	if e.Kind == engine.Signaled || e.Signal != nil {
+		// A receipt is always private, even with step previews enabled.
+		// SignalResolution.Data is omitted from the public event by design.
+		r := e.Signal
+		if e.Kind != engine.Signaled || r == nil || r.Invocation <= 0 ||
+			len(e.Results) != 0 || len(e.Attempts) != 0 || e.Failure != "" || e.FailureHash != "" {
+			return nil, payloads{}, ErrSignalInvalid
+		}
+		if r.ReceivedAt == 0 {
+			if r.Data != nil || r.Digest != "" {
+				return nil, payloads{}, ErrSignalInvalid
+			}
+		} else {
+			if len(r.Data) == 0 || hash(r.Data) != r.Digest {
+				return nil, payloads{}, ErrSignalInvalid
+			}
+			values.checkpoint = r.Data
+		}
+		body, err := json.Marshal(e)
+		return body, values, err
+	}
 	var preview previews
 	if slices.ContainsFunc(e.Attempts, func(a engine.Attempt) bool { return len(a.Input) != 0 }) {
 		e.Attempts = slices.Clone(e.Attempts)
@@ -108,7 +129,8 @@ func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
 	defer rows.Close()
 	for i := range events {
 		e := &events[i]
-		if e.FailureHash == "" && !slices.ContainsFunc(e.Results, func(r engine.Result) bool { return r.Checkpoint != nil }) {
+		if (e.Signal == nil || e.Signal.ReceivedAt == 0) && e.FailureHash == "" &&
+			!slices.ContainsFunc(e.Results, func(r engine.Result) bool { return r.Checkpoint != nil }) {
 			continue // Includes legacy inline results.
 		}
 		if !rows.Next() {
@@ -133,6 +155,13 @@ func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
 }
 
 func restore(e *engine.Event, b []byte) bool {
+	if e.Signal != nil {
+		if len(b) == 0 || hash(b) != e.Signal.Digest {
+			return false
+		}
+		e.Signal.Data = b
+		return true
+	}
 	for i := range e.Results {
 		r := &e.Results[i]
 		c := r.Checkpoint

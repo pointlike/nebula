@@ -21,10 +21,12 @@ type Trace struct {
 	EndedAt    int64    `json:"endedAt,omitempty"`
 	DurationUs int64    `json:"durationUs,omitempty"`
 
-	WakeAt  int64 `json:"wakeAt,omitempty"`
-	timers  timers
-	pending int
-	queued  int
+	WakeAt     int64 `json:"wakeAt,omitempty"`
+	timers     timers
+	signals    timers
+	signalKeys signalKeys
+	pending    int
+	queued     int
 }
 
 type AttemptDetail struct {
@@ -46,6 +48,8 @@ type Node struct {
 	Agent        string             `json:"agent,omitempty"`
 	AuthorizedAt int64              `json:"authorizedAt,omitempty"`
 	Deadline     int64              `json:"deadline,omitempty"`
+	SignalKey    string             `json:"signalKey,omitempty"`
+	SignalStatus string             `json:"signalStatus,omitempty"`
 	Retry        *Retry             `json:"retry,omitempty"`
 	History      []AttemptDetail    `json:"history,omitempty"`
 	Usage        *resource.Usage    `json:"usage,omitempty"`
@@ -77,24 +81,56 @@ func Inspect(events []Event) (Trace, error) {
 	return t, nil
 }
 
+// A wake competes with new receipts even after the journal version has
+// been checked. Keep validation read-only until its claim succeeds.
+func (t *Trace) checkWake(e Event) error {
+	if (t.Status != "running" && t.Status != Waiting) || len(e.Signals) != 0 {
+		return fmt.Errorf("unexpected %s event", e.Kind)
+	}
+	if e.Kind == Signaled {
+		return t.checkSignal(e)
+	}
+	if e.Signal != nil {
+		return errors.New("unexpected signal metadata on timer firing")
+	}
+	return t.checkTimer(e)
+}
+
+func (t *Trace) applyWake(e Event) {
+	t.Status, t.WakeAt = "running", 0
+	if e.Kind == Signaled {
+		t.resolveSignal(e)
+	} else {
+		t.fire(e)
+	}
+}
+
 func (t *Trace) apply(e Event) error {
+	if e.Kind == Fired || e.Kind == Signaled {
+		if err := t.checkWake(e); err != nil {
+			return err
+		}
+		t.applyWake(e)
+		return nil
+	}
+	if e.Signal != nil || (len(e.Signals) != 0 && e.Kind != Ready && e.Kind != Dispatched) {
+		return fmt.Errorf("unexpected signal metadata on %s event", e.Kind)
+	}
 	if t.Status == "" && e.Kind == Started {
 		t.Status = "running"
 		t.StartedAt = e.At
 		return nil
 	}
-	if t.Status != "running" && !(t.Status == Waiting && (e.Kind == Fired || e.Kind == Canceled)) {
+	if t.Status != "running" && !(t.Status == Waiting && e.Kind == Canceled) {
 		return fmt.Errorf("unexpected %s event", e.Kind)
 	}
 	switch e.Kind {
 	case Waiting:
-		if t.pending != 0 || len(t.timers) == 0 || t.timers[0].Deadline != e.WakeAt {
+		if t.pending != 0 || !t.hasWaits() || t.deadline() != e.WakeAt {
 			return errors.New("unexpected suspension")
 		}
 		t.Status, t.WakeAt = Waiting, e.WakeAt
 		return nil
-	case Fired:
-		return t.fire(e)
 	case Completed:
 		if len(e.Results) == 0 {
 			return errors.New("empty completion")
@@ -111,17 +147,22 @@ func (t *Trace) apply(e Event) error {
 				return err
 			}
 		}
-		if len(e.Timers) > 0 && len(e.Attempts) == 0 {
+		for _, wait := range e.Signals {
+			if err := t.registerSignal(wait, e.At); err != nil {
+				return err
+			}
+		}
+		if (len(e.Timers) > 0 || len(e.Signals) > 0) && len(e.Attempts) == 0 {
 			return nil
 		}
 		return t.dispatch(e.Attempts, e.At, e.Kind == Ready)
 	case Advanced:
-		if (t.pending == 0 && len(t.timers) == 0) || (len(e.Invocations) == 0 && len(e.Settled) == 0 && len(e.Observations) == 0) {
+		if (t.pending == 0 && !t.hasWaits()) || (len(e.Invocations) == 0 && len(e.Settled) == 0 && len(e.Observations) == 0) {
 			return errors.New("unexpected orchestration changes")
 		}
 		return t.update(e.Changes)
 	case Finished, Canceled:
-		if len(e.Results) != t.pending-t.queued || (e.Kind == Finished && e.Failure == "" && (t.pending != 0 || len(t.timers) != 0)) {
+		if len(e.Results) != t.pending-t.queued || (e.Kind == Finished && e.Failure == "" && (t.pending != 0 || t.hasWaits())) {
 			return errors.New("missing or mismatched attempt results")
 		}
 		if err := t.complete(e); err != nil {
@@ -131,7 +172,7 @@ func (t *Trace) apply(e Event) error {
 			return err
 		}
 		t.WakeAt = 0
-		t.timers = nil
+		t.timers, t.signals, t.signalKeys = nil, nil, nil
 		t.pending, t.queued = 0, 0
 		t.EndedAt, t.Failure = e.At, e.Issue
 		if t.StartedAt != 0 {
@@ -145,8 +186,14 @@ func (t *Trace) apply(e Event) error {
 				t.Status, status = Canceled, Canceled
 			}
 			for i := range t.Nodes {
-				if t.Nodes[i].Status == Ready || t.Nodes[i].Status == "pending" || t.Nodes[i].Status == Waiting {
-					t.Nodes[i].Status, t.Nodes[i].Deadline = status, 0
+				n := &t.Nodes[i]
+				if n.Status == Ready || n.Status == "pending" || n.Status == Waiting {
+					if n.Kind == "signal" && n.Status == Waiting {
+						n.endWait(e.At)
+					} else {
+						n.Deadline = 0
+					}
+					n.Status = status
 				}
 			}
 		}
@@ -162,7 +209,7 @@ func (t *Trace) update(changes Changes) error {
 		if v.ID != ID(len(t.Nodes)+1) || v.Name == "" || v.Parent < 0 || v.Parent >= v.ID {
 			return fmt.Errorf("invalid invocation %d", v.ID)
 		}
-		if v.Kind != "step" && v.Kind != "pipeline" && v.Kind != "join" && v.Kind != "timer" {
+		if v.Kind != "step" && v.Kind != "pipeline" && v.Kind != "join" && v.Kind != "timer" && v.Kind != "signal" {
 			return fmt.Errorf("unknown invocation kind %q", v.Kind)
 		}
 		if v.Parent != 0 && t.Nodes[v.Parent-1].Kind != "pipeline" {
@@ -185,7 +232,7 @@ func (t *Trace) update(changes Changes) error {
 			return fmt.Errorf("invalid status for invocation %d", s.ID)
 		}
 		kind := t.Nodes[s.ID-1].Kind
-		if s.Status == "passed" && (kind == "step" || kind == "timer") {
+		if s.Status == "passed" && (kind == "step" || kind == "timer" || kind == "signal") {
 			return fmt.Errorf("%s %d cannot succeed without a result", kind, s.ID)
 		}
 		t.Nodes[s.ID-1].Status = s.Status
@@ -216,43 +263,57 @@ func (t *Trace) dispatch(attempts []Attempt, at int64, queued bool) error {
 			return fmt.Errorf("unknown invocation %d", a.Invocation)
 		}
 		n := &t.Nodes[a.Invocation-1]
-		if n.Kind != "step" || n.Status != "pending" || a.Number != n.Attempts+1 {
+		if n.Status != "pending" {
 			return fmt.Errorf("unexpected attempt for invocation %d", n.ID)
 		}
-		if err := t.ready(n); err != nil {
+		if err := t.checkAttempt(n, a); err != nil {
 			return err
 		}
-		if a.Options != nil {
-			if err := a.Options.Validate(); err != nil {
-				return err
-			}
-		}
-		if a.Number > 1 && !sameOptions(n.Options, a.Options) {
-			return fmt.Errorf("changed retry scheduling for invocation %d", n.ID)
-		}
-		limit := 1
-		if n.Retry != nil {
-			limit = n.Retry.Attempts
-		}
-		if !a.Retry.valid() || (a.Number > 1 && (a.Number > limit+n.Preemptions || (n.Retry == nil) != (a.Retry == nil) || n.Retry != nil && *n.Retry != *a.Retry)) {
-			return fmt.Errorf("invalid retry policy for invocation %d", n.ID)
-		}
-		if a.Number > 1 {
-			n.Error, n.Failure, n.Timing, n.Cache = "", nil, nil, nil
-			n.Usage = nil
-			n.QueueUs, n.DurationUs = 0, 0
-		}
-		n.Retry, n.Options = a.Retry, a.Options
-		n.Agent, n.AuthorizedAt = "", 0
-		n.Status, n.Attempts = "dispatched", a.Number
-		n.QueuedAt = at
-		if queued {
-			n.Status = Ready
-			t.queued++
+		t.startAttempt(n, a, at, queued)
+	}
+	return nil
+}
+
+func (t *Trace) checkAttempt(n *Node, a Attempt) error {
+	if n.Kind != "step" || a.Number != n.Attempts+1 {
+		return fmt.Errorf("unexpected attempt for invocation %d", n.ID)
+	}
+	if err := t.ready(n); err != nil {
+		return err
+	}
+	if a.Options != nil {
+		if err := a.Options.Validate(); err != nil {
+			return err
 		}
 	}
-	t.pending += len(attempts)
+	if a.Number > 1 && !sameOptions(n.Options, a.Options) {
+		return fmt.Errorf("changed retry scheduling for invocation %d", n.ID)
+	}
+	limit := 1
+	if n.Retry != nil {
+		limit = n.Retry.Attempts
+	}
+	if !a.Retry.valid() || (a.Number > 1 && (a.Number > limit+n.Preemptions || (n.Retry == nil) != (a.Retry == nil) || n.Retry != nil && *n.Retry != *a.Retry)) {
+		return fmt.Errorf("invalid retry policy for invocation %d", n.ID)
+	}
 	return nil
+}
+
+func (t *Trace) startAttempt(n *Node, a Attempt, at int64, queued bool) {
+	if a.Number > 1 {
+		n.Error, n.Failure, n.Timing, n.Cache = "", nil, nil, nil
+		n.Usage = nil
+		n.QueueUs, n.DurationUs = 0, 0
+	}
+	n.Retry, n.Options = a.Retry, a.Options
+	n.Agent, n.AuthorizedAt = "", 0
+	n.Status, n.Attempts = "dispatched", a.Number
+	n.QueuedAt = at
+	if queued {
+		n.Status = Ready
+		t.queued++
+	}
+	t.pending++
 }
 
 func (t *Trace) authorize(e Event) error {

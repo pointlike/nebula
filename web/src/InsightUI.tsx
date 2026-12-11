@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
-import { RefreshCw } from "lucide-solid"
-import { dateTime, request, time } from "./model"
+import { Radio, RefreshCw } from "lucide-solid"
+import { dateTime, duration, request, time } from "./model"
 
 export const runHref = (id: string) => `#${encodeURIComponent(id)}`
 const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 })
@@ -54,6 +54,19 @@ export function Measures(p: { items: [string, JSX.Element, JSX.Element?][] }) {
       <dt>{name}</dt><dd>{value}</dd><Show when={hint}><p class="hint">{hint}</p></Show>
     </div>}</For>
   </dl>
+}
+
+export type SignalStats = { signalWaitUs?: number; signalsReceived?: number; signalsTimedOut?: number }
+
+export function SignalSummary(p: { stats: SignalStats }) {
+  const { signalWaitUs = 0, signalsReceived = 0, signalsTimedOut = 0 } = p.stats
+  return <Show when={signalWaitUs || signalsReceived || signalsTimedOut}>
+    <p class="signal-summary" title="Time summed across signal waits, separate from worker execution.">
+      <span><Radio />Total signal wait <strong>{duration(signalWaitUs)}</strong></span>
+      <span><strong>{number(signalsReceived)}</strong> received</span>
+      <span><strong>{number(signalsTimedOut)}</strong> timed out</span>
+    </p>
+  </Show>
 }
 
 export function DataTable<T>(p: {

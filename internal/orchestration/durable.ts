@@ -16,7 +16,7 @@ export type StepOptions<A extends unknown[] = []> = Scheduling<A> & {
 export type Retry = { attempts: number, delayMs: number, maxDelayMs: number, exponential: boolean }
 
 // Keep deadlines representable in both Go durations and JS Unix microseconds.
-function milliseconds(value: Duration): number {
+export function milliseconds(value: Duration): number {
   let ms: number
   if (typeof value === "number") {
     ms = value

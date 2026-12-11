@@ -94,7 +94,9 @@ func (h *observedHistory) Append(ctx context.Context, id string, version int, e 
 	err := h.History.Append(ctx, id, version, e)
 	o.Storage.AppendDuration.Observe(time.Since(start))
 	if err != nil {
-		o.Storage.AppendErrors.Add(1)
+		if !errors.Is(err, engine.ErrSignalChanged) {
+			o.Storage.AppendErrors.Add(1)
+		}
 		return err
 	}
 	if e.Kind == engine.Started {
@@ -106,6 +108,17 @@ func (h *observedHistory) Append(ctx context.Context, id string, version int, e 
 		h.segment.Start, h.segment.Segment = e.At, version+1
 	}
 	h.track(e)
+	if len(e.Signals) > 0 {
+		o.Signals.Registered.Add(uint64(len(e.Signals)))
+	}
+	if e.Kind == engine.Signaled && e.Signal != nil {
+		if e.Signal.ReceivedAt == 0 {
+			o.Signals.TimedOut.Add(1)
+		} else {
+			o.Signals.Received.Add(1)
+			o.Storage.CheckpointBytes.Add(uint64(len(e.Signal.Data)))
+		}
+	}
 	if o.app != nil {
 		for _, m := range e.Observations {
 			if m.Kind != "log" && !o.app.Record(m.Kind, m.Name, m.Value, m.Labels) {

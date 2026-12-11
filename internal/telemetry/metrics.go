@@ -27,6 +27,9 @@ type Metrics struct {
 		PassedLogical, FailedLogical                                     atomic.Uint64
 		Duration, QueueTime                                              Histogram
 	}
+	Signals struct {
+		Registered, Received, TimedOut atomic.Uint64
+	}
 	Sources struct {
 		Accepted, Duplicates, Rejected, Saturated atomic.Uint64
 		Pending, PendingBytes                     atomic.Int64
@@ -53,6 +56,7 @@ type Snapshot struct {
 	Application      []Series          `json:"-"`
 	Runs             RunStats          `json:"runs"`
 	Steps            StepStats         `json:"steps"`
+	Signals          SignalStats       `json:"signals"`
 	Sources          SourceStats       `json:"sources"`
 	Storage          StorageStats      `json:"storage"`
 	HTTP             HTTPStats         `json:"http"`
@@ -89,6 +93,12 @@ type StepStats struct {
 	FailedLogical uint64            `json:"failedLogical"`
 	Duration      HistogramSnapshot `json:"duration"`
 	QueueTime     HistogramSnapshot `json:"queueTime"`
+}
+
+type SignalStats struct {
+	Registered uint64 `json:"registered"`
+	Received   uint64 `json:"received"`
+	TimedOut   uint64 `json:"timedOut"`
 }
 
 type SourceStats struct {
@@ -161,6 +171,10 @@ func (m *Metrics) Snapshot(s *scheduler.Scheduler) Snapshot {
 			Indeterminate: m.Steps.Indeterminate.Load(), CacheHits: m.Steps.CacheHits.Load(),
 			PassedLogical: m.Steps.PassedLogical.Load(), FailedLogical: m.Steps.FailedLogical.Load(),
 			Duration: m.Steps.Duration.Snapshot(), QueueTime: m.Steps.QueueTime.Snapshot(),
+		},
+		Signals: SignalStats{
+			Registered: m.Signals.Registered.Load(),
+			Received:   m.Signals.Received.Load(), TimedOut: m.Signals.TimedOut.Load(),
 		},
 		Sources: SourceStats{
 			Accepted: m.Sources.Accepted.Load(), Duplicates: m.Sources.Duplicates.Load(),

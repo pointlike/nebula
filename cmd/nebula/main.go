@@ -79,6 +79,8 @@ func inputFlag(f *flag.FlagSet) *string {
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "signal":
+			return signalCommand(ctx, args[1:], out, logs)
 		case "insights", "compare":
 			return insightCommand(ctx, args, out, logs)
 		case "publish":
@@ -105,6 +107,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	flags.Usage = func() {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
+		fmt.Fprintln(logs, "       nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")
 		fmt.Fprintln(logs, "       nebula insights [--db PATH] [--since 24h] [--project NAME] [--pipeline NAME] [RUN]")
 		fmt.Fprintln(logs, "       nebula compare [--db PATH] BASELINE CANDIDATE")

@@ -17,6 +17,11 @@ func (s Service) Record(ctx context.Context, run *engine.Run) (context.Context, 
 		progress: make(map[engine.ID]Progress),
 	}
 	run.History, run.Observe = r, r.observe
+	// Recording and exporter wrappers decorate journal writes, not inbox
+	// reads. Keep the optional reader attached across those layers.
+	if run.Signals == nil {
+		run.Signals, _ = s.Store.(engine.SignalReader)
+	}
 	return ctx, func() error {
 		close(r.stop)
 		r.wg.Wait()

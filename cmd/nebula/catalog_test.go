@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,28 +151,10 @@ func TestPublishLaunchAndRerun(t *testing.T) {
 	})
 	base := log.expect(t, "Nebula coordinator: ")
 	const target = "/api/pipelines/demo/test"
+	request := coordinatorQuery(t, ctx, base)
 	query := func(want int, credential, url, body string) string {
 		t.Helper()
-		method := "GET"
-		if body != "" {
-			method = "POST"
-		}
-		req, err := http.NewRequestWithContext(ctx, method, base+url, strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+credential)
-		req.Header.Set("X-Nebula-Action", "schedule")
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		b, err := io.ReadAll(res.Body)
-		if err != nil || res.StatusCode != want {
-			t.Fatalf("%s %s: %d %q %v", credential, url, res.StatusCode, b, err)
-		}
-		return string(b)
+		return request(credential, url, body, want)
 	}
 	publishProject := func() string {
 		t.Helper()

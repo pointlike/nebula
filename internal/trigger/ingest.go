@@ -27,13 +27,15 @@ type Limits struct {
 // Event is the normalized, shared input to all matching subscriptions.
 // The producer ID lives outside the decoder's control.
 type Event struct {
-	Type string          `json:"type"`
-	Data json.RawMessage `json:"data"`
+	Type   string          `json:"type"`
+	Data   json.RawMessage `json:"data"`
+	signal *routedSignal
 }
 
 type Receipt struct {
 	ReceiptID string `json:"receiptId"`
 	Status    string `json:"status"`
+	Signaled  bool   `json:"-"` // wake hint, never part of the producer response
 }
 
 // Decode runs at most once per intake, outside the writer transaction. The
@@ -64,6 +66,13 @@ func (s *Store) Decode(ctx context.Context, src Source, raw json.RawMessage) (Ev
 	}
 	if json.Unmarshal(raw, &e) != nil || len(e.Data) == 0 || !src.accepts(e.Type) {
 		return Event{}, ErrEvent
+	}
+	if route, ok := src.Signals[e.Type]; ok {
+		signal, err := decodeSignal(route, e.Data)
+		if err != nil {
+			return Event{}, err
+		}
+		e.signal = signal
 	}
 	return e, nil
 }
@@ -136,7 +145,7 @@ func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.Raw
 		if err := tx.Commit(); err != nil {
 			return Receipt{}, err
 		}
-		return Receipt{prior, "duplicate"}, nil
+		return Receipt{ReceiptID: prior, Status: "duplicate"}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Receipt{}, err
@@ -156,8 +165,18 @@ func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.Raw
 	if pending >= limits.Events || int64(len(payload)) > limits.Bytes-size {
 		return Receipt{}, ErrSaturated
 	}
-	receipt := id("rcpt_")
 	at := time.Now().UnixMicro()
+	var receipt string
+	var signaled bool
+	if signal := event.signal; signal != nil {
+		receipt = signal.message.ID
+		signaled, err = signal.enqueue(ctx, tx, src.Project, at)
+		if err != nil {
+			return Receipt{}, err
+		}
+	} else {
+		receipt = id("rcpt_")
+	}
 	count, retain, err := route(ctx, tx, src, receipt, event.Type, at)
 	if err != nil {
 		return Receipt{}, err
@@ -186,7 +205,7 @@ func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.Raw
 	if count > 0 {
 		s.Wake()
 	}
-	return Receipt{receipt, "accepted"}, nil
+	return Receipt{ReceiptID: receipt, Status: "accepted", Signaled: signaled}, nil
 }
 
 // Allocate independent delivery fences without copying the event into each

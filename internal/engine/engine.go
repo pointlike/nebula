@@ -123,6 +123,7 @@ type Run struct {
 	ID               string
 	Definition       string
 	History          History
+	Signals          SignalReader // Defaults to History if it implements SignalReader.
 	Resume           bool
 	// ExpectedVersion pins an automatic wake to a specific waiting prefix.
 	ExpectedVersion int
@@ -177,14 +178,15 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 		if ctx.Err() != nil {
 			break
 		}
-		if j.version == len(j.past) && (len(turn.Commands) != 0 || len(j.trace.timers) != 0 || j.trace.queued != 0) {
+		if j.version == len(j.past) && (len(turn.Commands) != 0 || j.trace.hasWaits() || j.trace.queued != 0) {
 			if err := r.checkResume(j.trace.Nodes, turn.Settled); err != nil {
 				return nil, err
 			}
 		}
 		cleanup := j.releaseScopes(r.active, results, turn.Settled)
+		var batch Event
 		if err == nil && cleanup == nil {
-			err = r.validate(j, turn)
+			err = s.validate(turn, &batch)
 		}
 		if err != nil || cleanup != nil || turn.Output != nil {
 			// A rejected root (e.g. Promise.all) can leave other attempts
@@ -198,7 +200,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 
 		var commands []Command
 		if len(turn.Commands) != 0 {
-			commands, err = s.dispatch(ctx, turn)
+			commands, err = s.dispatch(ctx, turn.Commands, &batch)
 			if err != nil {
 				return nil, err
 			}
@@ -216,19 +218,23 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 	return nil, j.cancel(ctx, s.pool.drain())
 }
 
-func (r Run) validate(j *journal, turn Turn) error {
-	pending := j.trace.pending + len(j.trace.timers)
+func (s *execution) validate(turn Turn, batch *Event) error {
+	j, r := s.journal, &s.run
+	pending := j.trace.pending != 0 || j.trace.hasWaits()
 	switch {
-	case turn.Output != nil && (len(turn.Commands) != 0 || pending != 0):
+	case turn.Output != nil && (len(turn.Commands) != 0 || pending):
 		return errors.New("pipeline returned with unjoined work")
-	case turn.Output == nil && len(turn.Commands) == 0 && pending == 0:
+	case turn.Output == nil && len(turn.Commands) == 0 && !pending:
 		return errors.New("pipeline stalled: pending promise with no ready steps")
 	case turn.Output != nil && !json.Valid(turn.Output):
 		return errors.New("pipeline did not return JSON")
 	}
 	// Check the whole batch before dispatch. Replayed commands never need
 	// live handlers, but must still match the original graph and input hashes.
+	batch.Changes = turn.Changes
+	replay := j.replaying() && (j.past[j.version].Kind == Dispatched || j.past[j.version].Kind == Ready)
 	var closed map[ID]bool
+	var keys signalKeys
 	for _, cmd := range turn.Commands {
 		if !json.Valid(cmd.Input) {
 			return fmt.Errorf("invocation %d: invalid JSON input", cmd.ID)
@@ -242,7 +248,29 @@ func (r Run) validate(j *journal, turn Turn) error {
 				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
 			}
 		}
-		if step.Kind == "timer" || (j.replaying() && (j.past[j.version].Kind == Dispatched || j.past[j.version].Kind == Ready)) {
+		if step.Kind == "timer" || step.Kind == "signal" {
+			if batch.At == 0 {
+				batch.At = s.timestamp()
+			}
+			if step.Kind == "timer" {
+				var delay int64
+				if err := json.Unmarshal(cmd.Input, &delay); err != nil || delay < 0 || delay > maxDelayMs {
+					return fmt.Errorf("invalid sleep duration for invocation %d", cmd.ID)
+				}
+				batch.Timers = append(batch.Timers, Timer{cmd.ID, batch.At + 1000*delay})
+				continue
+			}
+			wait, err := r.signalWait(cmd, step.Name, batch.At)
+			if err != nil {
+				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
+			}
+			if err := keys.add(wait, j.trace.signalKeys); err != nil {
+				return err
+			}
+			batch.Signals = append(batch.Signals, wait)
+			continue
+		}
+		if replay {
 			continue
 		}
 		if r.Steps[step.target()] == nil {
@@ -258,6 +286,12 @@ func (r Run) validate(j *journal, turn Turn) error {
 			if err := r.bind(j.trace.Nodes, turn.Invocations, closed, step); err != nil {
 				return err
 			}
+		}
+	}
+	if len(batch.Signals) != 0 && r.Signals == nil {
+		r.Signals, _ = r.History.(SignalReader)
+		if !replay && r.Signals == nil {
+			return errSignalReader
 		}
 	}
 	return nil

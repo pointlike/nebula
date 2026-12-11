@@ -1,6 +1,6 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
-  Ban, Check, Circle, Clock3, Copy, Folder, GitMerge, LoaderCircle, Package,
+  Ban, Check, Circle, Clock3, ClockAlert, Copy, Folder, GitMerge, LoaderCircle, Package, Radio,
   SquareFunction, Terminal, Workflow, X,
 } from "lucide-solid"
 
@@ -25,6 +25,7 @@ export type Step = Times & {
   queueUs?: number; durationUs?: number; error?: string
   usage?: Usage
   failure?: Failure; deadline?: number; history?: Attempt[]; retry?: { attempts: number }
+  signalKey?: string; signalStatus?: "received" | "timeout"
   cache?: { status: string; key?: string; reason?: string }
 }
 export type Values = { inputHash: string; outputHash?: string; input?: unknown; output?: unknown; size?: number }
@@ -50,8 +51,8 @@ export function duration(us?: number) {
   return `${Math.floor(us / 3600e6)}h ${Math.floor(us / 60e6) % 60}m`
 }
 
-export function elapsed(item: Times, now: number) {
-  const end = item.endedAt || (item.status === "running" || item.status === "waiting" ? now : undefined)
+export function elapsed(item: Times, now: number, fallbackEnd?: number) {
+  const end = item.endedAt || fallbackEnd || (item.status === "running" || item.status === "waiting" ? now : undefined)
   return item.startedAt && end ? duration(end - item.startedAt) : "—"
 }
 
@@ -102,12 +103,26 @@ export function UsageDisclosure(p: { usage: Usage; summary: string; open?: boole
 
 export const dateTime = (us: number) => new Date(us / 1000).toLocaleString()
 export const time = (us: number) => new Date(us / 1000).toLocaleTimeString("en-GB")
-export const label = (status: string) => ["ready","dispatched"].includes(status) ? "Queued" : status[0].toUpperCase() + status.slice(1)
+export function label(status: string) {
+  if (status === "ready" || status === "dispatched") return "Queued"
+  if (status === "timeout") return "Timed out"
+  return status[0].toUpperCase() + status.slice(1)
+}
+
+// A signal wait can pass with either outcome, including a timeout.
+export const stepStatus = (node: Step) => node.signalStatus ?? node.status
+export const signalLabel = (node: Step) => `Signal · ${label(stepStatus(node))}`
+export function stepTitle(node: Step) {
+  if (node.kind !== "signal") return `${node.name} · ${label(node.status)}`
+  return `${node.name} · ${signalLabel(node)}\nKey: ${node.signalKey ?? "—"}` +
+    (node.deadline ? `\nDeadline: ${dateTime(node.deadline)}` : "")
+}
 
 export function Status(p: { value: string; badge?: boolean }) {
   return <span class={`state ${p.value} ${p.badge ? "badge" : ""}`} title={label(p.value)}>
     <Switch fallback={<Circle />}>
-      <Match when={p.value === "passed"}><Check /></Match>
+      <Match when={p.value === "passed" || p.value === "received"}><Check /></Match>
+      <Match when={p.value === "timeout"}><ClockAlert /></Match>
       <Match when={p.value === "failed"}><X /></Match>
       <Match when={p.value === "running"}><LoaderCircle class="spin" /></Match>
       <Match when={["blocked", "canceled", "interrupted"].includes(p.value)}><Ban /></Match>
@@ -118,6 +133,7 @@ export function Status(p: { value: string; badge?: boolean }) {
 }
 
 export function stepType(node: Step) {
+  if (node.kind === "signal") return "signal"
   if (node.handler === "workspace.exec") return "exec"
   if (node.handler === "workspace.snapshot") return "source"
   return node.handler || node.name
@@ -127,6 +143,7 @@ export function StepIcon(p: { node: Step }) {
   const target = () => stepType(p.node)
   return <span class="step-icon" data-type={target()}>
     <Switch fallback={<SquareFunction />}>
+      <Match when={p.node.kind === "signal"}><Radio /></Match>
       <Match when={p.node.kind === "timer"}><Clock3 /></Match>
       <Match when={p.node.kind === "join"}><GitMerge /></Match>
       <Match when={p.node.kind === "pipeline"}><Workflow /></Match>

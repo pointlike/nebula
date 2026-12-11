@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { createResolver, type Args, type Kind, type Task } from "../internal/orchestration/sdk.ts"
-import type { Retry } from "../internal/orchestration/durable.ts"
+import { milliseconds, type Duration, type Retry } from "../internal/orchestration/durable.ts"
+import { checkSignalName, checkSignalText, type Signal } from "../internal/orchestration/events.ts"
 import type { Reference } from "./index.ts"
 import type { LogEntry, Measurement } from "./telemetry.ts"
 import { handler, runtime, type Host } from "./runtime.ts"
@@ -19,6 +20,54 @@ type Fixture<A extends unknown[], O> = O | Error | ((...args: [...A, info: Attem
 export type Override = {
   readonly handler: string
   readonly run: (args: unknown[], info: AttemptInfo) => unknown
+}
+
+export type SignalFixture = {
+  signal: Signal<unknown>
+  key: string
+  /** Arrival relative to the start of the run. Defaults to zero. */
+  after?: Duration
+  /** Raw JSON passed to the waiting signal's decoder. */
+  data: unknown
+}
+
+type SimulationOptions = {
+  overrides?: readonly Override[]
+  signals?: readonly SignalFixture[]
+  /** The named run exposed as run.id. Defaults to "simulation". */
+  runId?: string
+}
+
+type Delivery = { at: number, output: string }
+
+// Index early arrivals without advancing the clock for unused fixtures.
+// A null entry reserves the key for the rest of the run, even on timeout.
+function signalInbox(fixtures: readonly SignalFixture[]) {
+  if (!Array.isArray(fixtures)) throw new TypeError("Expected an array of signal fixtures")
+  const inbox = new Map<string, Delivery | null>()
+  let bytes = 0
+  for (const { signal, key, after = 0, data } of fixtures) {
+    if (typeof signal !== "function") throw new TypeError("Expected a signal fixture")
+    checkSignalName(signal.signalName)
+    checkSignalText(key, "signal key")
+    const id = `${signal.signalName}:${key}`
+    if (inbox.has(id)) throw new Error(`Duplicate signal fixture for "${id}"`)
+    const at = milliseconds(after)
+    const raw = JSON.stringify(data, (_, value) => {
+      if (value === undefined || typeof value === "function" || typeof value === "symbol" ||
+          typeof value === "number" && !Number.isFinite(value) || value instanceof Promise) {
+        throw new TypeError("Expected JSON signal data")
+      }
+      return value
+    })
+    const size = Buffer.byteLength(raw)
+    bytes += size
+    if (size > (64 << 10) || bytes > (1 << 20) || inbox.size >= 256) {
+      throw new RangeError("Signal size or run inbox limit exceeded")
+    }
+    inbox.set(id, { at, output: `{"status":"received","data":${raw}}` })
+  }
+  return inbox
 }
 
 function nameOf(target: Target) {
@@ -123,8 +172,11 @@ async function invoke(request: Request, run: Override["run"], history: History, 
   }
 }
 
-/** Resolve a lazy production task with only the handlers provided by this test. */
-export async function simulate<T>(root: Task<T>, options: { overrides?: readonly Override[] } = {}) {
+/** Resolve a lazy production task with the handlers and signals provided by this test. */
+export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}) {
+  const { runId = "simulation" } = options
+  checkSignalText(runId, "run ID")
+  let inbox = options.signals === undefined ? undefined : signalInbox(options.signals)
   const handlers = new Map<string, Override["run"]>()
   for (const { handler, run } of options.overrides ?? []) {
     if (handlers.has(handler)) throw new Error(`Duplicate mock for "${handler}"`)
@@ -141,6 +193,7 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
   const policies = new Map<number, Retry>()
   let closed = false
   const host: Host = {
+    runId,
     tasks: new WeakMap(),
     resolve: createResolver(),
     scope(next) {
@@ -150,7 +203,7 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
     declare(kind, name, parent, data, control, handler) {
       if (closed) throw new Error("Simulation has finished")
       const id = trace.length + 1
-      trace.push({ id, kind, name, parent, data, control, handler: handler || name, status: "pending" })
+      trace.push({ id, kind, name, parent, data, control, handler: kind === "signal" ? "" : handler || name, status: "pending" })
       return id
     },
     settle(id, status) {
@@ -203,13 +256,13 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
 
   // Fire the next virtual deadline only after the current turn drains. A
   // retry reuses both the original JSON payload and the pending resolver.
-  const timers: { at: number, request: Request }[] = []
+  const timers: { at: number, request: Request, output?: string }[] = []
   const permits = new Map<string, { used: number, limit: number, waiting: Request[], head: number }>()
   let elapsedMs = 0
   let ordered = true
 
-  function defer(request: Request, delay: number) {
-    timers.push({ at: elapsedMs + delay, request })
+  function defer(request: Request, delay: number, output?: string) {
+    timers.push({ at: elapsedMs + delay, request, output })
     ordered = false
   }
 
@@ -248,8 +301,29 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
     }
     if (!outcome) {
       let limits: Map<string, number> | undefined
-      for (const { row } of queue) {
-        if (row.kind === "timer") continue
+      for (const request of queue) {
+        const { row } = request
+        if (row.kind === "timer") {
+          defer(request, Number(request.payload), "null")
+          continue
+        }
+        if (row.kind === "signal") {
+          const { key, timeoutMs } = JSON.parse(request.payload)
+          const id = `${row.name}:${key}`
+          inbox ??= new Map()
+          const delivery = inbox.get(id)
+          if (delivery === null) {
+            outcome = { status: "failed", error: new Error(`Duplicate signal wait for "${id}"`) }
+            break
+          }
+          inbox.set(id, null)
+          if (delivery && delivery.at < elapsedMs + timeoutMs) {
+            defer(request, Math.max(0, delivery.at - elapsedMs), delivery.output)
+          } else {
+            defer(request, timeoutMs, '{"status":"timeout"}')
+          }
+          continue
+        }
         const group = row.scheduling?.concurrency
         if (group) {
           limits ??= new Map()
@@ -284,24 +358,21 @@ export async function simulate<T>(root: Task<T>, options: { overrides?: readonly
     }
 
     if (queue.length) {
-      for (const request of queue) {
-        if (request.row.kind === "timer") {
-          defer(request, Number(request.payload))
-        } else {
-          dispatch(request)
-        }
-      }
+      for (const request of queue) if (request.row.kind === "step") dispatch(request)
       queue.length = 0
     } else if (timers.length) {
       if (!ordered) {
-        timers.sort((a, b) => b.at - a.at || b.request.row.id - a.request.row.id)
+        // As in the engine, a due signal precedes a timer at the same instant.
+        timers.sort((a, b) => b.at - a.at ||
+          Number(a.request.row.kind === "signal") - Number(b.request.row.kind === "signal") ||
+          b.request.row.id - a.request.row.id)
         ordered = true
       }
-      const { at, request } = timers.pop()!
+      const { at, request, output } = timers.pop()!
       elapsedMs = at
-      if (request.row.kind === "timer") {
+      if (output !== undefined) {
         request.row.status = "passed"
-        request.resolve("null")
+        request.resolve(output)
       } else {
         dispatch(request)
       }

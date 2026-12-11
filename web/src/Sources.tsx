@@ -2,12 +2,12 @@ import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from
 import { ChevronLeft, ChevronRight, Radio, Search, Webhook } from "lucide-solid"
 import { key } from "./catalog"
 import { CopyButton, dateTime, label, size } from "./model"
-import { auth, endpoint, link, liveList, type Delivery, type Source, type TestResult, type Trigger } from "./trigger"
+import { auth, endpoint, link, liveList, type Delivery, type SignalRoute, type Source, type TestResult, type Trigger } from "./trigger"
 import { Badge, Controls, EventPanels, RunLink, State, TestForm } from "./TriggerUI"
 
 type Receipt = {
   receiptId: string; id: string; type: string; version: number; receivedAt: number; duplicates: number
-  status: "pending" | "processed" | "ignored"; deliveries: Delivery[]
+  status: "pending" | "processed" | "ignored"; deliveries: Delivery[]; signal?: SignalRoute
 }
 type Preview = {
   status: TestResult["status"]; error?: string; event?: { type: string; data: unknown }
@@ -23,13 +23,19 @@ const pending = (s: Source) => `${s.pending} pending · ${size(s.pendingBytes)}`
 function Row(p: View) {
   const s = p.source
   const url = link("#@sources", s.id)
+  const routes = createMemo(() => Object.keys(s.signals ?? {}).length)
   return <article class="trigger-row">
     <a class="pipe-label" href={url}>
       <span class="glyph"><Show when={s.kind === "webhook"} fallback={<Radio />}><Webhook /></Show></span>
       <div><strong>{s.name}</strong><p>{s.project} · {kind(s)}</p></div>
     </a>
     <div class="trigger-summary">
-      <strong>{s.subscriptions?.length || 0} subscription{s.subscriptions?.length === 1 ? "" : "s"}</strong>
+      <Show when={s.subscriptions?.length || !routes()}>
+        <strong>{s.subscriptions?.length || 0} subscription{s.subscriptions?.length === 1 ? "" : "s"}</strong>
+      </Show>
+      <Show when={routes()}>{count =>
+        <strong>{s.subscriptions?.length ? " · " : ""}{count()} signal route{count() === 1 ? "" : "s"}</strong>
+      }</Show>
       <p>{pending(s)}</p>
       <Show when={s.lastReceivedAt} fallback={<p>No events yet</p>}>{at => <time>Last event: {dateTime(at())}</time>}</Show>
     </div>
@@ -42,6 +48,7 @@ function Row(p: View) {
 
 function Configuration(p: Subscriptions) {
   const s = p.source
+  const routes = createMemo(() => Object.entries(s.signals ?? {}))
   const url = () => `${location.origin}/v1/sources/${encodeURIComponent(s.id)}/${s.kind === "external" ? "events" : "webhook"}`
   return <div class="trigger-config">
     <div><strong>Endpoint</strong><div class="hook-url"><code>{url()}</code><CopyButton what="source endpoint" value={url()} /></div></div>
@@ -59,7 +66,19 @@ function Configuration(p: Subscriptions) {
       <Show when={s.headers?.length}><div><dt>Selected headers</dt><dd>{s.headers?.join(", ")}</dd></div></Show>
       <Show when={s.events?.length}><div><dt>Event types</dt><dd>{s.events?.join(", ")}</dd></div></Show>
     </dl>
-    <div>
+    <Show when={routes().length}><div>
+      <strong>Signal routes</strong>
+      <For each={routes()}>{([event, route]) =>
+        <div class="source-line">
+          <strong>{route.name}</strong>
+          <code>{event}</code>
+          <p>→ {s.project}/{route.pipeline}</p>
+          <code>{route.signal}</code>
+        </div>}
+      </For>
+      <p>Routes deliver to an existing run. The event supplies its run ID and correlation key.</p>
+    </div></Show>
+    <Show when={s.subscriptions?.length || !routes().length}><div>
       <strong>Subscriptions</strong>
       <For each={s.subscriptions} fallback={<p>No subscriptions.</p>}>{id =>
         <div class="source-line">
@@ -71,15 +90,15 @@ function Configuration(p: Subscriptions) {
           </>}</Show>
         </div>}
       </For>
-    </div>
-    <p>Manage sources and subscriptions in <code>nebula.ts</code> and publish the project to update them.</p>
+    </div></Show>
+    <p>Manage sources, routes and subscriptions in <code>nebula.ts</code> and publish the project to update them.</p>
   </div>
 }
 
 function Events(p: Subscriptions) {
   const list = liveList<Receipt>(endpoint(p.source, "events"))
   return <div class="trigger-history">
-    <div class="trigger-line"><p>Last 100 events and their subscription deliveries.</p><button onClick={list.refresh}>Refresh</button></div>
+    <div class="trigger-line"><p>Last 100 events and their deliveries.</p><button onClick={list.refresh}>Refresh</button></div>
     <Show when={list.error()}><div role="alert" class="error">{list.error()}</div></Show>
     <For each={list.items} fallback={<Show when={!list.error()}><p>{list.loaded() ? "No events yet." : "Loading events…"}</p></Show>}>
       {event => <article class="source-event">
@@ -94,7 +113,13 @@ function Events(p: Subscriptions) {
           <Show when={event.duplicates}><small>{event.duplicates} duplicate{event.duplicates === 1 ? "" : "s"}</small></Show>
         </div>
         <div>
-          <For each={event.deliveries} fallback={<p>{event.status === "pending" ? "Awaiting processing." : "No subscription deliveries."}</p>}>
+          <Show when={event.signal}>{route =>
+            <div class="source-line">
+              <strong>{route().name}</strong>
+              <p>Sent <code>{route().signal}</code> → {p.source.project}/{route().pipeline}</p>
+            </div>}
+          </Show>
+          <For each={event.deliveries} fallback={<Show when={!event.signal}><p>{event.status === "pending" ? "Awaiting processing." : "No deliveries."}</p></Show>}>
             {d => <div class="source-line">
               <a class="link" href={link("#@triggers", d.triggerId)}>{p.triggers.get(d.triggerId)?.name || d.triggerId}</a>
               <small>v{d.version}</small>
@@ -112,7 +137,7 @@ function Events(p: Subscriptions) {
 function DryRun(p: Subscriptions) {
   const s = p.source
   const webhook = () => s.kind === "webhook"
-  const exampleType = () => s.events?.[0] || p.triggers.get(s.subscriptions[0])?.event || "example"
+  const exampleType = () => s.events?.[0] || Object.keys(s.signals ?? {})[0] || p.triggers.get(s.subscriptions?.[0])?.event || "example"
   const headers = createMemo(() => (s.headers || []).map(h => h.toLowerCase())
     .filter(h => h !== "authorization" && h !== s.header?.toLowerCase()))
   function payload(body: unknown, data: FormData) {
@@ -121,7 +146,7 @@ function DryRun(p: Subscriptions) {
     return { body, event: String(data.get("event") || ""), headers: Object.fromEntries(values) }
   }
   return <TestForm<Preview> url={endpoint(s, "test")} payload={payload}
-    hint="Preview the normalized event and subscription inputs without recording an event or launching runs."
+    hint="Preview normalization and routing without recording an event, sending a signal or launching runs."
     example={webhook() ? {} : { type: exampleType(), data: {} }}
     jsonLabel={webhook() ? "Webhook request body" : "Event"}
     extraFields={<Show when={webhook()}>
@@ -132,7 +157,10 @@ function DryRun(p: Subscriptions) {
       <div class="trigger-line"><strong>Overall</strong><Badge status={result.status} /></div>
       <Show when={result.error}><div class="error">{result.error}</div></Show>
       <Show when={result.event}><p>Normalized event</p><pre>{JSON.stringify(result.event, null, 2)}</pre></Show>
-      <For each={result.results} fallback={<p>No subscriptions evaluated.</p>}>{r =>
+      <Show when={result.event && s.signals && Object.hasOwn(s.signals, result.event.type) && s.signals[result.event.type]}>{route =>
+        <p>Signal <code>{route().signal}</code> → {s.project}/{route().pipeline}. The target run is checked on delivery.</p>
+      }</Show>
+      <For each={result.results} fallback={<Show when={!s.signals}><p>No subscriptions evaluated.</p></Show>}>{r =>
         <div class="source-line">
           <a class="link" href={link("#@triggers", r.triggerId)}>{r.name}</a>
           <Show when={p.triggers.get(r.triggerId)?.paused}><Badge status="Paused" /></Show>
@@ -193,7 +221,7 @@ export default function Sources(p: { hash: string }) {
       <Match when={true}>
         <a href="#@triggers" class="eyebrow trigger-back"><ChevronLeft /> Triggers</a>
         <div class="catalog-title"><h1>Sources</h1></div>
-        <p>Sources receive events from external producers and webhooks. Subscriptions route them to pipelines.</p>
+        <p>Sources receive events from external producers and webhooks. Subscriptions start runs; signal routes continue existing runs.</p>
         <Show when={list.items.length} fallback={
           <div class="sheet trigger-empty"><Radio /><strong>No sources yet</strong>
             <p>Define sources and subscriptions in <code>nebula.ts</code>, then publish the project.</p>

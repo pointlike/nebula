@@ -145,6 +145,7 @@ func fromDefinition(ctx context.Context, config orchestration.Snapshot, def orch
 		p.Pipelines[entry.Key] = s
 	}
 	sources := make(map[string]map[string]bool, len(def.Sources))
+	routes := make(map[string]bool)
 	for _, s := range def.Sources {
 		if !ValidID(s.Name) || sources[s.Name] != nil {
 			return Project{}, fmt.Errorf("invalid or duplicate source %q", s.Name)
@@ -155,6 +156,18 @@ func fromDefinition(ctx context.Context, config orchestration.Snapshot, def orch
 				return Project{}, fmt.Errorf("source %q: invalid or duplicate event %q", s.Name, event)
 			}
 			events[event] = true
+		}
+		for event, route := range s.Signals {
+			if !ValidID(route.Name) || routes[route.Name] || !ValidID(route.Signal) {
+				return Project{}, fmt.Errorf("source %q: invalid or duplicate signal route %q", s.Name, route.Name)
+			}
+			if !ValidID(event) || len(events) > 0 && !events[event] {
+				return Project{}, fmt.Errorf("signal route %q: invalid event %q for source %q", route.Name, event, s.Name)
+			}
+			if _, ok := p.Pipelines[route.Pipeline]; !ok {
+				return Project{}, fmt.Errorf("signal route %q: unknown pipeline %q", route.Name, route.Pipeline)
+			}
+			routes[route.Name] = true
 		}
 		sources[s.Name] = events
 	}

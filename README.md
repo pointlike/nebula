@@ -296,7 +296,8 @@ with `await` instead.
 ### Shared event sources
 
 Use one source when several triggers should share an endpoint, a decoder
-and a delivery ID. Declare sources and subscriptions in `nebula.ts`. The
+and a delivery ID. A source can also [signal an existing run](#route-a-source-to-a-wait).
+Declare sources and subscriptions in `nebula.ts`. The
 [sources example](examples/sources/nebula.ts) accepts release notifications
 from an external producer and push events from a custom webhook provider.
 
@@ -577,7 +578,7 @@ go run ./cmd/nebula run --db runs.db --id break-1 examples/reminder.ts
 go run ./cmd/nebula serve --db runs.db
 ```
 
-Once only timers remain, a named run saves its deadlines, prints
+Once only timers or external waits remain, a named run saves its deadlines, prints
 `{"status":"waiting","wakeAt":…}` and exits successfully. `wakeAt` is the
 next deadline in Unix microseconds. `serve` watches the database and wakes
 due workflows, even if you start it after the deadline. After the reminder
@@ -600,6 +601,128 @@ Use `--allow-exec` only with a trusted database and trusted pipelines.
 Without `--listen`, each service wakes one run at a time and bypasses the project cache. The
 shorter of the run and service timeouts applies to each wake (both default
 to 30 seconds).
+
+### Wait for an external event
+
+A trigger starts a new run. A **signal** continues an existing run. Use the
+same primitive for a callback from a test service, a payment or a review.
+The external service handles interaction and policy. The pipeline decides
+what a message means.
+
+```ts
+import { pipeline } from "@nebula/sdk"
+import { signal } from "@nebula/sdk/events"
+
+const tested = signal("tests.finished", value => {
+  if (typeof value !== "boolean") throw new TypeError("Expected a test result")
+  return value
+})
+
+export default pipeline("release", async () => {
+  const result = await tested({ key: "build-42", timeout: "6h" })
+  if (result.status === "timeout") return "expired"
+  return result.data ? "ready" : "failed"
+})
+```
+
+In a real pipeline, send `run.id` (from `@nebula/sdk/events`) and a unique
+request key to the service in a step. An answer can arrive before that step
+returns. Nebula keeps it in the named run's durable inbox until the matching
+wait. When only waits remain, the VM exits and no worker is reserved.
+Close mutable workspaces first. The signal deadline is independent of the
+active execution timeout.
+
+Try the [external review example](examples/signals/release.ts) locally. Its
+request step just logs the address so you can play the external service:
+
+```sh
+go run ./cmd/nebula run --db review.db --id release-42 examples/signals/release.ts
+go run ./cmd/nebula signal --db review.db --id event-1 --key v1.0 \
+  --data '"approved"' release-42 review.completed
+go run ./cmd/nebula resume --db review.db --id release-42 examples/signals/release.ts
+```
+
+The result is `{"version":"v1.0","outcome":"ready"}`. Use a fresh run ID to
+try `"rejected"`. With `serve --db review.db`, the service resumes matching
+standalone runs automatically. With a coordinator, omit `--db` on `signal`
+and use `--server URL` or `NEBULA_SERVER`, as for `launch`.
+
+- `signal(name, decode)` returns a callable. Calling it creates a lazy task;
+  awaiting the same task twice shares its resolution. Use a different key
+  for each new request with the same name in one run. You can wait for
+  several tasks concurrently with `all([a, b])`.
+- `timeout` is required. A message accepted **strictly before** the deadline
+  wins even if recovery occurs later. The result is `{status: "received", data}`
+  or `{status: "timeout"}`. The synchronous decoder runs in the pipeline;
+  a thrown error rejects the task after consumption. For validation **before**
+  acceptance, use a source decoder too.
+- `--id` on `signal` identifies the message, not the run. Retry the same
+  message with the same ID and content. Conflicting reuse and a second
+  message for the same address are rejected. Only started, nonterminal runs
+  accept new messages. A rerun has its own inbox.
+- Signal names use letters, digits, `.`, `_` and `-`, start with a letter
+  or digit and are at most 100 ASCII characters. IDs and keys must be
+  nonblank, NUL-free and at most 256 UTF-8 bytes. Data is JSON, up to 64 KiB
+  per message and 1 MiB across at most 256 accepted messages per run.
+- **Run details** shows the name, key, deadline and outcome. Keep secrets
+  out of keys. The message itself is private recovery data, even with
+  `--previews`. Values the pipeline subsequently logs, returns or passes
+  to steps follow normal visibility rules. **Insights** reports summed
+  signal wait time separately from execution and queue time.
+
+The administrator endpoint `POST /api/signal` accepts
+`{"run":"release-42","name":"review.completed","key":"v1.0","id":"event-1","data":"approved"}`
+with `X-Nebula-Action: schedule` and coordinator authentication. It returns
+HTTP 202 with the ID and `accepted` or `duplicate` after durable handoff.
+An unknown run returns 404, a closed address or conflicting ID 409. Runner
+credentials cannot send signals. Give external producers a scoped source
+credential instead.
+
+### Route a source to a wait
+
+The [project example](examples/signals/nebula.ts) maps a provider's payload
+to `{runId, key, data}` and restricts delivery to one pipeline and signal:
+
+```ts
+export default project({
+  name: "signals",
+  pipelines: { release },
+  sources: { reviews },
+  signals: { result: reviews.route("review.finished", release, reviewed) },
+})
+```
+
+```sh
+export REVIEW_KEY="$(openssl rand -hex 32)"
+go run ./cmd/nebula serve --project examples/signals --db signals.db
+```
+
+In a second terminal, run `go run ./cmd/nebula launch signals/release`.
+Set `RUN` to the returned run ID, `NEBULA_SOURCE_URL` to the endpoint from
+**Triggers → Sources → reviews** and `REVIEW_KEY` to the same credential:
+
+```sh
+curl "$NEBULA_SOURCE_URL" -H "Authorization: Bearer $REVIEW_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"review-32","type":"review.finished","data":{"runId":"'"$RUN"'","version":"v1.0","decision":"approved"}}'
+```
+
+Each source event type can have one signal route alongside ordinary `.on`
+subscriptions. A route is part of receipt admission: if the target is invalid,
+outside the configured pipeline or already closed, the entire new event is
+rejected. Retrying an accepted event with its original ID recovers the receipt.
+The producer cannot choose a different pipeline or signal name.
+
+For [tests](examples/signals.test.ts), inject an answer at a virtual time
+relative to the start of the run. Omit it to test the full 48-hour timeout:
+
+```ts
+const result = await simulate(release({ version: "v2" }), {
+  runId: "release-42",
+  overrides: [mock("log", null)],
+  signals: [{ signal: reviewed, key: "v2", after: "2h", data: "approved" }],
+})
+```
 
 ## Schedule work across runs
 

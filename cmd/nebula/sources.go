@@ -172,6 +172,9 @@ func (c *coordinator) ingest(kind string) http.HandlerFunc {
 		receipt, err := store.Ingest(ctx, src, key, raw, trigger.Limits{Events: c.cfg.MaxPendingEvents, Bytes: c.cfg.MaxPendingBytes})
 		switch {
 		case err == nil:
+			if receipt.Signaled {
+				c.notifyWake()
+			}
 			if c.obs != nil {
 				if receipt.Status == "duplicate" {
 					c.obs.Sources.Duplicates.Add(1)
@@ -259,6 +262,11 @@ func (c *coordinator) testSource(w http.ResponseWriter, r *http.Request) {
 		out.Status, out.Error = "invalid", err.Error()
 	} else if event.Type != "" {
 		out.Event = &event
+		if _, ok := src.Signals[event.Type]; ok {
+			// Decode already validated the address and data. A preview
+			// matches the route without looking up or changing a live run.
+			out.Status = "matched"
+		}
 		items, err := store.Subscriptions(ctx, src.ID)
 		if err != nil {
 			catalogResponse(w, 0, nil, err)

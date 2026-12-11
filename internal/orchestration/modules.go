@@ -36,6 +36,11 @@ var telemetrySource string
 
 const telemetryModule = "@nebula/sdk/telemetry"
 
+//go:embed events.ts
+var eventsSource string
+
+const eventsModule = "@nebula/sdk/events"
+
 //go:embed v3/scheduling.ts
 var previousScheduling string
 
@@ -64,6 +69,8 @@ var sdkGenerations = [...]map[string]string{
 	{
 		"@nebula/sdk":          schedulingSDK + `; export { input } from "./inputs.ts"`,
 		telemetryModule:        telemetrySource,
+		eventsModule:           `export { signal, run } from "./events.ts"`,
+		"./events.ts":          eventsSource,
 		"./inputs.ts":          inputsSource,
 		"./scheduling.ts":      schedulingSource,
 		"./durable.ts":         durableSource,
@@ -101,7 +108,7 @@ func (m moduleLoader) resolve(a api.OnResolveArgs) (api.OnResolveResult, error) 
 	if a.Kind != api.ResolveJSImportStatement || len(a.With) != 0 {
 		return api.OnResolveResult{}, fmt.Errorf("only static imports are supported, got %q", a.Path)
 	}
-	if a.Namespace == "sdk" || a.Path == "@nebula/sdk" || a.Path == "@nebula/sdk/build" || a.Path == telemetryModule {
+	if a.Namespace == "sdk" || a.Path == "@nebula/sdk" || a.Path == "@nebula/sdk/build" || a.Path == telemetryModule || a.Path == eventsModule {
 		return api.OnResolveResult{Namespace: "sdk", Path: a.Path}, nil
 	}
 	if (m.fsys == nil && m.sources == nil) || !(strings.HasPrefix(a.Path, "./") || strings.HasPrefix(a.Path, "../")) {

@@ -99,7 +99,7 @@ imports of the same module share module-level task handles. `Compile` still
 accepts an isolated source string.
 
 The compiler supplies `@nebula/sdk`, `@nebula/sdk/build` and the opt-in
-`@nebula/sdk/telemetry`. It has no fallback
+`@nebula/sdk/telemetry` and `@nebula/sdk/events` modules. It has no fallback
 to Node package resolution. Neither module loading nor a `--source` grant
 gives the VM a filesystem API. A future executor can launch a separate Node
 step for handlers that need npm dependencies or direct I/O.
@@ -296,12 +296,13 @@ applies the same transitions during execution and `inspect`:
 | Event | Information recorded | When it is committed |
 | --- | --- | --- |
 | `started` | Fingerprint of the compiled script including SDK, input bytes and host profile | Once per run ID |
-| `ready` | Ready attempts, input hashes, scheduling options, graph changes and deadlines | Before shared admission; safe to requeue |
+| `ready` | Ready attempts, input hashes, scheduling options, graph changes, wait registrations and deadlines | Before shared admission; safe to requeue |
 | `authorized` | Invocation, physical attempt and agent | After acceptance and before permission to start |
-| `dispatched` | New invocations, settlements, attempt IDs, input hashes, retry policies and sleep deadlines | Before any handler in the dispatch can run |
+| `dispatched` | New invocations, settlements, attempt IDs, input hashes, retry policies, wait registrations and deadlines | Before any handler in the dispatch can run |
 | `completed` | Ordered physical outcomes, checkpoint hashes, timings, cache decisions and any retry deadlines | Before final results reach the VM |
-| `waiting` | Earliest pending deadline in Unix microseconds | When only future timers remain and the VM can exit |
+| `waiting` | Earliest pending deadline in Unix microseconds | When only timers and external waits remain and the VM can exit |
 | `fired` | A timer's invocation and deadline, plus a new attempt for a retry | Before resolving a sleep or starting another attempt |
+| `signaled` | Invocation, receipt time and payload digest, or a timeout | Atomically with consuming a signal or closing its wait, before notifying the VM |
 | `advanced` | Graph changes without new commands, such as a child pipeline settling | While other attempts are outstanding, before the next delivery |
 | `finished` | Remaining graph changes and final output hash or failure, including undelivered outcomes on failure | Before returning to the caller |
 | `canceled` | Cancellation or timeout, including available outcomes and commands that never started | After workers stop, or atomically when canceling a suspended run |
@@ -327,7 +328,7 @@ modules, while `sobek-v1` uses the [frozen SDK](internal/orchestration/sdk-v1.ts
 and the original entry path spelling. For older v2 bundles, Nebula can retry
 compilation with the previous SDK and build exports. It uses the same captured
 sources and requires an exact digest match. Replay compares each decision with
-recorded names, IDs, dependencies, settlements, timers, retry policies and
+recorded names, IDs, dependencies, settlements, timers, signal keys, retry policies and
 attempt input hashes. `completed` events restore results in their original
 delivery groups without calling handlers. Older
 events without result IDs use the preceding dispatch's request order. Only
@@ -367,7 +368,7 @@ in memory and verifies the definition, input, grants and waiting version before
 starting the VM. Only command-line flags grant capabilities. Since there is no
 live project directory to scope the build cache, automatic wakes bypass it.
 Competing services can read the same row, but only one can commit the next
-`fired` event and remove the wake-up. A later suspension creates a new row.
+`fired` or `signaled` event and remove the wake-up. A later suspension creates a new row.
 
 Run `go test ./internal/engine -bench BenchmarkExecute -benchmem` to measure
 the scheduler with and without SQLite, using a preconstructed batch of 1 or 64
@@ -469,7 +470,7 @@ ranking. A step's attempt history includes its latest result: aggregate
 either that history or the single result. CPU, storage I/O and worker time
 add across attempts; peak memory is the maximum measured attempt peak.
 The [critical path](internal/insights/path.go) follows settlement order with
-distinct pipeline entry and exit paths. Joins and timers carry dependencies
+distinct pipeline entry and exit paths. Joins, timers and signals carry dependencies
 but have zero weight. A late sibling cannot extend an already-settled
 pipeline's downstream path. Comparisons pair qualified names by occurrence
 in first-demand order.
@@ -779,25 +780,48 @@ attempt. Two preemptions per invocation are tracked separately from the retry
 limit and backoff exponent. An ambiguous remote result cannot trigger this
 path. Cooperative in-command checkpointing is future work.
 
-### Future: approval inbox and long waits
+### Durable signals (10)
 
-```ts
-await requestApproval(releaseId)
-const answer = await ctx.waitFor("approval", { key: releaseId, timeout: "48h" })
-if (answer === "approved") await deploy(releaseId)
-```
+A [signal](README.md#wait-for-an-external-event) is a lazy task addressed by
+`(run, name, key)`. A named run may register one wait and accept one message
+per address, in either order. The application supplies a synchronous decoder.
+The [review example](examples/signals/) treats a human decision as an ordinary
+external message. The service that interacts with people owns its permissions,
+audit trail and business rules.
 
-Persist incoming decisions in an inbox keyed by run and request, including ones
-that arrive before the wait is registered. Record a timer deadline and let the
-orchestration VM shut down. The first accepted decision or timeout closes the
-wait in a transaction. Late or duplicate messages cannot trigger deployment.
-
-On resume, rerun the pinned orchestration code against ordered history. Resolve
-completed commands from recorded results, reattach to outstanding work and
-schedule only new commands. Check each command's identity, handler and inputs.
-If they diverge, stop with the first mismatch rather than executing changed
-code against old history. Time, randomness and externally observed ordering must
-come from recorded runtime decisions. A **rerun** instead starts a new run.
+1. **Register.** The dispatch transaction records the invocation, name, key
+   and absolute deadline. There is no physical attempt, worker reservation or
+   agent assignment. The execution owner can still process other completions.
+   When all remaining work is waiting, one wake-up row covers the entire run.
+2. **Admit.** A local writer, an administrator or a declared source route
+   can deliver to a started run. Message IDs deduplicate per run. A source
+   route fixes the project, pipeline and signal; the source decoder supplies
+   the run ID, key and payload. The writer verifies run provenance and commits
+   the message, source receipt and any ordinary trigger deliveries together.
+   Routing is an admission check, unlike a subscription's asynchronous filter.
+3. **Wake.** A matching message advances the indexed wake-up. Suspension
+   rechecks the inbox so a message arriving just before the `waiting` commit
+   cannot be lost. In-process notifications are coalesced hints. Indexed
+   discovery covers restarts and other processes. While a run also has
+   outstanding physical work, its owner checks for signals at 100 ms
+   intervals or earlier deadlines. Suspended runs retain neither a VM
+   nor an individual polling loop.
+4. **Resolve.** Writer-serialized receipt time, not the next VM start time,
+   decides whether a message beat its deadline. A receipt at the deadline
+   is late. Early messages become deliverable on registration. Commit the
+   outcome under the expected journal version before resuming TypeScript.
+   The writer rechecks delivery order under the same lock. If an earlier
+   receipt won the lock without changing the journal version, the owner
+   selects again without disturbing in-flight attempts. A competing owner
+   or cancellation changes the version and stops that claim. The inbox has per-run count and
+   byte limits; private recovery data is verified against the journal digest.
+   Late retries cannot deliver a second result.
+5. **Replay.** Deliver recorded outcomes in journal order, without consuming
+   another message or consulting a new clock for old waits. A decoder error
+   rejects the task after the delivery commits. A rerun gets a new identity.
+   Insights sums wait durations separately from worker time. The coordinator
+   counts newly committed registrations, receipts and timeouts with fixed
+   metric names, never a label per key, signal or run.
 
 ## Data, workspaces and caching
 
@@ -988,9 +1012,21 @@ elapsed and +0.85% coordinator CPU time. All runs passed with no pending
 payloads. Individual timings varied substantially with host load; these
 figures describe this workload, not an upper bound.
 
-**Next:** reuse the shared source intake for signals and approvals that
-continue existing runs, then add explicit idempotency and recovery policies
-for interrupted attempts.
+The [signal integration tests](cmd/nebula/signal_test.go) cover early
+delivery, pinned wakes, competing owners, cancellation, private payloads,
+source and runner boundaries, and replay across independent CLI calls.
+The [engine tests](internal/engine/signal_test.go) also simulate a receipt
+winning the write lock after a timeout or timer has been selected.
+
+For the milestone 10 scale check, we copied the SQLite rows of one suspended
+run to seed 1,000 and 100,000 waits on Linux tmpfs. Startup through the first
+telemetry request took 13 ms and 186 ms respectively, with 22 and 23
+goroutines and zero active attempts. Eight clients signaled 500 randomly
+selected runs; all 500 finished in 1.35 s and 1.24 s respectively.
+This measures indexed waking and recovery, not launch throughput or
+physical disk latency.
+
+**Next:** explicit idempotency and recovery policies for interrupted attempts.
 
 **Later:** support container executors, PostgreSQL coordination and
 S3-compatible artifact storage behind the same contracts. Profiles bind resources
@@ -1004,7 +1040,7 @@ Use these five scenarios as acceptance criteria:
 | Hello world | Constructing a notification sends nothing; awaiting the same handle twice sends once in a failure-free run. |
 | Linux kernel | Two builds share one checkout but see independent configurations and produce separate artifacts. |
 | CI/CD | Both failed checks are visible in collect mode; neither failure permits publication. |
-| Approval | Early decisions survive restart; advancing virtual time by 48 hours expires an unanswered request without deployment. |
+| External review | Early messages survive restart; advancing virtual time by 48 hours expires an unanswered request without deployment. |
 | Large dataset | A bounded map pulls partitions as capacity frees up; restart from a recorded manifest and checkpoint counts each partition once in the aggregate. |
 
 ### Open design questions

@@ -24,6 +24,32 @@ import (
 
 type notices struct{ lines chan string }
 
+func coordinatorQuery(t *testing.T, ctx context.Context, base string) func(key, url, body string, want int) string {
+	return func(key, url, body string, want int) string {
+		t.Helper()
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		req, err := http.NewRequestWithContext(ctx, method, base+url, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("X-Nebula-Action", "schedule")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("%s %s: expected %d, got %d: %s (%v)", method, url, want, res.StatusCode, raw, err)
+		}
+		return string(raw)
+	}
+}
+
 func (n notices) Write(b []byte) (int, error) {
 	select {
 	case n.lines <- string(b):

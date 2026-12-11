@@ -10,30 +10,42 @@ import (
 	"nebula/internal/scheduler"
 )
 
-// The owner is the only writer to the trace, timer queue and VM. Workers
-// see just the ready physical attempts, never sleeps or backoff delays.
+// The owner is the only writer to the trace, deadline queues and VM.
+// Workers see just the ready physical attempts.
 type execution struct {
 	*journal
-	run       Run
-	pool      *workers
-	local     *scheduler.Agent
-	pending   map[ID]Command
-	recovered []Command
-	positions map[ID]int
-	retries   map[ID]Command // only opt-in commands, reconstructed by replay
+	run          Run
+	pool         *workers
+	local        *scheduler.Agent
+	pending      map[ID]Command
+	recovered    []Command
+	positions    map[ID]int
+	retries      map[ID]Command // only opt-in commands, reconstructed by replay
+	signalPollAt int64
 }
 
-func (s *execution) dispatch(ctx context.Context, turn Turn) ([]Command, error) {
+func (s *execution) dispatch(ctx context.Context, commands []Command, event *Event) ([]Command, error) {
 	// An unnamed run can apply dispatches directly, without allocating a
 	// journal batch for every turn. Both paths use the same trace checks.
-	event := Event{Kind: Dispatched, Changes: turn.Changes}
+	event.Kind = Dispatched
+	// Leave the common steps-only slice intact.
+	if waits := len(event.Timers) + len(event.Signals); waits != 0 {
+		steps := make([]Command, 0, len(commands)-waits)
+		for _, cmd := range commands {
+			kind := invocation(s.trace.Nodes, event.Invocations, cmd.ID).Kind
+			if kind != "timer" && kind != "signal" {
+				steps = append(steps, cmd)
+			}
+		}
+		commands = steps
+	}
 	if s.replaying() {
 		if s.past[s.version].Kind == Ready {
 			event.Kind = Ready
 		}
 	} else {
 		if s.run.Scheduler == nil {
-			for _, cmd := range turn.Commands {
+			for _, cmd := range commands {
 				if cmd.Options != nil || len(s.recovered) != 0 {
 					if err := s.enableLocal(); err != nil {
 						return nil, err
@@ -47,29 +59,11 @@ func (s *execution) dispatch(ctx context.Context, turn Turn) ([]Command, error) 
 		}
 	}
 	if s.store != nil {
-		event.Attempts = make([]Attempt, 0, len(turn.Commands))
-	} else if err := s.trace.update(turn.Changes); err != nil {
+		event.Attempts = make([]Attempt, 0, len(commands))
+	} else if err := s.trace.update(event.Changes); err != nil {
 		return nil, err
 	}
-	commands := turn.Commands
-	// Avoid copying the common steps-only batch. Split out timers lazily.
-	for i, cmd := range turn.Commands {
-		node := invocation(s.trace.Nodes, turn.Invocations, cmd.ID)
-		if node.Kind == "timer" {
-			if event.Timers == nil {
-				event.At = s.timestamp()
-				commands = append(make([]Command, 0, len(turn.Commands)-1), turn.Commands[:i]...)
-			}
-			var delay int64
-			if err := json.Unmarshal(cmd.Input, &delay); err != nil || delay < 0 || delay > maxDelayMs {
-				return nil, fmt.Errorf("invalid sleep duration for invocation %d", cmd.ID)
-			}
-			event.Timers = append(event.Timers, Timer{cmd.ID, event.At + 1000*delay})
-			continue
-		}
-		if event.Timers != nil {
-			commands = append(commands, cmd)
-		}
+	for _, cmd := range commands {
 		if cmd.Retry != nil || cmd.restartable() {
 			if s.retries == nil {
 				s.retries = make(map[ID]Command)
@@ -94,11 +88,11 @@ func (s *execution) dispatch(ctx context.Context, turn Turn) ([]Command, error) 
 		return commands, nil
 	}
 	replay := s.replaying()
-	if err := s.commit(ctx, event); err != nil {
+	if err := s.commit(ctx, *event); err != nil {
 		return nil, err
 	}
 	if replay {
-		if event.Kind == Ready {
+		if event.Kind == Ready && len(commands) != 0 {
 			s.remember(commands)
 		}
 		return nil, nil
@@ -207,10 +201,12 @@ func (s *execution) await(ctx context.Context, commands []Command) ([]Result, er
 			case Authorized:
 				err = s.replayAuthorization(ctx)
 			case Waiting:
-				if len(s.trace.timers) == 0 {
+				if !s.trace.hasWaits() {
 					return nil, ErrDiverged
 				}
-				err = s.commit(ctx, Event{Kind: Waiting, WakeAt: s.trace.timers[0].Deadline})
+				err = s.commit(ctx, Event{Kind: Waiting, WakeAt: s.trace.deadline()})
+			case Signaled:
+				results, err = s.deliverSignal(ctx, s.past[s.version].Signal)
 			case Fired:
 				if len(s.trace.timers) == 0 {
 					return nil, ErrDiverged
@@ -230,9 +226,14 @@ func (s *execution) await(ctx context.Context, commands []Command) ([]Result, er
 				results, err = s.complete(ctx, nil)
 			}
 		} else {
-			// A timer-only dispatch or retry checkpoint can be the last
+			// A fully recorded replay needs no inbox. Check at the boundary
+			// before allowing any recovered physical work to start.
+			if len(s.trace.signals) != 0 && s.run.Signals == nil {
+				return nil, errSignalReader
+			}
+			// A wait-only dispatch or retry checkpoint can be the last
 			// recorded event, with no logical result to return to the VM.
-			if s.version == len(s.past) && (len(s.trace.timers) != 0 || s.trace.queued != 0 || len(s.receipts) != 0) {
+			if s.version == len(s.past) && (s.trace.hasWaits() || s.trace.queued != 0 || len(s.receipts) != 0) {
 				if err := s.run.checkResume(s.trace.Nodes, nil); err != nil {
 					return nil, err
 				}
@@ -255,6 +256,12 @@ func (s *execution) await(ctx context.Context, commands []Command) ([]Result, er
 			}
 			results, err = s.live(ctx, commands)
 			commands = nil
+			// A receipt won the writer lock between polling and claiming.
+			// Only the choice of wake is stale, never resubmit physical work.
+			if errors.Is(err, ErrSignalChanged) {
+				s.signalPollAt = 0
+				continue
+			}
 		}
 		if err != nil || len(results) != 0 {
 			return results, err
@@ -323,7 +330,7 @@ func (s *execution) submit(ctx context.Context, commands []Command) error {
 }
 
 func (s *execution) live(ctx context.Context, commands []Command) ([]Result, error) {
-	if s.run.Scheduler == nil && len(commands) == 1 && s.trace.pending == 1 && len(s.trace.timers) == 0 {
+	if s.run.Scheduler == nil && len(commands) == 1 && s.trace.pending == 1 && !s.trace.hasWaits() {
 		cmd := commands[0]
 		result := s.run.work(ctx, cmd, s.run.handler(&s.trace.Nodes[cmd.ID-1]))
 		if ctx.Err() != nil {
@@ -336,14 +343,18 @@ func (s *execution) live(ctx context.Context, commands []Command) ([]Result, err
 			return nil, err
 		}
 	}
-	var deadline int64
-	if len(s.trace.timers) != 0 {
-		deadline = s.trace.timers[0].Deadline
-	}
+	deadline := s.trace.deadline()
+	alarm := deadline
 	// Select between the worker queue and the clock even for overdue
 	// timers: a stream of zero-delay sleeps must not starve completions.
 	if s.trace.pending != 0 {
-		results, err := s.take(ctx, deadline)
+		if len(s.trace.signals) != 0 {
+			if s.signalPollAt == 0 {
+				s.signalPollAt = time.Now().UnixMicro()
+			}
+			alarm = min(deadline, s.signalPollAt)
+		}
+		results, err := s.take(ctx, alarm)
 		if err != nil && (s.trace.Status != "running" || !errors.Is(err, ctx.Err())) {
 			return nil, err
 		}
@@ -353,13 +364,23 @@ func (s *execution) live(ctx context.Context, commands []Command) ([]Result, err
 		if len(results) != 0 {
 			return s.complete(ctx, results)
 		}
-		if deadline == 0 {
+		if alarm == 0 {
 			return nil, nil
 		}
 	}
-	if delay := time.Until(time.UnixMicro(deadline)); delay > 0 {
+	now := time.Now()
+	if s.trace.pending != 0 && now.UnixMicro() < alarm {
+		return nil, nil
+	}
+	if len(s.trace.signals) != 0 {
+		results, err := s.pollSignal(ctx, now.UnixMicro())
+		if err != nil || len(results) != 0 {
+			return results, err
+		}
+	}
+	if delay := time.UnixMicro(deadline).Sub(now); delay > 0 {
 		if s.trace.pending != 0 {
-			return nil, nil // The wall clock moved while the alarm was armed.
+			return nil, nil
 		}
 		if s.store != nil {
 			return nil, s.suspend(ctx, deadline)

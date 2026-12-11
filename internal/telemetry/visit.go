@@ -60,6 +60,10 @@ func (s Snapshot) Visit(fn func(name, help, kind string, labels map[string]strin
 	histogram("nebula_step_duration_seconds", "Step execution duration in seconds.", s.Steps.Duration)
 	histogram("nebula_step_queue_seconds", "Time steps spent queued in seconds.", s.Steps.QueueTime)
 
+	counter("nebula_signals_registered_total", "External signal waits registered.", s.Signals.Registered)
+	counter("nebula_signals_received_total", "Signal waits resolved with a message.", s.Signals.Received)
+	counter("nebula_signals_timed_out_total", "Signal waits resolved by timeout.", s.Signals.TimedOut)
+
 	counter("nebula_sources_accepted_total", "Accepted source events.", s.Sources.Accepted)
 	counter("nebula_sources_duplicates_total", "Duplicate source events.", s.Sources.Duplicates)
 	counter("nebula_sources_rejected_total", "Rejected source events.", s.Sources.Rejected)

@@ -4,7 +4,7 @@ import { createStore, reconcile } from "solid-js/store"
 import { Tabs } from "@ark-ui/solid/tabs"
 import {
   Boxes, CalendarDays, ChartNoAxesGantt, ChartSpline, CheckCheck, ChevronRight, Clock3, Database, ListFilter,
-  Moon, Network, PanelLeft, Search, SquareTerminal, Sun, X, Zap,
+  Moon, Network, PanelLeft, Radio, Search, SquareTerminal, Sun, X, Zap,
 } from "lucide-solid"
 import { CopyButton, dateTime, Detail, elapsed, label, Log, request, Run, Status, Step, time } from "./model"
 import { Graph } from "./Graph"
@@ -77,7 +77,8 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
   const id = encodeURIComponent(p.id)
   const nodes = () => detail.invocations || []
   const graphNodes = createMemo(() => nodes().filter(n => n.kind !== "pipeline" || n.parent))
-  const timed = createMemo(() => nodes().filter(n => n.kind === "step" || n.kind === "timer"))
+  const timed = createMemo(() => nodes().filter(n => n.kind === "step" || n.kind === "timer" || n.kind === "signal"))
+  const waitingSignals = createMemo(() => timed().filter(n => n.kind === "signal" && n.status === "waiting"))
   const steps = createMemo(() => nodes().filter(n => n.kind === "step"))
   const items = createMemo(() => artifacts(steps(), detail))
   const hits = () => steps().filter(n => n.cache?.status === "hit").length
@@ -85,7 +86,7 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
     if (selected() !== undefined) return selected()
     const list = timed()
     return (list.find(n => n.status === "failed") || list.find(n => n.status === "running") ||
-      list.find(n => n.status === "waiting" && n.deadline === p.run.wakeAt) ||
+      list.find(n => n.status === "waiting" && n.deadline === p.run.wakeAt) || waitingSignals()[0] ||
       list.reduce<Step | undefined>((a, n) => !a || (a.durationUs || 0) < (n.durationUs || 0) ? n : a, undefined))?.id
   })
   let cursor = 0
@@ -145,14 +146,19 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
       </div>
       <Show when={p.coordinator && p.run.revision}><RunActions run={p.run} admin={!p.runner} /></Show>
       <div class="metrics">
+        <Show when={waitingSignals().length}>{count =>
+          <span><Radio />{count() === 1 ? "Waiting for signal" : `Waiting for ${count()} signals`}</span>
+        }</Show>
         <Show when={p.run.wakeAt}>{at =>
-          <span><Clock3 />{at() <= p.now ? "Due since" : "Next wake"} {dateTime(at())}</span>
+          <span><Clock3 />{at() <= p.now ? "Due since" : "Next deadline"} {dateTime(at())}</span>
         }</Show>
         <Show when={p.run.startedAt}>{at => <>
           <span><Clock3 />{elapsed(p.run, p.now)}</span>
           <span><CalendarDays />{new Date(at() / 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}, {time(at())}</span>
         </>}</Show>
-        <span><CheckCheck />{steps().filter(n => n.status === "passed").length} / {steps().length} steps passed</span>
+        <Show when={steps().length || !timed().some(n => n.kind === "signal")}>
+          <span><CheckCheck />{steps().filter(n => n.status === "passed").length} / {steps().length} steps passed</span>
+        </Show>
         <Show when={hits()}><span><Zap />{hits()} cached</span></Show>
         <Show when={!p.runner}><a class="link" href={analysisHref(p.id)}><ChartSpline />Run analysis</a></Show>
       </div>
@@ -176,7 +182,7 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
       <Tabs.Content value="Logs"><Logs logs={logs()} nodes={nodes()} /></Tabs.Content>
       <Tabs.Content value="Artifacts"><Artifacts items={items()} /></Tabs.Content>
       <Show when={["Graph", "Timeline"].includes(tab()) && nodes()[(active() || 0) - 1]} keyed>{node =>
-        <Inspector node={node} nodes={nodes()} values={detail.values?.[node.id]} logs={logs()} now={p.now}
+        <Inspector node={node} nodes={nodes()} values={detail.values?.[node.id]} logs={logs()} now={p.now} runEndedAt={detail.endedAt}
           close={() => select(0)} select={select} />
       }</Show>
     </Tabs.Root>

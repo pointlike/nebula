@@ -1,4 +1,5 @@
 import { validate, type Schema } from "./inputs.ts"
+import { checkSignalText, type Signal } from "./events.ts"
 import type { Task } from "./sdk.ts"
 
 // A catalog launch supplies one JSON value. Derive its shape from the lazy
@@ -224,6 +225,18 @@ type Normalize = (raw: any) => SourceEvent | null
 type Decoder = (raw: unknown) => unknown
 type EventTable = Map<string, Decoder | undefined>
 type Stream = { readonly [adapter]: { spec: SourceSpec, normalize: Normalize } }
+export type SignalEvent<D = unknown> = { runId: string, key: string, data: D }
+type Routable<E> = {
+  [K in Names<E>]: unknown extends E[K] ? K
+    : [E[K]] extends [SignalEvent] ? keyof E[K] extends keyof SignalEvent ? K : never
+    : never
+}[Names<E>]
+const routing = Symbol("signal route")
+export type SignalRoute<D = unknown> = {
+  readonly [routing]: { stream: Stream, event: string, target: Pipeline, signal: string, data?: D }
+}
+type Destination = { name: string, pipeline: string, signal: string }
+
 // Unknown data is checked at admission. For a known incompatible payload
 // require a mapping at the call site rather than accepting a broken route.
 type Subscription<P extends Pipeline, D> = EventOptions<D> & (
@@ -237,6 +250,11 @@ export type Source<E extends object = Record<string, unknown>> = Stream & {
   on<K extends Names<E>, P extends Pipeline>(
     event: K, target: P, ...options: Options<Subscription<P, E[K]>>
   ): Trigger<P, { kind: "subscription", event: K }>
+  /** Send {runId, key, data} to an existing run of target. Use a source
+   * decoder to validate or reshape the payload before routing. */
+  route<K extends Routable<E>>(
+    event: K, target: Pipeline, signal: Signal<unknown>,
+  ): SignalRoute<E[K] extends SignalEvent<infer D> ? D : unknown>
 }
 /** The event map of a source, including data inferred from decoders. */
 export type SourceEvents<S extends Stream> = S extends Source<infer E> ? E : Record<string, unknown>
@@ -261,6 +279,14 @@ function bindSource(spec: SourceSpec, normalize: Normalize, events?: EventTable)
       checkKeys(options, eventKeys)
       eventName(event, events)
       return trigger(target, { kind: "subscription", event }, options, { stream })
+    },
+    route(event, target, signal) {
+      if (arguments.length !== 3 || typeof signal !== "function") throw new TypeError("Expected a signal")
+      eventName(event, events)
+      inputs(target)
+      return Object.freeze({
+        [routing]: Object.freeze({ stream, event, target, signal: identifier(signal.signalName) }),
+      })
     },
   }
   return Object.freeze(stream)
@@ -490,6 +516,7 @@ type Project = {
   name: string
   pipelines: Record<string, Pipeline>
   sources?: Record<string, Stream>
+  signals?: Record<string, SignalRoute>
   triggers?: Record<string, Trigger>
 }
 
@@ -503,16 +530,18 @@ const projects = new WeakMap<Project, {
   pipelines: Map<Pipeline, string>
   sources: Map<string, Stream>
   names: Map<Stream, string>
+  signals: Map<Stream, Map<string, Destination>>
   triggers: Map<string, Trigger>
 }>()
 
 /** Pipelines in nebula.ts must be default exports imported directly from
  * their entry files. Use the same callable in triggers and in pipelines. */
 export function project<T extends Project>(definition: T): T {
-  checkKeys(definition, ["name", "pipelines", "sources", "triggers"])
-  const { name, pipelines, sources = {}, triggers = {} } = definition
+  checkKeys(definition, ["name", "pipelines", "sources", "signals", "triggers"])
+  const { name, pipelines, sources = {}, signals = {}, triggers = {} } = definition
   checkKeys(pipelines)
   checkKeys(sources)
+  checkKeys(signals)
   checkKeys(triggers)
   const entries = new Map<Pipeline, string>()
   for (const [key, target] of Object.entries(pipelines)) {
@@ -528,6 +557,18 @@ export function project<T extends Project>(definition: T): T {
     if (names.has(stream)) throw new TypeError(`Duplicate source "${key}"`)
     names.set(stream, identifier(key))
   }
+  const routes = new Map<Stream, Map<string, Destination>>()
+  for (const [key, route] of Object.entries(signals)) {
+    if (!route?.[routing]) throw new TypeError(`Invalid signal route "${key}"`)
+    const { target, stream, event, signal } = route[routing]
+    const pipeline = entries.get(target)
+    if (!pipeline) throw new TypeError(`Signal route "${key}" references an undeclared pipeline`)
+    if (!names.has(stream)) throw new TypeError(`Signal route "${key}" references an undeclared source`)
+    const byEvent = routes.get(stream) ?? new Map<string, Destination>()
+    if (byEvent.has(event)) throw new TypeError(`Duplicate signal route for "${names.get(stream)}" event "${event}"`)
+    byEvent.set(event, { name: identifier(key), pipeline, signal })
+    routes.set(stream, byEvent)
+  }
   const rules = new Map<string, Trigger>()
   for (const [key, t] of Object.entries(triggers)) {
     if (!t?.[details]) throw new TypeError(`Invalid trigger "${key}"`)
@@ -538,7 +579,7 @@ export function project<T extends Project>(definition: T): T {
     if (stream && !names.has(stream)) throw new TypeError(`Trigger "${key}" references an undeclared source`)
     rules.set(identifier(key), t)
   }
-  projects.set(definition, { name: identifier(name), pipelines: entries, sources: streams, names, triggers: rules })
+  projects.set(definition, { name: identifier(name), pipelines: entries, sources: streams, names, signals: routes, triggers: rules })
   return definition
 }
 
@@ -567,27 +608,55 @@ type SourceProject = Project & { sources: Record<string, Stream> }
 type Routes<T extends Project> = {
   [K in keyof T["triggers"]]?: T["triggers"][K] extends Trigger<infer P> ? TriggerResult<Input<P>> : never
 }
+type RoutedSignal<D = unknown> = SignalEvent<D> & { pipeline: string, signal: string }
+type SignalResults<T extends Project> = keyof T["signals"] extends never ? {} : {
+  signals: { [K in keyof T["signals"]]?: T["signals"][K] extends SignalRoute<infer D> ? RoutedSignal<D> : never }
+}
 
-/** Normalize once and evaluate only subscriptions for this source and type.
- * Each gets its own copy; an invalid mapping doesn't stop the other routes. */
+function signalEvent(value: SignalEvent) {
+  checkKeys(value, ["runId", "key", "data"])
+  checkSignalText(value.runId, "run ID")
+  checkSignalText(value.key, "signal key")
+  if (value.data === undefined) throw new TypeError("Expected signal data")
+  let bytes = 0
+  for (const char of JSON.stringify(value.data)) {
+    const cp = char.codePointAt(0)!
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4
+    if (bytes > 64 * 1024) throw new RangeError("Signal data exceeds 64 KiB")
+  }
+  return value
+}
+
+/** Normalize once and check the signal envelope, then evaluate subscriptions
+ * on independent copies. Simulation does not look up the destination run. */
 export function simulateEvent<T extends SourceProject, K extends Names<T["sources"]>>(
   definition: T, name: K, fixture: unknown,
-): SourceResult<SourceEvents<T["sources"][K]>, { triggers: Routes<T> }>
+): SourceResult<SourceEvents<T["sources"][K]>, { triggers: Routes<T> } & SignalResults<T>>
 export function simulateEvent(
   definition: Project, name: string, fixture: unknown,
-): SourceResult<Record<string, unknown>, { triggers: object }> {
+): SourceResult<Record<string, unknown>, { triggers: object, signals?: object }> {
   const config = projects.get(definition)
   const stream = config?.sources.get(name)
   if (!config || !stream) return { status: "invalid", error: `Unknown source "${name}"` }
   const result = simulateSource(stream, fixture)
   if (result.status !== "accepted") return result
+  const signals: Record<string, RoutedSignal> = {}
+  const route = config.signals.get(stream)?.get(result.event.type)
+  if (route) {
+    try {
+      const { name, pipeline, signal } = route
+      signals[name] = { pipeline, signal, ...signalEvent(result.event.data as SignalEvent) }
+    } catch (error) {
+      return { status: "invalid", error: String(error) }
+    }
+  }
   const triggers: Record<string, TriggerResult<unknown>> = {}
   for (const [key, rule] of config.triggers) {
     if (rule[details].stream === stream && rule.spec.event === result.event.type) {
       triggers[key] = simulateTrigger(rule, result.event)
     }
   }
-  return { ...result, triggers }
+  return config.signals.size ? { ...result, triggers, signals } : { ...result, triggers }
 }
 
 // Private compiler adapter. Only direct imports of nebula.ts are registered.
@@ -601,7 +670,7 @@ export function register(path: string, module: { default?: Pipeline }) {
 export function openProject(definition: Project) {
   const config = projects.get(definition)
   if (!config) throw new TypeError("Expected export default project(...)")
-  const { name, pipelines, sources, names, triggers } = config
+  const { name, pipelines, sources, names, signals, triggers } = config
   return (key: string, event: string) => {
     if (key.startsWith("@")) {
       const name = key.slice(1)
@@ -634,7 +703,10 @@ export function openProject(definition: Project) {
         dynamic: !!when || mapper, input: mapper ? undefined : input,
       }
     })
-    const streams = Array.from(sources, ([name, stream]) => ({ name, ...stream[adapter].spec }))
+    const streams = Array.from(sources, ([name, stream]) => {
+      const routes = signals.get(stream)
+      return { name, ...stream[adapter].spec, signals: routes && Object.fromEntries(routes) }
+    })
     return JSON.stringify({ name, pipelines: entries, sources: streams, triggers: specs })
   }
 }

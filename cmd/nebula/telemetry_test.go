@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,28 +82,14 @@ func TestInsightsAndMetricsAccess(t *testing.T) {
 		}
 	})
 	base := log.expect(t, "Nebula coordinator: ")
+	request := coordinatorQuery(t, ctx, base)
 	query := func(key, url, data string, want int) string {
 		t.Helper()
-		method := "GET"
-		if data != "" {
-			method = "POST"
+		raw := request(key, url, data, want)
+		if strings.Contains(raw, "private-input") {
+			t.Fatalf("%s exposed private input", url)
 		}
-		req, err := http.NewRequestWithContext(ctx, method, base+url, strings.NewReader(data))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+key)
-		req.Header.Set("X-Nebula-Action", "schedule")
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		raw, err := io.ReadAll(res.Body)
-		if err != nil || res.StatusCode != want || bytes.Contains(raw, []byte("private-input")) {
-			t.Fatalf("%s: status=%d body=%s err=%v", url, res.StatusCode, raw, err)
-		}
-		return string(raw)
+		return raw
 	}
 	for _, url := range []string{"/metrics", "/api/insights", "/api/insights/system", "/api/telemetry"} {
 		query("runner", url, "", 404)

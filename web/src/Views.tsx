@@ -1,7 +1,10 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
 import { ChevronDown, ChevronUp, Clock3, FileBox, Search, X } from "lucide-solid"
-import { Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, Selection, size, Status, Step, StepIcon, stepType, time, UsageDetails, UsageDisclosure, Values } from "./model"
+import {
+  Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, Selection, signalLabel, size, Status,
+  Step, StepIcon, stepStatus, stepTitle, stepType, time, UsageDetails, UsageDisclosure, Values,
+} from "./model"
 
 export function Timeline(p: Selection & { run: Detail }) {
   const start = () => p.run.startedAt || 0
@@ -15,30 +18,35 @@ export function Timeline(p: Selection & { run: Detail }) {
           <span>Duration</span>
         </div>
         <For each={p.nodes}>{node => {
+          const signal = node.kind === "signal"
           const end = () => node.endedAt || p.run.endedAt || (["running", "waiting"].includes(p.run.status) ? p.now : node.queuedAt)
-          return <button aria-pressed={p.selected === node.id} onClick={() => p.select(node.id)}>
-            <span><Status value={node.status} /><strong>{node.name}</strong></span>
+          return <button aria-pressed={p.selected === node.id} onClick={() => p.select(node.id)} title={signal ? stepTitle(node) : undefined}>
+            <span classList={{ "signal-label": signal }}><Status value={stepStatus(node)} /><strong>{node.name}
+              <Show when={signal}><span>{signalLabel(node)}</span></Show>
+            </strong></span>
             <div class="track">
-              <For each={node.history?.filter(a => a.number < (node.attempts || 0))}>{attempt =>
+              <For each={!signal && node.history?.filter(a => a.number < (node.attempts || 0))}>{attempt =>
                 <i class={`bar ${attempt.status}`} title={`Attempt ${attempt.number} · ${elapsed(attempt, p.now)}`} style={{
                   left: offset(attempt.startedAt), right: `calc(100% - ${offset(attempt.endedAt)})`,
                 }} />
               }</For>
-              <Show when={node.queuedAt}>
+              <Show when={!signal && node.queuedAt}>
                 <i class="queue" title={`Queued ${duration(node.queueUs ?? (end()! - node.queuedAt!))}`} style={{
                   left: offset(node.queuedAt), right: `calc(100% - ${offset(node.startedAt || end())})`,
                 }} />
               </Show>
               <Show when={node.startedAt}>
-                <i class={`bar ${node.status}`} title={`${node.name} · ${elapsed(node, p.now)}`} style={{
+                <i class={signal ? "bar signal" : `bar ${node.status}`} title={signal ? undefined : `${node.name} · ${elapsed(node, p.now)}`} style={{
                   left: offset(node.startedAt), right: `calc(100% - ${offset(end())})`,
                 }} />
               </Show>
             </div>
-            <span>{elapsed(node, p.now)}</span>
+            <span>{elapsed(node, p.now, signal ? p.run.endedAt : undefined)}</span>
           </button>
         }}</For>
-        <div class="key"><i class="queue" />Queued<i class="bar" />Execution</div>
+        <div class="key"><i class="queue" />Queued<i class="bar" />Execution
+          <Show when={p.nodes.some(node => node.kind === "signal")}><i class="bar signal" />Signal wait</Show>
+        </div>
       </div>
     </Show>
   </div>
@@ -140,11 +148,42 @@ function Payload(p: { value: unknown; fallback: string }) {
 }
 
 export function Inspector(p: {
-  node: Step; values?: Values; logs: Log[]; now: number; nodes: Step[]; select: (id: number) => void; close: () => void
+  node: Step; values?: Values; logs: Log[]; now: number; runEndedAt?: number; nodes: Step[]; select: (id: number) => void; close: () => void
 }) {
   const [expanded, setExpanded] = createSignal(false)
+  const actions = <div class="actions">
+    <button class="icon" title={expanded() ? "Collapse inspector" : "Expand inspector"} onClick={() => setExpanded(!expanded())}>
+      <Show when={expanded()} fallback={<ChevronUp />}><ChevronDown /></Show>
+    </button>
+    <button class="icon" title="Close inspector" onClick={p.close}><X /></button>
+  </div>
+  const dependencies = <div><dt>Dependencies</dt><dd>
+    <For each={[...(p.node.data || []), ...(p.node.control || [])]} fallback="None">{id =>
+      <button class="link" onClick={() => p.select(id)}>{p.nodes[id - 1]?.name}</button>
+    }</For>
+  </dd></div>
+
+  if (p.node.kind === "signal") return <section class="inspector signal-wait" classList={{ expanded: expanded() }}>
+    <div class="inspector-head">
+      <div class="step-title"><StepIcon node={p.node} /><strong>Signal wait</strong><Status value={stepStatus(p.node)} badge /></div>
+      {actions}
+    </div>
+    <div class="scroll">
+      <Show when={p.node.error}><div class="error">{p.node.error}</div></Show>
+      <dl>
+        <div><dt>Signal name</dt><dd>{p.node.name}</dd></div>
+        <div><dt>Signal key</dt><dd><Show when={p.node.signalKey} fallback="—">{key =>
+          <><code>{key()}</code><CopyButton what="signal key" value={key()} /></>
+        }</Show></dd></div>
+        <div><dt>Deadline</dt><dd>{p.node.deadline ? dateTime(p.node.deadline) : "—"}</dd></div>
+        <div><dt>Started</dt><dd>{p.node.startedAt ? dateTime(p.node.startedAt) : "—"}</dd></div>
+        <div><dt>Elapsed</dt><dd>{elapsed(p.node, p.now, p.runEndedAt)}</dd></div>
+        {dependencies}
+      </dl>
+    </div>
+  </section>
+
   const logs = createMemo(() => p.logs.filter(log => log.id === p.node.id))
-  const deps = () => [...(p.node.data || []), ...(p.node.control || [])]
   const command = createMemo(() => {
     const argv = (p.values?.input as { argv?: string[] } | undefined)?.argv
     if (stepType(p.node) !== "exec" || !Array.isArray(argv)) return
@@ -154,19 +193,14 @@ export function Inspector(p: {
     <div class="inspector-head">
       <div class="step-title"><StepIcon node={p.node} /><strong title={p.node.name}>{p.node.name}</strong>
         <Status value={p.node.status} badge />
-        <span>{elapsed(p.node, p.now)}</span>
+        <span class="elapsed">{elapsed(p.node, p.now)}</span>
       </div>
       <Tabs.List>
         <For each={["Overview", "Logs", "Input", "Output"]}>{tab => <Tabs.Trigger value={tab}>
           {tab}<Show when={tab === "Logs" && logs().length}><small>{logs().length}</small></Show>
         </Tabs.Trigger>}</For>
       </Tabs.List>
-      <div class="actions">
-        <button class="icon" title={expanded() ? "Collapse inspector" : "Expand inspector"} onClick={() => setExpanded(!expanded())}>
-          <Show when={expanded()} fallback={<ChevronUp />}><ChevronDown /></Show>
-        </button>
-        <button class="icon" title="Close inspector" onClick={p.close}><X /></button>
-      </div>
+      {actions}
     </div>
     <Tabs.Content value="Overview" class="scroll">
       <Show when={p.node.deadline}>{deadline =>
@@ -213,11 +247,7 @@ export function Inspector(p: {
           <div><dt>Attempts</dt><dd>{p.node.attempts || 0}{p.node.retry && ` / ${p.node.retry.attempts + (p.node.preemptions || 0)}`}</dd></div>
           <Show when={p.node.preemptions}><div><dt>Preemptions</dt><dd>{p.node.preemptions}</dd></div></Show>
         </Show>
-        <div><dt>Dependencies</dt><dd>
-          <For each={deps()} fallback="None">{id =>
-            <button class="link" onClick={() => p.select(id)}>{p.nodes[id - 1]?.name}</button>
-          }</For>
-        </dd></div>
+        {dependencies}
         <div><dt>Cache</dt><dd>{p.node.cache ? label(p.node.cache.status) : "Off"} {p.node.cache?.reason && `· ${p.node.cache.reason}`}
           <Show when={p.node.cache?.key}>{key => <CopyButton what="cache key" value={key()} />}</Show>
         </dd></div>

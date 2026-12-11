@@ -23,6 +23,21 @@ type SQLite struct {
 	OnWaitingCanceled func(id string, started, ended int64, seq int)
 }
 
+// Shared by the journal and source writers that enqueue signals.
+const journalSchema = `
+CREATE TABLE IF NOT EXISTS events (
+	run TEXT NOT NULL,
+	seq INTEGER NOT NULL,
+	body BLOB NOT NULL,
+	PRIMARY KEY (run, seq)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS starts ON events(run) WHERE seq = 1;
+CREATE TABLE IF NOT EXISTS wakeups (
+	run TEXT PRIMARY KEY, seq INTEGER NOT NULL, ready INTEGER NOT NULL,
+	profile TEXT NOT NULL, metadata BLOB
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS next_wake ON wakeups(profile,ready) WHERE metadata IS NOT NULL;`
+
 // OpenAnalytics dedicates one connection to projections and samples. It
 // observes journal commits from other connections, never its own writes.
 func OpenAnalytics(ctx context.Context, path string) (*SQLite, error) {
@@ -40,18 +55,14 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		return nil, err
 	}
 	file := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
-	db, err := sql.Open("sqlite", file.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)")
+	// All explicit transactions write. SendSignal must own the writer before
+	// it samples the receipt time and reads the current journal prefix.
+	db, err := sql.Open("sqlite", file.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS events (
-		run TEXT NOT NULL,
-		seq INTEGER NOT NULL,
-		body BLOB NOT NULL,
-		PRIMARY KEY (run, seq)
-	) WITHOUT ROWID;
-	CREATE INDEX IF NOT EXISTS starts ON events(run) WHERE seq = 1;
+	_, err = db.ExecContext(ctx, journalSchema+signalSchema+`
 	CREATE TABLE IF NOT EXISTS pipeline_runs (
 		run TEXT PRIMARY KEY, project TEXT NOT NULL, pipeline TEXT NOT NULL,
 		revision TEXT NOT NULL, parameters BLOB NOT NULL
@@ -71,11 +82,6 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		run TEXT NOT NULL, seq INTEGER NOT NULL, value BLOB NOT NULL,
 		PRIMARY KEY(run,seq)
 	) WITHOUT ROWID;
-	CREATE TABLE IF NOT EXISTS wakeups (
-		run TEXT PRIMARY KEY, seq INTEGER NOT NULL, ready INTEGER NOT NULL,
-		profile TEXT NOT NULL, metadata BLOB
-	) WITHOUT ROWID;
-	CREATE INDEX IF NOT EXISTS next_wake ON wakeups(profile,ready) WHERE metadata IS NOT NULL;
 	CREATE TABLE IF NOT EXISTS activity (
 		run TEXT PRIMARY KEY, at INTEGER NOT NULL, progress BLOB NOT NULL,
 		cancel INTEGER NOT NULL DEFAULT 0
@@ -107,7 +113,8 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 	if version == 0 {
 		insert += ` AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run = ?1)`
 	}
-	index := event.Kind == engine.Authorized || event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled || event.Kind == engine.Finished
+	index := len(event.Signals) != 0 || event.Kind == engine.Signaled || event.Kind == engine.Authorized ||
+		event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled || event.Kind == engine.Finished
 	if !index && values.checkpoint == nil && values.preview == nil {
 		res, err := s.db.ExecContext(ctx, insert, id, version, body)
 		return appended(res, err)
@@ -117,8 +124,37 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 		return err
 	}
 	defer tx.Rollback()
-	if err := appended(tx.ExecContext(ctx, insert, id, version, body)); err != nil {
+	if event.Kind == engine.Fired && len(event.Timers) == 1 {
+		// A receipt may have committed since NextSignal without advancing
+		// the journal. Fence the timer against that same inclusive cutoff.
+		insert += ` AND NOT EXISTS (SELECT 1 FROM signals WHERE run=?1 AND closed=0 AND ready<=?4)`
+		err = appended(tx.ExecContext(ctx, insert, id, version, body, event.Timers[0].Deadline))
+		if err == engine.ErrConflict {
+			// Only retry a stale choice. A changed journal belongs to a
+			// competing owner, even if a new receipt also arrived.
+			var current int
+			if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(seq),0) FROM events WHERE run=?`, id).Scan(&current); err != nil {
+				return err
+			}
+			if current == version {
+				return engine.ErrSignalChanged
+			}
+		}
+	} else {
+		err = appended(tx.ExecContext(ctx, insert, id, version, body))
+	}
+	if err != nil {
 		return err
+	}
+	if len(event.Signals) != 0 {
+		if err := registerSignals(ctx, tx, id, event); err != nil {
+			return err
+		}
+	}
+	if event.Kind == engine.Signaled {
+		if err := consumeSignal(ctx, tx, id, event); err != nil {
+			return err
+		}
 	}
 	if values.checkpoint != nil {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(run,seq,value) VALUES(?,?,?)`, id, version+1, values.checkpoint); err != nil {
@@ -144,12 +180,15 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 		if event.Kind == engine.Authorized {
 			break
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO wakeups(run,seq,ready,profile,metadata) VALUES(?,?,?,?,?)`,
+		// A receipt may have committed between the owner's last inbox
+		// check and suspension. Keep the replayable WakeAt unchanged.
+		_, err = tx.ExecContext(ctx, `INSERT INTO wakeups(run,seq,ready,profile,metadata)
+			VALUES(?1,?2,coalesce((SELECT min(ready) FROM signals WHERE run=?1 AND closed=0 AND ready<?3),?3),?4,?5)`,
 			id, version+1, event.WakeAt, event.ResumeKey, event.ResumeData)
-	case engine.Fired, engine.Canceled:
+	case engine.Fired, engine.Signaled, engine.Canceled:
 		var result sql.Result
 		result, err = tx.ExecContext(ctx, `DELETE FROM wakeups WHERE run=?`, id)
-		if err == nil && event.Kind == engine.Fired {
+		if err == nil && event.Kind != engine.Canceled {
 			if n, _ := result.RowsAffected(); n != 0 {
 				_, err = tx.ExecContext(ctx, `INSERT INTO activity(run,at,progress) VALUES(?,?,'[]')
 					ON CONFLICT(run) DO UPDATE SET at=excluded.at, progress=excluded.progress`, id, event.At)
@@ -167,8 +206,8 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 	return tx.Commit()
 }
 
-// Only catalog runs have a published identity. Keep their terminal projection
-// atomic with history without decoding events or scanning the journal later.
+// Both engine termination and direct cancellation close any outstanding
+// waits and discard early payloads. Only catalog runs have a published identity.
 func recordEnd(ctx context.Context, tx *sql.Tx, id string, event engine.Event) error {
 	status := "passed"
 	if event.Kind == engine.Canceled {
@@ -176,8 +215,9 @@ func recordEnd(ctx context.Context, tx *sql.Tx, id string, event engine.Event) e
 	} else if event.Failure != "" {
 		status = "failed"
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO run_endings(run,status,ended)
-		SELECT run,?,? FROM pipeline_runs WHERE run=?`, status, event.At, id)
+	_, err := tx.ExecContext(ctx, `UPDATE signals SET closed=1,data=NULL WHERE run=?1 AND closed=0;
+		INSERT INTO run_endings(run,status,ended)
+		SELECT run,?2,?3 FROM pipeline_runs WHERE run=?1`, id, status, event.At)
 	return err
 }
 

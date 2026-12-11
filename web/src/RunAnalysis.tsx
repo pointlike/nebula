@@ -4,13 +4,13 @@ import { ArrowLeft, ArrowLeftRight, ArrowRight, ChartSpline, GitCompare, Layers3
 import { href, short, type Identity } from "./catalog"
 import { dateTime, duration, size, Status, type Run, type Usage } from "./model"
 import { analysisHref } from "./insightRoutes"
-import { DataTable, Measures, number, Report, runHref } from "./InsightUI"
+import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary } from "./InsightUI"
 import { AppMetrics, type Observation, StructuredLogs } from "./AppTelemetry"
 
 type Step = Usage & {
   id: number; name: string; status: string; durationUs: number; queueUs: number; attempts: number; agent?: string
 }
-type Analysis = Identity & Usage & {
+type Analysis = Identity & Usage & SignalStats & {
   id: string; revision: string; status: string; startedAt: number; durationUs: number
   queueUs: number; executionUs: number; retries: number; preemptions: number
   criticalPath: number[]; steps: Step[]; observations: Observation[]
@@ -89,6 +89,7 @@ function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; se
       ["CPU time", duration(a.cpuUs), a.throttledUs != null ? `${duration(a.throttledUs)} throttled` : ""],
       ["Peak memory", size(a.peakMemoryBytes), a.readBytes != null || a.writtenBytes != null ? `${size(a.readBytes)} read · ${size(a.writtenBytes)} written` : ""],
     ]} />
+    <SignalSummary stats={a} />
     <Tabs.Root class="analysis-tabs" value={p.tab} onValueChange={e => p.select(e.value)} lazyMount>
       <Tabs.List>
         <Tabs.Trigger value="performance"><Route />Performance</Tabs.Trigger>
