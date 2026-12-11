@@ -66,12 +66,10 @@ func (a *runner) charge(r Resources) float64 {
 	return share * float64(c.CPUMillis) / 1000
 }
 
-func (a *runner) static(t *ticket) string {
-	req := t.Options.Requires
+func (a *Agent) mismatch(handler string, opt *Options) string {
+	req := opt.Requires
 	switch {
-	case t.Affinity.runner != nil && a != t.Affinity.runner:
-		return "workspace pinned to " + t.Affinity.runner.ID
-	case !slices.Contains(a.Handlers, t.Handler) && !slices.Contains(a.Handlers, "*"):
+	case !slices.Contains(a.Handlers, handler) && !slices.Contains(a.Handlers, "*"):
 		return "handler unavailable"
 	case req.Pool != "" && req.Pool != a.Pool:
 		return "pool mismatch"
@@ -79,13 +77,32 @@ func (a *runner) static(t *ticket) string {
 		return "OS mismatch"
 	case req.Arch != "" && req.Arch != a.Arch:
 		return "architecture mismatch"
-	case a.draining:
-		return draining
+	}
+	if opt.Environment != nil || a.ContainerOnly {
+		if err := a.CheckGrants(handler, opt.Environment); err != nil {
+			return err.Error()
+		}
+		if env := opt.Environment; env != nil && (env.Pin.OS != a.OS || env.Pin.Arch != a.Arch) {
+			return "environment platform mismatch"
+		}
 	}
 	for _, label := range req.Labels {
 		if !slices.Contains(a.Labels, label) {
 			return "missing label: " + label
 		}
+	}
+	return ""
+}
+
+func (a *runner) static(t *ticket) string {
+	if t.Affinity.runner != nil && a != t.Affinity.runner {
+		return "workspace pinned to " + t.Affinity.runner.ID
+	}
+	if reason := a.mismatch(t.Handler, &t.Options); reason != "" {
+		return reason
+	}
+	if a.draining {
+		return draining
 	}
 	if !a.Capacity.fits(Resources{}, t.Options.Resources) {
 		return "request exceeds agent capacity"

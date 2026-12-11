@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"nebula/internal/environment"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
@@ -21,12 +22,26 @@ type Trace struct {
 	EndedAt    int64    `json:"endedAt,omitempty"`
 	DurationUs int64    `json:"durationUs,omitempty"`
 
-	WakeAt     int64 `json:"wakeAt,omitempty"`
-	timers     timers
-	signals    timers
-	signalKeys signalKeys
-	pending    int
-	queued     int
+	WakeAt  int64 `json:"wakeAt,omitempty"`
+	timers  timers
+	signals timers
+	pending int
+	queued  int
+	bound   *bindings
+}
+
+// Keep optional run-wide indexes off the ordinary steps-only path.
+type bindings struct {
+	signalKeys   signalKeys
+	environments map[string]*environment.Spec
+	workspaces   map[ID]string
+}
+
+func (t *Trace) bindings() *bindings {
+	if t.bound == nil {
+		t.bound = new(bindings)
+	}
+	return t.bound
 }
 
 type AttemptDetail struct {
@@ -193,7 +208,7 @@ func (t *Trace) apply(e Event) error {
 			return err
 		}
 		t.WakeAt = 0
-		t.timers, t.signals, t.signalKeys = nil, nil, nil
+		t.timers, t.signals, t.bound = nil, nil, nil
 		t.pending, t.queued = 0, 0
 		t.EndedAt, t.Failure = e.At, e.Issue
 		if t.StartedAt != 0 {
@@ -287,15 +302,25 @@ func (t *Trace) dispatch(attempts []Attempt, at int64, queued bool) error {
 		if n.Status != "pending" {
 			return fmt.Errorf("unexpected attempt for invocation %d", n.ID)
 		}
-		if err := t.checkAttempt(n, a); err != nil {
+		if err := t.checkAttempt(n, a, queued); err != nil {
 			return err
+		}
+		if a.Options != nil && a.Options.Environment != nil {
+			if err := t.bindings().bindEnvironment(a.Options.Environment); err != nil {
+				return err
+			}
+		}
+		if n.Parent != 0 {
+			if err := t.bindWorkspace(&n.Invocation, a.Options); err != nil {
+				return err
+			}
 		}
 		t.startAttempt(n, a, at, queued)
 	}
 	return nil
 }
 
-func (t *Trace) checkAttempt(n *Node, a Attempt) error {
+func (t *Trace) checkAttempt(n *Node, a Attempt, queued bool) error {
 	if n.Kind != "step" || a.Number != n.Attempts+1 {
 		return fmt.Errorf("unexpected attempt for invocation %d", n.ID)
 	}
@@ -311,7 +336,10 @@ func (t *Trace) checkAttempt(n *Node, a Attempt) error {
 		return fmt.Errorf("changed recovery policy for invocation %d", n.ID)
 	}
 	if a.Options != nil {
-		if err := a.Options.Validate(); err != nil {
+		if !queued && a.Options.Environment != nil {
+			return errors.New("execution environment requires admission")
+		}
+		if err := a.Options.ValidateFor(n.target()); err != nil {
 			return err
 		}
 	}

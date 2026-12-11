@@ -1,4 +1,5 @@
 import type { Retry } from "../internal/orchestration/durable.ts"
+import { isEnvironment } from "../internal/orchestration/environment.ts"
 import type { schedule as key, Kind, RecoveryPolicy, Task, createResolver } from "../internal/orchestration/sdk.ts"
 
 export const handler = Symbol("handler")
@@ -42,6 +43,25 @@ export const hooks = {
   get __nebulaRequest() { return current().request },
 }
 
+// Reusable pipeline arguments are copied per simulation. Declarations may
+// also be nested in an options object; JSON alone would lose their identity.
+function copyArgument(value: object): unknown {
+  if (isEnvironment(value)) return value
+  const copy = JSON.parse(JSON.stringify(value))
+  function restore(source: Record<string, unknown>, target: Record<string, unknown>) {
+    for (const key of Object.keys(target)) {
+      const child = target[key]
+      if (!child || typeof child !== "object") continue
+      const original = source[key]
+      if (!original || typeof original !== "object") continue
+      if (isEnvironment(original)) target[key] = original
+      else restore(original as Record<string, unknown>, child as Record<string, unknown>)
+    }
+  }
+  if (copy && typeof copy === "object") restore(value as Record<string, unknown>, copy)
+  return copy
+}
+
 // Bind even a module-level handle to a fresh resolver on first demand
 // in each run. All consumers in that run get the same native SDK task.
 export function bindTasks(schedule: typeof key, _create: typeof createResolver): Host["resolve"] {
@@ -62,11 +82,9 @@ export function bindTasks(schedule: typeof key, _create: typeof createResolver):
       const host = current()
       let bound = host.tasks.get(task)
       if (!bound) {
-        // A reusable pipeline invocation can mix JSON arguments and direct
-        // dependencies. Copy the former per run and keep the latter lazy.
         const args = reusable ? inputs.map(value =>
           value !== null && typeof value === "object" && !(schedule in value)
-            ? JSON.parse(JSON.stringify(value)) : value
+            ? copyArgument(value) : value
         ) : inputs
         bound = host.resolve(kind, name, args, execute, handler)
         host.tasks.set(task, bound)

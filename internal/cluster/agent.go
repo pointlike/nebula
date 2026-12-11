@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
+	"nebula/internal/environment"
 	"nebula/internal/local"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
@@ -35,7 +36,7 @@ type Agent struct {
 	conn    *link
 	session string
 	jobs    map[string]*task
-	scopes  map[scopeKey]*engine.Scope
+	scopes  map[scopeKey]*workspace
 	wg      sync.WaitGroup
 	samples sampler
 }
@@ -43,6 +44,10 @@ type Agent struct {
 type scopeKey struct {
 	run   string
 	scope engine.ID
+}
+type workspace struct {
+	*engine.Scope
+	env *environment.Spec
 }
 type task struct {
 	offer     frame
@@ -57,7 +62,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.session = token()
 	a.jobs = make(map[string]*task)
-	a.scopes = make(map[scopeKey]*engine.Scope)
+	a.scopes = make(map[scopeKey]*workspace)
 	defer a.clear()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -296,6 +301,16 @@ func (a *Agent) accept(m frame) bool {
 	if scoped != (m.Scope != 0) || scoped && a.Workspace == nil || !scoped && a.Steps[m.Handler] == nil {
 		return false
 	}
+	if scoped {
+		// A later offer cannot change the execution contract of an
+		// already materialized workspace, even after reconnecting.
+		if s := a.scopes[scopeKey{m.Run, m.Scope}]; s != nil {
+			env := m.Options.Environment
+			if (env == nil) != (s.env == nil) || env != nil && !env.Equal(*s.env) {
+				return false
+			}
+		}
+	}
 	// Validate local capacity as a final guard against stale advertisements.
 	used := m.Options.Resources
 	n := 1
@@ -354,6 +369,9 @@ func (a *Agent) execute(ctx context.Context, job *task) {
 	result, err := a.invoke(ctx, m)
 
 	o := outcome{Usage: result.Usage}
+	if result.Cache != nil && result.Cache.Status == "bypass" {
+		o.CacheBypass = result.Cache.Reason
+	}
 	switch {
 	case err == nil:
 		o.Output = result.Output
@@ -362,13 +380,15 @@ func (a *Agent) execute(ctx context.Context, job *task) {
 		// handler error or report the execution token as lost.
 	default:
 		o.Error = err.Error()
-		o.Canceled = ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, engine.ErrCanceled)
+		// A late cancellation does not prove that the command stopped.
+		// In particular, output publication can fail after a successful exit.
+		o.Invalid = engine.IsInvalidInput(err)
+		o.Canceled = !o.Invalid && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, engine.ErrCanceled))
 		var exit interface{ ExitCode() int }
 		if errors.As(err, &exit) {
 			code := exit.ExitCode()
 			o.Code = &code
 		}
-		o.Invalid = engine.IsInvalidInput(err)
 	}
 	receipt := frame{Type: "completed", Token: m.Token, Outcome: &o}
 	data, err := json.Marshal(receipt)
@@ -432,7 +452,7 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 		s := a.scopes[key]
 		first = s == nil
 		if s == nil && a.Workspace != nil {
-			s = a.Workspace()
+			s = &workspace{Scope: a.Workspace(), env: m.Options.Environment}
 			a.scopes[key] = s
 		}
 		a.mu.Unlock()

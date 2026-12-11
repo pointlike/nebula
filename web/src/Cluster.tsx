@@ -1,12 +1,12 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { Cpu, Layers3, ListOrdered, Workflow } from "lucide-solid"
-import { duration, label, measured, request, size, time, type Usage, UsageDisclosure } from "./model"
+import { duration, label, measured, request, type Resources, size, time, type Usage, UsageDisclosure } from "./model"
 import { priorities } from "./catalog"
 
-type Resources = { cpuMillis: number, memory: number, disk: number }
 type Agent = {
   id: string; pool: string; os: string; arch: string; draining?: boolean; labels?: string[]
+  container?: boolean; network?: boolean; containerOnly?: boolean
   capacity: Resources; used: Resources; reserved: Resources; running: number
 }
 type Queue = { name: string; weight: number; paused?: boolean; activeRuns: number; waiting: number }
@@ -69,7 +69,11 @@ export function Cluster() {
     <div class="scroll"><table>
       <thead><tr><th>Agent</th><th>Pool</th><th>CPU</th><th>Memory (GiB)</th><th>Disk (GiB)</th><th>Tasks</th><th>Admission</th></tr></thead>
       <tbody><For each={data.agents}>{a => <tr>
-        <td><strong>{a.id}</strong><p>{[a.os, a.arch, ...a.labels || []].filter(Boolean).join(" · ")}</p></td>
+        <td><strong>{a.id}</strong><p>{[a.os, a.arch, ...a.labels || []].filter(Boolean).join(" · ")}</p>
+          <Show when={a.container || a.containerOnly}>
+            <p class="agent-capabilities">{a.containerOnly ? "Container only" : "Container"} · {a.network ? "Bridge network" : "No bridge"}</p>
+          </Show>
+        </td>
         <td>{a.pool}</td>
         <td>{cores(a.used)} / {cores(a.capacity)}
           <progress value={cores(a.used)} max={cores(a.capacity) || 1} aria-label={`${a.id} CPU`} />

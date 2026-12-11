@@ -24,9 +24,9 @@ import (
 	"nebula/internal/scheduler"
 )
 
-// v2 requires invocation identity on named offers. A v1 agent would silently
-// execute the same command without its idempotency key.
-const protocol = 2
+// v3 requires environment-aware offers. Earlier agents would silently
+// ignore a container pin and run the command on the host.
+const protocol = 3
 const (
 	heartbeat = 5 * time.Second
 	lease     = 30 * time.Second
@@ -57,13 +57,14 @@ type frame struct {
 }
 
 type outcome struct {
-	Usage    *resource.Usage `json:"usage,omitempty"`
-	Lost     bool            `json:"lost,omitempty"`
-	Output   json.RawMessage `json:"output,omitempty"`
-	Error    string          `json:"error,omitempty"`
-	Code     *int            `json:"code,omitempty"`
-	Invalid  bool            `json:"invalid,omitempty"`
-	Canceled bool            `json:"canceled,omitempty"`
+	CacheBypass string          `json:"cacheBypass,omitempty"`
+	Usage       *resource.Usage `json:"usage,omitempty"`
+	Lost        bool            `json:"lost,omitempty"`
+	Output      json.RawMessage `json:"output,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	Code        *int            `json:"code,omitempty"`
+	Invalid     bool            `json:"invalid,omitempty"`
+	Canceled    bool            `json:"canceled,omitempty"`
 }
 
 // Only an explicit negative response to a start or probe confirms loss. An

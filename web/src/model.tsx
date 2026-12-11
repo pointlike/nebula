@@ -17,11 +17,17 @@ export type Usage = {
   cpuSource?: string; peakMemorySource?: string; memorySource?: string; ioSource?: string; throttledSource?: string
   setupUs?: number; processUs?: number; cleanupUs?: number; artifactUs?: number
 }
+export type Resources = { cpuMillis: number; memory: number; disk: number }
+type Network = "none" | "bridge"
+type Environment = {
+  name: string; image: string; network: Network
+  pin: { version: number; executor: "container" | "host"; image?: string; os: string; arch: string; network?: Network }
+}
 export type Step = Times & {
   id: number; name: string; kind: string; handler?: string; parent?: number
   agent?: string; authorizedAt?: number; preemptions?: number
   recovery?: "stop" | "repeat"; recoveries?: number
-  options?: { resources?: { cpuMillis: number, memory: number, disk: number }; concurrency?: { group?: string } }
+  options?: { resources?: Resources; preferredCPUMillis?: number; concurrency?: { group?: string }; environment?: Environment }
   data?: number[]; control?: number[]; queuedAt?: number; attempts?: number
   queueUs?: number; durationUs?: number; error?: string
   usage?: Usage

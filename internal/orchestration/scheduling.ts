@@ -1,6 +1,7 @@
 import { hooks } from "../../sdk/runtime.ts"
 import { pipeline as compose, type Args, type Inputs, type Task } from "./sdk.ts"
 import { schema, validate, type Arguments, type Params, type Schema } from "./inputs.ts"
+import type { Environment } from "./environment.ts"
 
 export type Priority = "critical" | "high" | "normal" | "low" | "idle"
 type Bytes = number | `${number}${"KiB" | "MiB" | "GiB" | "TiB"}`
@@ -46,10 +47,11 @@ function group<A extends unknown[]>(selector: string | ((...args: A) => string),
   return name
 }
 
-// Scheduling metadata never enters the handler payload or the build cache key.
-export function configure<A extends unknown[]>(id: number, options: Scheduling<A>, args: A) {
+// Only build operations supply an environment. It travels with placement,
+// never in the JSON handler input.
+export function configure<A extends unknown[]>(id: number, options: Scheduling<A>, args: A, environment?: Environment) {
   const { resources, requires, concurrency, preemption } = options
-  if (!resources && !requires && !concurrency && !preemption) return
+  if (!resources && !requires && !concurrency && !preemption && !environment) return
   try {
     const cpu = resources?.cpu ?? 1
     const millis = (n: number) => {
@@ -63,7 +65,7 @@ export function configure<A extends unknown[]>(id: number, options: Scheduling<A
     if (preemption && preemption !== "never" && preemption !== "restart") throw new RangeError("Invalid preemption policy")
     hooks.__nebulaSchedule(id, JSON.stringify({
       resources: { cpuMillis, memory: bytes(resources?.memory), disk: bytes(resources?.disk) },
-      preferredCPUMillis, requires, preemption,
+      preferredCPUMillis, requires, preemption, environment,
       concurrency: concurrency && { group: group(concurrency.group, args), limit: positive(concurrency.limit, "concurrency limit") },
     }))
   } catch (error) {

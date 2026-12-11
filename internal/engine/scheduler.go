@@ -177,13 +177,14 @@ func (s *execution) fire(ctx context.Context, timer Timer) ([]Command, []Result,
 				s.remember([]Command{cmd})
 			}
 		} else {
-			if cmd.Options != nil && s.run.Scheduler == nil {
+			handler := s.trace.Nodes[cmd.ID-1].target()
+			if s.run.Scheduler == nil && (cmd.Options != nil || s.run.ContainerOnly && scheduler.SupportsEnvironment(handler)) {
 				if err := s.enableLocal(); err != nil {
 					return nil, nil, err
 				}
 			}
 			e.Queued = s.run.Scheduler != nil
-			if s.run.Steps[s.trace.Nodes[cmd.ID-1].target()] == nil {
+			if s.run.Steps[handler] == nil {
 				return nil, nil, fmt.Errorf("missing handler for retry of invocation %d", cmd.ID)
 			}
 			commands = []Command{cmd}

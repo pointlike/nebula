@@ -198,6 +198,11 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, portabl
 		if err := json.Unmarshal([]byte(raw), &options); err != nil {
 			panic(vm.NewGoError(err))
 		}
+		// VM globals are callable directly, even from untyped pipelines.
+		// Resolution and replay supply pins on the host side only.
+		if env := options.Environment; env != nil && env.Pin != nil {
+			panic(vm.NewTypeError("orchestration cannot supply an environment pin"))
+		}
 		if err := options.Validate(); err != nil {
 			panic(vm.NewGoError(err))
 		}
@@ -219,7 +224,7 @@ func execute(ctx context.Context, input json.RawMessage, run engine.Run, portabl
 	}
 	// Pass recovery alongside the request. No extra hook, VM round trip or
 	// per-invocation policy map is needed. Old SDKs ignored all trailing args.
-	acceptRecovery := version == currentVersion && p.modules.sdk == 0
+	acceptRecovery := version == currentVersion && p.modules.sdk <= sdkV7
 	request := vm.ToValue(func(call sobek.FunctionCall) sobek.Value {
 		id := engine.ID(call.Argument(0).ToInteger())
 		cmd := engine.Command{

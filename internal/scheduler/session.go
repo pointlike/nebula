@@ -44,9 +44,8 @@ type Affinity struct {
 
 type ticket struct {
 	Request
-	owner *Session
+	*readyBatch
 	seq   uint64
-	batch *readyBatch
 	width int // adjacent requests with identical placement and permit constraints
 }
 
@@ -125,7 +124,7 @@ func (c *Session) Submit(requests []Request) error {
 	}
 	var groups map[string]int
 	for _, req := range requests {
-		if err := req.Options.Validate(); err != nil {
+		if err := req.Options.ValidateFor(req.Handler); err != nil {
 			return err
 		}
 		if a := req.Affinity.runner; a != nil && s.agents[a.ID] != a {
@@ -161,16 +160,16 @@ func (c *Session) Submit(requests []Request) error {
 			}
 			c.byPermit[g]++
 		}
-		req.Options = req.Options.clone()
+		req.Options = req.Options.Clone()
 		req.Options.Resources = req.Options.Resources.request()
 		req.QueuedAt = cmp.Or(req.QueuedAt, now)
 		if batch == nil || batch.queuedAt != req.QueuedAt {
-			batch = &readyBatch{queuedAt: req.QueuedAt, after: s.grants}
+			batch = &readyBatch{owner: c, queuedAt: req.QueuedAt, after: s.grants}
 			heap.Push(&s.batches, batch)
 		}
 		batch.remaining++
 		s.sequence++
-		c.ready = append(c.ready, &ticket{Request: req, owner: c, seq: s.sequence, batch: batch, width: 1})
+		c.ready = append(c.ready, &ticket{Request: req, readyBatch: batch, seq: s.sequence, width: 1})
 	}
 	// Equivalent siblings become eligible together and are always served
 	// from the front. Skip the entire suffix in O(1) while the first is

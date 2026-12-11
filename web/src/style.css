@@ -167,9 +167,9 @@ h1 { font-size: 29px; font-weight: 670; letter-spacing: -1.05px; line-height: 1.
 .attempts details { margin-left: auto }
 .attempts details[open] { width: 100% }
 .attempts summary { cursor: pointer; color: var(--accent) }
-.usage-details { display: flex; padding: 0; gap: 8px 20px; flex-wrap: wrap }
-.usage-details > div { display: flex; align-items: baseline; gap: 6px }
-.usage-details dt { margin: 0 }
+.usage-details, .environment { display: flex; padding: 0; gap: 8px 20px; flex-wrap: wrap }
+.usage-details > div, .environment > div { display: flex; align-items: baseline; gap: 6px }
+.usage-details dt, .environment dt { margin: 0 }
 .usage-details dd { font-size: 12px; color: var(--text) }
 .inspector [data-part=content] > .usage-details { margin: 14px var(--pad) 0; padding: 12px; background: var(--side); border-radius: 8px }
 .attempts .usage-details, .cluster .usage-details { margin-top: 8px }
@@ -251,6 +251,13 @@ dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px 28px; paddi
 dt { font-size: 12px; color: var(--mute); margin-bottom: 6px }
 dd { display: flex; gap: 6px; align-items: center; font-weight: 520; font-size: 13px; flex-wrap: wrap; overflow-wrap: anywhere }
 dd .icon { height: 16px }
+.environment { margin: 14px var(--pad) 0; line-height: 1.5 }
+.environment dt { flex: none }
+.environment small { color: var(--accent); background: var(--tint) }
+.image-ref { flex-basis: 100%; min-width: 0 }
+.image-ref dd { flex-wrap: nowrap; align-items: flex-start; min-width: 0 }
+.image-ref code { font-size: 12px; color: var(--secondary) }
+.image-ref .icon { height: 30px; margin-block: -6px }
 .link { color: var(--accent) }
 .link:hover { text-decoration: underline }
 .payload { padding: 16px var(--pad); display: flex; align-items: flex-start; gap: 8px; justify-content: space-between }
@@ -353,6 +360,7 @@ dd .icon { height: 16px }
   dl { grid-template-columns: 1fr 1fr }
 }
 @media (max-width: 450px) {
+  .environment .image-ref { display: block }
   header > svg, header code { display: none }
   header code + .icon { margin-left: 0 }
   .connection { font-size: 0; gap: 0; padding-right: 12px }
@@ -382,6 +390,7 @@ dd .icon { height: 16px }
 .cluster td:last-child, .cluster th:last-child { text-align: right }
 .cluster button, .cluster select { border: 1px solid var(--edge); border-radius: 7px; height: 30px; padding: 0 10px; background: var(--paper) }
 .cluster p { font-size: 12px; color: var(--mute); margin-top: 4px }
+.cluster .agent-capabilities { color: var(--secondary) }
 .cluster progress { display: block; width: 93px; height: 6px; margin-top: 5px; accent-color: var(--accent) }
 .cluster summary { cursor: pointer; color: var(--secondary) }
 .cluster td details { font-size: 12px; margin-top: 4px }

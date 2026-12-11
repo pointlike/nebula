@@ -135,7 +135,7 @@ func (t *Trace) checkTimer(e Event) error {
 	if len(e.Attempts) != 1 || e.Attempts[0].Invocation != n.ID {
 		return errors.New("missing retry dispatch")
 	}
-	return t.checkAttempt(n, e.Attempts[0])
+	return t.checkAttempt(n, e.Attempts[0], e.Queued)
 }
 
 func (t *Trace) fire(e Event) {

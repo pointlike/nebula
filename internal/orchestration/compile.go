@@ -38,28 +38,33 @@ func Compile(filename, source string) (*Program, error) {
 	return compile(nil, filepath.Base(filename), filename, source)
 }
 
-// compileFile confines the entry and all imports to root, defaulting to the
+// openEntry confines the entry and all imports to root, defaulting to the
 // entry's directory. The open root protects reads even during a symlink swap.
-func compileFile(filename, root, version string) (*Program, error) {
+func openEntry(filename, root string) (*os.Root, string, error) {
 	abs, err := filepath.Abs(filename)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if root == "" {
 		root = filepath.Dir(abs)
 	} else if root, err = filepath.Abs(root); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil || !filepath.IsLocal(rel) {
-		return nil, fmt.Errorf("pipeline %q is outside --module-root %q", filename, root)
+		return nil, "", fmt.Errorf("pipeline %q is outside --module-root %q", filename, root)
 	}
 	dir, err := os.OpenRoot(root)
+	return dir, filepath.ToSlash(rel), err
+}
+
+func compileFile(filename, root, version string) (*Program, error) {
+	dir, entry, err := openEntry(filename, root)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
-	return compileFS(dir.FS(), filepath.ToSlash(rel), filename, version)
+	return compileFS(dir.FS(), entry, filename, version)
 }
 
 // CompileFS uses slash-separated names relative to the supplied filesystem.

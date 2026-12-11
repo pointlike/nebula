@@ -5,8 +5,9 @@ import "container/heap"
 // Backfill can remove work out of order, and recovery can resubmit older
 // work behind newer requests. Index submission times, not individual tickets:
 // a wide fan-out normally needs just one heap entry. This also shares the
-// grant watermark used for protection among siblings.
+// session pointer and grant watermark among siblings to keep tickets small.
 type readyBatch struct {
+	owner     *Session
 	queuedAt  int64
 	after     uint64
 	remaining int
@@ -37,8 +38,9 @@ func (h *readyBatches) Pop() any {
 }
 
 func (s *Scheduler) dequeue(t *ticket) {
-	t.batch.remaining--
-	if t.batch.remaining == 0 {
-		heap.Remove(&s.batches, t.batch.index)
+	b := t.readyBatch
+	b.remaining--
+	if b.remaining == 0 {
+		heap.Remove(&s.batches, b.index)
 	}
 }

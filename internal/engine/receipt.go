@@ -41,6 +41,7 @@ func (v Invocation) checkRecovery(policy string) error {
 type Receipt struct {
 	Output    json.RawMessage
 	Usage     *resource.Usage
+	Cache     *CacheInfo
 	Failure   error
 	Committed func()
 }
@@ -69,7 +70,7 @@ func (s *execution) receipt(ctx context.Context, n *Node) (Result, error) {
 		}
 		return Result{}, err
 	}
-	r := Result{Invocation: n.ID, Attempt: n.Attempts, Output: receipt.Output, Usage: receipt.Usage}
+	r := Result{Invocation: n.ID, Attempt: n.Attempts, Output: receipt.Output, Usage: receipt.Usage, Cache: receipt.Cache}
 	if receipt.Failure != nil {
 		if len(r.Output) != 0 || errors.Is(receipt.Failure, ErrIndeterminate) {
 			return Result{}, ErrIndeterminate

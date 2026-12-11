@@ -1,4 +1,4 @@
-// Package local executes trusted host commands in private working directories.
+// Package local executes host and pinned container commands in private working directories.
 package local
 
 import (
@@ -20,12 +20,18 @@ import (
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
 	"nebula/internal/resource"
+	"nebula/internal/scheduler"
 )
 
 type Runner struct {
 	Store   *artifact.Store
 	TempDir string
 	Logs    io.Writer
+
+	// Operator grants. The zero value allows only host commands.
+	Runtime       string // "docker" or "podman" enables containers
+	Network       bool   // permit bridge networking when requested
+	ContainerOnly bool   // deny host commands, including explicit host overrides
 }
 
 // A workspace spans commands. Bind each command's streams at execution time,
@@ -35,6 +41,13 @@ type streams struct{ stdout, stderr io.Writer }
 
 func WithStreams(ctx context.Context, stdout, stderr io.Writer) context.Context {
 	return context.WithValue(ctx, streamsKey{}, streams{stdout, stderr})
+}
+
+func (r Runner) streams(ctx context.Context) streams {
+	if output, ok := ctx.Value(streamsKey{}).(streams); ok {
+		return output
+	}
+	return streams{engine.LogWriter(ctx, "stdout", r.Logs), engine.LogWriter(ctx, "stderr", r.Logs)}
 }
 
 type Command struct {
@@ -65,15 +78,57 @@ func (spec Command) validate() error {
 	return artifact.Validate(spec.Outputs)
 }
 
-// Exec returns nil for a check with no declared outputs.
-func (r Runner) Exec(ctx context.Context, spec Command) (*artifact.Ref, error) {
-	if err := spec.validate(); err != nil {
-		return nil, err
-	}
-	return r.execute(ctx, spec, &resource.Usage{})
+// Resolve grants before cache lookup, tool fingerprinting or materialization.
+// A nil container is the ordinary host path; it requires no runtime discovery.
+type executor struct {
+	Runner
+	container *container
 }
 
-func (r Runner) execute(ctx context.Context, spec Command, u *resource.Usage) (result *artifact.Ref, err error) {
+func (r Runner) executor(ctx context.Context) (executor, error) {
+	req := engine.Placement(ctx)
+	env := req.Environment
+	if env == nil && !r.ContainerOnly {
+		return executor{Runner: r}, nil
+	}
+	if err := req.ValidateFor("exec"); err != nil {
+		return executor{}, err
+	}
+	grants := scheduler.Agent{
+		Container: r.Runtime == "docker" || r.Runtime == "podman",
+		Network:   r.Network, ContainerOnly: r.ContainerOnly,
+	}
+	if err := grants.CheckGrants("exec", env); err != nil {
+		return executor{}, err
+	}
+	p := env.Pin
+	if p.OS != runtime.GOOS || p.Arch != runtime.GOARCH {
+		return executor{}, fmt.Errorf("environment %q requires %s/%s, worker is %s/%s", env.Name, p.OS, p.Arch, runtime.GOOS, runtime.GOARCH)
+	}
+	if p.Executor == "host" {
+		return executor{Runner: r}, nil
+	}
+	c, err := r.prepareContainer(req)
+	return executor{r, c}, err
+}
+
+func (r Runner) prepare(ctx context.Context, spec Command) (executor, error) {
+	if err := spec.validate(); err != nil {
+		return executor{}, err
+	}
+	return r.executor(ctx)
+}
+
+// Exec returns nil for a check with no declared outputs.
+func (r Runner) Exec(ctx context.Context, spec Command) (*artifact.Ref, error) {
+	e, err := r.prepare(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return e.execute(ctx, spec, &resource.Usage{})
+}
+
+func (r executor) execute(ctx context.Context, spec Command, u *resource.Usage) (result *artifact.Ref, err error) {
 	start := time.Now()
 	dir, err := r.materialize(ctx, spec.Input)
 	u.SetupUs = time.Since(start).Microseconds()
@@ -105,6 +160,11 @@ func (r Runner) execute(ctx context.Context, spec Command, u *resource.Usage) (r
 	ref, err := r.Store.Snapshot(ctx, dir.work, spec.Outputs)
 	u.ArtifactUs = time.Since(start).Microseconds()
 	if err != nil {
+		if r.container != nil && ctx.Err() != nil {
+			// The command already succeeded. Preemption during publication
+			// must not turn its effects into a restartable cancellation.
+			return nil, fmt.Errorf("%w: container completed but snapshot failed: %v", engine.ErrIndeterminate, err)
+		}
 		return nil, err
 	}
 	return &ref, nil
@@ -129,7 +189,7 @@ func (d workdir) close() error {
 	return os.RemoveAll(d.tmp)
 }
 
-func (r Runner) materialize(ctx context.Context, input *artifact.Ref) (workdir, error) {
+func (r executor) materialize(ctx context.Context, input *artifact.Ref) (workdir, error) {
 	tmp, err := os.MkdirTemp(r.TempDir, "work-")
 	if err != nil {
 		return workdir{}, err
@@ -142,24 +202,32 @@ func (r Runner) materialize(ctx context.Context, input *artifact.Ref) (workdir, 
 	} else {
 		err = r.Store.Materialize(ctx, input.Digest, dir.work)
 	}
+	if err == nil && r.container != nil {
+		err = prepareBind(ctx, dir.work)
+	}
 	if err != nil {
 		return workdir{}, errors.Join(err, dir.close())
 	}
 	return dir, nil
 }
 
-func (r Runner) runProcess(ctx context.Context, spec Command, dir workdir, u *resource.Usage) error {
-	err := r.launch(ctx, spec, dir, u)
-	if err != nil {
-		if ctx.Err() != nil {
+func (r executor) runProcess(ctx context.Context, spec Command, dir workdir, u *resource.Usage) error {
+	var err error
+	if r.container != nil {
+		err = r.container.launch(ctx, spec, dir, r.streams(ctx), u)
+	} else {
+		err = r.launchHost(ctx, spec, dir, u)
+		if err != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
+	}
+	if err != nil {
 		return fmt.Errorf("%s: %w", spec.Argv[0], err)
 	}
 	return nil
 }
 
-func (r Runner) launch(ctx context.Context, spec Command, dir workdir, u *resource.Usage) error {
+func (r Runner) launchHost(ctx context.Context, spec Command, dir workdir, u *resource.Usage) error {
 	setup := time.Now()
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir.tmp, "TMPDIR=" + dir.tmp}
 	if parent := TraceParent(ctx); parent != "" {
@@ -171,11 +239,8 @@ func (r Runner) launch(ctx context.Context, spec Command, dir workdir, u *resour
 	for delay := time.Millisecond; ; delay *= 2 {
 		cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
 		cmd.Dir, cmd.Env = dir.work, env
-		cmd.Stdout = engine.LogWriter(ctx, "stdout", r.Logs)
-		cmd.Stderr = engine.LogWriter(ctx, "stderr", r.Logs)
-		if output, ok := ctx.Value(streamsKey{}).(streams); ok {
-			cmd.Stdout, cmd.Stderr = output.stdout, output.stderr
-		}
+		output := r.streams(ctx)
+		cmd.Stdout, cmd.Stderr = output.stdout, output.stderr
 		cmd.WaitDelay = 2 * time.Second
 		configureProcess(cmd)
 		group, release, err := constrain(ctx, cmd)

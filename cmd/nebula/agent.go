@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -60,6 +61,7 @@ func (a capacityFlags) agent(id, pool string, run engine.Run) (scheduler.Agent, 
 		}
 	}
 	return scheduler.Agent{ID: id, OS: runtime.GOOS, Arch: runtime.GOARCH, Pool: pool, Labels: labels, Handlers: handlers, MaxConcurrent: a.jobs,
+		Container: run.Container, Network: run.Network, ContainerOnly: run.ContainerOnly,
 		Reserved: scheduler.Resources{CPUMillis: int64(reserve)},
 		Capacity: scheduler.Resources{CPUMillis: int64(cpu), Memory: a.memory << 20, Disk: a.disk << 20}}, nil
 }
@@ -124,7 +126,8 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 	defaultName, _ := os.Hostname()
 	name := f.String("name", defaultName, "unique agent identity")
 	dir := f.String("dir", ".nebula-agent", "private agent state and object directory")
-	allow := f.Bool("allow-exec", false, "allow trusted coordinator to run host processes")
+	var build buildOptions
+	build.processFlags(f)
 	var cap capacityFlags
 	cap.flags(f)
 	if err := f.Parse(args); err != nil {
@@ -147,8 +150,14 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 		return err
 	}
 	var run engine.Run
-	if err := (grants{buildOptions: buildOptions{artifacts: abs, allowExec: *allow, noCache: true}}).configureRun(&run, io.Discard, ""); err != nil {
+	build.artifacts, build.noCache = abs, true
+	if err := (grants{buildOptions: build}).configureRun(&run, io.Discard, ""); err != nil {
 		return err
+	}
+	if run.Container {
+		if _, err := exec.LookPath(build.containerRuntime); err != nil {
+			return err
+		}
 	}
 	info, err := cap.agent(*name, "", run)
 	if err != nil {

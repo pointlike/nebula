@@ -113,7 +113,7 @@ func invocation(nodes []Node, added []Invocation, id ID) *Invocation {
 	return nil
 }
 
-func (r Run) bind(nodes []Node, added []Invocation, closed map[ID]bool, step *Invocation) error {
+func (r *Run) bind(nodes []Node, added []Invocation, closed map[ID]bool, step *Invocation) error {
 	parent := invocation(nodes, added, step.Parent)
 	if parent == nil || parent.Kind != "pipeline" || r.Scopes[parent.Handler] == nil {
 		return fmt.Errorf("step %q is not registered for this run", step.target())
@@ -139,7 +139,7 @@ func (r Run) bind(nodes []Node, added []Invocation, closed map[ID]bool, step *In
 	return nil
 }
 
-func (r Run) handler(node *Node) Handler {
+func (r *Run) handler(node *Node) Handler {
 	name := node.target()
 	if h := r.Steps[name]; h != nil {
 		return h

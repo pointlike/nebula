@@ -101,10 +101,11 @@ type projectSDK struct {
 const projectExports = `export { project, schedule, interval, webhook, git, onSuccess, onCompletion, source, defineWebhookProvider } from "./project.ts"`
 
 var projectSDKs = [...]projectSDK{
-	{projectExports, projectSource, 0},
-	{projectExports, projectSource, 1},
-	{projectExports, projectSourceV5, 1},
-	{`export { project, schedule, interval, webhook, git, onSuccess, onCompletion } from "./project.ts"`, projectSourceV4, 1},
+	{projectExports, projectSource, sdkCurrent},
+	{projectExports, projectSource, sdkV7},
+	{projectExports, projectSource, sdkV6},
+	{projectExports, projectSourceV5, sdkV6},
+	{`export { project, schedule, interval, webhook, git, onSuccess, onCompletion } from "./project.ts"`, projectSourceV4, sdkV6},
 }
 
 // The project entry imports ordinary modules through a virtual re-export.

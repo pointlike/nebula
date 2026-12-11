@@ -2,15 +2,22 @@ import { hooks } from "../../sdk/runtime.ts"
 import type { Artifact, Build } from "./build.ts"
 import { input, lazy, request, schedule, type Task } from "./sdk.ts"
 import { configure, type Scheduling } from "./scheduling.ts"
+import { checkEnvironment, type Environment } from "./environment.ts"
 
 type Placement = Omit<Scheduling, "preemption"> & { recovery?: never }
+export type WorkspaceOptions = Placement & { environment?: Environment }
+type CommandOptions = Placement & { environment?: never }
 
 function checkPlacement(options?: Placement) {
   if (options?.recovery !== undefined) throw new TypeError("recovery is unavailable in a mutable workspace")
 }
 
+function checkOverride(options: CommandOptions) {
+  if (options.environment !== undefined) throw new TypeError("Set the environment on the workspace, not individual operations")
+}
+
 export type Workspace = {
-  exec(name: string, argv: Build["argv"], options?: Placement): Task<void>
+  exec(name: string, argv: Build["argv"], options?: CommandOptions): Task<void>
   snapshot(paths: Build["outputs"]): Task<Artifact>
 }
 
@@ -27,9 +34,12 @@ function escaped(): never {
 // user variables named "workspace" in esbuild's fingerprinted output.
 export function __nebulaWorkspace<T>(
   tree: Artifact | Task<Artifact>, body: (ws: Workspace) => T | PromiseLike<T>,
-  options?: Placement,
+  options?: WorkspaceOptions,
 ): Task<T> {
   checkPlacement(options)
+  // Capture once, even if the caller mutates the options object later.
+  const environment = options?.environment
+  if (environment !== undefined) checkEnvironment(environment)
   return lazy<T>("pipeline", "workspace", [tree], async (id, values) => {
     const ref = await input(id, values) as Artifact
     const owner = hooks.__nebulaScope
@@ -61,7 +71,7 @@ export function __nebulaWorkspace<T>(
             hooks.__nebulaSettle(step, "failed")
             throw conflict
           }
-          if (placement) configure(step, placement, [])
+          if (placement) configure(step, placement, [], environment)
           return await request<O>(step, name, args)
         } finally {
           busy = false
@@ -87,13 +97,18 @@ export function __nebulaWorkspace<T>(
     }
 
     const ws = {
-      exec: (name: string, argv: Build["argv"], override?: Placement) =>
-        operation<void>(name, "workspace.exec", { input: ref, argv }, override ? {
+      exec(name: string, argv: Build["argv"], override?: CommandOptions) {
+        if (override) checkOverride(override)
+        return operation<void>(name, "workspace.exec", { input: ref, argv }, override ? {
           ...options, ...override,
           resources: { ...options?.resources, ...override.resources },
           requires: { ...options?.requires, ...override.requires },
-        } : options),
-      snapshot: (paths: Build["outputs"]) => operation<Artifact>("snapshot", "workspace.snapshot", { input: ref, paths }),
+        } : options)
+      },
+      snapshot(paths: Build["outputs"], override?: CommandOptions) {
+        if (override) checkOverride(override)
+        return operation<Artifact>("snapshot", "workspace.snapshot", { input: ref, paths })
+      },
       toJSON: escaped,
     }
     try {

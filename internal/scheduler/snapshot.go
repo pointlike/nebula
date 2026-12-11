@@ -52,7 +52,7 @@ func (t *ticket) work(now int64, agent, reason string) Work {
 	r := t.owner.run
 	return Work{State: "queued", Preemptions: t.Preemptions, Run: r.id, Invocation: t.Invocation, Attempt: t.Attempt, Handler: t.Handler,
 		Queue: r.queue.name, Priority: priorities[r.priority], EffectivePriority: priorities[t.priority(now)],
-		QueuedAt: t.QueuedAt, Since: t.QueuedAt, Options: t.Options.clone(), Agent: agent, Reason: reason}
+		QueuedAt: t.QueuedAt, Since: t.QueuedAt, Options: t.Options.Clone(), Agent: agent, Reason: reason}
 }
 
 func (s *Scheduler) Snapshot() Snapshot {

@@ -50,9 +50,12 @@ func (s *execution) enableLocal() error {
 	if s.run.Scheduler != nil {
 		return nil
 	}
-	s.local = &scheduler.Agent{ID: "local", OS: runtime.GOOS, Arch: runtime.GOARCH, Pool: "general",
-		Handlers: []string{"*"}, Capacity: scheduler.Resources{CPUMillis: int64(runtime.GOMAXPROCS(0)) * 1000},
-		MaxConcurrent: s.run.Parallelism}
+	local := s.run.grants()
+	local.ID, local.OS, local.Arch, local.Pool = "local", runtime.GOOS, runtime.GOARCH, "general"
+	local.Handlers = []string{"*"}
+	local.Capacity.CPUMillis = int64(runtime.GOMAXPROCS(0)) * 1000
+	local.MaxConcurrent = s.run.Parallelism
+	s.local = &local
 	s.run.Scheduler = scheduler.New(scheduler.Config{})
 	if err := s.run.Scheduler.Register(*s.local); err != nil {
 		return err
@@ -137,6 +140,14 @@ func (s *execution) enqueue(commands []Command) error {
 		if cmd.Options != nil {
 			req.Options = *cmd.Options
 		}
+		// A recovered ready command or retry did not pass through live
+		// validation on this host. Never let a runner confer extra grants.
+		if s.run.ContainerOnly || req.Options.Environment != nil {
+			grants := s.run.grants()
+			if err := grants.CheckGrants(req.Handler, req.Options.Environment); err != nil {
+				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
+			}
+		}
 		if s.local != nil && !s.local.Fits(req.Handler, req.Options) {
 			return fmt.Errorf("invocation %d: local agent cannot satisfy scheduling requirements or resources", cmd.ID)
 		}
@@ -173,6 +184,9 @@ func (s *execution) propose(ctx context.Context) error {
 		a := Assignment{Run: s.run.ID, Agent: l.Agent, Handler: n.target(), Invocation: id, Attempt: n.Attempts, Input: cmd.Input}
 		if cmd.Options != nil {
 			a.Options = *cmd.Options
+			if a.Options.Environment != nil {
+				a.Options = a.Options.Clone()
+			}
 		}
 		if a.Options.Resources.CPUMillis == 0 {
 			a.Options.Resources.CPUMillis = 1000

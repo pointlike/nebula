@@ -135,7 +135,7 @@ func (h *Hub) Reconcile(ctx context.Context, run string, n engine.Node) (engine.
 	if errors.Is(err, engine.ErrIndeterminate) {
 		return engine.Receipt{}, err
 	}
-	return engine.Receipt{Output: result.Output, Usage: result.Usage, Failure: err, Committed: func() {
+	return engine.Receipt{Output: result.Output, Usage: result.Usage, Cache: result.Cache, Failure: err, Committed: func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if p := h.peers[n.Agent]; p != nil && p.conn != nil {
@@ -178,12 +178,17 @@ func (h *Hub) decode(ctx context.Context, handler string, result outcome) (engin
 	if result.Usage != nil && result.Usage.Valid() {
 		r.Usage = result.Usage
 	}
+	// Agents have no shared build cache. Accept only the bounded reasons
+	// they can report, never a cache key or an asserted hit.
+	if handler == "exec" && (result.CacheBypass == "container execution" || result.CacheBypass == "disabled") {
+		r.Cache = &engine.CacheInfo{Status: "bypass", Reason: result.CacheBypass}
+	}
 	if result.Error != "" {
-		if result.Canceled {
-			return r, context.Canceled
-		}
 		if result.Invalid {
 			return r, engine.InvalidInput(errors.New(result.Error))
+		}
+		if result.Canceled {
+			return r, context.Canceled
 		}
 		if result.Code != nil {
 			return r, processError{result.Error, *result.Code}

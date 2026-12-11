@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"nebula/internal/environment"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
@@ -116,6 +117,12 @@ type Advance func([]Result) (Turn, error)
 // Run describes a single execution. Definition pins the code, input and
 // execution profile supplied by the adapter. History is optional.
 type Run struct {
+	// ResolveEnvironment pins an authored environment on first use. Grants
+	// apply to all live work, including work delegated to remote agents.
+	ResolveEnvironment func(context.Context, environment.Spec, scheduler.Requirements) (environment.Pin, error)
+	Container          bool
+	Network            bool
+	ContainerOnly      bool
 	// Locality is an optional placement hint, independent of validation.
 	Locality         func(handler string, input json.RawMessage) string
 	Reconcile        Reconcile
@@ -189,7 +196,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 		cleanup := j.releaseScopes(r.active, results, turn.Settled)
 		var batch Event
 		if err == nil && cleanup == nil {
-			err = s.validate(turn, &batch)
+			err = s.validate(ctx, &turn, &batch)
 		}
 		if err != nil || cleanup != nil || turn.Output != nil {
 			// A rejected root (e.g. Promise.all) can leave other attempts
@@ -221,7 +228,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 	return nil, j.cancel(ctx, s.pool.drain())
 }
 
-func (s *execution) validate(turn Turn, batch *Event) error {
+func (s *execution) validate(ctx context.Context, turn *Turn, batch *Event) error {
 	j, r := s.journal, &s.run
 	pending := j.trace.pending != 0 || j.trace.hasWaits()
 	switch {
@@ -235,7 +242,17 @@ func (s *execution) validate(turn Turn, batch *Event) error {
 	// Check the whole batch before dispatch. Replayed commands never need
 	// live handlers, but must still match the original graph and input hashes.
 	batch.Changes = turn.Changes
-	replay := j.replaying() && (j.past[j.version].Kind == Dispatched || j.past[j.version].Kind == Ready)
+	var replay bool
+	if j.replaying() {
+		e := &j.past[j.version]
+		replay = e.Kind == Dispatched || e.Kind == Ready
+		if e.Kind == Finished && e.Issue != nil && e.Issue.Kind == "environment" {
+			// A failed resolution has no ready attempt. Replay the decision
+			// without consulting the registry or requiring live grants.
+			return errors.New(e.Failure)
+		}
+	}
+	var environments bool
 	var closed map[ID]bool
 	var keys signalKeys
 	for _, cmd := range turn.Commands {
@@ -255,6 +272,18 @@ func (s *execution) validate(turn Turn, batch *Event) error {
 			if err := cmd.Options.Validate(); err != nil {
 				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
 			}
+			if env := cmd.Options.Environment; env != nil {
+				if env.Pin != nil {
+					return fmt.Errorf("invocation %d: orchestration cannot supply an environment pin", cmd.ID)
+				}
+				if step.Kind != "step" || !scheduler.SupportsEnvironment(step.target()) {
+					return fmt.Errorf("invocation %d: handler %q does not support execution environments", cmd.ID, step.target())
+				}
+				if !replay && r.ResolveEnvironment == nil && j.trace.bindings().environments[env.Name] == nil {
+					return protocolError{"environment", fmt.Errorf("environment %q: container execution is not enabled", env.Name)}
+				}
+				environments = true
+			}
 		}
 		if step.Kind == "timer" || step.Kind == "signal" {
 			if batch.At == 0 {
@@ -272,7 +301,7 @@ func (s *execution) validate(turn Turn, batch *Event) error {
 			if err != nil {
 				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
 			}
-			if err := keys.add(wait, j.trace.signalKeys); err != nil {
+			if err := keys.add(wait, j.trace.bindings().signalKeys); err != nil {
 				return err
 			}
 			batch.Signals = append(batch.Signals, wait)
@@ -280,6 +309,17 @@ func (s *execution) validate(turn Turn, batch *Event) error {
 		}
 		if replay {
 			continue
+		}
+		if r.ContainerOnly && (cmd.Options == nil || cmd.Options.Environment == nil) {
+			grants := r.grants()
+			if err := grants.CheckGrants(step.target(), nil); err != nil {
+				return protocolError{"environment", fmt.Errorf("invocation %d: %w", cmd.ID, err)}
+			}
+		}
+		if step.Parent != 0 {
+			if err := j.trace.bindWorkspace(step, cmd.Options); err != nil {
+				return err
+			}
 		}
 		if r.Steps[step.target()] == nil {
 			if cmd.Recovery == "repeat" {
@@ -303,6 +343,12 @@ func (s *execution) validate(turn Turn, batch *Event) error {
 		r.Signals, _ = r.History.(SignalReader)
 		if !replay && r.Signals == nil {
 			return errSignalReader
+		}
+	}
+	if environments {
+		// Resolve only after validating the whole turn, including handlers.
+		if err := s.pinEnvironments(ctx, turn); err != nil {
+			return protocolError{"environment", err}
 		}
 	}
 	return nil

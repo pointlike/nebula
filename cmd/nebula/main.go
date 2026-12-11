@@ -42,7 +42,7 @@ func (g *grants) flags(flags *flag.FlagSet) {
 	flags.StringVar(&g.file, "file", "", "grant readText access to one UTF-8 file (up to 1 MiB)")
 	flags.StringVar(&g.artifacts, "artifacts", "", "directory for immutable build snapshots and workspaces")
 	flags.StringVar(&g.source, "source", "", "grant snapshot() access to a directory tree")
-	flags.BoolVar(&g.allowExec, "allow-exec", false, "allow trusted pipelines to run host processes")
+	g.environmentFlags(flags)
 }
 
 func (g grants) configureRun(execution *engine.Run, logs io.Writer, pipeline string) error {
@@ -79,6 +79,8 @@ func inputFlag(f *flag.FlagSet) *string {
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "env":
+			return envCommand(ctx, args[1:], out, logs)
 		case "signal":
 			return signalCommand(ctx, args[1:], out, logs)
 		case "insights", "compare":
@@ -109,6 +111,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")
+		fmt.Fprintln(logs, "       nebula env list|check [flags] [file.ts] | env inspect NAME [file.ts]")
 		fmt.Fprintln(logs, "       nebula insights [--db PATH] [--since 24h] [--project NAME] [--pipeline NAME] [RUN]")
 		fmt.Fprintln(logs, "       nebula compare [--db PATH] BASELINE CANDIDATE")
 		fmt.Fprintln(logs, "       nebula serve [--project DIR] [--listen HOST:PORT] [--db PATH] [grants]")
@@ -151,7 +154,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		return fmt.Errorf("--jobs must be positive or zero for automatic sizing")
 	}
 	if *remote {
-		if args[0] != "run" || *db != "" || host.file != "" || host.allowExec || host.source != "" || host.artifacts != "" || host.noCache {
+		if args[0] != "run" || *db != "" || host.file != "" || host.allowExec || host.source != "" || host.artifacts != "" || host.noCache ||
+			host.containerRuntime != "" || host.network || len(host.hostOverrides) != 0 {
 			return errors.New("remote runs use the coordinator's database and host grants")
 		}
 		return submit(ctx, *server, *id, flags.Arg(0), *moduleRoot, *input, *priority, *queue, *jobs, *timeout, *previews, *detach, out)

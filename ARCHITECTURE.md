@@ -1,11 +1,11 @@
 # Nebula architecture
 
 **Status:** The [Go CLI](cmd/nebula/main.go) runs TypeScript and JavaScript
-pipelines with local process execution, filesystem artifacts and optional
-SQLite history and replay. It uses
+pipelines with local or leased execution, host and container processes,
+filesystem artifacts and optional SQLite history and replay. It uses
 [Sobek](https://github.com/grafana/sobek) for orchestration and a registry of
 Go handlers for work. Authors can import the same pipeline in a Node.js test
-and substitute handlers in memory.
+and substitute handlers and environments in memory.
 
 Nebula should make a notification as simple as `await notify(message)` and let a
 kernel build share gigabytes of source without copying them through the scheduler.
@@ -333,8 +333,9 @@ attempt input hashes. `completed` events restore results in their original
 delivery groups without calling handlers. Older
 events without result IDs use the preceding dispatch's request order. Only
 new decisions are appended. A mismatch stops the run before new effects.
-The CLI pins the absolute file, source and artifact paths and the host process
-grant. It does not hash the live checkout on resume. The host verifies recorded
+The CLI pins the absolute file, source and artifact paths, process and network
+grants, and sorted host overrides. It does not hash the live checkout on resume.
+The host verifies recorded
 artifacts before their references reach the VM. Files remain in the artifact
 store. Sleeping CLI runs also save their source modules and input in SQLite.
 
@@ -788,7 +789,7 @@ name never transfers ownership of a directory.
    lease ledger; expiry or a generation renewal cannot turn invalid evidence
    into permission to repeat.
 
-The [transport adapter](internal/cluster/protocol.go) uses versioned JSON on
+The [transport adapter](internal/cluster/protocol.go) uses protocol v3 JSON on
 an authenticated outbound WebSocket, with bounded best-effort logs and a
 priority control channel. Heartbeats are sent every five seconds when idle;
 the reconnect grace is 30 seconds. Separate authenticated HTTP requests move
@@ -886,8 +887,8 @@ await all([compile("debug"), compile("release")])
 The [build helpers](internal/orchestration/build.ts) share the core task
 resolver. `snapshot()` captures only the directory granted by `--source`.
 It keeps the `source` handler identity for existing registries and mocks.
-Both named invocations target the same `exec` handler, available only with
-`--allow-exec`.
+Both named invocations target the same `exec` handler. These commands have
+no environment and require the host grant `--allow-exec`.
 Invocation names and handler identities are both checked during replay.
 
 1. The [artifact store](internal/artifact/store.go) streams a sorted tree into
@@ -910,6 +911,69 @@ Invocation names and handler identities are both checked during replay.
 4. `nebula export` restores a verified tree into a new directory. A missing or
    corrupt artifact is a recovery error. It never triggers a silent rebuild.
 
+### Portable execution environments (12)
+
+The [SDK](internal/orchestration/environment.ts) creates immutable plain-data
+requests with a name, image and network mode. A pipeline can import or
+construct these values without a registry or project file. The
+[discovery VM](internal/orchestration/environment_list.go) collects
+module-level declarations through a temporary hook. It has no execution
+handlers. The [simulator](sdk/testing.ts) applies replacements in a single
+run, exposing requested and effective values to mocks. Both adapters keep
+the request alongside scheduling metadata, outside the handler's JSON input.
+
+1. **Resolve.** Only `exec` and the two workspace operations accept a
+   request. Orchestration cannot supply a pin. Before admitting the first
+   turn that needs a name, the owner checks the run's grants and resolves
+   one [execution contract](internal/environment/spec.go): version, executor,
+   OS, architecture, and, for containers, repository digest and network.
+   The platform defaults to Linux and the owner's architecture for containers.
+   An explicit `NAME=host` override instead pins a host platform and requires
+   host execution permission. Missing or incompatible grants fail the turn.
+2. **Pin.** The [OCI resolver](internal/oci/resolve.go) normalizes short
+   names to Docker Hub repositories. An explicit SHA-256 reference needs
+   no lookup. For tags the configured CLI inspects local metadata first.
+   A matching installed image needs one unambiguous digest for that
+   repository. Otherwise, on a miss or platform mismatch, the resolver reads
+   registry manifest metadata for the target. An installed index digest and
+   a platform-specific manifest digest are both valid pins. The runtime
+   receives the exact digest and platform, never the mutable tag. Credential
+   lookup and layer transfer stay with the runtime.
+3. **Record and replay.** The [engine](internal/engine/environment.go)
+   persists request and pin in `ready` before `authorized`. Replay restores
+   only the recorded pin, compares the rest of the request and rebuilds the
+   binding by name. Conflicting definitions or changes within a workspace
+   fail. Backoff, recovery, preemption and wake-up reuse that binding. A failed
+   resolution is a terminal decision; replay does not query today's registry.
+   The [previous SDK generation](internal/orchestration/v7) preserves both
+   standalone and project bundle digests and the older recovery bridge.
+4. **Place.** A run grant limits what can reach the queue, including after
+   recovery. The scheduler separately checks worker capabilities, platform,
+   labels, pool, capacity and affinity. Agents validate offers again before
+   accepting. Protocol v3 rejects peers that would ignore the environment
+   field. Docker and Podman implement the same contract; the local CLI name
+   and credentials do not enter the pin.
+5. **Execute.** The [container backend](internal/local/container.go) uses
+   `create --rm --pull=missing` and `start --attach`. It clears the image
+   entrypoint and health check, mounts a private working copy at `/workspace`,
+   and uses temporary `/tmp`, a read-only root, a non-root user, no Linux
+   capabilities and no privilege escalation. Commands use the image's tool
+   paths and explicit variables sent via stdin. Networking is off unless
+   both the request and operator grants permit a bridge. Runtime CPU and
+   memory limits come from the reservation; elastic CPU uses the minimum.
+   The host cache and host cgroup launcher are bypassed. Setup, process,
+   cleanup and artifact times are recorded without misattributing the CLI's
+   CPU or memory to the workload.
+
+Runtime errors and cancellation trigger bounded forced removal. If the
+worker cannot confirm cleanup after starting a command, preemption cannot
+restart it as a confirmed cancellation. A hard crash can leave a private
+directory, an unstarted container or a still-running process; the runtime
+auto-removes a started container on exit. As for host execution, a recovery
+repeat must tolerate overlap. Use trusted runtimes, images and pipelines in
+one trust domain. The isolation settings apply to the child process, not to
+registry access, host handlers or the orchestration VM.
+
 ### Scoped mutable workspaces
 
 The [workspace helper](internal/orchestration/workspace.ts) implements
@@ -918,8 +982,9 @@ tree. Each `ws.exec` or `ws.snapshot` is an individual step; the parent
 invocation identifies the scope. Only the input reference and arguments
 cross the host boundary. The working directory stays local to the executor.
 
-With `--allow-exec`, the [local executor](internal/local/workspace.go)
-materializes the tree on the first operation. The [scheduler](internal/engine/scopes.go)
+The [workspace executor](internal/local/workspace.go) materializes the tree
+on the first operation. Container commands each start fresh against the same
+writable directory. The [scheduler](internal/engine/scopes.go)
 binds handlers to the scope and rejects overlapping operations. No worker
 slot needs to wait for the callback to finish. On settlement the scheduler
 releases the directory as soon as its last handler has returned. On early
@@ -1065,12 +1130,38 @@ coordinator processes between an effect and its result. It checks live-owner
 exclusion, a second interruption, pending cancellation, recovery without a
 checkout, and separate retry and recovery counts.
 
-**Next:** execution environments, isolation and reproducible toolchains.
+The [placement](internal/scheduler/environment_test.go),
+[replay](internal/engine/environment_test.go) and
+[transport](internal/cluster/environment_test.go) tests exercise pins, grants
+and workspace identity. [Runtime tests](internal/local/container_test.go)
+exercise CLI argument boundaries, cache isolation, cancellation and cleanup
+with test doubles. On a Linux worker, run the real [isolated build](examples/isolated.ts)
+and replay it with an empty `PATH`:
 
-**Later:** support PostgreSQL coordination and
-S3-compatible artifact storage behind the same contracts. Profiles bind resources
-and secret providers to environments. The deployment bundle pins executable code;
-workers resolve secret references at execution time.
+```sh
+NEBULA_TEST_CONTAINER_RUNTIME=docker go test ./cmd/nebula -run '^TestIsolatedBuildAndReplay$' -count=1
+```
+
+For milestone 12, three rotating trials on Linux amd64 with warm images
+gave these median end-to-end times. The remote worker ran on the same
+machine over loopback. Local and remote Docker produced identical artifact
+digests in both fixtures. The host used its own compiler.
+
+| Fixture | Host override | Local Docker | Remote Docker |
+| --- | ---: | ---: | ---: |
+| Debug and release, four commands in two workspaces | 57 ms | 646 ms | 826 ms |
+| 97 C files, one `make -j2` command | 709 ms | 924 ms | 954 ms |
+
+Container startup dominates tiny commands. For a build with many translation
+units, let the build tool schedule them within the CPU reservation. Separately,
+ten alternating pairs of `BenchmarkExecute` against the pre-12 engine gave
+median paired changes of +0.09% (one step) and +0.92% (64 steps) in memory,
+and +1.03% and −0.73% on SQLite on tmpfs. Host load varied between pairs.
+
+**Next:** scale and performance, followed by developer experience and the
+integration ecosystem. Optional production infrastructure such as PostgreSQL
+coordination and S3-compatible artifact storage can sit behind the same
+contracts later.
 
 Use these five scenarios as acceptance criteria:
 

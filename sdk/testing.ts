@@ -3,11 +3,13 @@ import { hash } from "node:crypto"
 import { createResolver, type Args, type Kind, type RecoveryPolicy, type Task } from "../internal/orchestration/sdk.ts"
 import { milliseconds, type Duration, type Retry } from "../internal/orchestration/durable.ts"
 import { checkSignalName, checkSignalText, type Signal } from "../internal/orchestration/events.ts"
+import { checkEnvironment, local, type EnvironmentOverride, type EnvironmentSpec, type LocalEnvironment } from "../internal/orchestration/environment.ts"
 import type { Reference } from "./index.ts"
 import type { LogEntry, Measurement } from "./telemetry.ts"
 import { handler, runtime, type Host } from "./runtime.ts"
 
 export type { LogEntry, Measurement } from "./telemetry.ts"
+export { local, type EnvironmentOverride, type LocalEnvironment }
 export {
   simulateTrigger, simulateSource, simulateEvent, type TriggerResult, type SourceResult,
 } from "../internal/orchestration/project.ts"
@@ -15,7 +17,16 @@ export { previewSchedule } from "./preview.ts"
 
 type Target = Reference<unknown[], unknown> | string
 type Info = { readonly id: number, readonly name: string }
-export type AttemptInfo = Info & {
+type EnvironmentInfo = {
+  /** Image requested by exec or its enclosing workspace, before any substitution. */
+  readonly requestedEnvironment: EnvironmentSpec
+  /** The requested image, its replacement, or local(). Absent for unconfigured operations. */
+  readonly effectiveEnvironment: EnvironmentSpec | LocalEnvironment
+}
+export type AttemptInfo = Info & (EnvironmentInfo | {
+  readonly requestedEnvironment?: never
+  readonly effectiveEnvironment?: never
+}) & {
   readonly attempt: number
   readonly elapsedMs: number
   /** Stable across physical attempts of the same invocation in this run. */
@@ -44,12 +55,27 @@ export type InterruptionFixture = {
   attempt?: number
 }
 
-type SimulationOptions = {
+export type SimulationOptions = {
   overrides?: readonly Override[]
+  /** One replacement per environment name, e.g. [builder.replaceWith(local())]. */
+  environments?: readonly EnvironmentOverride[]
   signals?: readonly SignalFixture[]
   interruptions?: readonly InterruptionFixture[]
   /** The named run exposed as run.id. Defaults to "simulation". */
   runId?: string
+}
+
+function environmentOverrides(overrides: readonly EnvironmentOverride[]) {
+  if (!Array.isArray(overrides)) throw new TypeError("Expected an array of environment overrides")
+  const targets = new Map<string, EnvironmentInfo>()
+  for (const override of overrides) {
+    const { requested, effective } = override ?? {}
+    checkEnvironment(requested)
+    if (effective !== local()) checkEnvironment(effective)
+    if (targets.has(requested.name)) throw new Error(`Duplicate environment override for "${requested.name}"`)
+    targets.set(requested.name, { requestedEnvironment: requested, effectiveEnvironment: effective })
+  }
+  return targets
 }
 
 type Delivery = { at: number, output: string }
@@ -131,6 +157,7 @@ export type Invocation = Info & {
   control: number[]
   status: "pending" | "passed" | "failed" | "blocked" | "interrupted"
   scheduling?: {
+    environment?: EnvironmentSpec
     resources: { cpuMillis: number, memory: number, disk: number }
     requires?: import("../internal/orchestration/scheduling.ts").Requirements
     concurrency?: { group: string, limit: number }
@@ -163,6 +190,7 @@ runtime.current = () => context.getStore()?.host
 
 type Request = {
   row: Invocation
+  environment?: EnvironmentInfo
   attempt: number
   idempotencyKey: string
   interruptions?: Set<number>
@@ -188,6 +216,7 @@ async function invoke(request: Request, run: Override["run"], history: History, 
   const args = (value: unknown) => arity === 0 ? [] : arity === 1 ? [value] : value as unknown[]
   const input = JSON.parse(payload)
   const info = { id, name, attempt: ++request.attempt, elapsedMs, idempotencyKey: request.idempotencyKey }
+  if (request.environment) Object.assign(info, request.environment)
   const call = { ...info, input, args: args(input) }
   const execute = () => run(args(JSON.parse(payload)), info)
   // Reserve the interruption in dispatch order. Neither a return value nor
@@ -228,6 +257,8 @@ async function invoke(request: Request, run: Override["run"], history: History, 
 export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}) {
   const { runId = "simulation" } = options
   checkSignalText(runId, "run ID")
+  let environments = options.environments === undefined ? undefined : environmentOverrides(options.environments)
+  let workspaceEnvironments: Map<number, string> | undefined
   let inbox = options.signals === undefined ? undefined : signalInbox(options.signals)
   const handlers = new Map<string, Override["run"]>()
   for (const { handler, run } of options.overrides ?? []) {
@@ -391,6 +422,22 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
           outcome = { status: "failed", error: new Error("recovery is unavailable in a mutable workspace") }
           break
         }
+        // As in the engine, bind a name on first demand for the whole run.
+        // Substitutions are single-hop and never change the authored request.
+        const spec = row.scheduling?.environment
+        if (spec) {
+          environments ??= new Map()
+          let binding = environments.get(spec.name)
+          if (!binding) {
+            Object.freeze(spec)
+            binding = { requestedEnvironment: spec, effectiveEnvironment: spec }
+            environments.set(spec.name, binding)
+          } else if (binding.requestedEnvironment.image !== spec.image || binding.requestedEnvironment.network !== spec.network) {
+            outcome = { status: "failed", error: new Error(`Environment "${spec.name}" changed within the run`) }
+            break
+          }
+          request.environment = binding
+        }
         const group = row.scheduling?.concurrency
         if (group) {
           limits ??= new Map()
@@ -411,6 +458,15 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
           const scope = trace[row.parent - 1]
           if (scope?.handler !== "workspace" || scope.status !== "pending") {
             outcome = { status: "failed", error: new Error(`workspace scope ${row.parent} returned with unjoined work`) }
+            break
+          }
+          // A direct step("workspace.exec") must not bypass the scope's placement.
+          workspaceEnvironments ??= new Map()
+          const previous = workspaceEnvironments.get(row.parent)
+          const name = spec?.name ?? ""
+          if (previous === undefined) workspaceEnvironments.set(row.parent, name)
+          else if (previous !== name) {
+            outcome = { status: "failed", error: new Error("workspace cannot change environment") }
             break
           }
         }

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	"nebula/internal/artifact"
@@ -27,18 +29,25 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 }
 
 type buildOptions struct {
-	source    string
-	artifacts string
-	allowExec bool
-	noCache   bool
+	source           string
+	artifacts        string
+	allowExec        bool
+	noCache          bool
+	containerRuntime string
+	network          bool
+	hostOverrides    []string
 }
 
 func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string) error {
-	if !b.allowExec && b.source == "" {
+	if err := b.validateGrants(); err != nil {
+		return err
+	}
+	containers := b.containerRuntime != ""
+	if !b.allowExec && !containers && b.source == "" {
 		return nil
 	}
 	if b.artifacts == "" {
-		return errors.New("--source and --allow-exec require --artifacts DIR")
+		return errors.New("--source, --allow-exec and --container-runtime require --artifacts DIR")
 	}
 	dir, err := filepath.Abs(b.artifacts)
 	if err != nil {
@@ -62,8 +71,11 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 			return store.Snapshot(ctx, b.source, []string{"."})
 		})
 	}
-	if b.allowExec {
-		runner := local.Runner{Store: store, TempDir: dir, Logs: logs}
+	if b.allowExec || containers {
+		run.Container, run.Network, run.ContainerOnly = containers, b.network, !b.allowExec
+		run.ResolveEnvironment = b.resolve
+		runner := local.Runner{Store: store, TempDir: dir, Logs: logs,
+			Runtime: b.containerRuntime, Network: b.network, ContainerOnly: !b.allowExec}
 		project, err := filepath.Abs(filepath.Dir(pipeline))
 		if err != nil {
 			return err
@@ -72,6 +84,13 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 		run.Scopes = map[string]func() *engine.Scope{"workspace": runner.Workspace}
 	}
 	run.Definition += fmt.Sprintf("\x00local-v1\x00%s\x00%s\x00%t", dir, b.source, b.allowExec)
+	if containers || len(b.hostOverrides) != 0 {
+		// Compatible runtimes are interchangeable. Pin the grants, including
+		// explicit opt-outs from isolation, rather than a local executable.
+		names := slices.Clone(b.hostOverrides)
+		slices.Sort(names)
+		run.Definition += fmt.Sprintf("\x00env-v1\x00%t\x00%t\x00%s", containers, b.network, strings.Join(names, ","))
+	}
 	run.Verify = func(ctx context.Context, handler string, output json.RawMessage) error {
 		if handler != "exec" && handler != "source" && handler != "workspace.snapshot" {
 			return nil

@@ -109,7 +109,7 @@ func (t *Trace) registerSignal(w SignalWait, at int64) error {
 	if err := t.ready(n); err != nil {
 		return err
 	}
-	if err := t.signalKeys.add(w, nil); err != nil {
+	if err := t.bindings().signalKeys.add(w, nil); err != nil {
 		return err
 	}
 	n.Timing = &Timing{StartedAt: at}

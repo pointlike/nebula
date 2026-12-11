@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"slices"
 	"time"
+
+	"nebula/internal/environment"
 )
 
 type Config struct {
@@ -32,6 +34,9 @@ type Agent struct {
 	Capacity      Resources `json:"capacity"`
 	Reserved      Resources `json:"reserved"`
 	MaxConcurrent int       `json:"maxConcurrent"`
+	Container     bool      `json:"container,omitempty"`
+	Network       bool      `json:"network,omitempty"`
+	ContainerOnly bool      `json:"containerOnly,omitempty"`
 }
 
 type Resources struct {
@@ -46,11 +51,12 @@ type Policy struct {
 }
 
 type Options struct {
-	Resources          Resources    `json:"resources"`
-	Requires           Requirements `json:"requires"`
-	Concurrency        Concurrency  `json:"concurrency"`
-	Preemption         string       `json:"preemption,omitempty"`
-	PreferredCPUMillis int64        `json:"preferredCPUMillis,omitempty"`
+	Resources          Resources         `json:"resources"`
+	Requires           Requirements      `json:"requires"`
+	Concurrency        Concurrency       `json:"concurrency"`
+	Preemption         string            `json:"preemption,omitempty"`
+	PreferredCPUMillis int64             `json:"preferredCPUMillis,omitempty"`
+	Environment        *environment.Spec `json:"environment,omitempty"`
 }
 
 type Requirements struct {
@@ -79,18 +85,56 @@ func (o Options) Validate() error {
 	if c.Limit < 0 || (c.Group != "") != (c.Limit > 0) {
 		return errors.New("concurrency requires a group and a positive limit")
 	}
+	if env := o.Environment; env != nil {
+		if err := env.Validate(); err != nil {
+			return err
+		}
+		if p := env.Pin; p != nil && (o.Requires.OS != "" && o.Requires.OS != p.OS ||
+			o.Requires.Arch != "" && o.Requires.Arch != p.Arch) {
+			return errors.New("environment platform conflicts with scheduling requirements")
+		}
+	}
 	return nil
+}
+
+// SupportsEnvironment identifies handlers governed by execution grants.
+func SupportsEnvironment(handler string) bool {
+	return handler == "exec" || handler == "workspace.exec" || handler == "workspace.snapshot"
+}
+
+// ValidateFor checks a physical attempt. Unlike an authored request, it
+// must carry a complete pin before it can enter the queue or reach an agent.
+func (o Options) ValidateFor(handler string) error {
+	if env := o.Environment; env != nil {
+		if !SupportsEnvironment(handler) {
+			return errors.New("handler does not support execution environments")
+		}
+		if env.Pin == nil {
+			return env.CheckPin()
+		}
+	}
+	return o.Validate()
 }
 
 func (o Options) Equal(other Options) bool {
 	x, y := o.Requires, other.Requires
+	a, b := o.Environment, other.Environment
 	return o.Resources == other.Resources && o.PreferredCPUMillis == other.PreferredCPUMillis &&
 		o.Concurrency == other.Concurrency && o.Preemption == other.Preemption &&
+		(a == b || a != nil && b != nil && a.Equal(*b)) &&
 		x.OS == y.OS && x.Arch == y.Arch && x.Pool == y.Pool && slices.Equal(x.Labels, y.Labels)
 }
 
-func (o Options) clone() Options {
+func (o Options) Clone() Options {
 	o.Requires.Labels = slices.Clone(o.Requires.Labels)
+	if o.Environment != nil {
+		env := *o.Environment
+		if env.Pin != nil {
+			pin := *env.Pin
+			env.Pin = &pin
+		}
+		o.Environment = &env
+	}
 	return o
 }
 
@@ -123,22 +167,42 @@ func (a *Agent) defaults() error {
 // Fits checks static feasibility. Zero memory/disk capacity means an
 // unmetered dimension. CPU always has a finite budget.
 func (a Agent) Fits(handler string, options Options) bool {
-	return a.defaults() == nil && options.Validate() == nil &&
-		a.matches(handler, options.Requires) && a.Capacity.fits(Resources{}, options.Resources.request())
+	return a.defaults() == nil && options.ValidateFor(handler) == nil &&
+		a.mismatch(handler, &options) == "" && a.Capacity.fits(Resources{}, options.Resources.request())
 }
 
-func (a Agent) matches(handler string, req Requirements) bool {
-	if (req.OS != "" && a.OS != req.OS) || (req.Arch != "" && a.Arch != req.Arch) ||
-		(req.Pool != "" && a.Pool != req.Pool) ||
-		(!slices.Contains(a.Handlers, handler) && !slices.Contains(a.Handlers, "*")) {
-		return false
-	}
-	for _, label := range req.Labels {
-		if !slices.Contains(a.Labels, label) {
-			return false
+var (
+	errContainerOnly = errors.New("a container environment is required for execution")
+	errContainer     = errors.New("container execution not granted")
+	errNetwork       = errors.New("container network access not granted")
+)
+
+// CheckGrants checks permissions for an already validated request. Apply it
+// independently to the run and its agent: placement cannot expand grants.
+func (a *Agent) CheckGrants(handler string, env *environment.Spec) error {
+	if env == nil {
+		if a.ContainerOnly && SupportsEnvironment(handler) {
+			return errContainerOnly
 		}
+		return nil
 	}
-	return true
+	p := env.Pin
+	if p == nil || p.Executor != "host" && p.Executor != "container" {
+		return env.CheckPin()
+	}
+	if p.Executor == "host" {
+		if a.ContainerOnly {
+			return errContainerOnly
+		}
+		return nil
+	}
+	if !a.Container {
+		return errContainer
+	}
+	if p.Network == "bridge" && !a.Network {
+		return errNetwork
+	}
+	return nil
 }
 
 func (r Resources) valid() bool {

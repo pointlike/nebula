@@ -72,6 +72,37 @@ func TestProcessDiagnostics(t *testing.T) {
 	}
 }
 
+// Opt in explicitly: a real runtime can pull layers and start containers.
+func TestIsolatedBuildAndReplay(t *testing.T) {
+	cli := os.Getenv("NEBULA_TEST_CONTAINER_RUNTIME")
+	if cli == "" {
+		t.Skip("set NEBULA_TEST_CONTAINER_RUNTIME=docker or podman on a Linux worker")
+	}
+	dir := t.TempDir()
+	store := filepath.Join(dir, "objects")
+	args := []string{"run", "--id", "isolated", "--db", filepath.Join(dir, "runs.db"), "--jobs", "2",
+		"--container-runtime", cli, "--artifacts", store, "--source", "../../examples/hello", "../../examples/isolated.ts"}
+	var out, logs bytes.Buffer
+	if err := run(t.Context(), args, &out, &logs); err != nil {
+		t.Fatalf("isolated build: %v\n%s", err, logs.String())
+	}
+	var refs []artifact.Ref
+	if err := json.Unmarshal(out.Bytes(), &refs); err != nil || len(refs) != 2 || refs[0].Digest == refs[1].Digest {
+		t.Fatalf("expected distinct debug and release binaries: %s (%v)", out.String(), err)
+	}
+	if files, err := os.ReadDir(store); err != nil || len(files) != 1 || files[0].Name() != "sha256" {
+		t.Fatalf("unexpected cache or workspace: %v (%v)", files, err)
+	}
+	want := out.String()
+	out.Reset()
+	logs.Reset()
+	args[0] = "resume"
+	t.Setenv("PATH", t.TempDir())
+	if err := run(t.Context(), args, &out, &logs); err != nil || out.String() != want || logs.Len() != 0 {
+		t.Fatalf("replay without a runtime: %s, %v\n%s", out.String(), err, logs.String())
+	}
+}
+
 func TestBuildExportAndResume(t *testing.T) {
 	for _, tool := range []string{"make", "cc"} {
 		if _, err := exec.LookPath(tool); err != nil {

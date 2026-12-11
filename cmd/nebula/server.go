@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,6 +83,11 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	handlers := slices.DeleteFunc(slices.Clone(embedded.Handlers), func(name string) bool { return name == "readText" || name == "source" })
 	if options.noLocal {
 		embedded.Handlers = slices.DeleteFunc(embedded.Handlers, func(name string) bool { return name == "exec" || strings.HasPrefix(name, "workspace.") })
+		embedded.Container, embedded.Network, embedded.ContainerOnly = false, false, false
+	} else if embedded.Container {
+		if _, err := exec.LookPath(host.containerRuntime); err != nil {
+			return err
+		}
 	}
 	sch := scheduler.New(scheduler.Config{Queues: cfg.Queues, MaxReady: cfg.MaxReady, PreemptForCritical: cfg.PreemptForCritical})
 	if err := sch.Register(embedded); err != nil {

@@ -4,6 +4,7 @@ import { configure, type Scheduling } from "./scheduling.ts"
 
 export type Duration = number | `${number}${"ms" | "s" | "m" | "h" | "d"}`
 export type StepOptions<A extends unknown[] = []> = Scheduling<A> & RecoveryOptions & {
+  environment?: never
   retry?: {
     /** Total attempts, including the first call but excluding recovery. */
     attempts: number
@@ -53,6 +54,7 @@ function retryPolicy({ attempts, delay = 0, backoff = "constant", maxDelay = 315
 
 export function defineStep<A extends unknown[], O>(name: string, options?: StepOptions<A>) {
   if (!options) return step<A, O>(name)
+  if (options.environment !== undefined) throw new TypeError("Only exec and workspace accept an environment")
   const recovery = recoveryPolicy(options.recovery)
   const policy = options.retry && retryPolicy(options.retry)
   return (...args: Inputs<A>) => lazy<O>("step", name, args, async (id, values) => {

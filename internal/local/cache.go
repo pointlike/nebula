@@ -40,22 +40,25 @@ func (r Runner) Handler(project string, disabled bool) engine.Handler {
 		if err := json.Unmarshal(payload, &spec); err != nil {
 			return engine.Result{}, engine.InvalidInput(fmt.Errorf("decode exec: %w", err))
 		}
-		if err := spec.validate(); err != nil {
+		e, err := r.prepare(ctx, spec)
+		if err != nil {
 			return engine.Result{}, engine.InvalidInput(err)
 		}
 		var result engine.Result
 		var usage resource.Usage
 		var ref *artifact.Ref
-		var err error
-		switch {
-		case spec.Cache == nil:
-			ref, err = r.execute(ctx, spec, &usage)
-		case disabled:
-			result.Cache = &engine.CacheInfo{Status: "bypass", Reason: "disabled"}
-			ref, err = r.execute(ctx, spec, &usage)
-		default:
+		if spec.Cache != nil && e.container == nil && !disabled {
 			result.Cache = &engine.CacheInfo{}
-			ref, err = cache.build(ctx, r, spec, result.Cache, &usage)
+			ref, err = cache.build(ctx, e, spec, result.Cache, &usage)
+		} else {
+			if spec.Cache != nil {
+				reason := "disabled"
+				if e.container != nil {
+					reason = "container execution"
+				}
+				result.Cache = &engine.CacheInfo{Status: "bypass", Reason: reason}
+			}
+			ref, err = e.execute(ctx, spec, &usage)
 		}
 		if usage != (resource.Usage{}) {
 			result.Usage = &usage
@@ -67,7 +70,7 @@ func (r Runner) Handler(project string, disabled bool) engine.Handler {
 	}
 }
 
-func (c *buildCache) build(ctx context.Context, r Runner, spec Command, info *engine.CacheInfo, usage *resource.Usage) (*artifact.Ref, error) {
+func (c *buildCache) build(ctx context.Context, r executor, spec Command, info *engine.CacheInfo, usage *resource.Usage) (*artifact.Ref, error) {
 	key, err := c.key(ctx, spec)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

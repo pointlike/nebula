@@ -4,7 +4,8 @@ Nebula is a local-first pipeline engine for build jobs and workflows. Write the
 control flow in TypeScript or JavaScript. Go runs it in an embedded Sobek VM
 and dispatches named steps. Only the steps have access to host I/O.
 
-**Status: early implementation.** Run local builds in private workspaces,
+**Status: early implementation.** Run builds on the host or in
+[pinned containers](#pin-a-toolchain),
 [publish and launch pipelines from a browser](#manage-pipelines-from-the-dashboard),
 resume workflows across restarts, schedule work across agents and
 [compare run performance locally](#inspect-performance-and-telemetry). See the
@@ -633,7 +634,8 @@ run waits in the current process and its `--timeout` includes that wait.
 
 Each service handles **one exact set of grants**. For the report pipeline
 above, supply the same `--file path/to/report` to `run` and `serve`. For
-builds, match `--source`, `--artifacts` and `--allow-exec` as applicable.
+builds, match `--source`, `--artifacts`, host and container grants, network
+permission and any `--environment` overrides.
 With no grants, `serve` wakes only grant-free runs. It uses the saved module
 sources and input; editing a file cannot change a suspended workflow.
 Use `--allow-exec` only with a trusted database and trusted pipelines.
@@ -837,8 +839,9 @@ and exposes normalized requests on `trace[i].scheduling`.
 
 ### Add an agent
 
-Upgrade the coordinator and agents together. Agent protocol v2 carries the
-invocation ID so a replacement worker can derive the same idempotency key.
+Upgrade the coordinator and agents together. Agent protocol **v3** carries
+the invocation identity and pinned execution environment. Older agents could
+ignore a container request and execute the command directly on the host.
 
 For a two-process build on one machine, set the same `NEBULA_AGENT_TOKEN`
 in both terminals. Use a fresh private directory for each agent. This example
@@ -856,6 +859,13 @@ keeps the checkout on the coordinator and runs all processes on the worker:
 # Submit from a third terminal
 /tmp/nebula run --remote --id build-1 examples/workspace.ts
 ```
+
+For the [isolated build](examples/isolated.ts), replace `--allow-exec` with
+`--container-runtime docker` on **both** processes and submit `examples/isolated.ts`
+instead. The coordinator can use a different runtime from the worker. With
+`--no-local-exec` and explicit image digests, the coordinator needs neither a
+local runtime nor registry access. A tag still needs a CLI for resolution.
+The submitting client supplies code, not execution grants.
 
 For different machines, use HTTPS. A non-loopback listener requires
 `--tls-cert`, `--tls-key` and `NEBULA_TOKEN`. Set `NEBULA_TOKEN` on the
@@ -1258,6 +1268,106 @@ go run ./cmd/nebula export --artifacts ./objects sha256:… ./release
 
 Existing pipelines can still import `source` and `exec` from `@nebula/sdk`.
 `source()` is the original name for `snapshot()`.
+
+## Pin a toolchain
+
+Define an environment in the pipeline or import it like any other TypeScript
+value. For example, this build needs `make` and a compiler in the image only:
+
+```ts
+import { environment, pipeline } from "@nebula/sdk"
+import { exec, snapshot } from "@nebula/sdk/build"
+
+const builder = environment("builder", { image: "gcc:15" })
+
+export default pipeline("release", () =>
+  exec("compile", {
+    environment: builder,
+    input: snapshot(),
+    argv: ["make", "MODE=release"],
+    outputs: ["bin/hello"],
+  })
+)
+```
+
+`network` defaults to `"none"`. Use `network: "bridge"` to request access
+and grant `--allow-container-network` on the coordinator and eligible workers,
+or on the standalone run. Pulling an image uses the operator's registry
+configuration, independently of the command's network.
+
+The [isolated example](examples/isolated.ts) shares one source snapshot
+between debug and release builds. It passes `{ environment: builder }` as
+the third argument to `workspace`. Every operation, including `ws.snapshot`,
+stays on the same worker with the same pin. Each command gets a fresh
+container; only the private `/workspace` directory persists between commands.
+
+```sh
+go build -o /tmp/nebula ./cmd/nebula
+/tmp/nebula env list examples/isolated.ts
+/tmp/nebula env inspect builder examples/environments.ts
+/tmp/nebula env check --container-runtime docker examples/isolated.ts
+/tmp/nebula run --container-runtime docker --source examples/hello \
+  --artifacts ./objects --db runs.db --id isolated-1 examples/isolated.ts
+/tmp/nebula inspect --db runs.db --id isolated-1
+```
+
+- `list` and `inspect` evaluate module-level declarations without calling
+  the pipeline. The optional entry defaults to `environments.ts`. `check`
+  also resolves images and pulls missing layers locally without starting a
+  container. Environments created inside the pipeline appear at run time.
+- A tag resolves once per name per run. Nebula prefers a matching installed
+  image with a repository digest, then registry metadata on a miss. Publish
+  local-only images first. To keep the toolchain fixed **across runs**, use
+  `repository@sha256:…` as in [environments.ts](examples/environments.ts).
+  `requires.arch` selects the target architecture on first use; it defaults
+  to the coordinator's architecture, or the local machine's for standalone
+  runs. Use a distinct name for each platform or image.
+- `inspect` and the dashboard show the request, resolved digest, network,
+  platform, worker and any override. Retries, recovery and resumed work
+  reuse the pin. Completed replay verifies artifacts without invoking the CLI.
+- Use a Linux worker with a local Docker or Podman runtime and the
+  corresponding `--container-runtime docker` or `--container-runtime podman`.
+  The runtime sees a private writable working copy, read-only root, temporary
+  `/tmp`, a non-root user, dropped capabilities and no new privileges.
+  The toolchain must work with a numeric user and a literal `argv`; Nebula
+  clears the image entrypoint. `env` keys must be identifiers and values
+  single-line strings. Container builds bypass the host tool cache.
+- CPU is capped at the requested amount (the minimum for elastic requests,
+  default one core); an explicit memory request also sets a runtime limit.
+  Disk is an admission reservation. Use trusted pipelines, images and workers:
+  isolation applies to the command, and the runtime and kernel are shared.
+
+**Run the same pipeline on your host** with a local `make` and `cc`:
+
+```sh
+/tmp/nebula run --allow-exec --environment builder=host \
+  --source examples/hello --artifacts ./objects examples/isolated.ts
+```
+
+Host and container permissions are independent. `--allow-exec` alone does
+not replace an image. Repeat `--environment NAME=host` for each intentional
+override. The host command has the worker's permissions and network access.
+
+**Test without a runtime** by substituting the environment in one simulation:
+
+```ts
+import { exec } from "@nebula/sdk/build"
+import { local, mock, simulate } from "@nebula/sdk/testing"
+import { builder } from "./environments.ts"
+
+const task = exec("check", { environment: builder, argv: ["cc", "--version"] })
+const result = await simulate(task, {
+  environments: [builder.replaceWith(local())],
+  overrides: [mock(exec, undefined)],
+})
+const [call] = result.calls(exec)
+// call.requestedEnvironment?.name === "builder"
+// call.effectiveEnvironment === local()
+```
+
+`replaceWith` also accepts another declared environment. The command still
+uses the mock; neither target launches a process. Mocks receive both
+environments in the final `info` argument, separate from the command input.
 
 ## Keep intermediate files between commands
 

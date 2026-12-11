@@ -1,5 +1,6 @@
 import { input, lazy, recoveryPolicy, request, type RecoveryOptions, type Task } from "./sdk.ts"
 import { configure, type Scheduling } from "./scheduling.ts"
+import { checkEnvironment, type Environment } from "./environment.ts"
 
 export type Artifact = {
   readonly kind: "tree"
@@ -16,6 +17,7 @@ type Command = Scheduling & RecoveryOptions & {
   input?: Artifact | Task<Artifact>
   argv: readonly [string, ...string[]]
   env?: Readonly<Record<string, string>>
+  environment?: Environment
 }
 
 export type Build = Command & {
@@ -26,11 +28,12 @@ export type Build = Command & {
 
 export function exec(name: string, options: Build): Task<Artifact>
 export function exec(name: string, options: Command & { outputs?: never, cache?: never }): Task<void>
-export function exec(name: string, { input: tree, resources, requires, concurrency, preemption, recovery, ...command }: Command & { outputs?: readonly string[] }) {
+export function exec(name: string, { input: tree, resources, requires, concurrency, preemption, recovery, environment, ...command }: Command & { outputs?: readonly string[] }) {
+  if (environment !== undefined) checkEnvironment(environment)
   const policy = recoveryPolicy(recovery)
   return lazy<Artifact | void>("step", name, [tree], async (id, values) => {
     const ref = await input(id, values)
-    configure(id, { resources, requires, concurrency, preemption }, [])
+    configure(id, { resources, requires, concurrency, preemption }, [], environment)
     return request<Artifact | void>(id, name, { ...command, input: ref }, 1, policy)
   }, "exec")
 }

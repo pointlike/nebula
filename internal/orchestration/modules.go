@@ -31,6 +31,9 @@ var schedulingSource string
 //go:embed inputs.ts
 var inputsSource string
 
+//go:embed environment.ts
+var environmentSource string
+
 //go:embed telemetry.ts
 var telemetrySource string
 
@@ -40,6 +43,21 @@ const telemetryModule = "@nebula/sdk/telemetry"
 var eventsSource string
 
 const eventsModule = "@nebula/sdk/events"
+
+// Exact compiler inputs before execution environments. The request bridge
+// already accepted recovery in this generation.
+//
+//go:embed v7/durable.ts
+var durableSourceV7 string
+
+//go:embed v7/build.ts
+var buildSourceV7 string
+
+//go:embed v7/workspace.ts
+var workspaceSourceV7 string
+
+//go:embed v7/scheduling.ts
+var schedulingSourceV7 string
 
 // Exact compiler inputs before recovery became part of the request bridge.
 //
@@ -75,13 +93,21 @@ const originalSDK = `export { step, pipeline, all } from "./sdk.ts"; export { sn
 
 const previousSDK = `export { pipeline, all } from "./sdk.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
 const schedulingSDK = `export { all } from "./sdk.ts"; export { pipeline, map } from "./scheduling.ts"; export { defineStep as step, sleep } from "./durable.ts"; export { snapshot as source, exec } from "@nebula/sdk/build"`
+const inputsSDK = schedulingSDK + `; export { input } from "./inputs.ts"`
 const exportWorkspace = `export { __nebulaWorkspace as workspace } from "./workspace.ts"`
+
+const (
+	sdkCurrent = iota
+	sdkV7
+	sdkV6
+)
 
 // Newest first. Each older generation overrides only the modules that
 // changed. Normal compilations need a single lookup; only replay walks back.
 var sdkGenerations = [...]map[string]string{
-	{
-		"@nebula/sdk":          schedulingSDK + `; export { input } from "./inputs.ts"`,
+	sdkCurrent: {
+		"@nebula/sdk":          inputsSDK + `; export { environment } from "./environment.ts"`,
+		"./environment.ts":     environmentSource,
 		telemetryModule:        telemetrySource,
 		eventsModule:           `export { signal, run } from "./events.ts"`,
 		"./events.ts":          eventsSource,
@@ -93,7 +119,14 @@ var sdkGenerations = [...]map[string]string{
 		"./sdk.ts":             sdkSource,
 		"../../sdk/runtime.ts": `export const hooks = globalThis; export const bindTasks = (_, create) => create()`,
 	},
-	{
+	sdkV7: {
+		"@nebula/sdk":       inputsSDK,
+		"./scheduling.ts":   schedulingSourceV7,
+		"./durable.ts":      durableSourceV7,
+		"@nebula/sdk/build": buildSourceV7 + exportWorkspace,
+		"./workspace.ts":    workspaceSourceV7,
+	},
+	sdkV6: {
 		"./sdk.ts":          sdkSourceV6,
 		"./durable.ts":      durableSourceV6,
 		"@nebula/sdk/build": buildSourceV6 + exportWorkspace,

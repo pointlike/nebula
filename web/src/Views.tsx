@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
 import { ChevronDown, ChevronUp, Clock3, FileBox, Search, X } from "lucide-solid"
 import {
-  Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, scheduleKind, Selection, size, Status,
+  Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, Resources, scheduleKind, Selection, size, Status,
   Step, StepIcon, stepNote, stepStatus, stepTitle, stepType, time, UsageDetails, UsageDisclosure, Values,
 } from "./model"
 
@@ -149,6 +149,50 @@ function Payload(p: { value: unknown; fallback: string }) {
   </Show>
 }
 
+function ImageReference(p: { image: string; requested?: boolean }) {
+  return <div class="image-ref">
+    <dt>{p.requested ? "Requested image" : "Image"}</dt>
+    <dd><code>{p.image}</code><CopyButton what={p.requested ? "requested image" : "image"} value={p.image} /></dd>
+  </div>
+}
+
+function EnvironmentDetails(p: { node: Step }) {
+  const handler = p.node.handler || p.node.name
+  if (p.node.kind !== "step" || (handler !== "exec" && !handler.startsWith("workspace."))) return
+  const env = () => p.node.options?.environment
+  const pin = () => env()?.pin
+  const container = () => pin()?.executor === "container"
+  const image = () => container() && (pin()?.image || env()?.image)
+  const network = () => container() ? pin()?.network ?? env()?.network : "host"
+
+  // Options arrive with the first attempt. Before then, an absent pin doesn't imply host execution.
+  return <Show when={env() || p.node.attempts}>
+    <dl class="environment" aria-label="Execution environment">
+      <Show when={env()?.name}>{name => <div><dt>Environment</dt><dd>{name()}</dd></div>}</Show>
+      <div><dt>Executor</dt><dd>{label(pin()?.executor ?? "host")}
+        <Show when={pin()?.executor === "host"}><small>Operator override</small></Show>
+      </dd></div>
+      <Show when={pin()}>{target => <div><dt>Platform</dt><dd>{target().os}/{target().arch}</dd></div>}</Show>
+      <div><dt>Network</dt><dd>{network()}
+        <Show when={env()?.network && env()?.network !== network()}> (requested: {env()?.network})</Show>
+      </dd></div>
+      <div><dt>Isolation</dt><dd>{container()
+        ? "Read-only root · Private workspace · Dropped capabilities"
+        : "Trusted host · Not isolated"}</dd></div>
+      <Show when={image()}>{ref => <ImageReference image={ref()} />}</Show>
+      <Show when={env()?.image !== image() && env()?.image}>{ref => <ImageReference image={ref()} requested />}</Show>
+    </dl>
+  </Show>
+}
+
+function resourceRequest(r: Resources, preferred?: number) {
+  return [
+    `${r.cpuMillis / 1000} CPU${preferred && preferred > r.cpuMillis ? ` (${preferred / 1000} preferred)` : ""}`,
+    r.memory && `${size(r.memory)} memory`,
+    r.disk && `${size(r.disk)} disk`,
+  ].filter(Boolean).join(" · ")
+}
+
 function recoveryPolicy(node: Step) {
   return node.recovery === "repeat" ? `Repeat · ${node.recoveries ?? 0} of 1 used` : "Stop · no repeats allowed"
 }
@@ -270,6 +314,7 @@ export function Inspector(p: Selection & {
       <Show when={command()}>{argv =>
         <div class="command"><code>{argv()}</code><CopyButton what="command" value={argv()} /></div>
       }</Show>
+      <EnvironmentDetails node={p.node} />
       <Show when={p.node.usage && !p.node.history?.some(a => a.usage && a.number === p.node.attempts)}>
         <UsageDetails usage={p.node.usage!} />
       </Show>
@@ -279,7 +324,7 @@ export function Inspector(p: Selection & {
         <Show when={p.node.kind === "step"}>
           <Show when={p.node.agent}><div><dt>Agent</dt><dd>{p.node.agent}</dd></div></Show>
           <Show when={p.node.options?.resources}>{r =>
-            <div><dt>Reserved</dt><dd>{r().cpuMillis / 1000} CPU{r().memory ? " · " + size(r().memory) : ""}</dd></div>
+            <div><dt>Reserved</dt><dd>{resourceRequest(r(), p.node.options?.preferredCPUMillis)}</dd></div>
           }</Show>
           <Show when={p.node.options?.concurrency?.group}>{key => <div><dt>Permit</dt><dd>{key()}</dd></div>}</Show>
           <div><dt>Queue time</dt><dd>{p.node.startedAt ? duration(p.node.queueUs || 0) : "—"}</dd></div>

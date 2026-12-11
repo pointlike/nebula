@@ -167,7 +167,7 @@ type journal struct {
 	committed map[ID]func()
 }
 
-func (r Run) open(ctx context.Context) (*journal, error) {
+func (r *Run) open(ctx context.Context) (*journal, error) {
 	j := &journal{store: r.History, verify: r.Verify, id: r.ID, private: r.Private}
 	if r.History == nil && (r.Resume || r.ID != "") {
 		return nil, errors.New("a named run requires history")
@@ -316,6 +316,9 @@ func (j *journal) finish(ctx context.Context, turn Turn, failure, cleanup error,
 	} else if failure != nil {
 		event.Failure = cmp.Or(failure.Error(), "pipeline failed")
 		event.Issue = &Failure{Kind: "pipeline"}
+		if p, ok := failure.(protocolError); ok && p.kind == "environment" {
+			event.Issue.Kind = p.kind
+		}
 	} else if j.store != nil {
 		event.OutputHash = digest(turn.Output)
 	}

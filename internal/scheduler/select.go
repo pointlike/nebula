@@ -114,7 +114,7 @@ func (s *Scheduler) pick(now int64) candidate {
 			}
 			blocked.add(reason, t.width)
 			if held == nil && possible != nil && t.class() != 0 &&
-				(s.grants-t.batch.after >= maxBackfills || now-t.QueuedAt >= ageInterval.Microseconds()) &&
+				(s.grants-t.after >= maxBackfills || now-t.QueuedAt >= ageInterval.Microseconds()) &&
 				(protect == nil || t.seq < protect.seq) {
 				protect = t
 			}
