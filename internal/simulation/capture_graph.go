@@ -189,7 +189,7 @@ func (c *capture) work(s *Step, n *engine.Node, scope *scheduler.Scope) captureT
 	if len(history) == 0 {
 		history = []engine.AttemptDetail{{
 			Agent: n.Agent, AuthorizedAt: n.AuthorizedAt, Status: n.Status,
-			QueuedAt: n.QueuedAt, Timing: n.Timing, Usage: n.Usage,
+			QueuedAt: n.QueuedAt, Timing: n.Timing, Usage: n.Usage, Failure: n.Failure,
 		}}
 	} else {
 		// A cancellation before execution may leave a final non-attempt.
@@ -215,9 +215,8 @@ func (c *capture) work(s *Step, n *engine.Node, scope *scheduler.Scope) captureT
 		if s.Attempts != nil {
 			a := &s.Attempts[i]
 			a.DurationUs, a.TransferUs, a.Status = s.DurationUs, s.TransferUs, h.Status
-			if a.Status == engine.Canceled {
-				a.Status = "failed"
-				c.warn("Canceled physical attempts use failure samples.")
+			if a.Status == engine.Canceled && h.Failure != nil && h.Failure.Kind == "timeout" {
+				a.Status = "timeout"
 			}
 			if i+1 < len(history) {
 				a.BackoffUs = max(0, history[i+1].QueuedAt-h.EndedAt)

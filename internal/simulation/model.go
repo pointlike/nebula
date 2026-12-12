@@ -97,7 +97,7 @@ type Step struct {
 type Sample struct {
 	DurationUs int64  `json:"durationUs"`
 	TransferUs int64  `json:"transferUs,omitempty"`
-	Status     string `json:"status,omitempty"` // passed, failed, interrupted, preempted
+	Status     string `json:"status,omitempty"` // passed, failed, canceled, timeout, interrupted, preempted
 	BackoffUs  int64  `json:"backoffUs,omitempty"`
 }
 

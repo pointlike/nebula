@@ -38,6 +38,11 @@ func Validate(w *Workload, s Scenario) error {
 	}
 	for i := range w.Runs {
 		r := &w.Runs[i]
+		switch r.Outcome {
+		case "", "passed", "failed", "canceled", "indeterminate":
+		default:
+			return fmt.Errorf("invalid outcome in run %d", i+1)
+		}
 		if r.Pipeline == "" || r.AtUs < 0 || r.AtUs >= w.DurationUs || r.Parallelism < 0 ||
 			r.TailUs < 0 || r.TailUs > maxWindowUs || r.ObservedUs < 0 {
 			return fmt.Errorf("invalid pipeline, time or parallelism in run %d", i+1)
@@ -59,7 +64,7 @@ func Validate(w *Workload, s Scenario) error {
 					return fmt.Errorf("invalid attempt timing for %q", step.Name)
 				}
 				switch a.Status {
-				case "", "passed", "failed", "preempted", "interrupted":
+				case "", "passed", "failed", "canceled", "timeout", "preempted", "interrupted":
 				default:
 					return fmt.Errorf("invalid sample outcome %q", a.Status)
 				}
