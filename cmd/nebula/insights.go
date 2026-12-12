@@ -153,6 +153,7 @@ func startInsights(parent context.Context, path string, logs io.Writer, obs *obs
 		}
 	}()
 	api := &dashboard.Insights{Service: insights.Service{Store: db}, Revision: db.Revision}
+	api.Simulation = simulationHandler(db, obs)
 	api.System = func(ctx context.Context, from, to int64) (insights.System, error) {
 		report := insights.System{Alerts: []insights.Alert{}}
 		if obs != nil {

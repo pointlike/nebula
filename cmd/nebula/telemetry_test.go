@@ -91,11 +91,13 @@ func TestInsightsAndMetricsAccess(t *testing.T) {
 		}
 		return raw
 	}
-	for _, url := range []string{"/metrics", "/api/insights", "/api/insights/system", "/api/telemetry"} {
+	for _, url := range []string{"/metrics", "/api/insights", "/api/insights/system", "/api/telemetry", "/api/simulations", "/api/simulations?capture=1"} {
 		query("runner", url, "", 404)
 		query("other", url, "", 401)
 	}
 	query("admin", "/readyz", "", 204)
+	query("runner", "/api/simulations", "{}", 405)
+	query("admin", "/api/simulations", `{"unexpected":true}`, 400)
 	query("admin", "/healthz", "", 204)
 	query("admin", "/api/insights?from=10&to=2", "", 400)
 	query("admin", "/api/insights/run?id=missing", "", 404)

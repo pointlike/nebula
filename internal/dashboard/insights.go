@@ -10,13 +10,17 @@ import (
 )
 
 type Insights struct {
-	Storage  func(context.Context) (any, error)
-	Service  insights.Service
-	System   func(ctx context.Context, from, to int64) (insights.System, error)
-	Revision func(context.Context) (int64, error) // excludes analytics-only writes
+	Simulation http.Handler
+	Storage    func(context.Context) (any, error)
+	Service    insights.Service
+	System     func(ctx context.Context, from, to int64) (insights.System, error)
+	Revision   func(context.Context) (int64, error) // excludes analytics-only writes
 }
 
 func (i Insights) routes(mux *http.ServeMux) {
+	if i.Simulation != nil {
+		mux.Handle("/api/simulations", i.Simulation)
+	}
 	if i.Storage != nil {
 		mux.HandleFunc("GET /api/storage", func(w http.ResponseWriter, r *http.Request) {
 			report, err := i.Storage(r.Context())
@@ -24,7 +28,7 @@ func (i Insights) routes(mux *http.ServeMux) {
 		})
 	}
 	mux.HandleFunc("GET /api/insights", func(w http.ResponseWriter, r *http.Request) {
-		q, ok := window(w, r)
+		q, ok := Window(w, r)
 		if !ok {
 			return
 		}
@@ -32,7 +36,7 @@ func (i Insights) routes(mux *http.ServeMux) {
 		respond(w, report, err)
 	})
 	mux.HandleFunc("GET /api/insights/system", func(w http.ResponseWriter, r *http.Request) {
-		q, ok := window(w, r)
+		q, ok := Window(w, r)
 		if !ok {
 			return
 		}
@@ -59,7 +63,8 @@ func (i Insights) routes(mux *http.ServeMux) {
 	})
 }
 
-func window(w http.ResponseWriter, r *http.Request) (insights.Query, bool) {
+// Window parses the shared history filters for insights and simulations.
+func Window(w http.ResponseWriter, r *http.Request) (insights.Query, bool) {
 	q := r.URL.Query()
 	parse := func(key string, fallback int64) int64 {
 		if !q.Has(key) {

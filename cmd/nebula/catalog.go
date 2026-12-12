@@ -117,7 +117,11 @@ func (a *catalogAPI) watch() {
 }
 
 func decodeBody[T any](w http.ResponseWriter, r *http.Request, limit int64, value *T) error {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	return decodeObject(http.MaxBytesReader(w, r.Body, limit), value)
+}
+
+func decodeObject[T any](r io.Reader, value *T) error {
+	d := json.NewDecoder(r)
 	d.DisallowUnknownFields()
 	if err := d.Decode(&value); err != nil {
 		return err
@@ -189,6 +193,9 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 	service := runs.Service{Store: a.c.store}
 	view := dashboard.CoordinatorHandler(service, db, a.version, !admin, api)
 	mux.Handle("GET /", view)
+	if admin && api != nil && api.Simulation != nil {
+		mux.Handle("POST /api/simulations", view)
+	}
 	mux.HandleFunc("GET /api/pipelines", func(w http.ResponseWriter, r *http.Request) {
 		items, err := a.store.List(r.Context())
 		u := principal(r)
