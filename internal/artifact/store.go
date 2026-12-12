@@ -27,7 +27,9 @@ type Ref struct {
 }
 
 type Store struct {
-	dir string
+	dir       string
+	s3        *s3Store
+	transfers transferStats
 }
 
 var errCorrupt = errors.New("corrupt artifact")
@@ -96,7 +98,12 @@ func (s *Store) Snapshot(ctx context.Context, dir string, paths []string) (Ref, 
 // Receive validates the complete object before publishing its name. The
 // HTTP data plane never writes partial downloads into the live store.
 func (s *Store) Receive(ctx context.Context, ref Ref, src io.Reader) error {
-	if ref.Kind != "tree" || ref.Size < 0 || ref.Size >= 1<<62 {
+	return s.receive(ctx, ref, src, s.s3 != nil)
+}
+
+func (s *Store) receive(ctx context.Context, ref Ref, src io.Reader, publish bool) error {
+	if ref.Kind != "tree" || ref.Size < 0 || ref.Size >= 1<<62 ||
+		s.s3 != nil && (ref.Size > maxObject || !canonicalDigest.MatchString(ref.Digest)) {
 		return errors.New("invalid tree reference")
 	}
 	tmp, err := os.CreateTemp(s.dir, ".receive-")
@@ -105,25 +112,45 @@ func (s *Store) Receive(ctx context.Context, ref Ref, src io.Reader) error {
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
+	if err := copyVerified(ctx, tmp, src, ref); err != nil {
+		return err
+	}
+	if publish {
+		_, err = s.publish(ctx, tmp, ref)
+	} else {
+		_, err = s.publishLocal(ctx, tmp, ref)
+	}
+	return err
+}
+
+func copyVerified(ctx context.Context, dst io.Writer, src io.Reader, ref Ref) error {
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(reader{ctx, src}, ref.Size+1))
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(reader{ctx, src}, ref.Size+1))
 	if err != nil {
 		return err
 	}
 	if n != ref.Size || "sha256:"+hex.EncodeToString(h.Sum(nil)) != ref.Digest {
 		return fmt.Errorf("%w: transfer digest or size mismatch", errCorrupt)
 	}
-	_, err = s.publish(ctx, tmp, ref)
-	return err
+	return nil
 }
 
 func (s *Store) publish(ctx context.Context, tmp *os.File, ref Ref) (Ref, error) {
+	if s.s3 != nil {
+		if err := s.publishRemote(ctx, tmp, ref); err != nil {
+			return Ref{}, err
+		}
+	}
+	return s.publishLocal(ctx, tmp, ref)
+}
+
+func (s *Store) publishLocal(ctx context.Context, tmp *os.File, ref Ref) (Ref, error) {
 	sum := strings.TrimPrefix(ref.Digest, "sha256:")
 	if err := ctx.Err(); err != nil {
 		return Ref{}, err
 	}
 	// Avoid syncing a redundant temporary archive on unchanged checkouts.
-	err := s.Verify(ctx, ref)
+	err := s.readLocal(ctx, ref.Digest, ref.Size, nil)
 	if err == nil {
 		return ref, nil
 	}
@@ -229,10 +256,26 @@ func (s *Store) Verify(ctx context.Context, ref Ref) error {
 	if ref.Kind != "tree" || ref.Size < 0 {
 		return errors.New("invalid tree artifact reference")
 	}
-	return s.read(ctx, ref.Digest, ref.Size, nil)
+	if s.s3 != nil {
+		return s.verifyRemote(ctx, ref)
+	}
+	return s.readLocal(ctx, ref.Digest, ref.Size, nil)
 }
 
 func (s *Store) Archive(digest string) (*os.File, error) {
+	return s.ArchiveContext(context.Background(), digest)
+}
+
+func (s *Store) ArchiveContext(ctx context.Context, digest string) (*os.File, error) {
+	if s.s3 != nil {
+		if err := s.fetch(ctx, digest); err != nil {
+			return nil, err
+		}
+	}
+	return s.archiveLocal(digest)
+}
+
+func (s *Store) archiveLocal(digest string) (*os.File, error) {
 	sum, ok := strings.CutPrefix(digest, "sha256:")
 	if !ok || len(sum) != sha256.Size*2 {
 		return nil, fmt.Errorf("invalid artifact digest %q", digest)
@@ -243,8 +286,8 @@ func (s *Store) Archive(digest string) (*os.File, error) {
 	return os.Open(filepath.Join(s.dir, sum+".tar"))
 }
 
-func (s *Store) read(ctx context.Context, digest string, size int64, dest *os.Root) error {
-	f, err := s.Archive(digest)
+func (s *Store) readLocal(ctx context.Context, digest string, size int64, dest *os.Root) error {
+	f, err := s.archiveLocal(digest)
 	if err != nil {
 		return fmt.Errorf("open artifact %s: %w", digest, err)
 	}
@@ -292,7 +335,12 @@ func (s *Store) Materialize(ctx context.Context, digest, dir string) (err error)
 		return err
 	}
 	defer root.Close()
-	return s.read(ctx, digest, -1, root)
+	if s.s3 != nil {
+		if err := s.fetch(ctx, digest); err != nil {
+			return err
+		}
+	}
+	return s.readLocal(ctx, digest, -1, root)
 }
 
 func extract(src io.Reader, root *os.Root) error {
