@@ -49,6 +49,19 @@ test("conflicting permit limits reject a turn before any handlers run", async ()
   assert.equal(result.calls(first).length, 0)
 })
 
+test("a race winner drains previously queued attempts in permit order", async () => {
+  const write = step<number, number>("write", { concurrency: { group: "db", limit: 1 } })
+  const values = Array.from({ length: 256 }, (_, i) => i)
+  const job = pipeline("batch", () => Promise.race(values.map(n => write(n))))
+  const result = await simulate(job(), { overrides: [mock(write, async n => {
+    await setImmediate()
+    return n
+  })] })
+  assert.equal(result.status, "passed")
+  assert.equal(result.output, 0)
+  assert.deepEqual(result.calls(write).map(call => call.input), values)
+})
+
 test("CPU quantities accept integral millicores and reject finer fractions", async () => {
   for (const value of [1.001, 1.0001]) {
     const job = step<void>("precise", { resources: { cpu: value } })

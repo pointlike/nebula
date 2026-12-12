@@ -30,6 +30,7 @@ const identify = pipeline("identify", (value: string, index: number) => {
   if (index < 0) throw Error("negative index")
   return { id: run.id, value, index }
 })
+const delayed = pipeline("delayed", async () => { await sleep("3s"); return "done" })
 
 export default pipeline("conformance", async (scenario: string) => {
   switch (scenario) {
@@ -51,6 +52,14 @@ export default pipeline("conformance", async (scenario: string) => {
       catch (error) { return work(String(error), 0) }
     case "recovery":
       return publish("v3", 3)
+    case "timers":
+      await Promise.race([sleep("1s"), sleep("1h")])
+      return "early"
+    case "race":
+      await Promise.race([sleep("1s"), child(delayed)])
+      return "early"
+    case "backoff":
+      return Promise.race([sleep("10ms").then(() => "early"), publish("busy", 1)])
     case "children": {
       const task = child(identify, source, 2)
       const [a, b] = await all([task, task])

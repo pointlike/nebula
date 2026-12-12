@@ -45,7 +45,10 @@ type conformanceCall struct {
 const conformanceDir = "testdata/conformance"
 
 func TestSimulatorConformance(t *testing.T) {
-	scenarios := []string{"native", "grouped", "failures", "retry", "exhausted", "recovery", "signals", "children", "settled"}
+	scenarios := []string{
+		"native", "grouped", "failures", "retry", "exhausted", "recovery",
+		"signals", "children", "settled", "timers", "race", "backoff",
+	}
 	simulated := simulateInNode(t, scenarios)
 	program, err := orchestration.CompileFS(os.DirFS(conformanceDir), "pipeline.ts")
 	if err != nil {
@@ -138,7 +141,7 @@ func runConformance(t *testing.T, program *orchestration.Program, scenario strin
 		}
 		if scenario == "failures" {
 			if err == nil {
-				t.Fatal("expected the group to reject")
+				t.Fatal("expected the pipeline to fail")
 			}
 		} else if err != nil {
 			t.Fatal(err)

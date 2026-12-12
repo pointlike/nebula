@@ -430,7 +430,7 @@ async function simulateRun<T>(
         active++
         permit.waiting.push(() => {
           active--
-          if (!outcome && !clock.canceled) dispatch(request)
+          if (outcome?.status !== "failed" && !clock.canceled) dispatch(request)
           else clock.schedule(advance)
         })
         return
@@ -451,6 +451,12 @@ async function simulateRun<T>(
         permit.used--
         while (permit.head < permit.waiting.length && permit.used < permit.limit) permit.waiting[permit.head++]()
         if (!permit.used) permits.delete(group.group)
+        else if (permit.head >= 64 && permit.head * 2 >= permit.waiting.length) {
+          // A continuously busy group can span many child runs. Release
+          // consumed closures without shifting the queue on every grant.
+          permit.waiting = permit.waiting.slice(permit.head)
+          permit.head = 0
+        }
       }
       if (typeof next === "number" && outcome?.status !== "failed") {
         defer(request, next)
@@ -496,7 +502,7 @@ async function simulateRun<T>(
         // An unknown effect leaves its owner unresolved. A settled join
         // cannot turn this into permission to run follow-up work.
         row.status = "interrupted"
-        outcome ??= { status: "failed", error }
+        if (outcome?.status !== "failed") outcome = { status: "failed", error }
       } else if (!clock.canceled && !descendants?.signal.aborted) {
         row.status = "failed"
         reject(childFailure(name, error, !!mock))
@@ -509,7 +515,7 @@ async function simulateRun<T>(
   }
 
   function stop() {
-    if (outcome) return
+    if (closed || outcome?.status === "failed") return
     canceledAt = clock.canceled ? clock.cancelAt : clock.now
     outcome = cancellation(canceledAt)
     clock.schedule(advance)
@@ -517,12 +523,14 @@ async function simulateRun<T>(
 
   function advance() {
     if (clock.canceled) stop()
-    // Validate the entire turn before invoking any mock. Configuration
-    // errors must not reach orchestration as ordinary step failures.
-    if (outcome?.status === "passed" && (queue.length || active)) {
+    // Like Sobek, drain already dispatched work after a race winner or
+    // caught rejection. Only a new request at return time is unjoined.
+    if (outcome?.status === "passed" && queue.length) {
       outcome = { status: "failed", error: new Error("pipeline returned with unjoined work") }
     }
     if (!outcome) {
+      // Check the entire turn before any mock runs. Configuration errors
+      // must not reach orchestration as ordinary step failures.
       const elapsedMs = clock.now - start
       let limits: Map<string, number> | undefined
       for (const request of queue) {

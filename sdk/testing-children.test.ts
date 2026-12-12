@@ -236,11 +236,16 @@ test("returning a race winner cannot detach a slower child", async () => {
     published = true
   })
   const job = pipeline("parent", () => Promise.race([child(publish), sleep(1)]))
-  const result = await simulate(job())
-  assert.equal(result.status, "failed")
-  assert.match(String(result.error), /unjoined work/)
+  const canceled = await simulate(job(), { cancelAt: 50 })
+  assert.equal(canceled.status, "failed")
+  assert.match(String(canceled.error), /AbortError/)
+  assert.equal(canceled.elapsedMs, 50)
   assert.equal(published, false)
-  assert.equal(result.elapsedMs, 1)
+
+  const result = await simulate(job())
+  assert.equal(result.status, "passed")
+  assert.equal(result.elapsedMs, 100)
+  assert.equal(published, true)
 })
 
 test("settled cannot turn an interrupted child effect into an ordinary rejection", async () => {

@@ -138,14 +138,21 @@ test("cancellation at zero preempts demand; unused deadlines do not extend or ma
   assert.match(String(missing.error), /No mock/)
 })
 
-test("a race winner before cancellation keeps its result without dispatching a late retry", async () => {
+test("a race winner waits for outstanding retries and can still be canceled", async () => {
   const race = pipeline("race", () => Promise.race([sleep(10).then(() => "early"), send("tag", 1)]))
-  const result = await simulate(race(), { cancelAt: 20, overrides: [mockSequence(send, Error("busy"), "late")] })
+  const overrides = [mockSequence(send, Error("busy"), "late")]
+  const canceled = await simulate(race(), { cancelAt: 20, overrides })
+  assert.equal(canceled.status, "failed")
+  assert.ok(canceled.error instanceof Error && canceled.error.name === "AbortError")
+  assert.equal(canceled.elapsedMs, 20)
+  assertCalls(canceled, send, 1)
+  assert.equal(canceled.trace.find(row => row.name === "send")?.status, "blocked")
+
+  const result = await simulate(race(), { overrides })
   assert.equal(result.status, "passed")
   assert.equal(result.output, "early")
-  assert.equal(result.elapsedMs, 10)
-  assertCalls(result, send, 1)
-  assert.equal(result.trace.find(row => row.name === "send")?.status, "blocked")
+  assert.equal(result.elapsedMs, 1000)
+  assertCalls(result, send, 2)
 })
 
 function verifyTypes(result: SimulationResult<string>) {
