@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"time"
 
+	"nebula/internal/postgres"
 	"nebula/internal/runs"
 )
 
@@ -17,7 +18,7 @@ func Pin(ctx context.Context, db *sql.DB, id string, pin bool) error {
 	}
 	defer tx.Rollback()
 	var tables historyTables
-	if err := tables.load(ctx, tx); err != nil {
+	if err := tables.load(ctx, tx, postgres.IsDB(db)); err != nil {
 		return err
 	}
 	query := `SELECT EXISTS(SELECT 1 FROM events WHERE run=?1)
@@ -46,11 +47,17 @@ func Pin(ctx context.Context, db *sql.DB, id string, pin bool) error {
 	return tx.Commit()
 }
 
-const historyScratch = `
-	DROP TABLE IF EXISTS temp.prune_terminals;
-	DROP TABLE IF EXISTS temp.prune_receipts;
-	DROP TABLE IF EXISTS temp.prune_batch;
-	DROP TABLE IF EXISTS temp.prune_plan;`
+func historyScratch(pg bool) string {
+	schema := "temp."
+	if pg {
+		schema = "pg_temp."
+	}
+	return `
+	DROP TABLE IF EXISTS ` + schema + `prune_terminals;
+	DROP TABLE IF EXISTS ` + schema + `prune_receipts;
+	DROP TABLE IF EXISTS ` + schema + `prune_batch;
+	DROP TABLE IF EXISTS ` + schema + `prune_plan;`
+}
 
 // The journal tail, not a projection, a stale heartbeat or a launch record,
 // determines termination. Save its sequence so writers can cheaply verify the
@@ -91,15 +98,19 @@ type historyTables struct {
 	inbox, leases, deliveries, stats, children bool
 }
 
-func (t *historyTables) load(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}) error {
-	return q.QueryRowContext(ctx, `SELECT
+func (t *historyTables) load(ctx context.Context, q queryRower, pg bool) error {
+	query := `SELECT
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='submissions'),
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='leases'),
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='trigger_deliveries'),
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='execution_stats'),
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='child_runs')`).
+		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='child_runs')`
+	if pg {
+		query = `SELECT to_regclass('submissions') IS NOT NULL, to_regclass('leases') IS NOT NULL,
+			to_regclass('trigger_deliveries') IS NOT NULL, to_regclass('execution_stats') IS NOT NULL,
+			to_regclass('child_runs') IS NOT NULL`
+	}
+	return q.QueryRowContext(ctx, query).
 		Scan(&t.inbox, &t.leases, &t.deliveries, &t.stats, &t.children)
 }
 
@@ -107,7 +118,7 @@ func (t historyTables) eligible() string {
 	// Match runs.Service's five-second heartbeat grace. A terminal run
 	// normally retains its final activity row indefinitely.
 	guard := `NOT EXISTS (SELECT 1 FROM run_pins WHERE run=p.run)
-		AND NOT EXISTS (SELECT 1 FROM activity WHERE run=p.run AND at>=?3-5000000)
+		AND NOT EXISTS (SELECT 1 FROM activity WHERE run=p.run AND at>=CAST(?3 AS BIGINT)-5000000)
 		AND NOT EXISTS (SELECT 1 FROM wakeups WHERE run=p.run)
 		AND NOT EXISTS (SELECT 1 FROM signals WHERE run=p.run AND closed=0)`
 	if t.inbox {
@@ -127,25 +138,32 @@ func (t historyTables) eligible() string {
 	return guard
 }
 
-const historyPage = `SELECT coalesce(max(run),'') FROM (
-	SELECT run FROM events INDEXED BY starts WHERE seq=1 AND run>?1
-	UNION ALL SELECT run FROM launch_failures WHERE run>?1 ORDER BY 1 LIMIT 1024)`
+func historyPage(pg bool) string {
+	hint := " INDEXED BY starts"
+	if pg {
+		hint = ""
+	}
+	return `SELECT coalesce(max(run),'') FROM (
+	SELECT run FROM events` + hint + ` WHERE seq=1 AND run>?1
+	UNION ALL SELECT run FROM launch_failures WHERE run>?1 ORDER BY 1 LIMIT 1024) AS page`
+}
 
 const planPage = `SELECT coalesce(max(run),'') FROM (
-	SELECT run FROM prune_plan WHERE run>?1 ORDER BY run LIMIT 512)`
+	SELECT run FROM prune_plan WHERE run>?1 ORDER BY run LIMIT 512) AS page`
 
 // Bound both run count and journal work per writer. A single oversized
-// journal still commits atomically, in its own transaction.
+// journal still commits atomically, in its own transaction. CROSS JOIN
+// preserves SQLite's loop order; PostgreSQL takes the key from WHERE.
 const writePage = `WITH page AS MATERIALIZED (
 		SELECT run FROM prune_plan WHERE run>?1 ORDER BY run LIMIT 128
 	), budget AS (
 		SELECT p.run,sum(t.seq) OVER w AS events,row_number() OVER w AS n
-		FROM page p CROSS JOIN prune_terminals t ON t.run=p.run
+		FROM page p CROSS JOIN prune_terminals t WHERE t.run=p.run
 		WINDOW w AS (ORDER BY p.run)
 	)
 	SELECT coalesce(max(run),'') FROM budget WHERE events<=4096 OR n=1`
 
-func historyPages(ctx context.Context, db *sql.DB, bounds string, visit func(after, last string) error) error {
+func historyPages(ctx context.Context, db queryRower, bounds string, visit func(after, last string) error) error {
 	var after, last string
 	for {
 		if err := db.QueryRowContext(ctx, bounds, after).Scan(&last); err != nil || last == "" {
@@ -162,23 +180,39 @@ func historyPages(ctx context.Context, db *sql.DB, bounds string, visit func(aft
 // Only TEMP writes occur here. Page the main database by indexed run keys so
 // even a long scan releases its WAL snapshot regularly.
 func planHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time) (err error) {
+	pg := postgres.IsDB(db)
+	scratch := historyScratch(pg)
 	defer func() {
 		if err != nil {
-			db.ExecContext(context.WithoutCancel(ctx), historyScratch)
+			db.ExecContext(context.WithoutCancel(ctx), scratch)
 		}
 	}()
-	if _, err := db.ExecContext(ctx, historyScratch+`
+	schema := `
 		CREATE TEMP TABLE prune_terminals(run TEXT PRIMARY KEY,seq INTEGER,ended INTEGER,project TEXT,pipeline TEXT) WITHOUT ROWID;
 		CREATE TEMP TABLE prune_receipts(token TEXT PRIMARY KEY) WITHOUT ROWID;
-		CREATE TEMP TABLE prune_plan(run TEXT PRIMARY KEY,whole INTEGER,logs INTEGER,previews INTEGER,root TEXT) WITHOUT ROWID;`); err != nil {
+		CREATE TEMP TABLE prune_plan(run TEXT PRIMARY KEY,whole BOOLEAN,logs BOOLEAN,previews BOOLEAN,root TEXT) WITHOUT ROWID;`
+	if pg {
+		schema = postgres.DDL(schema)
+	}
+	if _, err := db.ExecContext(ctx, scratch+schema); err != nil {
 		return err
 	}
+	return readPlan(ctx, db, func(q planner) error {
+		return fillHistoryPlan(ctx, q, p, now, pg)
+	})
+}
+
+func fillHistoryPlan(ctx context.Context, db planner, p Policy, now time.Time, pg bool) error {
 	var tables historyTables
-	if err := tables.load(ctx, db); err != nil {
+	if err := tables.load(ctx, db, pg); err != nil {
 		return err
 	}
-	err = historyPages(ctx, db, historyPage, func(after, last string) error {
-		_, err := db.ExecContext(ctx, collectTerminals, after, last)
+	terminals, receipts := collectTerminals, collectReceipts
+	if pg {
+		terminals, receipts = postgresTerminals, postgresReceipts
+	}
+	err := historyPages(ctx, db, historyPage(pg), func(after, last string) error {
+		_, err := db.ExecContext(ctx, terminals, after, last)
 		return err
 	})
 	if err != nil {
@@ -216,6 +250,9 @@ func planHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time) (err 
 		return err
 	}
 	if trees {
+		if _, err := db.ExecContext(ctx, treeRoots); err != nil {
+			return err
+		}
 		if _, err := db.ExecContext(ctx, expandTrees, cutoff(p.Runs), cutoff(p.Logs), cutoff(p.Previews)); err != nil {
 			return err
 		}
@@ -228,18 +265,21 @@ func planHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time) (err 
 
 	// An indeterminate result can precede a later terminal event (e.g. a
 	// caught step failure). Check it outside the writer, never during apply.
-	const safeOutcome = `NOT EXISTS (SELECT 1 FROM events e WHERE e.run=p.run
+	safeOutcome := `NOT EXISTS (SELECT 1 FROM events e WHERE e.run=p.run
 		AND instr(e.body,'"indeterminate"') AND (
 			json_extract(CAST(e.body AS TEXT),'$.issue.kind')='indeterminate'
 			OR EXISTS (SELECT 1 FROM json_each(CAST(e.body AS TEXT),'$.results')
 				WHERE json_extract(value,'$.failure.kind')='indeterminate')))`
+	if pg {
+		safeOutcome = postgresSafeOutcome
+	}
 	filter := `DELETE FROM prune_plan AS p WHERE run>?1 AND run<=?2 AND NOT (
 		(root IS NOT NULL OR whole OR logs AND EXISTS(SELECT 1 FROM logs WHERE run=p.run)
 		 OR previews AND EXISTS(SELECT 1 FROM previews WHERE run=p.run))
 		AND ` + tables.eligible() + ` AND ` + safeOutcome + `)`
 	err = historyPages(ctx, db, planPage, func(after, last string) error {
 		if tables.leases {
-			if _, err := db.ExecContext(ctx, collectReceipts, after, last); err != nil {
+			if _, err := db.ExecContext(ctx, receipts, after, last); err != nil {
 				return err
 			}
 		}
@@ -264,7 +304,8 @@ func PruneHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time, appl
 	if err := planHistory(ctx, db, p, now); err != nil {
 		return total, err
 	}
-	defer db.ExecContext(context.WithoutCancel(ctx), historyScratch)
+	pg := postgres.IsDB(db)
+	defer db.ExecContext(context.WithoutCancel(ctx), historyScratch(pg))
 	bounds := planPage
 	var trees bool
 	if apply {
@@ -277,7 +318,7 @@ func PruneHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time, appl
 		}
 		if trees {
 			bounds = treeWritePage
-			if _, err := db.ExecContext(ctx, `CREATE INDEX prune_roots ON prune_plan(coalesce(root,run));
+			if _, err := db.ExecContext(ctx, `CREATE INDEX prune_roots ON prune_plan((coalesce(root,run)));
 				CREATE UNIQUE INDEX prune_members ON prune_batch(run)`); err != nil {
 				return total, err
 			}
@@ -289,7 +330,7 @@ func PruneHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time, appl
 		if apply {
 			// SQLite's busy handler retries on a timer. An immediate
 			// reacquire can starve the journal even with short batches.
-			if after != "" {
+			if !pg && after != "" {
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -298,7 +339,7 @@ func PruneHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time, appl
 			}
 			n, err = pruneBatch(ctx, db, after, last, now, trees)
 		} else {
-			err = db.QueryRowContext(ctx, `SELECT sum(whole),
+			err = db.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE whole),
 				coalesce(sum(CASE WHEN logs THEN (SELECT count(*) FROM logs WHERE run=p.run) END),0),
 				coalesce(sum(CASE WHEN previews THEN (SELECT count(*) FROM previews WHERE run=p.run) END),0)
 				FROM prune_plan p WHERE run>? AND run<=?`, after, last).Scan(&n.Runs, &n.Logs, &n.Previews)
@@ -321,17 +362,20 @@ func pruneBatch(ctx context.Context, db *sql.DB, after, last string, now time.Ti
 		return n, err
 	}
 	defer tx.Rollback()
+	pg := postgres.IsDB(db)
 	var tables historyTables
-	if err := tables.load(ctx, tx); err != nil {
+	if err := tables.load(ctx, tx, pg); err != nil {
 		return n, err
 	}
 	key := "p.run"
 	if trees {
 		key = "coalesce(p.root,p.run)"
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM prune_batch;
-		INSERT INTO prune_batch SELECT p.* FROM prune_plan p CROSS JOIN prune_terminals t ON t.run=p.run
-		WHERE `+key+`>?1 AND `+key+`<=?2 AND CASE t.seq
+	if _, err := tx.ExecContext(ctx, `DELETE FROM prune_batch`); err != nil {
+		return n, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO prune_batch SELECT p.* FROM prune_plan p CROSS JOIN prune_terminals t
+		WHERE t.run=p.run AND `+key+`>?1 AND `+key+`<=?2 AND CASE t.seq
 			WHEN -1 THEN NOT EXISTS (SELECT 1 FROM events WHERE run=p.run)
 				AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run=p.run)
 			WHEN 0 THEN EXISTS(SELECT 1 FROM launch_failures WHERE run=p.run AND ended=t.ended)

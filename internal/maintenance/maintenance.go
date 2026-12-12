@@ -14,6 +14,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"nebula/internal/postgres"
 )
 
 // Settings is the public JSON shape. An omitted duration disables that rule.
@@ -100,23 +102,63 @@ type Report struct {
 	Notes         []string   `json:"notes,omitempty"`
 }
 
-func hasTable(ctx context.Context, db interface {
+type queryRower interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, name string) (bool, error) {
+}
+
+type planner interface {
+	queryRower
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+// Keep candidate scans off the coordinator writer. SQLite releases its WAL
+// snapshot after each statement. PostgreSQL allows writes to existing temp
+// tables in a read-only transaction; commit keeps the session-local plan.
+func readPlan(ctx context.Context, db *sql.DB, scan func(planner) error) error {
+	if !postgres.IsDB(db) {
+		return scan(db)
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := scan(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {
+	return tableExists(ctx, db, postgres.IsDB(db), name)
+}
+
+func tableExists(ctx context.Context, db queryRower, pg bool, name string) (bool, error) {
+	query := `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)`
+	if pg {
+		query = `SELECT to_regclass(?) IS NOT NULL`
+	}
 	var ok bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)`, name).Scan(&ok)
+	err := db.QueryRowContext(ctx, query, name).Scan(&ok)
 	return ok, err
 }
 
 // Open never creates a database. Keep temporary plans on one connection
 // separate from the journal writer; large sorts may spill to disk.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
+	return open(ctx, path, false)
+}
+
+func open(ctx context.Context, path string, readOnly bool) (*sql.DB, error) {
+	var db *sql.DB
+	var err error
+	if postgres.IsPath(path) {
+		db, err = postgres.DB(path, readOnly)
+		path = "PostgreSQL"
+	} else {
+		db, err = openSQLite(path)
 	}
-	file := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
-	db, err := sql.Open("sqlite", file.String()+"?mode=rw&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=temp_store(FILE)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -130,4 +172,13 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	return db, nil
+}
+
+func openSQLite(path string) (*sql.DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	file := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	return sql.Open("sqlite", file.String()+"?mode=rw&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=temp_store(FILE)&_txlock=immediate")
 }

@@ -8,26 +8,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"nebula/internal/postgres"
 )
 
 func databaseReport(ctx context.Context, db *sql.DB, path string, p Policy, now time.Time) (Report, error) {
+	pg := postgres.IsDB(db)
 	planned := p.Runs > 0 || p.Logs > 0 || p.Previews > 0
 	if planned {
 		if err := planHistory(ctx, db, p, now); err != nil {
 			return Report{}, err
 		}
-		defer db.ExecContext(context.WithoutCancel(ctx), historyScratch)
-	}
-
-	// Coordinator and analytics tables need not exist in a standalone journal.
-	present := make(map[string]bool)
-	for _, table := range []string{"run_pins", "submissions", "child_runs", "execution_stats", "system_samples",
-		"bundles", "trigger_programs", "trigger_configs", "trigger_deliveries", "source_events"} {
-		ok, err := hasTable(ctx, db, table)
-		if err != nil {
-			return Report{}, err
-		}
-		present[table] = ok
+		defer db.ExecContext(context.WithoutCancel(ctx), historyScratch(pg))
 	}
 
 	// ReadOnly makes this a deferred WAL snapshot even on a connection whose
@@ -37,10 +29,28 @@ func databaseReport(ctx context.Context, db *sql.DB, path string, p Policy, now 
 		return Report{}, err
 	}
 	defer tx.Rollback()
+
+	// Coordinator and analytics tables need not exist in a standalone journal.
+	present := make(map[string]bool)
+	for _, table := range []string{"run_pins", "submissions", "child_runs", "execution_stats", "system_samples",
+		"bundles", "trigger_programs", "trigger_configs", "trigger_deliveries", "source_events"} {
+		ok, err := tableExists(ctx, tx, pg, table)
+		if err != nil {
+			return Report{}, err
+		}
+		present[table] = ok
+	}
+
 	var r Report
 	var mapped bool
-	err = tx.QueryRowContext(ctx, `SELECT page_size * freelist_count, EXISTS(SELECT 1 FROM pipeline_runs)
-		FROM pragma_page_size, pragma_freelist_count`).Scan(&r.FreeBytes, &mapped)
+	if pg {
+		err = tx.QueryRowContext(ctx, `SELECT pg_database_size(current_database()), EXISTS(SELECT 1 FROM pipeline_runs)`).
+			Scan(&r.DatabaseBytes, &mapped)
+		r.Notes = append(r.Notes, "PostgreSQL size includes the entire database. WAL and reusable space are not measured.")
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT page_size * freelist_count, EXISTS(SELECT 1 FROM pipeline_runs)
+			FROM pragma_page_size, pragma_freelist_count`).Scan(&r.FreeBytes, &mapped)
+	}
 	if err != nil {
 		return Report{}, err
 	}
@@ -51,15 +61,18 @@ func databaseReport(ctx context.Context, db *sql.DB, path string, p Policy, now 
 	}
 	if planned {
 		var anyEligible bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM temp.prune_plan)`).Scan(&anyEligible); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM prune_plan)`).Scan(&anyEligible); err != nil {
 			return Report{}, err
 		}
 		if !anyEligible {
 			p = Policy{} // Skip all plan lookups.
 		}
 	}
-	if err := reportPayloads(ctx, tx, &r, p, mapped, present); err != nil {
+	if err := reportPayloads(ctx, tx, &r, p, mapped, pg, present); err != nil {
 		return Report{}, err
+	}
+	if pg {
+		return r, nil
 	}
 
 	file, err := regular(path)
@@ -78,7 +91,7 @@ func databaseReport(ctx context.Context, db *sql.DB, path string, p Policy, now 
 // Count stored payloads, not keys, indexes or SQLite record headers. Scan
 // each source once, driven by its own rows: a sparse log or checkpoint table
 // should cost nothing for the many runs without an entry.
-func reportPayloads(ctx context.Context, tx *sql.Tx, r *Report, p Policy, mapped bool, present map[string]bool) error {
+func reportPayloads(ctx context.Context, tx *sql.Tx, r *Report, p Policy, mapped, pg bool, present map[string]bool) error {
 	const (
 		history = iota
 		checkpoints
@@ -129,7 +142,7 @@ func reportPayloads(ctx context.Context, tx *sql.Tx, r *Report, p Policy, mapped
 	if present["execution_stats"] {
 		sources = append(sources, runPayload{telemetry, "execution_stats", "value", whole})
 	}
-	if err := reportRuns(ctx, tx, r, sources, mapped); err != nil {
+	if err := reportRuns(ctx, tx, r, sources, mapped, pg); err != nil {
 		return err
 	}
 
@@ -159,10 +172,10 @@ func reportPayloads(ctx context.Context, tx *sql.Tx, r *Report, p Policy, mapped
 	return nil
 }
 
-func reportRuns(ctx context.Context, tx *sql.Tx, r *Report, sources []runPayload, mapped bool) error {
+func reportRuns(ctx context.Context, tx *sql.Tx, r *Report, sources []runPayload, mapped, pg bool) error {
 	parts := make([]string, len(sources))
 	for i, src := range sources {
-		parts[i] = src.subtotal(mapped)
+		parts[i] = src.subtotal(mapped, pg)
 	}
 
 	// Reuse the compact per-source subtotals for both views. The limit
@@ -175,7 +188,7 @@ func reportRuns(ctx context.Context, tx *sql.Tx, r *Report, sources []runPayload
 	SELECT -1,project,pipeline,runs,bytes,0 FROM (
 		SELECT project,pipeline,sum(runs) AS runs,coalesce(sum(bytes),0) AS bytes
 		FROM usage GROUP BY project,pipeline ORDER BY bytes DESC,project,pipeline LIMIT 100
-	)`)
+	) AS ranking`)
 	if err != nil {
 		return err
 	}
@@ -202,11 +215,11 @@ type runPayload struct {
 	table, column, flag string
 }
 
-func (s runPayload) subtotal(mapped bool) string {
+func (s runPayload) subtotal(mapped, pg bool) string {
 	keys, scope, group := "run", "'',''", " HAVING count(*)>0"
 	join, reclaim, limit := "", "0", ""
 	if s.flag != "" {
-		join = " LEFT JOIN temp.prune_plan AS plan USING(run)"
+		join = " LEFT JOIN prune_plan AS plan USING(run)"
 		reclaim = "sum(size) FILTER (WHERE plan." + s.flag + ")"
 	}
 	// With no catalog runs, skip both the identity lookup and sorting
@@ -221,7 +234,9 @@ func (s runPayload) subtotal(mapped bool) string {
 		}
 		// Prevent flattening into the outer GROUP BY: evaluate octet_length
 		// on the stored column, never sort the blob itself.
-		limit = " LIMIT -1"
+		if !pg {
+			limit = " LIMIT -1"
+		}
 	}
 
 	// Reduce events in primary-key order before looking up each run.
@@ -230,10 +245,14 @@ func (s runPayload) subtotal(mapped bool) string {
 	switch s.table {
 	case "events":
 		runs = "sum(starts)"
+		start := "seq=1"
+		if pg {
+			start = "CAST(seq=1 AS INTEGER)"
+		}
 		if join == "" {
-			keys += ",seq=1 AS starts"
+			keys += "," + start + " AS starts"
 		} else {
-			keys += ",sum(seq=1) AS starts"
+			keys += ",sum(" + start + ") AS starts"
 			size, reduce = "sum("+size+")", " GROUP BY run"
 		}
 	case "launch_failures":
@@ -246,5 +265,5 @@ func (s runPayload) subtotal(mapped bool) string {
 	}
 	source := "SELECT " + keys + "," + size + " AS size FROM " + s.table + reduce + limit
 	return `SELECT ` + strconv.Itoa(s.category) + `,` + scope + `,` + runs + `,sum(size),` + reclaim + `
-		FROM (` + source + `)` + join + group
+		FROM (` + source + `) AS payload` + join + group
 }

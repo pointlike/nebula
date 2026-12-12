@@ -36,7 +36,8 @@ func (c *Cluster) initialize(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `
 			CREATE TABLE nebula_leader (
 				singleton boolean PRIMARY KEY CHECK(singleton), version integer NOT NULL,
-				epoch bigint NOT NULL, owner text NOT NULL, replica text NOT NULL, expires timestamptz NOT NULL
+				epoch bigint NOT NULL, owner text NOT NULL, replica text NOT NULL, expires timestamptz NOT NULL,
+				sweeping boolean NOT NULL DEFAULT false
 			);
 			CREATE TABLE nebula_leadership (
 				epoch bigint PRIMARY KEY, replica text NOT NULL, acquired timestamptz NOT NULL
@@ -67,7 +68,7 @@ func (c *Cluster) Acquire(ctx context.Context) (*Lease, error) {
 	err := c.db.QueryRowContext(ctx, `WITH presence AS (`+heartbeat+`),
 		won AS (
 			UPDATE nebula_leader SET epoch=epoch+1, replica=$1, owner=$2, expires=clock_timestamp()+`+ttl+`
-			WHERE singleton AND version=$3 AND expires<=clock_timestamp()
+			WHERE singleton AND version=$3 AND NOT sweeping AND expires<=clock_timestamp()
 				AND pg_try_advisory_xact_lock(`+writerKey+`)
 			RETURNING epoch, replica
 		)

@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"nebula/internal/artifact"
+	"nebula/internal/postgres"
 )
 
 type Service struct {
 	Path, Artifacts string
 	Retention       Settings
+	Remote          *artifact.Store // Only supplied by offline PostgreSQL maintenance.
 }
 
 func (s Service) Inspect(ctx context.Context) (Report, error) {
@@ -21,7 +23,9 @@ func (s Service) Inspect(ctx context.Context) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	db, err := Open(ctx, s.Path)
+	// A history plan needs session-local temporary tables. With no plan the
+	// report can use a reader throughout, including schema discovery.
+	db, err := open(ctx, s.Path, s.Remote == nil && p.Runs == 0 && p.Logs == 0 && p.Previews == 0)
 	if err != nil {
 		return Report{}, err
 	}
@@ -64,6 +68,9 @@ func (s Service) Prune(ctx context.Context, apply bool) (Summary, error) {
 	if err != nil {
 		return result, err
 	}
+	if p.UnusedArtifacts > 0 && postgres.IsPath(s.Path) && s.Remote == nil {
+		return result, errors.New("retention.unusedArtifacts requires offline --s3-config with PostgreSQL")
+	}
 	db, err := Open(ctx, s.Path)
 	if err != nil {
 		return result, err
@@ -93,6 +100,13 @@ func (s Service) Prune(ctx context.Context, apply bool) (Summary, error) {
 var errRootsChanged = errors.New("database changed during object collection")
 
 func (s Service) objects(ctx context.Context, db *sql.DB, p Policy, now time.Time, apply bool) ([]Category, []string, error) {
+	if postgres.IsDB(db) {
+		if s.Remote != nil {
+			row, err := s.remoteObjects(ctx, db, p, now, apply)
+			return []Category{row}, nil, err
+		}
+		return nil, []string{"Shared objects and local caches excluded. Supply --s3-config offline to include S3."}, nil
+	}
 	if s.Artifacts == "" {
 		return nil, []string{"Artifact files excluded. Supply --artifacts DIR to include them."}, nil
 	}
@@ -171,12 +185,17 @@ func (s Service) mark(ctx context.Context, db *sql.DB, apply bool) (bool, error)
 			return false, err
 		}
 	}
-	_, err = db.ExecContext(ctx, `CREATE TEMP TABLE live_objects(digest TEXT PRIMARY KEY) WITHOUT ROWID;
-		INSERT OR IGNORE INTO live_objects SELECT digest FROM run_objects`)
+	ddl := `CREATE TEMP TABLE live_objects(digest TEXT PRIMARY KEY) WITHOUT ROWID;
+		INSERT OR IGNORE INTO live_objects SELECT digest FROM run_objects`
+	if postgres.IsDB(db) {
+		ddl = `CREATE TEMP TABLE live_objects(digest TEXT PRIMARY KEY);
+			INSERT INTO live_objects SELECT digest FROM run_objects UNION SELECT digest FROM run_exports`
+	}
+	_, err = db.ExecContext(ctx, ddl)
 	if err != nil {
 		return false, err
 	}
-	reader, err := Open(ctx, s.Path)
+	reader, err := open(ctx, s.Path, postgres.IsDB(db))
 	if err != nil {
 		return false, err
 	}
@@ -211,7 +230,7 @@ func guardObjects(ctx context.Context, db *sql.DB) error {
 	defer tx.Rollback()
 	for _, root := range objectRoots {
 		table := root.table
-		ok, err := hasTable(ctx, tx, table)
+		ok, err := tableExists(ctx, tx, false, table)
 		if err != nil {
 			return err
 		}

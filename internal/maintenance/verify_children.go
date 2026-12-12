@@ -26,10 +26,10 @@ type childRequest struct {
 	result  *engine.Result
 }
 
-func childIndex(ctx context.Context, tx *sql.Tx) (childVerifier, error) {
+func childIndex(ctx context.Context, tx *sql.Tx, pg bool) (childVerifier, error) {
 	var v childVerifier
 	var tables historyTables
-	if err := tables.load(ctx, tx); err != nil || !tables.children {
+	if err := tables.load(ctx, tx, pg); err != nil || !tables.children {
 		return v, err
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM child_runs`).Scan(&v.links); err != nil {
@@ -44,7 +44,7 @@ func childIndex(ctx context.Context, tx *sql.Tx) (childVerifier, error) {
 	stmt, err := tx.PrepareContext(ctx, `SELECT c.invocation,c.child,c.name,c.input_hash,c.input,
 		c.ended,c.delivered,c.status,c.result_hash,c.output,c.failure,e.body,
 		EXISTS (SELECT 1 FROM activity WHERE run=c.parent AND cancel=1),
-		((k.project,k.pipeline,k.revision) IS (p.project,p.pipeline,p.revision) OR (`+unadmitted+`))
+		((k.project,k.pipeline,k.revision) IS NOT DISTINCT FROM (p.project,p.pipeline,p.revision) OR (`+unadmitted+`))
 			AND NOT EXISTS (SELECT 1 FROM retired_runs WHERE run IN (c.child,c.parent))
 			AND NOT EXISTS (SELECT 1 FROM run_endings WHERE run=c.child)
 		FROM child_runs c

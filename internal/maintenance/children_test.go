@@ -203,7 +203,7 @@ func TestVerifyChildRecoveryAndBackup(t *testing.T) {
 				tx.Rollback()
 				t.Fatal(err)
 			}
-			err = checkJournal(ctx, tx, store)
+			err = checkJournal(ctx, tx, store, false)
 			tx.Rollback()
 			if err == nil || strings.Contains(err.Error(), "private") {
 				t.Fatalf("accepted damage or leaked payload: %s: %v", query, err)

@@ -4,11 +4,46 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
+
+// BindRemote reserves a dedicated CAS prefix for one journal. Only startup
+// may initialize an empty prefix; maintenance must find the marker intact.
+func (s *Store) BindRemote(ctx context.Context, id string, create bool) error {
+	if s.s3 == nil || len(id) != 32 {
+		return errors.New("invalid S3 storage identity")
+	}
+	key := s.s3.cfg.Prefix + ".nebula-owner"
+	resp, err := s.s3.request(ctx, "GET", key, nil, nil, nil, 0)
+	if create && errors.Is(err, os.ErrNotExist) {
+		if err := s.WalkRemote(ctx, func(RemoteObject) error {
+			return errors.New("cannot claim a nonempty S3 archive prefix")
+		}); err != nil {
+			return err
+		}
+		h := newOnly()
+		h.Set("X-Amz-Content-Sha256", hashHex([]byte(id)))
+		_, err = s.s3.put(ctx, key, nil, h, strings.NewReader(id), int64(len(id)))
+		if err != nil && !errors.Is(err, s3Status(412)) {
+			return err
+		}
+		return s.BindRemote(ctx, id, false)
+	}
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(id)+1)))
+	if err != nil || string(data) != id {
+		return errors.New("S3 archive owner does not match the journal")
+	}
+	return nil
+}
 
 // RemoteObject is a GC candidate, not an arbitrary bucket key.
 type RemoteObject struct {

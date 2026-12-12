@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"nebula/internal/postgres"
 )
 
 var errStoreBusy = errors.New("artifact collection requires exclusive access")
@@ -99,7 +101,8 @@ func RegisterStore(ctx context.Context, path, dir string, restored bool) error {
 			return errors.New("expected a real sha256 directory")
 		}
 		var id string
-		if path != "" {
+		// A coordinator's local cache never owns shared objects.
+		if path != "" && !postgres.IsPath(path) {
 			db, err := Open(ctx, path)
 			if err != nil {
 				return err

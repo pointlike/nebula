@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"strings"
 	"time"
+
+	"nebula/internal/postgres"
 )
 
 // A trigger (including a paused source subscription) stores its explicit pin
@@ -13,10 +15,16 @@ import (
 // schedules need no payload, and a retained source payload lives off-row.
 const liveDeliveries = `FROM trigger_deliveries d
 	WHERE d.status='pending' OR d.scheduled>0 OR d.payload IS NOT NULL
-	OR EXISTS (SELECT 1 FROM source_routes s WHERE s.delivery=d.id AND s.retain)`
+	OR EXISTS (SELECT 1 FROM source_routes s WHERE s.delivery=d.id AND s.retain<>0)`
 
-const deliveryPins = `SELECT d.project,d.revision,json_extract(CAST(c.spec AS TEXT),'$.pipeline') AS pipeline
-	FROM live_deliveries d LEFT JOIN trigger_configs c ON c.hash=d.config`
+func deliveryPins(pg bool) string {
+	pipeline := `json_extract(CAST(c.spec AS TEXT),'$.pipeline')`
+	if pg {
+		pipeline = `convert_from(c.spec,'UTF8')::json->>'pipeline'`
+	}
+	return `SELECT d.project,d.revision,` + pipeline + ` AS pipeline
+		FROM live_deliveries d LEFT JOIN trigger_configs c ON c.hash=d.config`
+}
 
 // Missing delivery metadata conservatively pins the digest project-wide.
 const unusedRevision = `r.created<?1
@@ -30,11 +38,12 @@ const unusedRevision = `r.created<?1
 // On a first dry run the lookup indexes need not exist. Let SQLite index
 // statement-local sets instead, and collapse repeated deliveries before
 // decoding configs. Only a digest losing its last membership frees a bundle.
-const estimateRevisions = `WITH
+func estimateRevisions(pg bool) string {
+	return `WITH
 	run_refs AS MATERIALIZED (SELECT DISTINCT project,pipeline,revision FROM pipeline_runs),
 	trigger_pins AS MATERIALIZED (SELECT project,pipeline,revision FROM triggers WHERE revision<>''),
 	live_deliveries AS (SELECT DISTINCT project,revision,config ` + liveDeliveries + `),
-	delivery_pins AS MATERIALIZED (` + deliveryPins + `),
+	delivery_pins AS MATERIALIZED (` + deliveryPins(pg) + `),
 	members AS MATERIALIZED (
 		SELECT r.digest,CASE WHEN ` + unusedRevision + ` THEN 1 ELSE 0 END AS unused
 		FROM pipeline_revisions r
@@ -43,6 +52,7 @@ const estimateRevisions = `WITH
 	)
 	SELECT coalesce(sum(t.removed),0),count(b.digest),coalesce(sum(length(b.code)+length(b.metadata)),0)
 	FROM totals t LEFT JOIN bundles b ON b.digest=CASE WHEN t.removed=t.members THEN t.digest END`
+}
 
 const revisionIndexes = `
 	CREATE INDEX IF NOT EXISTS revision_digest ON pipeline_revisions(digest);
@@ -50,11 +60,13 @@ const revisionIndexes = `
 	CREATE INDEX IF NOT EXISTS revision_trigger ON triggers(project,pipeline,revision) WHERE revision<>'';
 	CREATE INDEX IF NOT EXISTS revision_delivery ON trigger_deliveries(project,revision);`
 
-const revisionLookups = `WITH
+func revisionLookups(pg bool) string {
+	return `WITH
 	run_refs AS (SELECT project,pipeline,revision FROM pipeline_runs),
 	trigger_pins AS (SELECT project,pipeline,revision FROM triggers WHERE revision<>''),
 	live_deliveries AS (SELECT project,revision,config ` + liveDeliveries + `),
-	delivery_pins AS (` + deliveryPins + `) `
+	delivery_pins AS (` + deliveryPins(pg) + `) `
+}
 
 type revisionKey struct {
 	project, pipeline, digest string
@@ -70,8 +82,11 @@ func pruneRevisions(ctx context.Context, db *sql.DB, p Policy, now time.Time, ap
 		return total, 0, err
 	}
 	cutoff := now.Add(-p.Revisions).UnixMicro()
+	pg := postgres.IsDB(db)
 	if !apply {
-		err := db.QueryRowContext(ctx, estimateRevisions, cutoff).Scan(&total.Revisions, &total.Bundles, &bytes)
+		err := readPlan(ctx, db, func(q planner) error {
+			return q.QueryRowContext(ctx, estimateRevisions(pg), cutoff).Scan(&total.Revisions, &total.Bundles, &bytes)
+		})
 		return total, bytes, err
 	}
 	if _, err := db.ExecContext(ctx, revisionIndexes); err != nil {
@@ -80,25 +95,28 @@ func pruneRevisions(ctx context.Context, db *sql.DB, p Policy, now time.Time, ap
 
 	// Seek the membership primary key outside the writer. Even a catalog
 	// full of protected revisions need not stall admissions during the scan.
-	const page = revisionLookups + `SELECT r.project,r.pipeline,r.digest FROM pipeline_revisions r
+	page := revisionLookups(pg) + `SELECT r.project,r.pipeline,r.digest FROM pipeline_revisions r
 		WHERE (r.project,r.pipeline,r.digest)>(?2,?3,?4) AND ` + unusedRevision + `
 		ORDER BY r.project,r.pipeline,r.digest LIMIT 64`
 	var last revisionKey
 	var batch []revisionKey
 	for {
-		rows, err := db.QueryContext(ctx, page, cutoff, last.project, last.pipeline, last.digest)
-		if err != nil {
-			return total, bytes, err
-		}
-		batch = batch[:0]
-		for rows.Next() {
-			if err := rows.Scan(&last.project, &last.pipeline, &last.digest); err != nil {
-				rows.Close()
-				return total, bytes, err
+		err := readPlan(ctx, db, func(q planner) error {
+			rows, err := q.QueryContext(ctx, page, cutoff, last.project, last.pipeline, last.digest)
+			if err != nil {
+				return err
 			}
-			batch = append(batch, last)
-		}
-		if err := rows.Err(); err != nil || len(batch) == 0 {
+			defer rows.Close()
+			batch = batch[:0]
+			for rows.Next() {
+				if err := rows.Scan(&last.project, &last.pipeline, &last.digest); err != nil {
+					return err
+				}
+				batch = append(batch, last)
+			}
+			return rows.Err()
+		})
+		if err != nil || len(batch) == 0 {
 			return total, bytes, err
 		}
 		n, size, err := deleteRevisions(ctx, db, cutoff, batch)
@@ -128,7 +146,7 @@ func deleteRevisions(ctx context.Context, db *sql.DB, cutoff int64, batch []revi
 	defer tx.Rollback()
 	// Recheck age, current pointers and every pin under the writer lock.
 	// A publish or admission can have committed since the candidate scan.
-	result, err := tx.ExecContext(ctx, revisionLookups+`DELETE FROM pipeline_revisions AS r
+	result, err := tx.ExecContext(ctx, revisionLookups(postgres.IsDB(db))+`DELETE FROM pipeline_revisions AS r
 		WHERE `+unusedRevision+` AND (project,pipeline,digest) IN (VALUES `+values+`)`, keys...)
 	if err != nil {
 		return n, 0, err

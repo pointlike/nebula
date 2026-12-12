@@ -4,21 +4,22 @@ package maintenance
 // cancellation). Stop at an active or too recent member; excludePartialTrees
 // will discard the rest of that tree. Closed reservations with no journal
 // or launch failure also need a retirement fence and catalog cleanup.
-const expandTrees = `
+const treeRoots = `
 	INSERT INTO prune_terminals(run,seq,ended)
 	SELECT child,-1,ended FROM child_runs c WHERE delivered=1 AND ended>0 AND status IN ('failed','canceled')
 		AND NOT EXISTS (SELECT 1 FROM events WHERE run=c.child)
 		AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run=c.child);
-	UPDATE prune_plan SET root=run WHERE run IN (SELECT parent FROM child_runs);
+	UPDATE prune_plan SET root=run WHERE run IN (SELECT parent FROM child_runs)`
+
+const expandTrees = `
 	WITH RECURSIVE tree(run,whole,logs,previews,root) AS (
 		SELECT * FROM prune_plan WHERE root IS NOT NULL
 		UNION ALL
-		SELECT c.child,p.whole,p.logs,p.previews,p.root FROM tree p
-		CROSS JOIN child_runs c ON c.parent=p.run
-		CROSS JOIN prune_terminals t ON t.run=c.child
-		WHERE c.delivered=1 AND c.ended>0 AND (t.seq=0 OR c.ended=t.ended)
-		AND CASE WHEN p.whole THEN max(t.ended,c.ended)<?1 ELSE
-			(NOT p.logs OR max(t.ended,c.ended)<?2) AND (NOT p.previews OR max(t.ended,c.ended)<?3) END
+		SELECT c.child,p.whole,p.logs,p.previews,p.root
+		FROM tree p CROSS JOIN child_runs c CROSS JOIN prune_terminals t
+		WHERE c.parent=p.run AND t.run=c.child AND c.delivered=1 AND c.ended>0 AND (t.seq=0 OR c.ended=t.ended)
+		AND CASE WHEN p.whole THEN t.ended<?1 AND c.ended<?1 ELSE
+			(NOT p.logs OR t.ended<?2 AND c.ended<?2) AND (NOT p.previews OR t.ended<?3 AND c.ended<?3) END
 	)
 	INSERT INTO prune_plan SELECT * FROM tree WHERE run<>root`
 
@@ -44,9 +45,9 @@ func excludePartialTrees(table string) string {
 // Page by root, using the same writer budget as writePage. A single oversized
 // tree gets one transaction, even if its IDs span many ordinary run pages.
 const treeWritePage = `WITH page AS MATERIALIZED (
-		SELECT coalesce(p.root,p.run) AS id,count(*) AS runs,sum(max(0,t.seq)) AS events
-		FROM prune_plan p CROSS JOIN prune_terminals t ON t.run=p.run
-		WHERE coalesce(p.root,p.run)>?1 GROUP BY id ORDER BY id LIMIT 128
+		SELECT coalesce(p.root,p.run) AS id,count(*) AS runs,sum(CASE WHEN t.seq>0 THEN t.seq ELSE 0 END) AS events
+		FROM prune_plan p CROSS JOIN prune_terminals t
+		WHERE t.run=p.run AND coalesce(p.root,p.run)>?1 GROUP BY id ORDER BY id LIMIT 128
 	), budget AS (
 		SELECT id,sum(runs) OVER w AS n,sum(events) OVER w AS events,row_number() OVER w AS pos
 		FROM page WINDOW w AS (ORDER BY id)

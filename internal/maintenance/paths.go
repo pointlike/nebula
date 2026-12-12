@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"nebula/internal/postgres"
 )
 
 // Maintenance targets have existing, trusted parents. Reject aliases before
@@ -17,6 +19,9 @@ type locations struct {
 func (l *locations) resolve() error {
 	if l.db == "" {
 		return errors.New("missing history path")
+	}
+	if postgres.IsPath(l.db) {
+		return errors.New("use PostgreSQL tools (pg_dump and pg_restore) for database backups and restore shared objects separately")
 	}
 	var paths []string
 	for _, p := range []*string{&l.db, &l.store, &l.archive} {

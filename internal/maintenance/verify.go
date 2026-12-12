@@ -18,11 +18,15 @@ import (
 	"nebula/internal/catalog"
 	"nebula/internal/engine"
 	"nebula/internal/history"
+	"nebula/internal/postgres"
 )
 
 // Compact leaves every logical row in place. In WAL mode VACUUM itself
 // writes to the WAL; don't report successful reclamation if readers pin it.
 func Compact(ctx context.Context, path string) error {
+	if postgres.IsPath(path) {
+		return errors.New("use PostgreSQL autovacuum or VACUUM for database compaction")
+	}
 	l := locations{db: path}
 	if err := l.existing(); err != nil {
 		return err
@@ -45,10 +49,16 @@ func Compact(ctx context.Context, path string) error {
 	return nil
 }
 
-// Check runs a quick SQLite doctor check or, with deep, verifies recovery
+// Check runs a quick database check or, with deep, verifies recovery
 // data and all objects in the supplied store. Don't hold a WAL snapshot
 // during the potentially much longer content scan.
 func Check(ctx context.Context, path, artifacts string, deep bool) error {
+	if postgres.IsPath(path) {
+		if deep && artifacts != "" {
+			return errors.New("a local cache cannot verify shared objects; omit --artifacts to verify PostgreSQL history only")
+		}
+		return checkHistory(ctx, path, "", deep)
+	}
 	l := locations{db: path, store: artifacts}
 	if err := l.existing(); err != nil {
 		return err
@@ -62,7 +72,7 @@ func Check(ctx context.Context, path, artifacts string, deep bool) error {
 }
 
 func checkHistory(ctx context.Context, path, store string, deep bool) error {
-	db, err := Open(ctx, path)
+	db, err := open(ctx, path, true)
 	if err != nil {
 		return err
 	}
@@ -72,32 +82,46 @@ func checkHistory(ctx context.Context, path, store string, deep bool) error {
 		return err
 	}
 	defer tx.Rollback()
-	check := `PRAGMA quick_check(1)`
-	if deep {
-		check = `PRAGMA integrity_check(1)`
-	}
-	var result string
-	if err := tx.QueryRowContext(ctx, check).Scan(&result); err != nil {
-		return err
-	}
-	if result != "ok" {
-		return errors.New("SQLite integrity check failed")
+	pg := postgres.IsDB(db)
+	if pg {
+		var ok bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM storage_identity WHERE singleton=1)
+			AND to_regclass('events') IS NOT NULL AND to_regclass('checkpoints') IS NOT NULL`).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("incomplete PostgreSQL history schema")
+		}
+	} else {
+		check := `PRAGMA quick_check(1)`
+		if deep {
+			check = `PRAGMA integrity_check(1)`
+		}
+		var result string
+		if err := tx.QueryRowContext(ctx, check).Scan(&result); err != nil {
+			return err
+		}
+		if result != "ok" {
+			return errors.New("SQLite integrity check failed")
+		}
 	}
 	if !deep {
 		return nil
 	}
 	var orphan bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+	query := `SELECT EXISTS(
 		SELECT 1 FROM checkpoints c WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.run=c.run AND e.seq=c.seq))
-		OR EXISTS(SELECT 1 FROM wakeups w WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.run=w.run AND e.seq=w.seq))
-		OR EXISTS(SELECT 1 FROM pragma_foreign_key_check)`).Scan(&orphan)
-	if err != nil {
+		OR EXISTS(SELECT 1 FROM wakeups w WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.run=w.run AND e.seq=w.seq))`
+	if !pg {
+		query += ` OR EXISTS(SELECT 1 FROM pragma_foreign_key_check)`
+	}
+	if err := tx.QueryRowContext(ctx, query).Scan(&orphan); err != nil {
 		return err
 	}
 	if orphan {
 		return errors.New("orphaned checkpoint, wakeup or foreign key")
 	}
-	if ok, err := hasTable(ctx, tx, "pipeline_revisions"); err != nil {
+	if ok, err := tableExists(ctx, tx, pg, "pipeline_revisions"); err != nil {
 		return err
 	} else if ok {
 		if err := catalog.VerifyRevisions(ctx, tx); err != nil {
@@ -107,7 +131,7 @@ func checkHistory(ctx context.Context, path, store string, deep bool) error {
 	if err := checkInbox(ctx, tx); err != nil {
 		return err
 	}
-	return checkJournal(ctx, tx, store)
+	return checkJournal(ctx, tx, store, pg)
 }
 
 func checkInbox(ctx context.Context, tx *sql.Tx) error {
@@ -132,20 +156,48 @@ func checkInbox(ctx context.Context, tx *sql.Tx) error {
 // Keep only one run's public metadata for engine.Inspect and one delivery's
 // private checkpoint. history.Open would install missing schema and Load
 // would retain all private outputs on a separate connection/snapshot.
-func checkJournal(ctx context.Context, tx *sql.Tx, store string) error {
-	children, err := childIndex(ctx, tx)
+func checkJournal(ctx context.Context, tx *sql.Tx, store string, pg bool) error {
+	children, err := childIndex(ctx, tx, pg)
 	if err != nil {
 		return err
 	}
 	if children.byParent != nil {
 		defer children.byParent.Close()
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT e.run,e.seq,e.body,c.value,c.seq IS NOT NULL,w.seq FROM events e
-		LEFT JOIN checkpoints c USING(run,seq) LEFT JOIN wakeups w ON w.run=e.run
-		ORDER BY e.run,e.seq`)
-	if err != nil {
-		return err
+	// lib/pq cannot run a child lookup while another result is streaming
+	// on the transaction. End each segment at the next parent, keeping all
+	// runs without children in the same scan, in one repeatable snapshot.
+	var after, end sql.NullString
+	for {
+		query := `SELECT e.run,e.seq,e.body,c.value,c.seq IS NOT NULL,w.seq FROM events e
+			LEFT JOIN checkpoints c USING(run,seq) LEFT JOIN wakeups w ON w.run=e.run`
+		var args []any
+		if pg && children.byParent != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT min(parent) FROM child_runs WHERE parent>?1 OR ?1 IS NULL`, after).Scan(&end); err != nil {
+				return err
+			}
+			query += ` WHERE (e.run>?1 OR ?1 IS NULL) AND (e.run<=?2 OR ?2 IS NULL)`
+			args = []any{after, end}
+		}
+		rows, err := tx.QueryContext(ctx, query+` ORDER BY e.run,e.seq`, args...)
+		if err != nil {
+			return err
+		}
+		if err := checkJournalRows(ctx, rows, store, &children, pg); err != nil {
+			return err
+		}
+		if !end.Valid {
+			break
+		}
+		after = end
 	}
+	if children.links != 0 || children.journals != 0 {
+		return errors.New("orphaned child run or request")
+	}
+	return nil
+}
+
+func checkJournalRows(ctx context.Context, rows *sql.Rows, store string, children *childVerifier, pg bool) error {
 	defer rows.Close()
 	var run string
 	var events []engine.Event
@@ -175,6 +227,10 @@ func checkJournal(ctx context.Context, tx *sql.Tx, store string) error {
 			return errors.New("invalid journal row")
 		}
 		if id != run {
+			if pg && len(children.requests) != 0 {
+				// A parent other than the segment's last run has no index.
+				return fmt.Errorf("run %q: missing child request", run)
+			}
 			if err := finish(); err != nil {
 				return err
 			}
@@ -199,13 +255,7 @@ func checkJournal(ctx context.Context, tx *sql.Tx, store string) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if err := finish(); err != nil {
-		return err
-	}
-	if children.links != 0 || children.journals != 0 {
-		return errors.New("orphaned child run or request")
-	}
-	return nil
+	return finish()
 }
 
 var errCheckpoint = errors.New("invalid or missing recovery checkpoint")
