@@ -60,7 +60,7 @@ func (c *coordinator) deliveries() {
 	defer tick.Stop()
 	for c.ctx.Err() == nil {
 		c.mu.Lock()
-		full := len(c.live) >= c.cfg.MaxRuns
+		full := c.drained != nil || len(c.restarts) != 0 || len(c.live) >= c.cfg.MaxRuns
 		c.mu.Unlock()
 		if !full {
 			w, err := s.Pending(c.ctx)

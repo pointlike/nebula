@@ -88,7 +88,10 @@ func (o *observation) routes(c *coordinator, mux *http.ServeMux, opts telemetryO
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
-		if _, err := c.store.Revision(ctx); err != nil || c.ctx.Err() != nil {
+		c.mu.Lock()
+		draining := c.drained != nil
+		c.mu.Unlock()
+		if _, err := c.store.Revision(ctx); err != nil || c.ctx.Err() != nil || draining {
 			http.Error(w, "not ready", http.StatusServiceUnavailable)
 			return
 		}

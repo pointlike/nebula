@@ -43,6 +43,7 @@ type coordinator struct {
 	groups    map[string][]*running
 	admitting []*running        // submissions whose root policy is still unknown
 	restarts  []cluster.Pending // accepted before this coordinator started
+	drained   chan struct{}     // non-nil after admission closes
 	wg        sync.WaitGroup
 	wake      chan struct{}
 }
@@ -81,6 +82,24 @@ type admission struct {
 
 var errCapacity = errors.New("active run admission limit reached")
 
+// Keep the agent connections alive while admitted turns finish or suspend.
+// Timers, unadmitted children and submissions stay in SQLite for restart.
+func (c *coordinator) drain(grace time.Duration) {
+	c.mu.Lock()
+	c.drained = make(chan struct{})
+	n := len(c.live)
+	c.mu.Unlock()
+	if n == 0 || grace == 0 {
+		return
+	}
+	fmt.Fprintf(c.logs, "Draining %d active runs for up to %s\n", n, grace)
+	select {
+	case <-c.drained:
+	case <-time.After(grace):
+		fmt.Fprintln(c.logs, "Shutdown grace expired; stopping active attempts")
+	}
+}
+
 // Admission is serialized only while reserving a run ID. SQLite is the durable
 // submission inbox; its identity survives a suspension and wake-up.
 func (c *coordinator) launch(id string, s orchestration.Snapshot, a admission) (<-chan reply, error) {
@@ -99,6 +118,9 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	}
 	if c.ctx.Err() != nil {
 		return nil, c.ctx.Err()
+	}
+	if c.drained != nil {
+		return nil, engine.ErrShutdown
 	}
 	if c.live[id] != nil {
 		return nil, engine.ErrConflict
@@ -315,6 +337,9 @@ func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
 		c.notifyWake()
 	}
 	delete(c.live, r.ID)
+	if c.drained != nil && len(c.live) == 0 {
+		defer close(c.drained)
+	}
 	if r.Group != "" {
 		q := c.groups[r.Group]
 		for i, node := range q {
@@ -618,7 +643,11 @@ func (c *coordinator) watch() error {
 	for c.ctx.Err() == nil {
 		c.mu.Lock()
 		available := c.cfg.MaxRuns - len(c.live)
+		draining := c.drained != nil
 		c.mu.Unlock()
+		if draining {
+			return nil
+		}
 		if available <= 0 {
 			// finish signals when capacity opens. Leave due wakes in place.
 			select {

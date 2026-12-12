@@ -19,6 +19,7 @@ var (
 	ErrDiverged      = errors.New("replay diverged")
 	ErrIndeterminate = errors.New("dispatched work has no recorded outcome; refusing to repeat it")
 	ErrCanceled      = errors.New("run was canceled; use a new run ID")
+	ErrShutdown      = errors.New("execution owner shutting down")
 )
 
 // History is append-only. Append must atomically check the expected event
@@ -256,6 +257,12 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 // A writer extending the prefix, or competing to claim a recovered ready
 // batch, may terminate it. A pure replay cannot cancel another owner.
 func (j *journal) cancel(ctx context.Context, results []Result) error {
+	// A service stopping at a safe boundary isn't a request to cancel
+	// the run. Preserve queued work for replay. Always commit drained
+	// attempt outcomes, including uncertainty after a remote disconnect.
+	if len(results) == 0 && context.Cause(ctx) == ErrShutdown {
+		return ErrShutdown
+	}
 	if j.store == nil || j.replaying() || (j.version == len(j.past) && j.trace.queued == 0) {
 		return ctx.Err()
 	}

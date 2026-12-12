@@ -34,6 +34,7 @@ type serverOptions struct {
 	capacity                         capacityFlags
 	telemetry                        telemetryOptions
 	noLocal                          bool
+	grace                            time.Duration
 }
 
 func (s *serverOptions) flags(f *flag.FlagSet) {
@@ -49,6 +50,7 @@ func (s *serverOptions) flags(f *flag.FlagSet) {
 		return nil
 	})
 	f.StringVar(&s.listen, "listen", "", "enable coordinator API, dashboard and agents on HOST:PORT")
+	f.DurationVar(&s.grace, "shutdown-grace", 5*time.Second, "time for active coordinator turns to finish on shutdown")
 	f.StringVar(&s.configuration, "config", "", "JSON scheduler and retention configuration")
 	f.StringVar(&s.cert, "tls-cert", "", "TLS certificate for remote connections")
 	f.StringVar(&s.key, "tls-key", "", "TLS key")
@@ -58,6 +60,9 @@ func (s *serverOptions) flags(f *flag.FlagSet) {
 }
 
 func coordinate(parent context.Context, options serverOptions, store *history.SQLite, path string, host grants, profile engine.Run, timeout time.Duration, logs io.Writer) error {
+	if options.grace < 0 {
+		return errors.New("--shutdown-grace must be non-negative")
+	}
 	release, err := store.Claim("")
 	if err != nil {
 		return err
@@ -118,8 +123,12 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(governor.Context(parent))
-	defer cancel()
+	// Interrupt startup immediately. Once serving, keep this context alive
+	// through the drain so accepted work can commit and agents can reply.
+	ctx, cancel := context.WithCancelCause(governor.Context(context.WithoutCancel(parent)))
+	defer cancel(engine.ErrShutdown)
+	stopStartup := context.AfterFunc(parent, func() { cancel(engine.ErrShutdown) })
+	defer stopStartup()
 	hub := cluster.NewHub(sch, ledger, store)
 	ctx = hub.WithLocalUsage(ctx)
 	hub.Verify = profile.Verify
@@ -159,7 +168,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	defer closeInsights()
 	storage := maintenance.Service{Path: path, Artifacts: host.artifacts, Retention: cfg.Retention}
 	storageAPI(api, storage)
-	defer func() { cancel(); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
+	defer func() { cancel(engine.ErrShutdown); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
 	catalog := newCatalogAPI(c, options.projects)
 	mux := catalog.routes(path, true, api)
 	if err := c.obs.routes(c, mux, options.telemetry); err != nil {
@@ -222,6 +231,17 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 				return
 			}
 			if r.URL.Path == "/api/agent" {
+				// HTTP shutdown doesn't wait for upgraded connections.
+				// Join them before closing the ledger used for receipts.
+				c.mu.Lock()
+				if ctx.Err() != nil {
+					c.mu.Unlock()
+					http.Error(w, "coordinator stopping", http.StatusServiceUnavailable)
+					return
+				}
+				c.wg.Add(1)
+				c.mu.Unlock()
+				defer c.wg.Done()
 				hub.ServeAgent(w, r, g.Pool, handlers)
 				return
 			}
@@ -259,7 +279,13 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	})
 	server := http.Server{Handler: c.obs.http(router), ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
 	if err := c.recover(); err != nil {
+		if parent.Err() != nil {
+			return nil
+		}
 		return err
+	}
+	if !stopStartup() {
+		return nil
 	}
 	stopRetention := startRetention(ctx, storage, logs)
 	defer stopRetention()
@@ -270,7 +296,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	c.wg.Go(c.schedules)
 	c.wg.Go(c.deliveries)
 	result := make(chan error, 2)
-	go func() { result <- c.watch() }()
+	c.wg.Go(func() { result <- c.watch() })
 	go func() {
 		if options.cert != "" {
 			result <- server.ServeTLS(listener, options.cert, options.key)
@@ -284,11 +310,17 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	}
 	fmt.Fprintf(logs, "Nebula coordinator: %s://%s\n", scheme, listener.Addr())
 	select {
-	case <-ctx.Done():
+	case <-parent.Done():
+		c.drain(options.grace)
 	case err = <-result:
 	}
-	cancel()
-	server.Close()
+	cancel(engine.ErrShutdown)
+	// Let in-flight HTTP handlers leave the stores before closing them.
+	closing, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	if server.Shutdown(closing) != nil {
+		server.Close()
+	}
 	if parent.Err() != nil || errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -345,6 +377,10 @@ func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func launchError(w http.ResponseWriter, err error) {
+	if errors.Is(err, engine.ErrShutdown) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if errors.Is(err, errCapacity) {
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
@@ -381,6 +417,9 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		delete(c.attached, b.ID)
 		c.mu.Unlock()
+		if c.ctx.Err() != nil {
+			http.Error(w, "run accepted; inspect its status after restart", http.StatusServiceUnavailable)
+		}
 		return
 	case result := <-done:
 		var wait *engine.WaitingError
