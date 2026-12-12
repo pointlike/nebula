@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,12 +42,15 @@ func publishFeed(t testing.TB, c *catalog.Store, version, rules string) string {
 }
 
 func TestSharedReceipt(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history.db")
+	testSharedReceipt(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testSharedReceipt(t *testing.T, path string) {
 	db, ledger, _ := fixtureAt(t, path)
 	ctx := t.Context()
 	c := ledger.Catalog
 	store := c.Triggers
-	const rules = `a:feed.on("ready",job,{keepPayload:true,input:data=>({msg:"old-"+data.msg})}),
+	const rules = `Z:feed.on("ready",job,{keepPayload:true,input:data=>({msg:"old-"+data.msg})}),
 	b:feed.on("ready",job),other:feed.on("other",job)`
 	old := publishFeed(t, c, "old", rules)
 	sources, err := store.Sources(ctx)
@@ -94,7 +98,7 @@ func TestSharedReceipt(t *testing.T) {
 	if _, err := store.Ingest(ctx, src, "page/2", data, limits); !errors.Is(err, trigger.ErrConflict) {
 		t.Fatal("stale authorization", err)
 	}
-	next := publishFeed(t, c, "new", `a:feed.on("ready",job,{input:data=>({msg:"new"})}),b:feed.on("ready",job)`)
+	next := publishFeed(t, c, "new", `Z:feed.on("ready",job,{input:data=>({msg:"new"})}),b:feed.on("ready",job)`)
 	// Lose all coordinator state after acceptance, with old callbacks still
 	// pending and a newer definition already published.
 	if err := ledger.Close(); err != nil {
@@ -137,7 +141,7 @@ func TestSharedReceipt(t *testing.T) {
 			if err := ledger.Submit(ctx, "two", "profile", []byte("body"), "normal", plan); !errors.Is(err, trigger.ErrConflict) {
 				t.Fatal("double admission", err)
 			}
-		} else if err := store.Reject(ctx, w, "invalid", "independent failure"); err != nil {
+		} else if err := store.Reject(ctx, w, "invalid", "error\x00:"+strings.Repeat("é", 512)); err != nil {
 			t.Fatal(err)
 		}
 		state, err := store.GetSource(ctx, src.ID)
@@ -162,7 +166,7 @@ func TestSharedReceipt(t *testing.T) {
 		t.Fatal(items, err)
 	}
 	w, err := store.Pending(ctx)
-	if err != nil || w.Trigger.Name != "a" || w.Revision != old || string(w.Event) != string(data) {
+	if err != nil || w.Trigger.Name != "Z" || w.Revision != old || string(w.Event) != string(data) {
 		t.Fatal("replay disappeared with original receipt", w, err)
 	}
 	if err := store.Reject(ctx, w, "filtered", ""); err != nil {
@@ -174,7 +178,11 @@ func TestSharedReceipt(t *testing.T) {
 }
 
 func TestSourceBoundsAndRemoval(t *testing.T) {
-	_, ledger, _ := fixture(t)
+	testSourceBoundsAndRemoval(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testSourceBoundsAndRemoval(t *testing.T, path string) {
+	_, ledger, _ := fixtureAt(t, path)
 	c := ledger.Catalog
 	ctx := t.Context()
 	store := c.Triggers

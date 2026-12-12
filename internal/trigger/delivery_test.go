@@ -44,7 +44,11 @@ func fixtureAt(t testing.TB, path string) (*history.SQLite, *cluster.Ledger, pro
 }
 
 func TestAtomicScheduleAndDeliveryFences(t *testing.T) {
-	_, ledger, p := fixture(t)
+	testSchedule(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testSchedule(t *testing.T, path string) {
+	_, ledger, p := fixtureAt(t, path)
 	ctx := t.Context()
 	c := ledger.Catalog
 	store := c.Triggers
@@ -128,7 +132,11 @@ func TestAtomicScheduleAndDeliveryFences(t *testing.T) {
 }
 
 func TestCompletionCreationAtTerminalCommit(t *testing.T) {
-	db, ledger, _ := fixture(t)
+	testCompletion(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testCompletion(t *testing.T, path string) {
+	db, ledger, _ := fixtureAt(t, path)
 	ctx := t.Context()
 	c := ledger.Catalog
 	store := c.Triggers
@@ -211,7 +219,11 @@ func publishHooks(t *testing.T, c *catalog.Store, job, rules string) string {
 }
 
 func TestCodeTriggerReconciliationPinsPendingCallbacks(t *testing.T) {
-	_, ledger, _ := fixture(t)
+	testCodeTrigger(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testCodeTrigger(t *testing.T, path string) {
+	_, ledger, _ := fixtureAt(t, path)
 	ctx := t.Context()
 	c := ledger.Catalog
 	store := c.Triggers
@@ -238,8 +250,12 @@ func TestCodeTriggerReconciliationPinsPendingCallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := []byte(`{"body":{"version":"1"}}`)
-	if _, _, err := store.Receive(ctx, tr, "one", body); err != nil {
-		t.Fatal(err)
+	first, duplicate, err := store.Receive(ctx, tr, "one", body)
+	if err != nil || duplicate {
+		t.Fatal(first, duplicate, err)
+	}
+	if id, duplicate, err := store.Receive(ctx, tr, "one", []byte(`{}`)); err != nil || !duplicate || id != first {
+		t.Fatal(id, duplicate, err)
 	}
 	if _, err := store.Edit(ctx, tr, "pause"); err != nil {
 		t.Fatal(err)

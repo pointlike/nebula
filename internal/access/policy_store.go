@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 const PolicySchema string = `
@@ -41,7 +42,7 @@ func policyRows(ctx context.Context, tx *sql.Tx, query string, scan func(*sql.Ro
 // The resulting snapshot retains neither the transaction nor the caller's map.
 func LoadPolicy(ctx context.Context, tx *sql.Tx, accounts map[string]bool) (*Policy, error) {
 	p := &Policy{Teams: []string{}, Members: []Member{}, Grants: []Grant{}, Boundaries: []Boundary{}}
-	err := policyRows(ctx, tx, `SELECT team FROM access_teams ORDER BY team`, func(rows *sql.Rows) error {
+	err := policyRows(ctx, tx, `SELECT team FROM access_teams`, func(rows *sql.Rows) error {
 		var team string
 		if err := rows.Scan(&team); err != nil {
 			return err
@@ -52,6 +53,9 @@ func LoadPolicy(ctx context.Context, tx *sql.Tx, accounts map[string]bool) (*Pol
 	if err != nil {
 		return nil, err
 	}
+	// hasTeam uses binary search. A database's locale need not match Go's
+	// byte ordering, even for ASCII team names.
+	slices.Sort(p.Teams)
 	err = policyRows(ctx, tx, `SELECT team,name FROM access_members ORDER BY team,name`, func(rows *sql.Rows) error {
 		var m Member
 		if err := rows.Scan(&m.Team, &m.Name); err != nil {

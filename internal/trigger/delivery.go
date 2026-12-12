@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"nebula/internal/orchestration"
+	"nebula/internal/postgres"
 	"nebula/internal/schedule"
 )
 
@@ -29,7 +30,7 @@ type Delivery struct {
 }
 
 const deliveryColumns = `d.id,d.trigger_id,d.version,d.received,d.scheduled,d.status,d.revision,d.run,d.error,d.dedupe,d.duplicates,
-	d.status<>'pending' AND (d.scheduled>0 OR d.payload IS NOT NULL OR coalesce(r.retain,0))`
+	d.status<>'pending' AND (d.scheduled>0 OR d.payload IS NOT NULL OR coalesce(r.retain,0)=1)`
 
 func (d *Delivery) fields() []any {
 	return []any{&d.ID, &d.TriggerID, &d.Version, &d.ReceivedAt, &d.ScheduledAt, &d.Status, &d.Revision, &d.Run, &d.Error, &d.Key, &d.Duplicates, &d.Replayable}
@@ -70,9 +71,12 @@ type SourceEvent struct {
 func (s *Store) SourceHistory(ctx context.Context, id string) ([]SourceEvent, error) {
 	// A route was applied atomically at intake. Read that version's
 	// destination, not the current source, even after a republish.
+	signal := `json_extract(CAST(c.spec AS TEXT),'$.signals."'||e.type||'"')`
+	if postgres.IsDB(s.db) {
+		signal = `convert_from(c.spec,'UTF8')::json->'signals'->e.type`
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT receipt,event_id,type,version,received,duplicates,
-		CASE WHEN remaining>0 THEN 'pending' WHEN type='' THEN 'ignored' ELSE 'processed' END,
-		json_extract(CAST(c.spec AS TEXT),'$.signals."'||e.type||'"')
+		CASE WHEN remaining>0 THEN 'pending' WHEN type='' THEN 'ignored' ELSE 'processed' END,`+signal+`
 		FROM source_events e JOIN trigger_configs c ON c.hash=e.config
 		WHERE source_id=? ORDER BY received DESC LIMIT 100`, id)
 	if err != nil {
@@ -133,7 +137,7 @@ func (s *Store) Receive(ctx context.Context, t Trigger, key string, event json.R
 	}
 	var saved string
 	err := s.db.QueryRowContext(ctx, enqueue+`
-		ON CONFLICT(trigger_id,dedupe) DO UPDATE SET duplicates=duplicates+1 RETURNING id`,
+		ON CONFLICT(trigger_id,dedupe) DO UPDATE SET duplicates=trigger_deliveries.duplicates+1 RETURNING id`,
 		d, time.Now().UnixMicro(), 0, "hook:"+key, []byte(event), t.ID, t.Version).Scan(&saved)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrConflict
@@ -258,7 +262,7 @@ func (s *Store) Pending(ctx context.Context) (Work, error) {
 	var spec []byte
 	t := &w.Trigger
 	err := s.db.QueryRowContext(ctx, `SELECT d.id,d.trigger_id,d.version,d.project,d.revision,coalesce(d.payload,e.payload),d.config,c.spec,
-		d.received,CASE WHEN d.dedupe GLOB 'time:*' THEN d.scheduled ELSE 0 END,coalesce(r.receipt,'')
+		d.received,CASE WHEN substr(d.dedupe,1,5)='time:' THEN d.scheduled ELSE 0 END,coalesce(r.receipt,'')
 		FROM trigger_deliveries d JOIN triggers t ON t.id=d.trigger_id JOIN trigger_configs c ON c.hash=d.config
 		LEFT JOIN source_routes r ON r.delivery=d.id LEFT JOIN source_events e ON e.receipt=r.receipt
 		WHERE d.status='pending' AND t.paused=0 ORDER BY d.received,d.rowid LIMIT 1`).
@@ -273,13 +277,13 @@ type writer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
+const maxMessage = 1024
+
 // Finish is used for submissions inside the coordinator inbox transaction,
 // never after it. Only one transaction can transition any pending delivery.
 func (w Work) Finish(ctx context.Context, db writer, status, run, message string) error {
-	if len(message) > 1024 {
-		message = message[:1024]
-	}
-	res, err := db.ExecContext(ctx, `UPDATE trigger_deliveries SET status=?,run=?,error=?,payload=CASE WHEN ? THEN payload END
+	message = message[:min(len(message), maxMessage)]
+	res, err := db.ExecContext(ctx, `UPDATE trigger_deliveries SET status=?,run=?,error=?,payload=CASE WHEN ?=1 THEN payload END
 		WHERE id=? AND status='pending' AND EXISTS(SELECT 1 FROM triggers WHERE id=trigger_id AND paused=0)`,
 		status, run, message, w.Trigger.KeepPayload, w.ID)
 	if err != nil {
@@ -292,6 +296,12 @@ func (w Work) Finish(ctx context.Context, db writer, status, run, message string
 }
 
 func (s *Store) Reject(ctx context.Context, w Work, status, reason string) error {
+	if postgres.IsDB(s.db) {
+		// A callback error may contain NUL or be cut mid-rune. An invalid
+		// PostgreSQL text value must not block the head of the queue.
+		reason = reason[:min(len(reason), maxMessage)]
+		reason = strings.ToValidUTF8(strings.ReplaceAll(reason, "\x00", "?"), "?")
+	}
 	return w.Finish(ctx, s.db, status, "", reason)
 }
 

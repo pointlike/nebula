@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"nebula/internal/postgres"
 )
 
 var (
@@ -81,7 +83,8 @@ func (s *Store) Decode(ctx context.Context, src Source, raw json.RawMessage) (Ev
 // metadata. Deduplicate before invoking a potentially republished decoder.
 // The second check under the write lock resolves races between producers.
 func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.RawMessage, limits Limits) (Receipt, error) {
-	if strings.TrimSpace(key) == "" || len(key) > 256 || !utf8.ValidString(key) {
+	if strings.TrimSpace(key) == "" || len(key) > 256 || !utf8.ValidString(key) ||
+		postgres.IsDB(s.db) && strings.ContainsRune(key, 0) {
 		return Receipt{}, ErrEvent
 	}
 	digest := hash(raw)
@@ -177,7 +180,7 @@ func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.Raw
 	} else {
 		receipt = id("rcpt_")
 	}
-	count, retain, err := route(ctx, tx, src, receipt, event.Type, at)
+	count, retain, err := s.route(ctx, tx, src, receipt, event.Type, at)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -210,14 +213,29 @@ func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.Raw
 
 // Allocate independent delivery fences without copying the event into each
 // row. Pin each target's current revision right here.
-func route(ctx context.Context, tx *sql.Tx, src Source, receipt, event string, at int64) (int64, bool, error) {
+func (s *Store) route(ctx context.Context, tx *sql.Tx, src Source, receipt, event string, at int64) (int64, bool, error) {
 	if event == "" {
 		return 0, false, nil
 	}
-	routes, err := tx.ExecContext(ctx, `INSERT INTO source_routes(delivery,receipt,trigger_id,retain)
-		SELECT 'evt_'||lower(hex(randomblob(16))),?,t.id,b.retain
+	const insert = `INSERT INTO source_routes(delivery,receipt,trigger_id,retain) SELECT `
+	const subscriptions = `,?,t.id,b.retain
 		FROM source_subscriptions b JOIN triggers t ON t.id=b.trigger_id
-		WHERE b.source_id=? AND b.event=? AND t.paused=0`, receipt, src.ID, event)
+		WHERE b.source_id=? AND b.event=? AND t.paused=0`
+	const deliveries = `INSERT INTO trigger_deliveries
+		(id,trigger_id,version,project,config,revision,received,dedupe)
+		SELECT r.delivery,t.id,t.version,t.project,t.config,coalesce(nullif(t.revision,''),p.current),?,?
+		FROM source_routes r JOIN triggers t ON t.id=r.trigger_id
+		JOIN pipelines p ON p.project=t.project AND p.pipeline=t.pipeline
+		WHERE r.receipt=? ORDER BY t.name`
+	query := insert + `'evt_'||lower(hex(randomblob(16)))` + subscriptions
+	fanout := deliveries
+	if postgres.IsDB(s.db) {
+		query = insert + postgresDeliveryID + subscriptions
+		// Subscriptions share a receipt timestamp. Assign their queue positions
+		// in the same byte order regardless of the database locale.
+		fanout = deliveries + ` COLLATE "C"`
+	}
+	routes, err := tx.ExecContext(ctx, query, receipt, src.ID, event)
 	if err != nil {
 		return 0, false, err
 	}
@@ -226,12 +244,7 @@ func route(ctx context.Context, tx *sql.Tx, src Source, receipt, event string, a
 		return n, false, err
 	}
 	// Each delivery ID identifies exactly one pinned subscription.
-	res, err := tx.ExecContext(ctx, `INSERT INTO trigger_deliveries
-		(id,trigger_id,version,project,config,revision,received,dedupe)
-		SELECT r.delivery,t.id,t.version,t.project,t.config,coalesce(nullif(t.revision,''),p.current),?,?
-		FROM source_routes r JOIN triggers t ON t.id=r.trigger_id
-		JOIN pipelines p ON p.project=t.project AND p.pipeline=t.pipeline
-		WHERE r.receipt=? ORDER BY t.name`, at, "source:"+receipt, receipt)
+	res, err := tx.ExecContext(ctx, fanout, at, "source:"+receipt, receipt)
 	if err != nil {
 		return 0, false, err
 	}

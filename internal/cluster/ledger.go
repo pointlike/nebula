@@ -12,6 +12,7 @@ import (
 	"nebula/internal/catalog"
 	"nebula/internal/engine"
 	"nebula/internal/groupcommit"
+	"nebula/internal/postgres"
 )
 
 // The journal remains authoritative. This small, private index binds opaque
@@ -26,22 +27,34 @@ type Ledger struct {
 	inserts groupcommit.Writer[leaseInsert]
 }
 
-func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
+func openLedgerDB(path string, readOnly bool) (*sql.DB, error) {
+	if postgres.IsPath(path) {
+		return postgres.DB(path, readOnly)
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
 	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	if readOnly {
+		return sql.Open("sqlite", uri.String()+"?mode=ro&_pragma=busy_timeout(5000)")
+	}
 	// All ledger transactions write. Claim the writer before reading so
 	// concurrent journal commits cannot invalidate a read-then-write snapshot.
-	db, err := sql.Open("sqlite", uri.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_txlock=immediate")
+	return sql.Open("sqlite", uri.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_txlock=immediate")
+}
+
+func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
+	db, err := openLedgerDB(path, false)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS leases(
+	schema := `CREATE TABLE IF NOT EXISTS leases(
   token TEXT PRIMARY KEY, generation TEXT NOT NULL, expires INTEGER NOT NULL, agent TEXT NOT NULL, run TEXT NOT NULL,
-  invocation INTEGER NOT NULL, attempt INTEGER NOT NULL, UNIQUE(run,invocation,attempt)
+  invocation INTEGER NOT NULL, attempt INTEGER NOT NULL,
+  input_digest TEXT NOT NULL DEFAULT '', upload INTEGER NOT NULL DEFAULT 0 CHECK(upload IN (0,1)),
+  UNIQUE(run,invocation,attempt)
  ) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS retired_receipts(token TEXT PRIMARY KEY,agent TEXT NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS renewals(generation TEXT PRIMARY KEY,expires INTEGER NOT NULL) WITHOUT ROWID;
@@ -49,7 +62,11 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
  CREATE TABLE IF NOT EXISTS submissions(
   run TEXT PRIMARY KEY, profile TEXT NOT NULL, payload BLOB NOT NULL, priority TEXT NOT NULL,
   created INTEGER NOT NULL
- ) WITHOUT ROWID;`)
+ ) WITHOUT ROWID;`
+	if postgres.IsDB(db) {
+		schema = postgres.DDL(schema)
+	}
+	_, err = db.ExecContext(ctx, schema)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -61,7 +78,7 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 	}
 	// Browsing audit history and checking credentials must not queue behind
 	// (or occupy) the single lease writer.
-	readers, err := sql.Open("sqlite", uri.String()+"?mode=ro&_pragma=busy_timeout(5000)")
+	readers, err := openLedgerDB(path, true)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -80,23 +97,44 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 }
 func (l *Ledger) Close() error { return errors.Join(l.readers.Close(), l.db.Close()) }
 
-const insertLease = `INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt)
-	SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?5)
-	AND NOT EXISTS (SELECT 1 FROM retired_receipts WHERE token=?1)`
+// A successor can have a different wall clock. Store PostgreSQL deadlines
+// in the primary's time domain, just like leadership itself.
+const pgNow = `(extract(epoch FROM statement_timestamp())*1000000)::bigint`
+
+func insertLease(pg bool) string {
+	const insert = `INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt,input_digest,upload)
+		SELECT ?1,?2,`
+	const args = `?3,?4,?5,?6,?7,?8,?9 WHERE NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?5)
+		AND NOT EXISTS (SELECT 1 FROM retired_receipts WHERE token=?1)`
+	if pg {
+		return insert + pgNow + `+` + args
+	}
+	return insert + args
+}
+
+func deadlineArg(pg bool) int64 {
+	if pg {
+		return lease.Microseconds()
+	}
+	return time.Now().Add(lease).UnixMicro()
+}
 
 type leaseInsert struct {
 	ctx                        context.Context
 	id, generation, agent, run string
 	invocation                 engine.ID
 	attempt                    int
+	inputDigest                string
+	upload                     bool
 }
 
-func (r *leaseInsert) args() []any {
-	return []any{r.id, r.generation, time.Now().Add(lease).UnixMicro(), r.agent, r.run, r.invocation, max(1, r.attempt)}
+func (r *leaseInsert) args(pg bool) []any {
+	return []any{r.id, r.generation, deadlineArg(pg), r.agent, r.run, r.invocation, max(1, r.attempt), r.inputDigest, r.upload}
 }
 
 func (r *leaseInsert) write(db *sql.DB) error {
-	return leaseInserted(db.ExecContext(r.ctx, insertLease, r.args()...))
+	pg := postgres.IsDB(db)
+	return leaseInserted(db.ExecContext(r.ctx, insertLease(pg), r.args(pg)...))
 }
 
 func leaseInserted(result sql.Result, err error) error {
@@ -111,16 +149,23 @@ func leaseInserted(result sql.Result, err error) error {
 }
 
 func (l *Ledger) authorize(ctx context.Context, id, generation string, a engine.Assignment) error {
+	return l.authorizeGrant(ctx, id, generation, a, grantArchives(a.Handler, a.Input))
+}
+
+// Persist the exact grant that the hub installs on start. Command previews
+// are optional, and neither private inputs nor upload state belong here.
+func (l *Ledger) authorizeGrant(ctx context.Context, id, generation string, a engine.Assignment, grant archiveGrant) error {
 	r := leaseInsert{
 		ctx: ctx, id: id, generation: generation,
 		agent: a.Agent, run: a.Run, invocation: a.Invocation, attempt: a.Attempt,
+		inputDigest: grant.input, upload: grant.upload,
 	}
 	var err error
 	if l.inserts.TryLock() {
 		defer l.inserts.Unlock()
 		err = r.write(l.db)
 	} else {
-		err = l.inserts.Join(ctx, r, len(id)+len(generation)+len(a.Agent)+len(a.Run), l.commitLeases)
+		err = l.inserts.Join(ctx, r, len(id)+len(generation)+len(a.Agent)+len(a.Run)+len(r.inputDigest), l.commitLeases)
 	}
 	if err != nil {
 		return err
@@ -139,7 +184,8 @@ func (l *Ledger) commitLeases(group []*groupcommit.Request[leaseInsert]) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(insertLease)
+	pg := postgres.IsDB(l.db)
+	stmt, err := tx.Prepare(insertLease(pg))
 	if err != nil {
 		return err
 	}
@@ -147,7 +193,7 @@ func (l *Ledger) commitLeases(group []*groupcommit.Request[leaseInsert]) error {
 		if r.Err = r.Value.ctx.Err(); r.Err != nil {
 			continue
 		}
-		if r.Err = leaseInserted(stmt.Exec(r.Value.args()...)); r.Err != nil {
+		if r.Err = leaseInserted(stmt.Exec(r.Value.args(pg)...)); r.Err != nil {
 			// A rejected row need not fail its neighbors. Fall back only
 			// after a confirmed rollback, never after a commit error.
 			if tx.Rollback() != nil {
@@ -286,11 +332,18 @@ type Saved struct {
 	Data               []byte
 }
 
+func (l *Ledger) eventKind() string {
+	if postgres.IsDB(l.db) {
+		return `convert_from(body,'UTF8')::json->>'kind'`
+	}
+	return `json_extract(CAST(body AS TEXT),'$.kind')`
+}
+
 // Interrupted reads a single retained submission. Re-check the operator's
 // observed prefix under coordinator admission; never claim a durable timer.
 func (l *Ledger) Interrupted(ctx context.Context, profile, id string, version int) (Saved, error) {
 	s := Saved{ID: id}
-	err := l.db.QueryRowContext(ctx, `SELECT payload,priority,json_extract(CAST(body AS TEXT),'$.kind')
+	err := l.db.QueryRowContext(ctx, `SELECT payload,priority,`+l.eventKind()+`
 		FROM submissions JOIN events USING(run)
 		WHERE run=?1 AND profile=?2 AND seq=?3 AND seq=(SELECT max(seq) FROM events WHERE run=?1)`,
 		id, profile, version).Scan(&s.Data, &s.Priority, &s.Kind)
@@ -311,12 +364,24 @@ func (l *Ledger) Submission(ctx context.Context, profile, id string) (Saved, err
 }
 
 func (l *Ledger) Saved(ctx context.Context, profile string) ([]Pending, error) {
+	if postgres.IsDB(l.db) {
+		// In HA one leader must reconcile *all* outstanding reservations.
+		// A mismatched cache namespace or changed grant cannot silently
+		// exclude another replica's active work from capacity accounting.
+		var mismatch bool
+		if err := l.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE profile<>?)`, profile).Scan(&mismatch); err != nil {
+			return nil, err
+		}
+		if mismatch {
+			return nil, errors.New("replica grants or artifact namespace differ from outstanding submissions")
+		}
+	}
 	// Sleepers stay in the inbox for crash recovery after a firing, but
 	// thousands of their pinned bundles need not be read on startup.
 	// A child may have been canceled or rejected before Started, just
 	// before the owner could remove its submission. Only cleanup is due.
 	rows, err := l.db.QueryContext(ctx, `SELECT run,
-		coalesce((SELECT json_extract(CAST(body AS TEXT),'$.kind') FROM events e
+		coalesce((SELECT `+l.eventKind()+` FROM events e
 			WHERE e.run=s.run ORDER BY seq DESC LIMIT 1),
 			(SELECT CASE status WHEN 'canceled' THEN 'canceled' ELSE 'finished' END
 				FROM child_runs WHERE child=s.run AND ended<>0),'')
@@ -338,8 +403,13 @@ func (l *Ledger) Saved(ctx context.Context, profile string) ([]Pending, error) {
 }
 
 func (l *Ledger) renew(ctx context.Context, generation string) error {
-	_, err := l.db.ExecContext(ctx, `INSERT INTO renewals(generation,expires) VALUES(?,?)
- ON CONFLICT(generation) DO UPDATE SET expires=excluded.expires`, generation, time.Now().Add(lease).UnixMicro())
+	pg := postgres.IsDB(l.db)
+	expires := `?`
+	if pg {
+		expires = pgNow + `+?`
+	}
+	_, err := l.db.ExecContext(ctx, `INSERT INTO renewals(generation,expires) VALUES(?,`+expires+`)
+ ON CONFLICT(generation) DO UPDATE SET expires=excluded.expires`, generation, deadlineArg(pg))
 	return err
 }
 
@@ -354,11 +424,15 @@ func (l *Ledger) invalidate(ctx context.Context, token string) error {
 
 func (l *Ledger) lookup(ctx context.Context, run string, n engine.Node) (string, time.Time, error) {
 	var id, agent string
-	var expires int64
-	err := l.db.QueryRowContext(ctx, `SELECT token,agent,
- CASE WHEN l.expires<0 THEN l.expires ELSE max(l.expires,coalesce(r.expires,0)) END
+	var expires, observed int64
+	clock := `0`
+	if postgres.IsDB(l.db) {
+		clock = pgNow
+	}
+	err := l.db.QueryRowContext(ctx, `SELECT token,agent,`+clock+`,
+ CASE WHEN l.expires<0 OR r.expires IS NULL OR l.expires>=r.expires THEN l.expires ELSE r.expires END
  FROM leases l LEFT JOIN renewals r USING(generation)
- WHERE run=? AND invocation=? AND attempt=?`, run, n.ID, n.Attempts).Scan(&id, &agent, &expires)
+ WHERE run=? AND invocation=? AND attempt=?`, run, n.ID, n.Attempts).Scan(&id, &agent, &observed, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", time.Time{}, nil
 	}
@@ -367,6 +441,9 @@ func (l *Ledger) lookup(ctx context.Context, run string, n engine.Node) (string,
 	}
 	if expires < 0 || agent != n.Agent || !validToken(id) {
 		return "", time.Time{}, engine.ErrIndeterminate
+	}
+	if observed != 0 {
+		return id, time.Now().Add(time.UnixMicro(expires).Sub(time.UnixMicro(observed))), nil
 	}
 	return id, time.UnixMicro(expires), nil
 }

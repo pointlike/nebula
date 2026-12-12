@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"nebula/internal/orchestration"
+	"nebula/internal/postgres"
 	"nebula/internal/project"
 )
 
@@ -146,8 +147,8 @@ func reconcileSources(ctx context.Context, tx *sql.Tx, name string, specs []orch
 			s.ID = id("src_")
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO event_sources(id,project,name,config,version)
-			VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET config=excluded.config,version=version+1
-			WHERE config<>excluded.config`, s.ID, name, s.Name, config)
+			VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET config=excluded.config,version=event_sources.version+1
+			WHERE event_sources.config<>excluded.config`, s.ID, name, s.Name, config)
 		if err != nil {
 			return nil, err
 		}
@@ -186,8 +187,12 @@ func (s *Store) GetSource(ctx context.Context, id string) (Source, error) {
 }
 
 func (s *Store) Sources(ctx context.Context) ([]Source, error) {
+	subscriptions := `json_group_array(trigger_id)`
+	if postgres.IsDB(s.db) {
+		subscriptions = `coalesce(json_agg(trigger_id ORDER BY event,trigger_id),'[]')`
+	}
 	rows, err := s.db.QueryContext(ctx, "SELECT "+sourceColumns+`,
-		(SELECT json_group_array(trigger_id) FROM source_subscriptions WHERE source_id=s.id)`+sourceJoin+"ORDER BY s.project,s.name")
+		(SELECT `+subscriptions+` FROM source_subscriptions WHERE source_id=s.id)`+sourceJoin+"ORDER BY s.project,s.name")
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +209,7 @@ func (s *Store) Sources(ctx context.Context) ([]Source, error) {
 }
 
 func (s *Store) PauseSource(ctx context.Context, id string, version int64, pause bool) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE event_sources SET paused=?,version=version+(paused<>?)
+	res, err := s.db.ExecContext(ctx, `UPDATE event_sources SET paused=?,version=version+CASE WHEN paused<>? THEN 1 ELSE 0 END
 		WHERE id=? AND version=?`, pause, pause, id, version)
 	if err != nil {
 		return err

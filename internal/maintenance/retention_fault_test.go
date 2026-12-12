@@ -34,7 +34,7 @@ func TestPruneHistoryCommitFailure(t *testing.T) {
 
 	// Let every deletion and receipt transfer succeed, then fail COMMIT.
 	historySQL(t, db, `PRAGMA foreign_keys=ON;
-		INSERT INTO leases VALUES('token','generation',1,'worker','job',1,1);
+		INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt) VALUES('token','generation',1,'worker','job',1,1);
 		INSERT INTO logs(run,body) VALUES('job','[]');
 		INSERT INTO run_access VALUES('job','alice','catalog','ci');
 		CREATE TABLE hold_receipt(token TEXT REFERENCES leases(token) DEFERRABLE INITIALLY DEFERRED);

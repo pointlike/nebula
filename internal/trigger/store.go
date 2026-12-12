@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"nebula/internal/orchestration"
+	"nebula/internal/postgres"
 	"nebula/internal/project"
 	"nebula/internal/schedule"
 )
@@ -35,7 +36,7 @@ type Store struct {
 }
 
 func Open(ctx context.Context, db *sql.DB) (*Store, error) {
-	if _, err := db.ExecContext(ctx, schema); err != nil {
+	if _, err := db.ExecContext(ctx, schema(postgres.IsDB(db))); err != nil {
 		return nil, err
 	}
 	return &Store{db: db, schedules: make(chan struct{}, 1), deliveries: make(chan struct{}, 1),

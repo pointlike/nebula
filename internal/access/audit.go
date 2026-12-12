@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"nebula/internal/postgres"
 )
 
 const auditSchema = `
@@ -40,9 +42,14 @@ func (s *Service) Events(ctx context.Context, before int64, q string) ([]Event, 
 	if before == 0 {
 		before = 1<<63 - 1
 	}
+	const fields = `actor||' '||action||' '||target||' '||result`
+	match := `instr(lower(` + fields + `),lower(?2))`
+	if postgres.IsDB(s.readers) {
+		// SQLite's lower() folds ASCII only. Treat wildcards literally on both.
+		match = `strpos(lower((` + fields + `) COLLATE "C"),lower(?2 COLLATE "C"))`
+	}
 	rows, err := s.readers.QueryContext(ctx, `SELECT id,at,actor,action,target,result FROM access_audit
-	 WHERE id<? AND (?2='' OR instr(lower(actor||' '||action||' '||target||' '||result),lower(?2))>0)
-	 ORDER BY id DESC LIMIT 100`, before, q)
+	 WHERE id<? AND (?2='' OR `+match+`>0) ORDER BY id DESC LIMIT 100`, before, q)
 	if err != nil {
 		return nil, err
 	}

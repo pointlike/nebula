@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -256,8 +257,12 @@ func TestSignalScopeAndValidation(t *testing.T) {
 }
 
 func TestSignalsUseNormalizedEvents(t *testing.T) {
+	testSignals(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testSignals(t *testing.T, path string) {
 	ctx := t.Context()
-	db, ledger, _ := fixture(t)
+	db, ledger, _ := fixtureAt(t, path)
 	store := ledger.Catalog.Triggers
 	sources := publishSignals(t, ledger.Catalog, "fixed")
 	startSignalRun(t, db, ledger, "run", "demo", "a")
@@ -275,6 +280,11 @@ func TestSignalsUseNormalizedEvents(t *testing.T) {
 		r, err := store.Ingest(ctx, src, "one", []byte(tc.raw), signalLimits)
 		if err != nil || !r.Signaled {
 			t.Fatal(r, err)
+		}
+		items, err := store.SourceHistory(ctx, src.ID)
+		i := slices.IndexFunc(items, func(e trigger.SourceEvent) bool { return e.ReceiptID == r.ReceiptID })
+		if err != nil || i < 0 || items[i].Signal == nil || items[i].Signal.Signal != "fixed" {
+			t.Fatal("missing signal route", items, err)
 		}
 		// The receipt ID, not the shared upstream ID, identifies a delivery.
 		duplicate, err := db.SendSignal(ctx, history.Signal{

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"nebula/internal/orchestration"
+	"nebula/internal/postgres"
 	"nebula/internal/project"
 	"nebula/internal/trigger"
 )
@@ -32,7 +33,7 @@ type Store struct {
 }
 
 func Open(ctx context.Context, db *sql.DB) (*Store, error) {
-	_, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS bundles (
+	schema := `CREATE TABLE IF NOT EXISTS bundles (
 		digest TEXT PRIMARY KEY, code BLOB NOT NULL, metadata BLOB NOT NULL, entry TEXT NOT NULL
 	) WITHOUT ROWID;
 	CREATE TABLE IF NOT EXISTS pipeline_revisions (
@@ -49,8 +50,11 @@ func Open(ctx context.Context, db *sql.DB) (*Store, error) {
 		priority TEXT NOT NULL DEFAULT '', allow_run INTEGER NOT NULL DEFAULT 0,
 		version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(project,pipeline)
 	) WITHOUT ROWID;
-	CREATE INDEX IF NOT EXISTS shared_launch ON pipelines(project,pipeline) WHERE allow_run=1`)
-	if err != nil {
+	CREATE INDEX IF NOT EXISTS shared_launch ON pipelines(project,pipeline) WHERE allow_run=1`
+	if postgres.IsDB(db) {
+		schema = postgres.DDL(schema)
+	}
+	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return nil, err
 	}
 	triggers, err := trigger.Open(ctx, db)
@@ -159,7 +163,7 @@ type Publication struct {
 	batch   []bundle
 }
 
-// Compile user code before taking either the policy fence or SQLite's write
+// Compile user code before taking either the policy fence or the database write
 // lock. The prepared publication owns its data, including the target names.
 func PreparePublication(ctx context.Context, p project.Project) (*Publication, error) {
 	if !project.ValidID(p.Name) || len(p.Pipelines) == 0 || len(p.Pipelines) > project.MaxPipelines {
@@ -220,8 +224,8 @@ func (s *Store) CommitPublication(ctx context.Context, p *Publication, source st
 		}
 		// Republish never re-enables a pipeline or overwrites operator defaults.
 		res, err := tx.ExecContext(ctx, `INSERT INTO pipelines(project,pipeline,current) VALUES(?,?,?)
-			ON CONFLICT(project,pipeline) DO UPDATE SET current=excluded.current,version=version+1
-			WHERE current<>excluded.current`, p.project, b.key, b.digest)
+			ON CONFLICT(project,pipeline) DO UPDATE SET current=excluded.current,version=pipelines.version+1
+			WHERE pipelines.current<>excluded.current`, p.project, b.key, b.digest)
 		if err != nil {
 			return nil, err
 		}
@@ -318,8 +322,8 @@ func (s *Store) update(ctx context.Context, project, key string, cfg Settings, a
 	default:
 		return errors.New("invalid pipeline state")
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE pipelines SET state=?,queue=?,priority=?,allow_run=CASE WHEN ?9 THEN ?4 ELSE allow_run END,current=?5,version=version+1
-		WHERE project=?6 AND pipeline=?7 AND version=?8 AND (?9 OR current=?5) AND EXISTS
+	result, err := s.db.ExecContext(ctx, `UPDATE pipelines SET state=?,queue=?,priority=?,allow_run=CASE WHEN ?9=1 THEN ?4 ELSE allow_run END,current=?5,version=version+1
+		WHERE project=?6 AND pipeline=?7 AND version=?8 AND (?9=1 OR current=?5) AND EXISTS
 		(SELECT 1 FROM pipeline_revisions r WHERE r.project=pipelines.project AND r.pipeline=pipelines.pipeline AND r.digest=?5)`,
 		cfg.State, cfg.Queue, cfg.Priority, cfg.AllowRun, cfg.Current, project, key, cfg.Version, admin)
 	if err != nil {

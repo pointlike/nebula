@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"nebula/internal/identity"
+	"nebula/internal/postgres"
 )
 
 var ErrDenied = errors.New("access denied")
@@ -28,7 +29,11 @@ type Service struct {
 type version struct{ *Policy }
 
 func Open(ctx context.Context, db, readers *sql.DB) (*Service, error) {
-	if _, err := db.ExecContext(ctx, identity.Schema+";\n"+PolicySchema+";\n"+auditSchema); err != nil {
+	schema := identity.Schema + PolicySchema + auditSchema
+	if postgres.IsDB(db) {
+		schema = postgres.DDL(schema)
+	}
+	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return nil, err
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -161,7 +166,7 @@ type Issued struct {
 }
 
 // Policy writes, their audit record and revision pins share one transaction.
-// Publish the new immutable snapshot only after SQLite acknowledges commit.
+// Publish the new immutable snapshot only after commit.
 func (s *Service) Apply(ctx context.Context, u Principal, c Change) (any, error) {
 	if !u.Valid() || !u.Admin() && c.Op != "issue" && c.Op != "revoke-token" {
 		return nil, ErrDenied

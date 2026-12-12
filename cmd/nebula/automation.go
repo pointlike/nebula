@@ -12,6 +12,7 @@ import (
 	"modernc.org/sqlite"
 	"nebula/internal/access"
 	"nebula/internal/catalog"
+	"nebula/internal/postgres"
 	"nebula/internal/telemetry/export/otlp"
 	"nebula/internal/trigger"
 )
@@ -115,7 +116,7 @@ func (c *coordinator) deliver(w trigger.Work) error {
 	}
 	if err != nil {
 		var dbErr *sqlite.Error
-		if errors.As(err, &dbErr) {
+		if errors.As(err, &dbErr) || postgres.Error(err) {
 			return err
 		}
 		return c.ledger.Catalog.Triggers.Reject(c.ctx, w, "invalid", err.Error())

@@ -1,4 +1,4 @@
-// Package identity stores accounts and credentials in the caller's SQLite
+// Package identity stores accounts and credentials in the caller's
 // transactions. Authentication reads committed state without updating it.
 package identity
 
@@ -43,7 +43,7 @@ type Account struct {
 const passwordRounds = 600_000
 
 // PasswordHash is prepared before acquiring the coordinator's write fence
-// or the SQLite writer. Its zero value represents a passwordless identity.
+// or the database writer. Its zero value represents a passwordless identity.
 type PasswordHash struct{ salt, key []byte }
 
 func Hash(password string) (PasswordHash, error) {

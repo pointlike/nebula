@@ -20,7 +20,11 @@ import (
 
 func historyDB(t testing.TB) (*history.SQLite, *sql.DB, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "history.db")
+	return historyAt(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func historyAt(t testing.TB, path string) (*history.SQLite, *sql.DB, string) {
+	t.Helper()
 	h, err := history.Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
@@ -50,8 +54,12 @@ func checkHistoryRows(t testing.TB, db *sql.DB, query string, want int) {
 }
 
 func TestHistoryRetentionAndPins(t *testing.T) {
+	testHistoryRetentionAndPins(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testHistoryRetentionAndPins(t *testing.T, path string) {
 	ctx := t.Context()
-	h, db, _ := historyDB(t)
+	h, db, _ := historyAt(t, path)
 	now := time.Now()
 	for id, age := range map[string]time.Duration{
 		"old": 48 * time.Hour, "pinned": 48 * time.Hour, "middle": 6 * time.Hour, "young": time.Minute,
@@ -176,7 +184,7 @@ func TestHistoryLiveAndUnknownOutcomes(t *testing.T) {
 		INSERT INTO activity(run,at,progress) VALUES ('beat',?1,'[]'),('old',1,'[]');
 		INSERT INTO submissions VALUES ('inbox','p',X'','normal',1);
 		INSERT INTO wakeups VALUES ('wake',1,1,'profile',X'');
-		INSERT INTO leases VALUES ('1','gen',?1,'a','leased',1,2),('2','busy',1,'a','renewed',1,2),
+		INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt) VALUES ('1','gen',?1,'a','leased',1,2),('2','busy',1,'a','renewed',1,2),
 			('3','gen',-1,'a','invalid',1,2),('4','gen',1,'a','missing',1,1),('5','gen',1,'a','old',1,2);
 		INSERT INTO renewals VALUES ('busy',?1);
 		INSERT INTO trigger_deliveries(id,trigger_id,version,project,config,revision,received,dedupe,status,run)
