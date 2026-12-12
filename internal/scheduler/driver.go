@@ -69,7 +69,7 @@ func (d *Driver) ConfigureFleet(config Config, agents []Agent, drained, paused [
 	clear(d.fleet)
 	d.fleet = d.fleet[:0]
 	for _, agent := range agents {
-		if err := agent.defaults(); err != nil {
+		if err := agent.Normalize(); err != nil {
 			return err
 		}
 		if next[agent.ID] != nil {

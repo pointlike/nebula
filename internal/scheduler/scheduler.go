@@ -102,7 +102,7 @@ func (s *Scheduler) Register(agent Agent) error {
 }
 
 func (s *Scheduler) RegisterDrained(agent Agent, drained bool) error {
-	if err := agent.defaults(); err != nil {
+	if err := agent.Normalize(); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -177,6 +177,32 @@ func (s *Scheduler) Maintenance(id string, on bool) error {
 		s.schedule()
 	}
 	return nil
+}
+
+// Gate is the coordinator's effective placement policy for one agent.
+type Gate struct {
+	ID                string
+	Hard, Maintenance bool
+}
+
+// ApplyGates publishes a whole batch before dispatching. In particular,
+// undraining a pool must not send its entire backlog to the first agent.
+// The coordinator restores offline agents' gates when they register.
+func (s *Scheduler) ApplyGates(gates []Gate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, g := range gates {
+		a := s.agents[g.ID]
+		if a != nil && (a.hardDrain != g.Hard || a.maintenance != g.Maintenance) {
+			a.hardDrain, a.maintenance = g.Hard, g.Maintenance
+			changed = true
+		}
+	}
+	if changed {
+		s.inventoryChanged()
+		s.schedule()
+	}
 }
 
 func (s *Scheduler) Pause(name string, paused bool) error {

@@ -8,6 +8,24 @@ import (
 	"nebula/internal/scheduler"
 )
 
+func TestBulkReleaseBalancesFirstGrants(t *testing.T) {
+	s := scheduler.New(scheduler.Config{})
+	for _, id := range []string{"a", "b"} {
+		check(t, s.RegisterDrained(scheduler.Agent{ID: id, MaxConcurrent: 2, Handlers: []string{"build"}}, true))
+	}
+	c := open(t, s, "queued", scheduler.Policy{})
+	check(t, c.Submit(requests(2)))
+	s.ApplyGates([]scheduler.Gate{{ID: "a"}, {ID: "offline"}, {ID: "b"}})
+	leases, err := c.Take()
+	check(t, err)
+	if len(leases) != 2 || leases[0].Agent == leases[1].Agent {
+		t.Fatal("pool was only partially available on dispatch")
+	}
+	for _, l := range leases {
+		l.Release()
+	}
+}
+
 func TestMaintenanceContinuesOnlyLiveWorkspaces(t *testing.T) {
 	s := scheduler.New(scheduler.Config{})
 	check(t, s.Register(scheduler.Agent{ID: "a", MaxConcurrent: 1, Handlers: []string{"*"}, Capacity: scheduler.Resources{Disk: 50}}))

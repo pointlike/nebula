@@ -144,7 +144,9 @@ func (a Agent) clone() Agent {
 	return a
 }
 
-func (a *Agent) defaults() error {
+// Normalize validates the advertisement and fills the capacity defaults
+// used for both live registration and durable inventory.
+func (a *Agent) Normalize() error {
 	if a.ID == "" || !a.Capacity.valid() || a.MaxConcurrent < 0 {
 		return errors.New("invalid agent ID, capacity or concurrency")
 	}
@@ -167,7 +169,7 @@ func (a *Agent) defaults() error {
 // Fits checks static feasibility. Zero memory/disk capacity means an
 // unmetered dimension. CPU always has a finite budget.
 func (a Agent) Fits(handler string, options Options) bool {
-	return a.defaults() == nil && options.ValidateFor(handler) == nil &&
+	return a.Normalize() == nil && options.ValidateFor(handler) == nil &&
 		a.mismatch(handler, &options) == "" && a.Capacity.fits(Resources{}, options.Resources.request())
 }
 
