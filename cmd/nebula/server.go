@@ -155,7 +155,13 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 			fmt.Fprintf(logs, "forget canceled run %q: %v\n", id, err)
 		}
 		c.notifyWake()
-		c.respond(id, reply{err: engine.ErrCanceled})
+		// A parent's terminal commit can cancel children under c.mu.
+		// Only the root has an attached client to notify here.
+		if !engine.IsChildID(id) {
+			c.mu.Lock()
+			c.respondLocked(id, reply{err: engine.ErrCanceled})
+			c.mu.Unlock()
+		}
 		if c.obs.log != nil {
 			c.obs.log.Info("run canceled", "run", id)
 		}
@@ -412,25 +418,32 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"id": b.ID, "status": "accepted"})
 		return
 	}
+	var result reply
 	select {
+	case result = <-done:
 	case <-r.Context().Done():
 		c.mu.Lock()
 		delete(c.attached, b.ID)
 		c.mu.Unlock()
-		if c.ctx.Err() != nil {
+		// Both channels may already be ready when the handler runs.
+		select {
+		case result = <-done:
+		default:
+			result.err = r.Context().Err()
+		}
+	}
+	var wait *engine.WaitingError
+	if errors.As(result.err, &wait) {
+		json.NewEncoder(w).Encode(map[string]any{"id": b.ID, "status": "waiting", "wakeAt": wait.WakeAt})
+		return
+	}
+	if result.err != nil {
+		if c.ctx.Err() != nil && (errors.Is(result.err, context.Canceled) || errors.Is(result.err, engine.ErrShutdown)) {
 			http.Error(w, "run accepted; inspect its status after restart", http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, result.err.Error(), 422)
 		}
 		return
-	case result := <-done:
-		var wait *engine.WaitingError
-		if errors.As(result.err, &wait) {
-			json.NewEncoder(w).Encode(map[string]any{"id": b.ID, "status": "waiting", "wakeAt": wait.WakeAt})
-			return
-		}
-		if result.err != nil {
-			http.Error(w, result.err.Error(), 422)
-			return
-		}
-		json.NewEncoder(w).Encode(result.out)
 	}
+	json.NewEncoder(w).Encode(result.out)
 }

@@ -247,18 +247,18 @@ func TestChildGroupDoesNotSupersedeItsParent(t *testing.T) {
 				if a.Status != "queued" {
 					t.Fatal("child did not queue behind its parent")
 				}
-				c.finish(ctx, parent, nil)
+				c.finish(ctx, parent, reply{})
 				parent = join(root, true) // parent resumes while a sibling is active
 				b := join(second.ID, false)
 				if a.Status != "running" || parent.Status != "queued" || b.Status != "queued" {
 					t.Fatal("group order lost", a.Status, parent.Status, b.Status)
 				}
-				c.finish(ctx, a, nil)
+				c.finish(ctx, a, reply{})
 				if parent.Status != "running" || b.Status != "queued" {
 					t.Fatal("queued parent did not regain the group")
 				}
-				c.finish(ctx, parent, nil)
-				c.finish(ctx, b, nil)
+				c.finish(ctx, parent, reply{})
+				c.finish(ctx, b, reply{})
 				synctest.Wait()
 			})
 		})

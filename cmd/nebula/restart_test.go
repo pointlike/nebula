@@ -69,6 +69,14 @@ func TestRestartWithSmallerCapacity(t *testing.T) {
 	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
 		t.Fatalf("expected retryable overload, got %s: %v", resp.Status, resp.Header)
 	}
+	// The catalog launch path must expose the same backpressure.
+	if err := os.WriteFile(filepath.Join(dir, "nebula.json"), []byte(`{"name":"demo","pipelines":{"job":"job.ts"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(ctx, []string{"publish", "--server", base, dir}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	coordinatorQuery(t, ctx, base)("test-admin", "/api/pipelines/demo/job/run", `{"input":"next"}`, http.StatusTooManyRequests)
 	if err := run(ctx, []string{"cancel", "--server", base, "a"}, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}

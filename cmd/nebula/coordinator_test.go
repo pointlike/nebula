@@ -118,7 +118,7 @@ func TestLatestOrdersByAdmissionAndCancelsQueuedWake(t *testing.T) {
 		wake.cancel = cancel
 		stopped, started := make(chan error, 1), make(chan error, 1)
 		go func() { started <- c.policy(ctx, last, policy) }()
-		go func() { stopped <- c.finish(queued, wake, c.policy(queued, wake, policy)) }()
+		go func() { stopped <- c.finish(queued, wake, reply{err: c.policy(queued, wake, policy)}) }()
 		synctest.Wait()
 		if err := c.policy(ctx, first, policy); err != nil {
 			t.Fatal(err)
@@ -135,7 +135,7 @@ func TestLatestOrdersByAdmissionAndCancelsQueuedWake(t *testing.T) {
 		if len(started) != 0 {
 			t.Fatal("newest run started before first finished")
 		}
-		c.finish(ctx, first, nil)
+		c.finish(ctx, first, reply{})
 		if err := <-started; err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +176,7 @@ func TestCancelDuringReceiptCheck(t *testing.T) {
 	}
 	check, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := c.finish(check, r, engine.ErrIndeterminate); !errors.Is(err, engine.ErrCanceled) {
+	if err := c.finish(check, r, reply{err: engine.ErrIndeterminate}); !errors.Is(err, engine.ErrCanceled) {
 		t.Fatalf("cancellation lost: %v", err)
 	}
 	detail, err := (runs.Service{Store: store}).Inspect(ctx, r.ID, false)

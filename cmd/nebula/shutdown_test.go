@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,7 +38,7 @@ func TestCoordinatorShutdown(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.Timeout = 10 * time.Second
-			post, _ := json.Marshal(submission{ID: "first", Program: s, Detach: true})
+			post, _ := json.Marshal(submission{ID: "fresh", Program: s, Detach: true})
 			live, shutdown := context.WithCancel(ctx)
 			log := notices{make(chan string, 64)}
 			done := make(chan error, 1)
@@ -50,7 +54,15 @@ func TestCoordinatorShutdown(t *testing.T) {
 				request("test-admin", "/api/control", `{"action":"`+name+`","id":"local"}`, 200)
 			}
 			action("drain")
-			request("test-admin", "/api/submit", string(post), 202)
+			attached := make(chan error, 1)
+			go func() {
+				var output bytes.Buffer
+				err := client(ctx, base, "/api/submit", submission{ID: "first", Program: s}, &output)
+				if err == nil && output.String() != fmt.Sprintf("\"%x\"\n", sha256.Sum256([]byte("input"))) {
+					err = fmt.Errorf("wrong digest: %s", output.String())
+				}
+				attached <- err
+			}()
 			store, err := history.Open(ctx, path)
 			if err != nil {
 				t.Fatal(err)
@@ -67,7 +79,11 @@ func TestCoordinatorShutdown(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
+			submitErr := <-attached
 			if grace == "0s" {
+				if submitErr == nil || !strings.Contains(submitErr.Error(), "run accepted") {
+					t.Fatalf("missing restart advice for attached submitter: %v", submitErr)
+				}
 				events, err := store.Load(ctx, "first")
 				if err != nil || len(events) == 0 || events[len(events)-1].Kind != engine.Ready {
 					t.Fatalf("queued work lost at shutdown: %v %v", events, err)
@@ -75,6 +91,8 @@ func TestCoordinatorShutdown(t *testing.T) {
 				_, base = startChildServer(t, path)
 				request = coordinatorQuery(t, ctx, base)
 				action("undrain")
+			} else if submitErr != nil {
+				t.Fatal(submitErr)
 			}
 			detail := waitForRun(t, store, "first", "passed")
 			if len(detail.Nodes) != 2 || detail.Nodes[1].CompletedAttempts != 1 {

@@ -69,7 +69,10 @@ func (c *coordinator) failLaunch(id string, cause error) error {
 
 // Only an attached submitter waits across child dispatches. Timer and signal
 // waits anywhere in the tree still return promptly, just like a root sleep.
-func (c *coordinator) respond(id string, result reply) {
+func (c *coordinator) respondLocked(id string, result reply) {
+	if len(c.attached) == 0 {
+		return
+	}
 	var wait *engine.WaitingError
 	waiting := errors.As(result.err, &wait)
 	if waiting && wait.WakeAt == engine.ChildWake {
@@ -77,11 +80,6 @@ func (c *coordinator) respond(id string, result reply) {
 	}
 	child := engine.IsChildID(id)
 	if child && !waiting && !errors.Is(result.err, engine.ErrIndeterminate) {
-		return // Includes cancellation callbacks during a parent's terminal commit.
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.attached) == 0 {
 		return
 	}
 	if child {

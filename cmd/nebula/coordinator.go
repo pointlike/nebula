@@ -175,8 +175,7 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 		if a.resume && a.version == 0 {
 			c.hub.EndRecovery(id)
 		}
-		res.err = c.finish(ctx, r, res.err)
-		c.respond(id, res)
+		c.finish(ctx, r, res)
 	})
 	return done, nil
 }
@@ -327,9 +326,19 @@ func (c *coordinator) policy(ctx context.Context, r *running, raw string) error 
 	}
 }
 
-func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
+func (c *coordinator) finish(ctx context.Context, r *running, result reply) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	result.err = c.finishLocked(ctx, r, result.err)
+	// Deliver the final reply before a drain cancels the HTTP context.
+	c.respondLocked(r.ID, result)
+	if c.drained != nil && len(c.live) == 0 {
+		close(c.drained)
+	}
+	return result.err
+}
+
+func (c *coordinator) finishLocked(ctx context.Context, r *running, err error) error {
 	defer c.ledger.Catalog.Triggers.Wake()
 	c.admitted(r) // failed compilation, initialization or cancellation
 	c.scheduler.End(r.ID)
@@ -337,9 +346,6 @@ func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
 		c.notifyWake()
 	}
 	delete(c.live, r.ID)
-	if c.drained != nil && len(c.live) == 0 {
-		defer close(c.drained)
-	}
 	if r.Group != "" {
 		q := c.groups[r.Group]
 		for i, node := range q {
