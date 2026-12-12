@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"nebula/internal/release"
 )
 
 const (
-	schemaVersion = 1
+	schemaVersion = release.StorageEpoch
 	// Scope the transaction lock to the coordination table, so independent
 	// schemas on one server don't contend. Reserve key zero for bootstrap.
 	writerKey = `1313161813, 'nebula_leader'::regclass::oid::int`

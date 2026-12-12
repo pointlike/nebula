@@ -12,16 +12,19 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"nebula/internal/engine"
+	"nebula/internal/release"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
 
-// v5 fences coordinator frames by epoch and supports live adoption.
+// The v5 registration envelope lets a previous coordinator ignore Build.
+// v6 adds negotiation and health, retaining v5 fencing and live adoption.
 const protocol = 5
 const (
 	agentHeader   = "X-Nebula-Agent"
@@ -44,6 +47,8 @@ type frame struct {
 	Resume      bool               `json:"resume,omitempty"`
 	Type        string             `json:"type"`
 	Version     int                `json:"version,omitempty"`
+	Build       *release.Manifest  `json:"build,omitempty"`
+	Health      *agentHealth       `json:"health,omitempty"`
 	Agent       *scheduler.Agent   `json:"agent,omitempty"`
 	Session     string             `json:"session,omitempty"`
 	Token       string             `json:"token,omitempty"`
@@ -129,6 +134,7 @@ type link struct {
 	reports chan []report
 	epoch   int64
 	current func() bool
+	health  atomic.Pointer[healthMonitor] // set only after v6 registration
 }
 
 func connect(ctx context.Context, ws *websocket.Conn, epoch int64, current func() bool) *link {
@@ -189,6 +195,12 @@ func (l *link) writeLoop() {
 		}
 		if l.epoch != 0 {
 			m.Epoch = l.epoch
+		}
+		if m.Type == "heartbeat" {
+			if health := l.health.Load(); health != nil {
+				h := health.report()
+				m.Health = &h
+			}
 		}
 		ctx, cancel := context.WithTimeout(l.ctx, heartbeat)
 		err := wsjson.Write(ctx, l.ws, m)

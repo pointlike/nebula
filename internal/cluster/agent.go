@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"nebula/internal/engine"
 	"nebula/internal/environment"
 	"nebula/internal/local"
+	"nebula/internal/release"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
@@ -43,6 +45,7 @@ type Agent struct {
 	scopes  map[scopeKey]*workspace
 	wg      sync.WaitGroup
 	samples sampler
+	health  healthMonitor
 }
 
 type scopeKey struct {
@@ -75,6 +78,9 @@ func (j *task) running() bool {
 }
 
 func (a *Agent) Run(ctx context.Context) error {
+	if err := release.Current().Validate(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Join(a.Dir, "receipts"), 0700); err != nil {
 		return err
 	}
@@ -92,6 +98,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.clear()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	a.health.start(ctx, a.Dir, certExpiry(a.client()))
 	go a.samples.run(ctx, a.sendUsage)
 	var disconnected time.Time
 	backoff := 200 * time.Millisecond
@@ -105,7 +112,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err == nil {
 			connected := false
 			err = a.sessionLoop(ctx, ws, &connected)
-			if errors.Is(err, errEpochStore) {
+			if errors.Is(err, errEpochStore) || errors.Is(err, errProtocol) {
 				return err
 			}
 			if connected {
@@ -229,14 +236,25 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 	}
 	a.mu.Unlock()
 	info := a.Info
-	l.send(frame{Type: "register", Version: protocol, Epoch: a.epoch, Agent: &info, Session: a.session, Tokens: active})
+	build := release.Current()
+	l.send(frame{Type: "register", Version: build.MinProtocol, Build: &build, Epoch: a.epoch, Agent: &info, Session: a.session, Tokens: active})
 	welcome, err := l.read()
 	if err != nil {
+		if invalidFrame(err) {
+			return fmt.Errorf("%w: malformed coordinator registration response", errProtocol)
+		}
 		return err
 	}
-	if welcome.Type != "welcome" || welcome.Version != protocol || welcome.Epoch < a.epoch ||
-		welcome.Resume && welcome.Epoch != a.epoch {
-		return fmt.Errorf("registration rejected: %s", welcome.Error)
+	if welcome.Type == "heartbeat" {
+		return errors.New("coordinator registration timed out")
+	}
+	// A stale coordinator cannot end the grace period for live adoption,
+	// even by sending a terminal protocol rejection.
+	if welcome.Epoch < a.epoch || welcome.Resume && welcome.Epoch != a.epoch {
+		return errors.New("registration rejected: stale or inconsistent coordinator epoch")
+	}
+	if err := checkWelcome(build, welcome); err != nil {
+		return err
 	}
 	if welcome.Epoch > a.epoch {
 		if err := spool(filepath.Join(a.Dir, "epoch"), []byte(strconv.FormatInt(welcome.Epoch, 10))); err != nil {
@@ -263,7 +281,24 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		timer.Stop()
 		a.clear()
 	}
-	if !l.send(frame{Type: "ready", Epoch: a.epoch}) {
+	// With no running tasks (including on startup), nothing can spool
+	// between this scan and publishing the link. On a live reconnect keep
+	// counting completions and defer the replay scan until after publication.
+	var entries []os.DirEntry
+	if len(active) == 0 {
+		entries, err = a.receiptFiles()
+		if err != nil {
+			return err
+		}
+		a.health.receipts.Store(int64(len(entries)))
+	}
+	ready := frame{Type: "ready", Epoch: a.epoch}
+	if welcome.Version >= 6 {
+		h := a.health.report()
+		ready.Health = &h
+		l.health.Store(&a.health)
+	}
+	if !l.send(ready) {
 		return errors.New("agent registration interrupted")
 	}
 	*connected = true
@@ -291,14 +326,13 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		}
 	}()
 	// Re-send completed outcomes, never launch them again.
-	entries, err := os.ReadDir(filepath.Join(a.Dir, "receipts"))
-	if err != nil {
-		return err
+	if len(active) != 0 {
+		entries, err = a.receiptFiles()
+		if err != nil {
+			return err
+		}
 	}
 	for _, entry := range entries {
-		if !validToken(entry.Name()) {
-			continue
-		}
 		b, err := os.ReadFile(a.path(entry.Name()))
 		if os.IsNotExist(err) {
 			continue
@@ -333,7 +367,7 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		j := a.jobs[m.Token]
 		switch m.Type {
 		case "offer":
-			if j != nil || !a.accept(m) {
+			if j != nil || ready.Health != nil && !a.health.report().Ready || !a.accept(m) {
 				l.send(frame{Type: "rejected", Token: m.Token})
 			} else {
 				a.jobs[m.Token] = &task{offer: m}
@@ -365,7 +399,11 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		case "ack":
 			if j == nil || !j.running() {
 				delete(a.jobs, m.Token)
-				os.Remove(a.path(m.Token))
+				if err := os.Remove(a.path(m.Token)); err == nil {
+					a.health.receipts.Add(-1)
+				} else if !os.IsNotExist(err) {
+					a.health.spoolFailed()
+				}
 			}
 		case "close":
 			key := scopeKey{m.Run, m.Scope}
@@ -402,6 +440,11 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 
 func validToken(id string) bool        { _, err := hex.DecodeString(id); return len(id) == 40 && err == nil }
 func (a *Agent) path(id string) string { return filepath.Join(a.Dir, "receipts", id) }
+
+func (a *Agent) receiptFiles() ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(filepath.Join(a.Dir, "receipts"))
+	return slices.DeleteFunc(entries, func(e os.DirEntry) bool { return !validToken(e.Name()) }), err
+}
 
 func (a *Agent) accept(m frame) bool {
 	if len(m.Input) != 0 || m.Run != "" && m.Invocation <= 0 {
@@ -522,10 +565,13 @@ func (a *Agent) execute(ctx context.Context, job *task, input json.RawMessage) {
 	}
 	if err != nil {
 		// A failed rename can include the execution token in its destination.
+		a.health.spoolFailed()
 		fmt.Fprintf(a.Logs, "cannot preserve completion: %s\n", strings.ReplaceAll(err.Error(), m.Token, "[redacted]"))
 		// Storage failure is not proof of a lost execution. Report the
 		// unusable receipt even if the session has to reconnect first.
 		receipt.Outcome = nil
+	} else {
+		a.health.receipts.Add(1)
 	}
 	a.mu.Lock()
 	job.unspooled = err != nil
