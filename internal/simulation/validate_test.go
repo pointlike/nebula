@@ -27,6 +27,8 @@ func TestPortableModel(t *testing.T) {
 	for _, bad := range []Scenario{
 		{Faults: []Fault{{Type: "disconnect"}}},
 		{Faults: []Fault{{Type: "unknown"}}},
+		{Faults: []Fault{{Type: "outage", Service: "database", Agent: "agent"}}},
+		{Faults: []Fault{{Type: "failure", At: Duration(w.DurationUs)}}},
 		{Sweep: []float64{1e300}},
 		{Fleet: map[string]Pool{"x": {Slots: -2}}},
 		{Add: []scheduler.Agent{{ID: "host-dependent"}}},

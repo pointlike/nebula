@@ -160,6 +160,7 @@ type Fault struct {
 }
 type Expectations struct {
 	P95Duration       string   `json:"p95Duration,omitempty"`
+	MaxUnfinished     *int     `json:"maxUnfinished,omitempty"`
 	MaxBacklog        *int     `json:"maxBacklog,omitempty"`
 	IndeterminateRuns *int     `json:"indeterminateRuns,omitempty"`
 	FailedRuns        *int     `json:"failedRuns,omitempty"`
@@ -172,6 +173,7 @@ type Options struct {
 	Faults      []Fault
 	TraceLimit  int
 	MaxAttempts int
+	MaxItems    int // optional tighter expansion budget for interactive studies
 	Flow        Factory
 }
 

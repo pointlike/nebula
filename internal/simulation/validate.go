@@ -1,6 +1,7 @@
 package simulation
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -71,6 +72,12 @@ func Validate(w *Workload, s Scenario) error {
 			}
 		}
 	}
+	horizon := cmp.Or(int64(s.Duration), w.DurationUs)
+	for i, fault := range s.Faults {
+		if int64(fault.At) >= horizon {
+			return fmt.Errorf("fault %d starts outside the simulation window", i+1)
+		}
+	}
 	return validateScenario(s)
 }
 
@@ -85,7 +92,7 @@ func validateFleet(agents []scheduler.Agent, cfg scheduler.Config) error {
 	ids := make(map[string]bool, len(agents))
 	for _, a := range agents {
 		// Avoid scheduler defaults that depend on the simulation host.
-		if a.ID == "" || ids[a.ID] || a.MaxConcurrent < 0 || a.MaxConcurrent > 1000000 ||
+		if a.ID == "" || len(a.ID) > 1024 || len(a.Pool) > 1024 || ids[a.ID] || a.MaxConcurrent < 0 || a.MaxConcurrent > 1000000 ||
 			(a.Capacity.CPUMillis == 0 && a.MaxConcurrent == 0) {
 			return fmt.Errorf("agent %q needs a unique ID and positive CPU capacity or concurrency", a.ID)
 		}
@@ -149,7 +156,7 @@ func validateScenario(s Scenario) error {
 	}
 	e := s.Expectations
 	if e.MinThroughput != nil && (*e.MinThroughput < 0 || math.IsNaN(*e.MinThroughput) || math.IsInf(*e.MinThroughput, 0)) ||
-		e.MaxBacklog != nil && *e.MaxBacklog < 0 || e.IndeterminateRuns != nil && *e.IndeterminateRuns < 0 ||
+		e.MaxBacklog != nil && *e.MaxBacklog < 0 || e.MaxUnfinished != nil && *e.MaxUnfinished < 0 || e.IndeterminateRuns != nil && *e.IndeterminateRuns < 0 ||
 		e.FailedRuns != nil && *e.FailedRuns < 0 {
 		return errors.New("expectations must be nonnegative")
 	}
@@ -167,6 +174,14 @@ func validateFault(f Fault) error {
 		return fmt.Errorf("unknown service %q", f.Service)
 	}
 	fleet := f.Agent != "" || f.Pool != "" || f.Label != ""
+	if f.Type != "latency" && f.Type != "burst" && f.Multiplier != 0 {
+		return errors.New("only latency and burst faults take a multiplier")
+	}
+	if f.Service == "database" || f.Service == "coordinator" {
+		if f.Type != "outage" || fleet || f.Pipeline != "" || f.Step != "" || f.Storage != "" {
+			return errors.New("database and coordinator outages apply to the whole workload")
+		}
+	}
 	switch f.Type {
 	case "crash", "disconnect", "drain":
 		if !fleet || f.Step != "" || f.Pipeline != "" || f.Storage != "" || f.Service != "" {

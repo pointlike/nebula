@@ -66,7 +66,7 @@ func (s *simulator) perturb(c *command, n *simNode, sample Sample) int64 {
 			continue
 		}
 		f := s.opt.Faults[i]
-		if control(f) || !matchesAgent(f, c.agent.spec) || f.Pipeline != "" && f.Pipeline != c.run.Pipeline ||
+		if f.Type == "burst" || control(f) || !matchesAgent(f, c.agent.spec) || f.Pipeline != "" && f.Pipeline != c.run.Pipeline ||
 			f.Step != "" && f.Step != n.Name && f.Step != c.run.Pipeline+"/"+n.Name ||
 			f.Storage != "" && sample.TransferUs == 0 || !s.hit(f) {
 			continue

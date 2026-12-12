@@ -48,6 +48,7 @@ export type Fault = {
 export type Expectations = {
   p95Duration?: string
   maxBacklog?: number
+  maxUnfinished?: number
   indeterminateRuns?: number
   failedRuns?: number
   recoveryTime?: string

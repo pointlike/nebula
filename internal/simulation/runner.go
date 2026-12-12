@@ -12,7 +12,12 @@ import (
 	"nebula/internal/scheduler"
 )
 
-const defaultAttemptLimit = 2_000_000
+const (
+	defaultAttemptLimit = 2_000_000
+	// Each live dynamic run can own an entire JavaScript heap, even if its
+	// first command never finds an eligible agent.
+	maxLiveFlows = 256
+)
 
 // Simulate runs a prepared workload in relative microseconds. The only owner
 // of scheduler sessions, leases, flows and the event calendar is this caller.
@@ -26,7 +31,7 @@ func Simulate(ctx context.Context, w *Workload, opt Options) (Result, error) {
 	if opt.MaxAttempts == 0 {
 		opt.MaxAttempts = defaultAttemptLimit
 	}
-	if opt.MaxAttempts < 0 || opt.TraceLimit < 0 {
+	if opt.MaxAttempts < 0 || opt.MaxItems < 0 || opt.TraceLimit < 0 {
 		return Result{}, errors.New("simulation limits must be nonnegative")
 	}
 	s := &simulator{
@@ -130,6 +135,9 @@ type workspace struct {
 }
 
 func (s *simulator) arrive(i int) error {
+	if s.opt.Flow != nil && len(s.live) >= maxLiveFlows {
+		return fmt.Errorf("more than %d simultaneous dynamic flows; lower arrival frequency or use trace replay", maxLiveFlows)
+	}
 	spec := &s.w.Runs[i]
 	r := &simRun{Run: spec, number: i + 1, key: strconv.Itoa(i + 1)}
 	if err := s.driver.BeginScoped(r.key, r.Policy, r.Scope); err != nil {
@@ -186,7 +194,7 @@ func (s *simulator) resume(r *simRun, id int, status string) error {
 // dynamic flow a completion also establishes a control dependency: no issued
 // step could be ready before the turn that created it.
 func (s *simulator) issue(r *simRun, steps []Step, parent int) error {
-	if len(steps) > max(defaultAttemptLimit, s.opt.MaxAttempts)-s.issued {
+	if len(steps) > s.opt.itemLimit()-s.issued {
 		return errors.New("simulation step limit exceeded")
 	}
 	s.issued += len(steps)

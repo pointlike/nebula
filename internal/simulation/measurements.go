@@ -163,7 +163,7 @@ func (s *simulator) report() (Result, error) {
 	slices.Sort(s.elapsed)
 	m.P50Us, m.P95Us, m.P99Us = rank(s.elapsed, 50), rank(s.elapsed, 95), rank(s.elapsed, 99)
 	m.Throughput = float64(m.Completed) * float64(time.Hour/time.Microsecond) / float64(s.w.DurationUs)
-	if len(s.opt.Faults) > 0 {
+	if slices.ContainsFunc(s.opt.Faults, func(f Fault) bool { return f.Type != "burst" }) {
 		m.Warnings = append(m.Warnings, "Attempt faults are sampled at grant. Storage targets use measured transfer time. Disconnects allow 15s of execution and 30s for receipt reconciliation; crashes lose active commands.")
 	}
 	if err := s.ctx.Err(); err != nil {

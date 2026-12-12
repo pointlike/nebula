@@ -235,6 +235,16 @@ func TestSimulateFlowSettlementAndCleanup(t *testing.T) {
 	}
 }
 
+func TestSimulateLimitsBlockedFlows(t *testing.T) {
+	w := simWorkload(10, 1)
+	w.Agents = nil
+	w.Runs = slices.Repeat(w.Runs, maxLiveFlows+1)
+	f := &branchFlow{}
+	if _, err := Simulate(t.Context(), w, Options{Flow: f.factory}); err == nil || f.closed != maxLiveFlows {
+		t.Fatalf("blocked flows: %d closed, %v", f.closed, err)
+	}
+}
+
 func TestSimulateInvalidGraph(t *testing.T) {
 	for _, dep := range []int{0, 1, 2, 3} {
 		w := simWorkload(1, 1, Step{Name: "a", After: []int{dep}}, Step{Name: "b", After: []int{1}})
