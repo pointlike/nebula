@@ -385,7 +385,7 @@ func (t *Trace) checkAttempt(n *Node, a Attempt, queued bool) error {
 	if n.Retry != nil {
 		limit = n.Retry.Attempts
 	}
-	if !a.Retry.valid() || a.Number > 1 && (a.Number > limit+n.Preemptions+n.Recoveries || !sameRetry(n.Retry, a.Retry)) {
+	if !a.Retry.Valid() || a.Number > 1 && (a.Number > limit+n.Preemptions+n.Recoveries || !sameRetry(n.Retry, a.Retry)) {
 		return fmt.Errorf("invalid retry policy for invocation %d", n.ID)
 	}
 	return nil

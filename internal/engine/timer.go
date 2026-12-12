@@ -19,7 +19,8 @@ type Retry struct {
 	Exponential bool  `json:"exponential,omitempty"`
 }
 
-func (r *Retry) valid() bool {
+// Valid accepts an absent policy or a bounded attempt count and delays.
+func (r *Retry) Valid() bool {
 	return r == nil || (r.Attempts >= 1 && r.Attempts <= 1000 &&
 		r.DelayMs >= 0 && r.DelayMs <= maxDelayMs && r.MaxDelayMs >= 0 && r.MaxDelayMs <= maxDelayMs)
 }
@@ -33,13 +34,24 @@ func (n *Node) retryAt(at int64, result Result) int64 {
 	if result.Failure != nil && result.Failure.Kind == "preempted" && n.Options != nil && n.Options.Preemption == "restart" && n.Preemptions < scheduler.MaxPreemptions {
 		return at
 	}
-	p := n.Retry
-	attempt := n.Attempts - n.Preemptions - n.Recoveries
-	if p == nil || attempt >= p.Attempts || result.Error == "" || result.Failure == nil {
+	if result.Error == "" || result.Failure == nil {
 		return 0
 	}
 	if k := result.Failure.Kind; k != "handler" && k != "process" {
 		return 0
+	}
+	delay, ok := n.Retry.Backoff(n.Attempts - n.Preemptions - n.Recoveries)
+	if !ok {
+		return 0
+	}
+	return at + delay.Microseconds()
+}
+
+// Backoff returns the delay after an ordinary retryable failure, excluding
+// preemptions and recovery repeats from the one-based attempt count.
+func (p *Retry) Backoff(attempt int) (time.Duration, bool) {
+	if p == nil || attempt >= p.Attempts {
+		return 0, false
 	}
 	delay := min(p.DelayMs, p.MaxDelayMs)
 	if p.Exponential && delay > 0 {
@@ -47,7 +59,7 @@ func (n *Node) retryAt(at int64, result Result) int64 {
 			delay = min(2*delay, p.MaxDelayMs)
 		}
 	}
-	return at + 1000*delay
+	return time.Duration(delay) * time.Millisecond, true
 }
 
 type Timer struct {

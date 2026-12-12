@@ -6,7 +6,6 @@ import (
 	"math"
 	"time"
 
-	"nebula/internal/engine"
 	"nebula/internal/scheduler"
 )
 
@@ -46,7 +45,7 @@ func Validate(w *Workload, s Scenario) error {
 		for j := range r.Steps {
 			step := &r.Steps[j]
 			if step.Name == "" || step.Workspace < 0 || step.DelayUs < 0 || step.DelayUs > maxWindowUs ||
-				!validTiming(step.DurationUs, step.TransferUs) || !validRetry(step.Retry) ||
+				!validTiming(step.DurationUs, step.TransferUs) || !step.Retry.Valid() ||
 				step.Recovery != "" && step.Recovery != "stop" && step.Recovery != "repeat" {
 				return fmt.Errorf("invalid step %d in run %d", j+1, i+1)
 			}
@@ -72,11 +71,6 @@ func Validate(w *Workload, s Scenario) error {
 
 func validTiming(duration, transfer int64) bool {
 	return duration >= transfer && transfer >= 0 && duration <= maxWindowUs
-}
-
-func validRetry(p *engine.Retry) bool {
-	const maxMs = int64(36500 * 24 * time.Hour / time.Millisecond)
-	return p == nil || p.Attempts >= 1 && p.Attempts <= 1000 && p.DelayMs >= 0 && p.DelayMs <= maxMs && p.MaxDelayMs >= 0 && p.MaxDelayMs <= maxMs
 }
 
 func validateFleet(agents []scheduler.Agent, cfg scheduler.Config) error {
@@ -139,7 +133,7 @@ func validateScenario(s Scenario) error {
 		if m.Concurrency != nil {
 			opts.Concurrency = *m.Concurrency
 		}
-		if name == "" || !factor(m.Multiplier) || !validRetry(m.Retry) || opts.Validate() != nil {
+		if name == "" || !factor(m.Multiplier) || !m.Retry.Valid() || opts.Validate() != nil {
 			return fmt.Errorf("invalid step modification for %q", name)
 		}
 	}
