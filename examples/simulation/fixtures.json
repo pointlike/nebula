@@ -1,0 +1,8 @@
+{
+  "input": { "tag": "canary" },
+  "steps": {
+    "cache": { "duration": "1s", "output": true },
+    "rebuild": { "duration": "15s", "transfer": "2s" },
+    "publish": { "duration": "2s" }
+  }
+}

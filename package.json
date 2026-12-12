@@ -9,6 +9,7 @@
     "./connector": "./sdk/connector.ts",
     "./events": "./sdk/events.ts",
     "./project": "./sdk/project.ts",
+    "./simulation": "./sdk/simulation.ts",
     "./steps": "./sdk/steps.ts",
     "./telemetry": "./sdk/telemetry.ts",
     "./testing": "./sdk/testing.ts"

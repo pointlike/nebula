@@ -44,6 +44,24 @@ references across the boundary. `settled([a, b])` and
 the parent, use `mockChild(build, "digest")` from `/testing`. Inspect
 `result.calls(build)` or check `assertChildRuns(result, build, 1)`.
 
+For a fleet study, default-export a scenario in its own local module:
+
+```ts
+// peak.ts
+import { scenario } from "@nebula/sdk/simulation"
+
+export default scenario({
+  frequency: 2,
+  sweep: [0.5, 1, 1.5],
+  nMinusOne: true,
+  expectations: { p95Duration: "<30m", indeterminateRuns: 0 },
+})
+```
+
+Run `nebula simulate peak.ts --workload week.json` against a saved
+`nebula simulate capture` workload. Scenario times use duration strings.
+Resource overrides use millicores and bytes. Use `--json` for CI reports.
+
 Use `/build` for artifacts and commands, `/events` for durable signals,
 `/telemetry` for observations, and `/project` for sources and triggers in
 `nebula.ts`. Keep `/testing` and `/connector` in Node programs. Pipeline

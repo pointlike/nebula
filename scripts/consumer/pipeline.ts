@@ -2,6 +2,7 @@ import { pipeline, step, type Task } from "@nebula/sdk"
 import { snapshot } from "@nebula/sdk/build"
 import { run } from "@nebula/sdk/events"
 import { interval } from "@nebula/sdk/project"
+import { scenario } from "@nebula/sdk/simulation"
 import { lineCount, readText } from "@nebula/sdk/steps"
 import { counter } from "@nebula/sdk/telemetry"
 
@@ -13,8 +14,18 @@ export const summary = pipeline("summary", async () => {
   return { label, digest: (await snapshot()).digest }
 })
 export const hourly = interval("1h", summary)
+export const peak = scenario({
+  duration: "1h30m", workload: { summary: { frequency: 2, priority: "high" } },
+  faults: [{ at: "15m", duration: "20s", type: "disconnect", pool: "build" }],
+})
 
 function invalidCalls() {
+  // @ts-expect-error scenario times are strings, never bare milliseconds
+  scenario({ duration: 123 })
+  // @ts-expect-error the CLI rejects misspelled options
+  scenario({ fleet: { build: { replica: 3 } } })
+  // @ts-expect-error only known fault kinds are supported
+  scenario({ faults: [{ type: "retry" }] })
   // @ts-expect-error the positional step expects a number or a Task<number>
   format("id", readText())
   // @ts-expect-error the built-in returns a number, not a string

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "durationUs": 10000000,
+  "agents": [
+    {
+      "id": "build-1", "pool": "linux", "os": "linux", "arch": "amd64",
+      "maxConcurrent": 1, "handlers": ["cache", "rebuild", "publish"]
+    }
+  ],
+  "runs": [
+    {
+      "pipeline": "release", "atUs": 0, "observedUs": 3000000, "outcome": "passed",
+      "steps": [
+        { "name": "cache", "durationUs": 1000000 },
+        { "name": "publish", "durationUs": 2000000, "after": [1] }
+      ]
+    }
+  ]
+}

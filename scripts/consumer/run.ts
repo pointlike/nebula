@@ -3,8 +3,9 @@ import { snapshot } from "@nebula/sdk/build"
 import { fakeConnector } from "@nebula/sdk/connector"
 import { lineCount, readText } from "@nebula/sdk/steps"
 import { assertChildRuns, mock, mockChild, simulate, simulateTrigger } from "@nebula/sdk/testing"
-import { format, hourly, summary } from "./pipeline.js"
+import { format, hourly, peak, summary } from "./pipeline.js"
 
+if (peak.workload?.summary.priority !== "high") throw new Error("Scenario failed")
 if (simulateTrigger(hourly).status !== "matched") throw new Error("Trigger failed")
 const result = await simulate(summary(), {
   runId: "packed",
