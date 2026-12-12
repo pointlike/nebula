@@ -2,7 +2,7 @@
 
 **Status:** The [Go CLI](cmd/nebula/main.go) runs TypeScript and JavaScript
 pipelines with local or leased execution, host and container processes,
-filesystem artifacts and optional SQLite history and replay. It uses
+filesystem or S3 artifacts and optional SQLite or PostgreSQL history. It uses
 [Sobek](https://github.com/grafana/sobek) for orchestration and a registry of
 Go handlers for work. Authors can import the same pipeline in a Node.js test
 and substitute handlers and environments in memory.
@@ -51,10 +51,10 @@ flowchart LR
     SDK["TypeScript SDK · Sobek"] -->|Commands| R["Go engine"]
     R -->|Recorded results| SDK
     UI["CLI and Solid.js / Ark UI dashboard"] <-->|Run API| R
-    R <-->|History, timers, ready work| DB[(SQLite)]
+    R <-->|History, timers, ready work| DB[(SQLite or PostgreSQL)]
     R -->|Leased attempts| E["Executor"]
     E -->|Outcomes and log references| R
-    E <-->|Files and snapshots| A[(Artifact store)]
+    E <-->|Files and snapshots| A[(Filesystem or S3)]
 ```
 
 | Component | Owns | Contract |
@@ -320,8 +320,8 @@ describe their full causal graph to Nebula.
 The [engine](internal/engine/engine.go) takes a callback that advances the
 orchestrator one turn, a registry of handlers and an optional [history
 interface](internal/engine/history.go). The engine and scheduler rely only on the Go standard library.
-The [SQLite adapter](internal/history/sqlite.go) and Sobek adapter depend on
-the engine, independently of each other.
+The [journal](internal/history/) and Sobek adapters depend on the engine,
+independently of each other.
 
 Each named run is an ordered stream of events. The [trace](internal/engine/trace.go)
 applies the same transitions during execution and `inspect`:
@@ -451,7 +451,7 @@ depth, bundle, input and host grants. The root is at depth zero; the limit is 32
 A [child invocation](internal/engine/child.go) is a wait, with no attempt
 or agent reservation. Its ID is `child-` plus lowercase hex SHA-256 of
 `nebula:child:v1`, parent run ID and decimal invocation ID separated by NUL
-bytes. This namespace is reserved. The [SQLite adapter](internal/history/children.go)
+bytes. This namespace is reserved. The [journal](internal/history/children.go)
 owns three atomic transitions:
 
 1. `ready` or `dispatched` records the request and input hash, reserving
@@ -510,7 +510,7 @@ The [recorder](internal/runs/record.go) starts after the writer's first new
 commit. It associates stdout, stderr, cache messages and `log` writes with
 invocation IDs and attempt numbers and batches them outside the journal. Capture stops after
 1 MiB or 8,192 writes per execution. An abrupt exit can lose buffered logs.
-An independent SQLite `activity` row holds a heartbeat, provisional worker
+An independent `activity` row holds a heartbeat, provisional worker
 states and the cancellation request. The monitor polls every 400 ms and
 refreshes the heartbeat on changes or every two seconds. After five seconds
 without a heartbeat, the UI treats an active run as interrupted. A suspended
@@ -573,7 +573,7 @@ traffic have priority. Standalone commands collect final usage without polling.
 
 **Insights.** [The CLI and dashboard](cmd/nebula/insights.go) share an
 [analysis service](internal/insights/service.go). The background projector
-uses a separate SQLite connection and a bounded channel of completed run IDs.
+uses a separate database connection and a bounded channel of completed run IDs.
 A paged sweep repairs missed notifications and rebuilds missing projections.
 It decodes public events outside the write transaction and inserts at most
 one immutable `execution_stats` row per terminal run. The table and its
@@ -649,7 +649,7 @@ from the default export without invoking the pipeline or its group selector.
 The [input schema](internal/orchestration/inputs.ts) is copied and frozen at
 definition time. Untyped and explicitly empty schemas remain distinct.
 
-SQLite deduplicates bundles by SHA-256 over the pinned snapshot and public
+The catalog deduplicates bundles by SHA-256 over the pinned snapshot and public
 metadata. Revision membership is scoped to the pipeline. Current revision,
 lifecycle state, runner authorization and queue/priority defaults are mutable
 and versioned together. A failed publish cannot advance any entry. A valid
@@ -683,8 +683,8 @@ and arbitrary submissions belong to administrators.
 
 [Accounts](internal/identity/) use independently salted PBKDF2-SHA256 hashes
 with 600,000 iterations. Password verification is concurrency-limited and
-hashing runs outside the SQLite writer. A credential is 32 random bytes;
-SQLite stores its SHA-256 digest, independent revocation ID, owner, purpose
+hashing runs outside the writer. A credential is 32 random bytes;
+the database stores its SHA-256 digest, revocation ID, owner, purpose
 and expiry. Browser sessions use HttpOnly, SameSite cookies, Secure on TLS;
 bearer and cookie credentials are distinct. Mutations require an action
 header. [OpenID Connect](internal/oidclogin/) uses discovery, a reusable key
@@ -747,7 +747,8 @@ Four producers write the same [delivery inbox](internal/trigger/delivery.go):
   envelope or a provider webhook. It records a receipt and fans out to active
   subscriptions of that event type. Only the shared normalized event is stored.
 - A terminal journal append projects a catalog run's ID, status and end time.
-  A [SQLite trigger](internal/trigger/schema.go) matches completion subscriptions
+  A [SQLite](internal/trigger/schema.go) or [PostgreSQL](internal/trigger/postgres.go)
+  trigger matches completion subscriptions
   and inserts downstream deliveries in that transaction. This also covers
   cancellation of a sleeper and failed initialization before the first event.
   Checking the project graph on edits, including paused edges, rejects cycles.
@@ -806,7 +807,7 @@ event types need no VM. A bounded set of fresh project VMs runs synchronous
 decoders outside the writer transaction. The decoder sees only the event
 and selected metadata. Its output is shared across all subscriptions.
 
-Admission rechecks the authenticated source version and ID under the SQLite
+Admission rechecks the authenticated source version and ID under the database
 writer lock. The transaction records `source_events`, joins the indexed
 `source_subscriptions` to the current pipeline pointers and creates a pinned
 delivery per active match. `source_routes` associates those deliveries with
@@ -851,8 +852,51 @@ deadline heaps and the single VM goroutine. The [global scheduler](internal/sche
 owns resources across all runs. Standalone runs keep the inline and local FIFO
 paths until a step declares scheduling metadata. The [coordinator](cmd/nebula/coordinator.go)
 shares one scheduler across submissions and timer wakes. It has an embedded
-agent and can add outbound workers. A single coordinator owns a fleet; SQLite
-provides durable fences, not distributed leader election.
+agent and can add outbound workers. One coordinator owns a fleet at a time.
+SQLite uses local ownership locks. PostgreSQL allows standbys to replace
+the owner without changing the execution model.
+
+### Active-passive coordination (19)
+
+In [shared mode](deploy/README.md), PostgreSQL holds the journal, pipeline
+catalog, scheduling controls, policies, identities, delivery receipts and
+attempt ledger. There is still just one scheduler. Only the ready leader
+accepts application traffic. A [replica](cmd/nebula/replica.go) keeps its
+listener and a small control pool across leadership changes. Each term
+creates new workers, routes and database handles. Standbys refresh presence
+and try to acquire leadership once a second.
+
+1. **Elect.** The [primary](internal/postgres/election.go) owns time. A
+   promotion takes a schema-specific transaction advisory lock, claims an
+   expired five-second lease with a random owner and increments its epoch.
+   The election record commits with that change. Renewal once a second can
+   extend only the current, unexpired term. It uses a separate connection
+   so even a busy scheduler can renew.
+2. **Fence.** Every store writer uses a [guarded transaction](internal/postgres/driver.go).
+   It takes that same lock, then checks the owner, epoch, schema version and
+   expiry in a fresh read-committed snapshot and again before commit. This
+   includes implicit writes, prepared statements and `RETURNING` rows.
+   Promotion skips a held lock. Dedicated readers use read-only transactions.
+   A process-local key resolves to one term, never to its successor or to a
+   database URL. Even failed release retires every handle for the term.
+3. **Recover.** Restore reservations and check the execution profile before
+   exposing `/leaderz`. The local admission and WebSocket gates expire three
+   seconds after the start of the last successful acquisition or renewal.
+   They can close early; only the database can grant write authority. On
+   handoff, withdraw the route and fence the writer before stopping workers,
+   so a former leader cannot cancel remote work that can still be adopted.
+
+The [PostgreSQL journal](internal/history/postgres.go) keeps original event
+and checkpoint bytes. It shares sequence checks, replay, group commits and
+domain types with SQLite. The stores implement dialect-specific queries and
+triggers; the driver handles parameter binding. A transactionally updated
+revision replaces SQLite's connection-local change detector. No pipeline
+VM, handler or object transfer holds the leadership lock while doing work.
+
+Election assumes one authoritative PostgreSQL primary. Surviving a database
+failover without losing acknowledged commits requires synchronous replication
+and exclusion of the old primary. Two independently writable copies cannot
+fence each other.
 
 ### Admission and fairness
 
@@ -875,7 +919,7 @@ exceeds `maxRuns`, admit permit owners first, preserving order within each
 class. Reject an unsafe limit smaller than the number of such owners before
 starting effects: otherwise every slot could wait for a permit held by a
 run that cannot enter. Load each pinned program only as a slot opens.
-The remaining queue holds IDs and event kinds; SQLite owns the payloads.
+The remaining queue holds IDs and event kinds; the journal owns the payloads.
 
 On [shutdown](cmd/nebula/shutdown_test.go), close admission and readiness
 before canceling the coordinator context. Allow in-flight turns to suspend
@@ -962,7 +1006,7 @@ over that pipeline.
    lease ledger; expiry or a generation renewal cannot turn invalid evidence
    into permission to repeat.
 
-The [transport adapter](internal/cluster/protocol.go) uses protocol v4 JSON on
+The [transport adapter](internal/cluster/protocol.go) uses protocol v5 JSON on
 an authenticated outbound WebSocket, with bounded best-effort logs and a
 priority control channel. Heartbeats are sent every five seconds when idle;
 the reconnect grace is 30 seconds. An offer contains placement metadata.
@@ -970,11 +1014,35 @@ Only the accepting connection receives command input with `start`.
 [Archive transfers](internal/cluster/archives.go) require agent authentication,
 `X-Nebula-Agent` and `X-Nebula-Attempt`. The active assignment permits its
 input tree and at most one upload for a declared output. Completion, release,
-cancellation or lease expiry ends access. Recovered receipts grant none.
+cancellation or lease expiry stops issuance of new grants. Recovered
+receipts grant none.
 Receivers verify size and SHA-256 before atomic publication. The coordinator
 assigns pools and limits advertised handlers to its grants. Workers and
 publishers remain trusted within their execution domain. Neither Sobek nor
 a working directory is a sandbox.
+
+#### Live adoption
+
+The agent persists its highest accepted epoch before becoming ready. It
+rejects an older welcome or a control frame from a different epoch. On
+disconnect it retains running processes for up to 15 seconds while trying
+to reconnect. A same-session reconnect can resume the existing reservation.
+After a promotion, the agent presents its running tokens separately from
+completed receipts.
+
+The [new leader](internal/cluster/adoption.go) matches a token against both
+the interrupted journal authorization and the authenticated agent. An
+atomic update checks the run, invocation, physical attempt and unexpired
+lease using primary time. It moves only that token to the new generation
+and returns the original input digest and upload permission. No second
+offer, input delivery or start is sent. A busy peer needs one renewal write
+per heartbeat interval, regardless of the number of tasks.
+
+The scheduler keeps the peer drained while adopted commands occupy it.
+Their permits survive replay, including while a sibling reconciles.
+Unconfirmed cancellation retains a reservation until termination or expiry.
+Unadopted commands stop and mutable scopes are discarded. If evidence of
+completion is missing or invalid, the original recovery rules apply.
 
 ### Resource enforcement and preemption
 
@@ -1126,7 +1194,7 @@ the request alongside scheduling metadata, outside the handler's JSON input.
 4. **Place.** A run grant limits what can reach the queue, including after
    recovery. The scheduler separately checks worker capabilities, platform,
    labels, pool, capacity and affinity. Agents validate offers again before
-    accepting. Protocol v4 rejects peers that would ignore the environment
+   accepting. Protocol v5 rejects peers that would ignore the environment
    field. Docker and Podman implement the same contract; the local CLI name
    and credentials do not enter the pin.
 5. **Execute.** The [container backend](internal/local/container.go) uses
@@ -1216,9 +1284,37 @@ Missing or corrupt cached output causes a miss. A fresh build can repair a
 damaged object only by producing bytes with the same digest. Missing or
 corrupt **recorded** output stops resume; recovery never rebuilds it silently.
 
+### Shared immutable archives (19)
+
+With [S3](internal/artifact/s3.go), the local artifact directory is a
+disposable cache. The PostgreSQL journal binds to a credential-free hash of
+the endpoint, region, bucket and prefix. The prefix also carries the journal's
+storage identity. Without S3, shared filesystem deployments check a random
+volume marker: identical paths on different hosts need not share bytes.
+
+Agents get signed, one-minute GETs for the assigned input or 15-minute
+part PUTs for one staging upload. These bearer grants remain usable until
+expiry or the end of the multipart upload. Agents never receive the storage
+secret, and requests to object storage use a separate HTTP client. The
+[coordinator](internal/artifact/s3_objects.go) completes staging, streams
+the bytes through SHA-256 and checks length before copying that version
+into the final digest key with conditional completion. A competing writer
+must have published the same verified bytes. Transfer retries can request
+fresh staging grants without repeating the command. A cache validator
+avoids downloading unchanged objects; verification hashes authoritative
+bytes even if a cached copy exists.
+
+[Offline collection](internal/maintenance/remote.go) inventories canonical
+objects and marks journal roots in temporary tables before deleting anything.
+It refuses unreconciled submissions and checks the ETag on each delete.
+An ETag can recur when identical content is published again. To prevent a
+late delete from removing newly referenced bytes, the collector commits a
+promotion interlock before issuing deletes and releases it only after all
+have succeeded. An ambiguous outcome requires [operator recovery](deploy/README.md#offline-verification-and-cleanup).
+
 ## Storage lifecycle (14)
 
-[Maintenance](internal/maintenance) uses the instance's existing SQLite file
+[Local maintenance](internal/maintenance) uses the instance's existing SQLite file
 and artifact directory. A pass has its own single-connection SQLite handle
 with file-backed temporary tables. It needs no scheduler slot or VM.
 `serve` starts a cancellable loop only when a duration is configured. The
@@ -1622,10 +1718,65 @@ Individual pairs varied more than these median changes. Median allocations
 per operation differed by at most one. `go build -trimpath -ldflags '-s -w'`
 grew from 29,667,591 to 29,696,263 bytes (+28 KiB).
 
-### Future work
+### Milestone 19: Shared infrastructure
 
-Optional production infrastructure such as PostgreSQL coordination and
-S3-compatible artifact storage can sit behind the same contracts later.
+The [fleet test](cmd/nebula/ha_fleet_test.go) uses two coordinator processes,
+an agent with one slot and PostgreSQL. It cuts the leader after the first
+command writes a marker and two queued IDs are acknowledged. The standby
+must promote within ten seconds, adopt the same authorization and finish
+all three commands with one start and one finish each. The paused variant
+resumes the old process and requires it to reject a submission. Separate
+[driver tests](internal/postgres/postgres_test.go) hold open a transaction
+and `RETURNING` rows to exercise promotion exclusion and stale commits.
+
+Independent loopback drills used PostgreSQL 16, SeaweedFS 4.48, TLS with
+agent client certificates, two coordinators and two agents. A child ran a
+gated C build on one agent. The second fetched the executable from S3,
+ran it and returned a new archive. Times below measure fault injection to
+the successor's successful `/leaderz` response, not job completion.
+
+| Fault during the command | Ready successor |
+| --- | ---: |
+| Stop leader with zero drain grace | 0.76 s |
+| Kill leader | 4.71 s |
+| Disconnect leader from PostgreSQL | 4.70 s |
+| Pause leader, resume after promotion | 4.78 s |
+| Kill leader and primary, promote synchronous standby | 5.02 s |
+
+All five builds finished. The external marker showed one start per build;
+the downloaded result matched both its SHA-256 digest and expected contents.
+The crash case held the command past its original 30-second lease. On the
+promoted database the parent, child and signal-driven run all had terminal
+events, two exports remained and the submission queue was empty. Retrying
+the acknowledged event returned the original receipt. These are bounded
+observations, not a latency guarantee or exactly-once external effects.
+
+The [S3 integration test](internal/artifact/s3_endpoint_test.go) checked
+multipart uploads, conditional publication, cold and warm reads and stale
+delete rejection. An offline collection removed a 12-byte orphan and
+verified all retained objects. [Fault tests](internal/maintenance/remote_test.go)
+covered a foreign owner, wrong volume, missing and corrupt exports, live
+roots and election exclusion after an ambiguous delete. The dashboard
+showed a real epoch change; the infrastructure view fit 1440, 390 and
+320 pixel viewports with both detail panels expanded.
+
+Against milestone 18 (`3b99bc8`), six pairs used the same single-processor,
+720 ms, alternating-core method as above. Times are sample medians. The
+final column is the median change within pairs.
+
+| Workload | Before | After | Paired change |
+| --- | ---: | ---: | ---: |
+| Compile | 6.741 ms | 6.686 ms | −0.18% |
+| Start a VM | 319.6 µs | 318.4 µs | +0.22% |
+| 100 sequential steps, in memory | 9.392 ms | 9.357 ms | −0.99% |
+| 1,000 parallel steps, in memory | 71.22 ms | 71.57 ms | −0.09% |
+
+Median allocations differed by at most one. A stripped native build with
+`-trimpath -buildvcs=false` grew from 29,696,263 to 30,712,071 bytes
+(+992 KiB). The static self-build produced a 30,580,896-byte Linux amd64
+CLI and a matching SDK tarball, both byte-identical to the bootstrap build.
+
+### Acceptance scenarios
 
 Use these five scenarios as acceptance criteria:
 

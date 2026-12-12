@@ -9,6 +9,7 @@ and dispatches named steps. Only the steps have access to host I/O.
 [publish and launch pipelines from a browser](#manage-pipelines-from-the-dashboard),
 [split a workflow into child runs](#when-to-use-child-runs),
 resume workflows across restarts, schedule work across agents,
+[fail over between coordinators](#run-a-high-availability-coordinator),
 [compare run performance](#inspect-performance-and-telemetry) and
 [manage local storage](#manage-storage). See the
 [architecture](ARCHITECTURE.md) for the execution model.
@@ -216,7 +217,7 @@ build must use exactly the same application inputs.
   pipeline blocks new launches and leaves existing runs intact.
 - Grant access to named users, teams or service accounts as described below.
   Administrator-only launch overrides include replaying saved parameters,
-  which are retained privately in SQLite even without previews.
+  which are retained privately in the journal even without previews.
 
 The HTTP equivalents are `GET /api/pipelines`, `GET /api/pipelines/{project}/{key}`
 and `POST /api/pipelines/{project}/{key}/run`. Send `X-Nebula-Action: schedule`
@@ -437,7 +438,7 @@ curl "$HOOK_URL" -H "Authorization: Bearer $RELEASE_KEY" \
 
 For HMAC, send `X-Nebula-Signature: sha256=<hex>` computed with HMAC-SHA256
 over the exact request bytes. A hook accepts up to 1 MiB of UTF-8 JSON.
-HTTP 202 returns a `deliveryId` after the SQLite commit. Reusing an
+HTTP 202 returns a `deliveryId` after the database commit. Reusing an
 `Idempotency-Key` on the same trigger returns the original ID and increments
 the duplicate count. Without a key, each generic request is a new delivery.
 
@@ -1221,7 +1222,7 @@ and exposes normalized requests on `trace[i].scheduling`.
 
 ### Add an agent
 
-Upgrade the coordinator and agents together. Agent protocol **v4** sends
+Upgrade the coordinator and agents together. Agent protocol **v5** sends
 command inputs only at authorized start and scopes artifact transfers to
 that assignment. Offers still carry the pinned execution environment.
 
@@ -1324,8 +1325,8 @@ skips the grace period. Execution timeouts still apply. Allow extra time
 for process cleanup and journal commits after the grace period.
 
 Work still queued without execution authorization can resume on restart.
-Attempts still executing when grace expires are stopped and their
-outcomes recorded where possible. That can cancel a run or leave an
+In SQLite mode, attempts still executing when grace expires are stopped.
+Nebula records their outcomes where possible. That can cancel a run or leave an
 uncertain effect. Check the original ID before submitting anything again,
 especially if the client lost its response. To stop a particular run,
 use `nebula cancel RUN`.
@@ -1345,6 +1346,68 @@ Drains and queue pauses survive coordinator restarts.
 | Running but no progress | `nebula explain RUN` shows placement constraints. Check agent grants, paused queues, labels and capacity. |
 | A signal arrived but nothing resumed | Inspect `--tree` for the owning child, key and deadline. Check that the service has the original grants and access to the same database. |
 | Uncertain effect or missing artifact | Check the external system using the invocation's idempotency key. Run `nebula verify --db runs.db --artifacts objects` and follow the [recovery rules](#recover-an-interrupted-step). |
+
+## Run a high-availability coordinator
+
+`nebula run pipeline.ts` still works without any services. A single
+`serve --db` uses SQLite. For failover, run two or more copies of the same
+binary against one PostgreSQL primary. Clients and agents use one routed
+HTTPS address. The [deployment guide](deploy/README.md) includes Compose,
+systemd, Kubernetes, TLS, credential rotation and recovery procedures.
+
+Use the [named agent config](deploy/config.json), a dedicated PostgreSQL
+database and a fresh [S3 prefix](deploy/s3.json). Supply `NEBULA_TOKEN`,
+`BUILDER_TOKEN`, `NEBULA_POSTGRES_URL`, `NEBULA_S3_ACCESS_KEY` and
+`NEBULA_S3_SECRET_KEY` from the coordinator's environment. With temporary
+credentials also set `NEBULA_S3_SESSION_TOKEN`. Start this on each host,
+changing `west` to a unique replica name:
+
+```sh
+nebula serve --listen :7331 --postgres --replica west \
+  --config /etc/nebula/config.json --no-local-exec --allow-exec \
+  --s3-config /etc/nebula/s3.json --artifacts /var/cache/nebula \
+  --tls-cert /etc/nebula/tls.crt --tls-key /etc/nebula/tls.key
+```
+
+Route traffic to the replica returning **204 on `GET /leaderz`**.
+`GET /livez` returns 204 on standbys too. A standby rejects application
+requests with 503 and `Retry-After`. Give `builder` its own persistent
+directory, `NEBULA_AGENT_TOKEN` matching `BUILDER_TOKEN`, and the same
+execution grant. To require client certificates on agent routes, add
+`--agent-ca FILE` to `serve` and `--tls-cert FILE --tls-key FILE` to `agent`.
+
+```sh
+nebula agent --name builder --dir /var/lib/nebula-agent \
+  --connect https://nebula.example.com:7331 --allow-exec
+
+# From a client with NEBULA_SERVER and credentials configured:
+nebula run --remote --id smoke-1 deploy/smoke.ts
+nebula cluster
+```
+
+- **Portable submissions.** Publish bundles or use `run --remote`. HA mode
+  requires `--no-local-exec` and an explicit `agents` map. Omit `--db`,
+  `--file`, `--source` and watched `--project` directories. Keep grants and
+  scheduling settings identical on every replica.
+- **Artifacts.** With `--s3-config`, `--artifacts` is a private disposable
+  cache. Both coordinators and agents must reach the bucket. Only the
+  coordinator needs S3 credentials. S3 also works with a single SQLite
+  coordinator. Without S3, PostgreSQL replicas that use artifacts must
+  mount the same durable volume at the same path. The volume marker and
+  S3 ownership marker belong in backups.
+- **Handoff.** A new leader restores permits before accepting work. A live
+  agent can continue an exact, unexpired authorization without another
+  start. It keeps commands running for up to 15 seconds after disconnect
+  and remains drained while handling adopted work. Set both `serve --timeout`
+  and `run --timeout` to cover the build and reconnection time. Unconfirmed
+  effects still follow the step's [recovery policy](#recover-an-interrupted-step);
+  mutable workspaces cannot move between sessions. Check the original ID
+  after a disconnect. External effects still need idempotency.
+- **Operations.** Open **Cluster → Infrastructure** for the current leader,
+  epoch, recent replicas, recovery, storage traffic and failovers. Use
+  [offline maintenance](deploy/README.md#offline-verification-and-cleanup)
+  for shared objects. Preserving acknowledged commits across database
+  failover requires synchronous replication and fencing the old primary.
 
 ## Test a pipeline in TypeScript
 
@@ -1704,7 +1767,7 @@ series; use distinct names for distinct units. In label keys, `_` becomes
 `__`, `.` becomes `_d` and `-` becomes `_h`. Overflow affects only export.
 No external service is contacted unless configured.
 
-The coordinator retains system gauge averages in SQLite at 5-second
+The coordinator retains system gauge averages in the database at 5-second
 resolution for 6 hours, then 1-minute for 7 days, hourly for 90 days and
 daily for a year. `nebula ui` can read these samples without a coordinator.
 Execution summaries and recorded observations follow run history.

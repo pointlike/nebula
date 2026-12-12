@@ -57,6 +57,14 @@ breaking development build requires a new database and republication from
 source. Never run two coordinators against a restored copy and the original
 with access to the same external effects.
 
+Milestone 19 uses **agent protocol v5** and changes the private attempt
+ledger, including in SQLite. Use fresh coordinator databases for this
+development build. The TypeScript SDK and standalone command line need no
+new services. For HA, keep one build across all replicas and agents. Follow
+the [deployment runbook](deploy/README.md#maintenance) for quiescing,
+upgrades, credential rotation and a matched PostgreSQL, S3 and agent restore.
+Record the agent epoch files with receipts; an agent rejects older epochs.
+
 The target for 1.0 is a versioned public SDK and CLI contract. Within a
 major version, preserve documented calls and commands, announce protocol
 changes with their required upgrade order, and require a tested migration
@@ -70,3 +78,25 @@ changes. Run `go vet ./...`, `go test -race ./...`, `go mod tidy -diff`
 and `npm run test:pack` in addition to the self-build. The
 [bounded workload](benchmarks/stability.md) and [real kernel build](examples/linux/README.md)
 are separate opt-in checks.
+
+### Shared backend checks
+
+The Go suite skips external services by default. To include them, point
+`NEBULA_TEST_POSTGRES` at a disposable PostgreSQL 14+ database with permission
+to create schemas. Supply `NEBULA_TEST_S3_ENDPOINT`, `NEBULA_TEST_S3_BUCKET`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, if needed, `AWS_REGION` and
+`AWS_SESSION_TOKEN` for a disposable bucket supporting conditional deletes.
+These are test settings, separate from the [service configuration](deploy/README.md#configuration-and-trust).
+
+```sh
+go test -race -count=1 -p 2 ./...
+```
+
+PostgreSQL tests use isolated schemas. On Unix, `TestPostgresHAFleet`
+kills or suspends a coordinator subprocess after a visible effect and
+checks the successor and the resumed stale process. `TestS3Endpoint` uses
+random prefixes under `nebula-tests/` and verifies real multipart transfers,
+conditional publication and conditional deletion. Review the
+[failure measurements](ARCHITECTURE.md#milestone-19-shared-infrastructure)
+and repeat the [deployment smoke test](deploy/README.md#verify-and-recover-service)
+through the intended load balancer before rollout.
