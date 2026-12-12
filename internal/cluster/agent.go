@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,10 +32,13 @@ type Agent struct {
 	Steps            engine.Registry
 	Workspace        func() *engine.Scope
 	Logs             io.Writer
+	Client           *http.Client
 
 	mu      sync.Mutex
 	conn    *link
 	session string
+	epoch   int64
+	expiry  *time.Timer
 	jobs    map[string]*task
 	scopes  map[scopeKey]*workspace
 	wg      sync.WaitGroup
@@ -56,8 +60,30 @@ type task struct {
 	unspooled bool
 }
 
+var errEpochStore = errors.New("cannot persist coordinator epoch")
+
+func (j *task) running() bool {
+	if j.done == nil {
+		return false
+	}
+	select {
+	case <-j.done:
+		return false
+	default:
+		return true
+	}
+}
+
 func (a *Agent) Run(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Join(a.Dir, "receipts"), 0700); err != nil {
+		return err
+	}
+	if data, err := os.ReadFile(filepath.Join(a.Dir, "epoch")); err == nil {
+		a.epoch, err = strconv.ParseInt(string(data), 10, 64)
+		if err != nil || a.epoch <= 0 {
+			return errors.New("invalid agent epoch")
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 	a.session = token()
@@ -74,14 +100,20 @@ func (a *Agent) Run(ctx context.Context) error {
 		hdr.Set("Authorization", "Bearer "+a.Key)
 		hdr.Set(agentHeader, a.Info.ID)
 		dial, cancel := context.WithTimeout(ctx, heartbeat)
-		ws, resp, err := websocket.Dial(dial, a.Server+"/api/agent", &websocket.DialOptions{HTTPClient: agentClient, HTTPHeader: hdr})
+		ws, resp, err := websocket.Dial(dial, a.Server+"/api/agent", &websocket.DialOptions{HTTPClient: a.client(), HTTPHeader: hdr})
 		cancel()
 		if err == nil {
 			connected := false
 			err = a.sessionLoop(ctx, ws, &connected)
+			if errors.Is(err, errEpochStore) {
+				return err
+			}
 			if connected {
 				backoff = 200 * time.Millisecond
 				disconnected = time.Now()
+				if a.epoch > 0 {
+					a.expireDisconnected()
+				}
 			}
 		} else if resp != nil && (resp.StatusCode/100 == 3 || resp.StatusCode == 401 || resp.StatusCode == 403) {
 			return fmt.Errorf("agent enrollment: %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
@@ -105,15 +137,39 @@ func (a *Agent) Run(ctx context.Context) error {
 	return nil
 }
 
-// A brief transport outage is not an execution cancellation. A lost session
-// does end all processes and invalidates every mutable workspace.
-func (a *Agent) clear() {
+// A stalled dial or registration must not extend disconnected execution.
+// The timer is disarmed only by a welcome from an eligible leader.
+func (a *Agent) expireDisconnected() {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	var timer *time.Timer
+	timer = time.AfterFunc(lease/2, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if timer == a.expiry {
+			a.cancelJobs()
+		}
+	})
+	a.expiry = timer
+}
+
+func (a *Agent) cancelJobs() {
+	if a.expiry != nil {
+		a.expiry.Stop()
+		a.expiry = nil
+	}
 	for _, j := range a.jobs {
 		if j.cancel != nil {
 			j.cancel()
 		}
 	}
+}
+
+// A brief transport outage is not an execution cancellation. A lost session
+// does end all processes and invalidates every mutable workspace.
+func (a *Agent) clear() {
+	a.mu.Lock()
+	a.cancelJobs()
 	a.mu.Unlock()
 	a.wg.Wait()
 	a.mu.Lock()
@@ -125,29 +181,73 @@ func (a *Agent) clear() {
 	clear(a.jobs)
 }
 
+// A new leader names the exact live tasks it has adopted. A mutable scope
+// is never transferred. Close old scopes after their owners have stopped,
+// before the new registration can admit work. Receipts survive independently.
+func (a *Agent) retain(tokens []string) {
+	keep := make(map[string]bool, len(tokens))
+	for _, id := range tokens {
+		keep[id] = true
+	}
+	a.mu.Lock()
+	var stopped []<-chan struct{}
+	for id, j := range a.jobs {
+		if j.offer.Scope == 0 && keep[id] {
+			continue
+		}
+		if j.running() {
+			j.cancel()
+			stopped = append(stopped, j.done)
+		}
+	}
+	a.mu.Unlock()
+	for _, done := range stopped {
+		<-done
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, j := range a.jobs {
+		if !j.running() && !j.unspooled {
+			delete(a.jobs, id)
+		}
+	}
+	for _, s := range a.scopes {
+		s.Close()
+	}
+	clear(a.scopes)
+}
+
 func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *bool) error {
-	l := connect(ctx, ws)
+	l := connect(ctx, ws, 0, nil)
 	defer l.stop()
 	a.mu.Lock()
 	var active []string
 	for token, j := range a.jobs {
-		if j.cancel != nil {
+		if j.running() {
 			active = append(active, token)
 		}
 	}
 	a.mu.Unlock()
 	info := a.Info
-	l.send(frame{Type: "register", Version: protocol, Agent: &info, Session: a.session, Tokens: active})
+	l.send(frame{Type: "register", Version: protocol, Epoch: a.epoch, Agent: &info, Session: a.session, Tokens: active})
 	welcome, err := l.read()
 	if err != nil {
 		return err
 	}
-	if welcome.Type != "welcome" || welcome.Version != protocol {
+	if welcome.Type != "welcome" || welcome.Version != protocol || welcome.Epoch < a.epoch ||
+		welcome.Resume && welcome.Epoch != a.epoch {
 		return fmt.Errorf("registration rejected: %s", welcome.Error)
 	}
-	*connected = true
+	if welcome.Epoch > a.epoch {
+		if err := spool(filepath.Join(a.Dir, "epoch"), []byte(strconv.FormatInt(welcome.Epoch, 10))); err != nil {
+			return fmt.Errorf("%w: %v", errEpochStore, err)
+		}
+		a.epoch = welcome.Epoch
+	}
 	a.Info.Pool = welcome.Pool
-	if !welcome.Resume {
+	if !welcome.Resume && a.epoch > 0 {
+		a.retain(welcome.Tokens)
+	} else if !welcome.Resume {
 		// A replacement coordinator has no live reservation for old tasks.
 		// Finish those before advertising free capacity; never reuse their scopes.
 		timer := time.AfterFunc(lease/2, func() {
@@ -163,9 +263,15 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		timer.Stop()
 		a.clear()
 	}
-	l.send(frame{Type: "ready"})
-	fmt.Fprintf(a.Logs, "Agent %s connected to %s\n", a.Info.ID, a.Server)
+	if !l.send(frame{Type: "ready", Epoch: a.epoch}) {
+		return errors.New("agent registration interrupted")
+	}
+	*connected = true
 	a.mu.Lock()
+	if a.expiry != nil {
+		a.expiry.Stop()
+		a.expiry = nil
+	}
 	a.conn = l
 	for id, j := range a.jobs {
 		if j.unspooled {
@@ -173,6 +279,7 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		}
 	}
 	a.mu.Unlock()
+	fmt.Fprintf(a.Logs, "Agent %s connected to %s\n", a.Info.ID, a.Server)
 	defer func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -212,6 +319,9 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		m, err := l.read()
 		if err != nil {
 			return err
+		}
+		if m.Epoch != a.epoch {
+			return errors.New("coordinator epoch changed on an established connection")
 		}
 		if m.Type == "heartbeat" {
 			continue
@@ -253,8 +363,10 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 				delete(a.jobs, m.Token)
 			}
 		case "ack":
-			delete(a.jobs, m.Token)
-			os.Remove(a.path(m.Token))
+			if j == nil || !j.running() {
+				delete(a.jobs, m.Token)
+				os.Remove(a.path(m.Token))
+			}
 		case "close":
 			key := scopeKey{m.Run, m.Scope}
 			var pending []<-chan struct{}
@@ -408,7 +520,6 @@ func (a *Agent) execute(ctx context.Context, job *task, input json.RawMessage) {
 	if err == nil {
 		err = spool(a.path(m.Token), data)
 	}
-	close(job.done)
 	if err != nil {
 		// A failed rename can include the execution token in its destination.
 		fmt.Fprintf(a.Logs, "cannot preserve completion: %s\n", strings.ReplaceAll(err.Error(), m.Token, "[redacted]"))
@@ -418,6 +529,7 @@ func (a *Agent) execute(ctx context.Context, job *task, input json.RawMessage) {
 	}
 	a.mu.Lock()
 	job.unspooled = err != nil
+	close(job.done)
 	l := a.conn
 	a.mu.Unlock()
 	if l != nil {

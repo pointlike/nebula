@@ -24,6 +24,9 @@ type Hub struct {
 	Ledger    *Ledger
 	History   engine.History
 	Verify    func(context.Context, string, json.RawMessage) error
+	// Set together before serving. The epoch is immutable for this hub.
+	Epoch     int64
+	Authority func() bool
 	mu        sync.Mutex
 	peers     map[string]*peer
 	drained   map[string]bool
@@ -36,6 +39,8 @@ type peer struct {
 	conn         *link
 	generation   string
 	registered   bool
+	ready        bool
+	adopted      int
 	draining     []string
 	disconnected *time.Timer
 	expired      chan struct{}
@@ -52,16 +57,22 @@ type offer struct {
 	verified bool
 	log      func(string, string)
 	live     *LiveUsage
+	recovery *missing
 }
 
 func NewHub(s *scheduler.Scheduler, ledger *Ledger, h engine.History) *Hub {
 	return &Hub{Scheduler: s, Ledger: ledger, History: h, peers: map[string]*peer{}, drained: map[string]bool{}, owners: map[scopeKey]*peer{}, missing: map[string]*missing{}}
 }
 
+func (h *Hub) current() bool {
+	return h.Epoch == 0 || h.Authority != nil && h.Authority()
+}
+
 func (h *Hub) Drain(id string, drain bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if err := h.Scheduler.Drain(id, drain); err != nil {
+	p := h.peers[id]
+	if err := h.Scheduler.Drain(id, drain || p != nil && (!p.ready || p.adopted > 0)); err != nil {
 		return err
 	}
 	h.drained[id] = drain
@@ -69,14 +80,20 @@ func (h *Hub) Drain(id string, drain bool) error {
 }
 
 func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, allowed []string) {
+	if !h.current() {
+		http.Error(w, "coordinator unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
-	l := connect(r.Context(), ws)
+	l := connect(r.Context(), ws, h.Epoch, h.Authority)
 	defer l.stop()
 	hello, err := l.read()
-	if err != nil || hello.Type != "register" || hello.Version != protocol || hello.Agent == nil || !validToken(hello.Session) {
+	if err != nil || hello.Type != "register" || hello.Agent == nil || !validToken(hello.Session) ||
+		hello.Version != protocol ||
+		hello.Epoch < 0 || hello.Epoch > h.Epoch || !h.current() {
 		return
 	}
 	a := *hello.Agent
@@ -104,24 +121,35 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		p.disconnected.Stop()
 		p.disconnected = nil
 	}
-	l.send(frame{Type: "welcome", Version: protocol, Resume: resume, Pool: a.Pool})
 	h.mu.Unlock()
 	defer h.detach(p, l)
+	welcome := frame{Type: "welcome", Version: hello.Version, Resume: resume, Pool: a.Pool}
+	if h.Epoch > 0 && !resume && len(hello.Tokens) != 0 {
+		welcome.Tokens, err = h.adopt(l.ctx, p, a.Handlers, hello.Tokens)
+		if err != nil {
+			return
+		}
+	}
+	if !l.send(welcome) {
+		return
+	}
 	renewed := time.Now()
 	ready, err := l.read()
-	if err != nil || ready.Type != "ready" {
+	if err != nil || ready.Type != "ready" || ready.Epoch != h.Epoch || !h.current() {
 		return
 	}
 	h.mu.Lock()
+	p.draining = nil
 	if !resume {
-		p.draining = nil
-		if err := h.Scheduler.RegisterDrained(a, h.drained[a.ID]); err != nil {
+		if err := h.Scheduler.RegisterDrained(a, h.drained[a.ID] || p.adopted > 0); err != nil {
 			h.mu.Unlock()
 			return
 		}
 		p.registered = true
-	} else {
-		p.draining = nil
+	}
+	// A cancellation can race the first adoption handshake as well as a
+	// same-session reconnect. The agent replays receipts before probing.
+	if resume || p.adopted > 0 {
 		known := make(map[string]bool, len(hello.Tokens))
 		for _, id := range hello.Tokens {
 			known[id] = true
@@ -139,6 +167,8 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 				l.send(frame{Type: "cancel", Token: id})
 			}
 		}
+	}
+	if resume {
 		// If cancellation outlasted the coordinator's wait for a
 		// response, stop the orphan before taking on more work.
 		for _, id := range hello.Tokens {
@@ -148,10 +178,14 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 			}
 		}
 	}
-	h.Scheduler.Drain(a.ID, h.drained[a.ID])
+	p.ready = true
+	h.Scheduler.Drain(a.ID, h.drained[a.ID] || p.adopted > 0)
 	h.mu.Unlock()
 	for {
 		m, err := l.read()
+		if !h.current() {
+			return
+		}
 		if err != nil {
 			// A receipt with an undecodable field is still evidence for
 			// its token. Do not turn it into absence at lease expiry.
@@ -165,10 +199,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 			}
 		}
 		if time.Since(renewed) >= heartbeat {
-			h.mu.Lock()
-			busy := len(p.pending) > 0
-			h.mu.Unlock()
-			if busy && h.Ledger.renew(r.Context(), p.generation) != nil {
+			if err := h.renew(l.ctx, p); err != nil {
 				h.noteFault(p)
 				return
 			}
@@ -186,11 +217,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		}
 		h.mu.Lock()
 		o := p.pending[m.Token]
-		if missing := h.missing[m.Token]; missing != nil && m.Type == "completed" && missing.agent == p.id && time.Now().Before(missing.expires) {
-			select {
-			case missing.result <- m.completion():
-			default:
-			}
+		if h.receiveMissing(p, m, o) {
 			h.mu.Unlock()
 			continue
 		}
@@ -218,7 +245,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		}
 		h.mu.Unlock()
 		if o == nil && m.Type == "completed" && m.Outcome != nil {
-			// A previous connection may have lost the ACK after SQLite committed.
+			// A previous connection may have lost the ACK after commit.
 			if h.Ledger.acknowledged(r.Context(), p.id, m.Token, h.History) {
 				l.send(frame{Type: "ack", Token: m.Token})
 			}
@@ -250,6 +277,7 @@ func (h *Hub) detach(p *peer, l *link) {
 		return
 	}
 	p.conn = nil
+	p.ready = false
 	h.Scheduler.Drain(p.id, true)
 	var timer *time.Timer
 	timer = time.AfterFunc(lease, func() {
@@ -269,7 +297,7 @@ func (h *Hub) request(ctx context.Context, p *peer, m frame) (*offer, error) {
 	h.mu.Lock()
 	l := p.conn
 	o.link = l
-	if l == nil || !l.send(m) {
+	if l == nil || p.adopted > 0 || h.Epoch > 0 && !p.ready || !l.send(m) {
 		if h.peers[p.id] == p {
 			h.Scheduler.Drain(p.id, true)
 		}
@@ -354,7 +382,10 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		}
 	}
 	start := func(ctx context.Context, _ json.RawMessage) (engine.Result, error) {
-		if err := h.Ledger.authorize(ctx, id, p.generation, a); err != nil {
+		if !h.current() {
+			return engine.Result{}, engine.ErrIndeterminate
+		}
+		if err := h.Ledger.authorizeGrant(ctx, id, p.generation, a, archives); err != nil {
 			return engine.Result{}, fmt.Errorf("%w: %v", engine.ErrIndeterminate, err)
 		}
 		m := frame{Type: "start", Token: id, Input: a.Input, TraceParent: local.TraceParent(ctx)}
@@ -363,6 +394,9 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		// the offer. Only the accepting link can receive the command input.
 		if p.pending[id] != o || p.conn != o.link || ctx.Err() != nil || !p.conn.send(m) {
 			h.mu.Unlock()
+			if !h.current() {
+				return engine.Result{}, engine.ErrIndeterminate
+			}
 			return engine.Result{}, lostOutcome(ctx)
 		}
 		o.started, o.archives = true, archives
@@ -389,6 +423,9 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 				}
 			}
 		case <-ctx.Done():
+			if !h.current() || h.Epoch > 0 && context.Cause(ctx) == engine.ErrShutdown {
+				return engine.Result{}, engine.ErrIndeterminate
+			}
 			h.mu.Lock()
 			o.stopping = true
 			if p.conn != nil {

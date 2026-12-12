@@ -1,12 +1,11 @@
 package cluster
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"strconv"
+	"sync"
 
 	"nebula/internal/artifact"
 )
@@ -37,6 +36,7 @@ func InputDigest(handler string, input json.RawMessage) string {
 type archiveGrant struct {
 	input  string
 	upload bool
+	output *archiveWrite
 }
 
 // Derive access from the assigned command, never an agent's description of it.
@@ -58,32 +58,51 @@ func grantArchives(handler string, input json.RawMessage) archiveGrant {
 	}
 }
 
+// The control and relay paths share one authenticated route. Only the
+// coordinator creates, completes or aborts an upload. A retry may replace an
+// interrupted upload but cannot change the reserved digest or size.
+const (
+	transferHeader = "X-Nebula-Transfer"
+	sizeHeader     = "X-Nebula-Size"
+)
+
+type archiveWrite struct {
+	ref     artifact.Ref
+	mu      sync.Mutex
+	staging *artifact.Upload
+	done    bool
+}
+
 // A peer owns its running attempts across brief socket outages. Lease expiry
 // removes the peer; a replacement with the same name inherits no offers.
-func (h *Hub) allowArchive(agent, attempt, method, digest string) bool {
-	if agent == "" || attempt == "" || digest == "" {
-		return false
+func (h *Hub) allowArchive(r *http.Request, ref artifact.Ref) (*archiveWrite, bool) {
+	agent, attempt := r.Header.Get(agentHeader), r.Header.Get(attemptHeader)
+	if agent == "" || attempt == "" || ref.Digest == "" {
+		return nil, false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	p := h.peers[agent]
 	if p == nil || !p.registered {
-		return false
+		return nil, false
 	}
 	o := p.pending[attempt]
 	if o == nil || !o.started || o.stopping || o.faulted {
-		return false
+		return nil, false
 	}
-	if method == http.MethodGet {
-		return digest == o.archives.input
+	g := &o.archives
+	if r.Method == http.MethodGet {
+		return nil, ref.Digest == g.input
 	}
-	if method == http.MethodPut && o.archives.upload {
-		// Each attempt produces at most one tree. Reserve it before reading
-		// the body so parallel requests cannot publish additional objects.
-		o.archives.upload = false
-		return true
+	if !g.upload {
+		return nil, false
 	}
-	return false
+	if g.output == nil {
+		g.output = &archiveWrite{ref: ref}
+	} else if g.output.ref != ref || r.Header.Get(transferHeader) == "" {
+		return nil, false
+	}
+	return g.output, true
 }
 
 // Archives expects the caller to authenticate X-Nebula-Agent and hold the
@@ -95,13 +114,36 @@ func (h *Hub) Archives(store *artifact.Store) http.HandlerFunc {
 			http.Error(w, "GET or PUT required", http.StatusMethodNotAllowed)
 			return
 		}
-		digest := r.PathValue("digest")
-		if !h.allowArchive(r.Header.Get(agentHeader), r.Header.Get(attemptHeader), r.Method, digest) {
+		if !h.current() {
+			http.Error(w, "coordinator unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		mode := r.Header.Get(transferHeader)
+		ref := artifact.Ref{Kind: "tree", Digest: r.PathValue("digest"), Size: r.ContentLength}
+		if r.Method == http.MethodPut && mode != "" {
+			n, err := strconv.ParseInt(r.Header.Get(sizeHeader), 10, 64)
+			if err != nil || n < 0 {
+				http.Error(w, "invalid archive size", http.StatusBadRequest)
+				return
+			}
+			ref.Size = n
+		}
+		out, ok := h.allowArchive(r, ref)
+		if !ok {
 			http.Error(w, "artifact access denied", http.StatusForbidden)
 			return
 		}
 		if r.Method == http.MethodGet {
-			f, err := store.Archive(digest)
+			if mode == "direct" && store.Remote() {
+				target, err := store.DownloadURL(ref.Digest)
+				if err != nil {
+					http.NotFound(w, r)
+					return
+				}
+				sendGrant(w, []string{target})
+				return
+			}
+			f, err := store.ArchiveContext(r.Context(), ref.Digest)
 			if err != nil {
 				http.NotFound(w, r)
 				return
@@ -111,48 +153,98 @@ func (h *Hub) Archives(store *artifact.Store) http.HandlerFunc {
 			io.Copy(w, f)
 			return
 		}
-		ref := artifact.Ref{Kind: "tree", Digest: digest, Size: r.ContentLength}
-		if err := store.Receive(r.Context(), ref, r.Body); err != nil {
-			http.Error(w, "invalid archive", http.StatusBadRequest)
+
+		if !out.mu.TryLock() {
+			http.Error(w, "upload busy", http.StatusConflict)
 			return
 		}
+		defer out.mu.Unlock()
+		if out.done {
+			w.Header().Set(transferHeader, "complete")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		switch {
+		case mode == "begin" && !store.Remote():
+			w.Header().Set(transferHeader, "relay")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case mode == "" || mode == "relay" && !store.Remote():
+			if err := store.Receive(r.Context(), ref, r.Body); err != nil {
+				http.Error(w, "invalid archive", http.StatusBadRequest)
+				return
+			}
+		case mode == "begin":
+			out.abort()
+			u, targets, err := store.BeginUpload(r.Context(), ref)
+			if err != nil {
+				uploadFailure(w, err)
+				return
+			}
+			out.staging = u
+			// Issuing many part grants can outlive the offer or term.
+			if current, ok := h.allowArchive(r, ref); !ok || current != out || !h.current() {
+				out.abort()
+				http.Error(w, "upload revoked", http.StatusForbidden)
+				return
+			}
+			if err := sendGrant(w, targets); err != nil {
+				out.abort()
+			}
+			return
+		case mode == "commit":
+			if out.staging == nil {
+				// A newly adopted attempt needs a fresh staging upload.
+				http.Error(w, "restart upload", http.StatusConflict)
+				return
+			}
+			u := out.staging
+			out.staging = nil
+			var tags []string
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&tags); err != nil {
+				u.Abort()
+				http.Error(w, "invalid upload", http.StatusBadRequest)
+				return
+			}
+			if current, ok := h.allowArchive(r, ref); !ok || current != out || !h.current() {
+				u.Abort()
+				http.Error(w, "upload revoked", http.StatusForbidden)
+				return
+			}
+			if err := u.Commit(r.Context(), tags); err != nil {
+				uploadFailure(w, err)
+				return
+			}
+		case mode == "abort":
+			out.abort()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		default:
+			http.Error(w, "unsupported transfer", http.StatusBadRequest)
+			return
+		}
+		out.done = true
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func (a *Agent) transfer(ctx context.Context, attempt string, ref artifact.Ref, upload bool) error {
-	var body io.Reader
-	method := http.MethodGet
-	if upload {
-		f, err := a.Store.Archive(ref.Digest)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		body, method = f, http.MethodPut
-	} else if a.Store.Verify(ctx, ref) == nil {
-		return nil
+func uploadFailure(w http.ResponseWriter, err error) {
+	code := http.StatusBadRequest
+	if artifact.Interrupted(err) {
+		code = http.StatusBadGateway
 	}
-	req, err := http.NewRequestWithContext(ctx, method, a.Server+"/api/artifacts/"+url.PathEscape(ref.Digest), body)
-	if err != nil {
-		return err
+	http.Error(w, "upload failed", code)
+}
+
+func (out *archiveWrite) abort() {
+	if out.staging != nil {
+		out.staging.Abort()
+		out.staging = nil
 	}
-	if upload {
-		req.ContentLength = ref.Size
-	}
-	req.Header.Set("Authorization", "Bearer "+a.Key)
-	req.Header.Set(agentHeader, a.Info.ID)
-	req.Header.Set(attemptHeader, attempt)
-	resp, err := agentClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("artifact %s: HTTP %d", method, resp.StatusCode)
-	}
-	if upload {
-		return nil
-	}
-	return a.Store.Receive(ctx, ref, resp.Body)
+}
+
+func sendGrant(w http.ResponseWriter, targets []string) error {
+	w.Header().Set(transferHeader, "direct")
+	w.Header().Set("Content-Type", "application/json")
+	return json.NewEncoder(w).Encode(targets)
 }

@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,16 +13,21 @@ import (
 )
 
 // During startup only, bind unfinished remote authorizations to the exact
-// receipts we're willing to accept. This table is populated before listening;
-// a new registration cannot extend the previous owner's deadline.
+// receipts we're willing to accept. Only a fenced adoption can extend that
+// deadline. Arrival, expiry and renewal are serialized under the hub lock.
 type missing struct {
-	run     string
-	agent   string
-	expires time.Time
-	result  chan outcome
-	claimed bool
-	faulted bool
-	release func()
+	run        string
+	agent      string
+	handler    string
+	invocation engine.ID
+	attempt    int
+	expires    time.Time
+	expiry     *time.Timer
+	result     chan outcome
+	claimed    bool
+	received   bool
+	faulted    bool
+	release    func()
 }
 
 func (h *Hub) Expect(ctx context.Context, run string, trace engine.Trace) error {
@@ -41,7 +47,10 @@ func (h *Hub) Expect(ctx context.Context, run string, trace engine.Trace) error 
 		}
 		// Even an already expired token is consumed only once. It needs
 		// neither a permit nor a channel for late receipts.
-		m := &missing{run: run, agent: n.Agent, expires: expires}
+		m := &missing{
+			run: run, agent: n.Agent, expires: expires,
+			handler: cmp.Or(n.Handler, n.Name), invocation: n.ID, attempt: n.Attempts,
+		}
 		if time.Now().Before(expires) {
 			m.result = make(chan outcome, 1)
 		}
@@ -84,8 +93,14 @@ func (h *Hub) EndRecovery(run string) {
 }
 
 func (h *Hub) forgetMissing(id string, m *missing) {
+	if h.missing[id] != m {
+		return
+	}
+	h.stopAdoption(id, m)
 	delete(h.missing, id)
-	if m.release != nil {
+	// An unconfirmed cancellation retains its permit until termination
+	// or lease expiry, whichever arrives first.
+	if m.release != nil && m.expiry == nil {
 		m.release()
 	}
 }
@@ -93,7 +108,7 @@ func (h *Hub) forgetMissing(id string, m *missing) {
 // Reconcile never sends a start or even an offer. Only an absent receipt
 // without a remaining owner can be classified as transport loss.
 func (h *Hub) Reconcile(ctx context.Context, run string, n engine.Node) (engine.Receipt, error) {
-	if n.Status != engine.Dispatched || n.Agent == "" || n.Agent == "local" || n.ID <= 0 || n.Attempts <= 0 {
+	if n.Status != engine.Dispatched || n.Agent == "" || n.Agent == "local" || n.ID <= 0 || n.Attempts <= 0 || !h.current() {
 		return engine.Receipt{}, engine.ErrIndeterminate
 	}
 	id, expires, err := h.Ledger.lookup(ctx, run, n)
@@ -106,46 +121,28 @@ func (h *Hub) Reconcile(ctx context.Context, run string, n engine.Node) (engine.
 	}
 	h.mu.Lock()
 	m := h.missing[id]
-	if m == nil || m.claimed || m.agent != n.Agent || m.run != run {
+	if m == nil || m.claimed || m.agent != n.Agent || m.run != run || m.invocation != n.ID ||
+		m.attempt != n.Attempts || m.handler != cmp.Or(n.Handler, n.Name) {
 		h.mu.Unlock()
 		return engine.Receipt{}, engine.ErrIndeterminate
 	}
 	if m.result == nil {
 		defer h.mu.Unlock()
 		h.forgetMissing(id, m)
+		if m.faulted {
+			return engine.Receipt{}, engine.ErrIndeterminate
+		}
 		return engine.Receipt{}, h.missingOutcome(ctx, n.Agent, id, expires)
 	}
 	m.claimed = true
+	expires = m.expires
 	h.mu.Unlock()
 	defer func() { h.mu.Lock(); h.forgetMissing(id, m); h.mu.Unlock() }()
-	timer := time.NewTimer(time.Until(m.expires))
-	defer timer.Stop()
-	var o outcome
-	select {
-	case <-ctx.Done():
-		return engine.Receipt{}, engine.ErrIndeterminate
-	case o = <-m.result:
-	case <-timer.C:
-		// Arrival under the hub lock, not the order in which the engine
-		// reconciles siblings, determines whether a receipt was on time.
-		h.mu.Lock()
-		select {
-		case o = <-m.result:
-		default:
-			if !m.faulted {
-				err = h.missingOutcome(ctx, n.Agent, id, expires)
-			}
-		}
-		h.mu.Unlock()
-		if err != nil {
-			return engine.Receipt{}, err
-		}
+	o, err := h.waitReceipt(ctx, id, m, expires)
+	if err != nil {
+		return engine.Receipt{}, err
 	}
-	handler := n.Handler
-	if handler == "" {
-		handler = n.Name
-	}
-	result, err := h.decodeReceipt(ctx, id, handler, o)
+	result, err := h.decodeReceipt(ctx, id, m.handler, o)
 	if errors.Is(err, engine.ErrIndeterminate) {
 		return engine.Receipt{}, err
 	}
@@ -158,11 +155,62 @@ func (h *Hub) Reconcile(ctx context.Context, run string, n engine.Node) (engine.
 	}}, nil
 }
 
+func (h *Hub) waitReceipt(ctx context.Context, id string, m *missing, expires time.Time) (outcome, error) {
+	timer := time.NewTimer(time.Until(expires))
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			h.mu.Lock()
+			stopping := h.stopAdoption(id, m)
+			h.mu.Unlock()
+			if stopping {
+				select {
+				case o := <-m.result:
+					return o, nil
+				case <-time.After(heartbeat):
+				}
+			}
+			return outcome{}, engine.ErrIndeterminate
+		case o := <-m.result:
+			return o, nil
+		case <-timer.C:
+		}
+		h.mu.Lock()
+		// An adopted lease can outlive any number of previous deadlines.
+		// No timer resets, channel sends or goroutines on the heartbeat path.
+		if time.Now().Before(m.expires) {
+			timer.Reset(time.Until(m.expires))
+			h.mu.Unlock()
+			continue
+		}
+		// A receipt delivered before expiry wins, even when the owner
+		// was reconciling a different sibling at the time.
+		select {
+		case o := <-m.result:
+			h.mu.Unlock()
+			return o, nil
+		default:
+		}
+		err := engine.ErrIndeterminate
+		if p := h.peers[m.agent]; p != nil && p.conn == nil {
+			if o := p.pending[id]; o != nil && o.recovery == m {
+				h.releaseAdoption(p, id)
+			}
+		}
+		if !m.faulted && h.missing[id] == m {
+			err = h.missingOutcome(ctx, m.agent, id, m.expires)
+		}
+		h.mu.Unlock()
+		return outcome{}, err
+	}
+}
+
 // Called with h.mu held. A reconnecting agent may still be draining tasks
 // for a previous coordinator before it can advertise free capacity.
 func (h *Hub) missingOutcome(ctx context.Context, agent, id string, expires time.Time) error {
 	p := h.peers[agent]
-	if time.Now().Before(expires) || p != nil && (p.pending[id] != nil || slices.Contains(p.draining, id)) {
+	if !h.current() || time.Now().Before(expires) || p != nil && (p.pending[id] != nil || slices.Contains(p.draining, id)) {
 		return engine.ErrIndeterminate
 	}
 	return lostOutcome(ctx)

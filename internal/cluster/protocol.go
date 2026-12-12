@@ -21,9 +21,8 @@ import (
 	"nebula/internal/scheduler"
 )
 
-// v4 sends input only with start and requires the execution token on each
-// HTTP archive transfer. An offer reserves capacity without granting data.
-const protocol = 4
+// v5 fences coordinator frames by epoch and supports live adoption.
+const protocol = 5
 const (
 	agentHeader   = "X-Nebula-Agent"
 	attemptHeader = "X-Nebula-Attempt"
@@ -39,6 +38,7 @@ var agentClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Reques
 }}
 
 type frame struct {
+	Epoch       int64              `json:"epoch,omitempty"`
 	Pool        string             `json:"pool,omitempty"`
 	Tokens      []string           `json:"tokens,omitempty"`
 	Resume      bool               `json:"resume,omitempty"`
@@ -127,13 +127,15 @@ type link struct {
 	control chan frame
 	logs    chan frame
 	reports chan []report
+	epoch   int64
+	current func() bool
 }
 
-func connect(ctx context.Context, ws *websocket.Conn) *link {
+func connect(ctx context.Context, ws *websocket.Conn, epoch int64, current func() bool) *link {
 	ctx, stop := context.WithCancel(ctx)
 	ws.SetReadLimit(maxFrame)
 	l := &link{
-		ctx: ctx, stop: stop, ws: ws,
+		ctx: ctx, stop: stop, ws: ws, epoch: epoch, current: current,
 		control: make(chan frame, 128), logs: make(chan frame, 64),
 		reports: make(chan []report),
 	}
@@ -142,6 +144,10 @@ func connect(ctx context.Context, ws *websocket.Conn) *link {
 }
 
 func (l *link) send(m frame) bool {
+	if l.current != nil && !l.current() {
+		l.stop()
+		return false
+	}
 	select {
 	case <-l.ctx.Done():
 		return false
@@ -175,6 +181,14 @@ func (l *link) writeLoop() {
 			case <-tick.C:
 				m.Type = "heartbeat"
 			}
+		}
+		// Recheck after dequeue, including idle heartbeats. In particular,
+		// shutdown of a fenced owner must not cancel an adoptable command.
+		if l.current != nil && !l.current() {
+			return
+		}
+		if l.epoch != 0 {
+			m.Epoch = l.epoch
 		}
 		ctx, cancel := context.WithTimeout(l.ctx, heartbeat)
 		err := wsjson.Write(ctx, l.ws, m)
