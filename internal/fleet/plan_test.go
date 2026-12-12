@@ -20,7 +20,7 @@ func worker(id string) Agent {
 		AgentState: scheduler.AgentState{Agent: scheduler.Agent{
 			ID: id, Pool: "ci", Labels: []string{"fast", "linux"}, Handlers: []string{"build"}, MaxConcurrent: 1,
 		}},
-		Version: build.Version, Protocol: build.MaxProtocol, Healthy: true, Connected: true, State: "available",
+		Version: build.Version, Build: &build, Protocol: build.MaxProtocol, Healthy: true, Connected: true, State: "available",
 	}
 }
 
@@ -42,7 +42,7 @@ func TestPlanUpgradeCohort(t *testing.T) {
 	target.Version = "next"
 	agents := []Agent{worker("c"), worker("local"), worker("d"), worker("a"), worker("b"), worker("e"), worker("z")}
 	agents[0].Running = 1 // active work drains after start, not a lost registration
-	agents[2].Version = target.Version
+	agents[2].Version, agents[2].Build = target.Version, new(target)
 	agents[5].Labels = []string{"linux"}
 	agents[6].Pool = "other"
 	req := Request{
@@ -182,7 +182,7 @@ func TestPlanMixedVersionsAndHolds(t *testing.T) {
 	target.MinProtocol = target.MaxProtocol
 	agents := []Agent{worker("old"), worker("done"), worker("held")}
 	agents[0].Version, agents[0].Protocol = "legacy/unknown", 5
-	agents[1].Version = target.Version
+	agents[1].Version, agents[1].Build = target.Version, new(target)
 	agents[2].Maintenance = true
 	req := Request{Kind: "upgrade", Target: &target, MinAvailable: 1}
 	p := planFor(t, agents, req, nil)

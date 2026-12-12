@@ -40,8 +40,8 @@ type Agent struct {
 
 // A label alone is insufficient if two builds report different contracts.
 func (a *Agent) Matches(target release.Manifest) bool {
-	return a.Version == target.Version && a.Protocol >= target.MinProtocol && a.Protocol <= target.MaxProtocol &&
-		(a.Build == nil || *a.Build == target)
+	return a.Build != nil && *a.Build == target && a.Version == target.Version &&
+		a.Protocol >= target.MinProtocol && a.Protocol <= target.MaxProtocol
 }
 
 type Selector struct {
