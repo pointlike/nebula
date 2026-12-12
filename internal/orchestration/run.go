@@ -94,18 +94,19 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 	if (len(input) != 0 || run.ExpectedVersion != 0) && !json.Valid(input) {
 		return nil, errors.New("expected a JSON pipeline input")
 	}
+	run.Input = input
 	if portableTimeout > 0 {
 		// Record exactly the input used for the fingerprint, even when the
 		// CLI omitted --input. Serialize only if the run actually suspends.
 		run.ResumeData = func() ([]byte, error) {
 			s := p.snapshot()
-			s.Input, s.Jobs, s.Timeout, s.Previews = string(input), run.Parallelism, portableTimeout, !run.Private
+			s.Input, s.Jobs, s.Timeout, s.Previews = string(run.Input), run.Parallelism, portableTimeout, !run.Private
 			s.ChildDepth = run.ChildDepth
 			return json.Marshal(s)
 		}
 	}
 	fingerprint := func() string {
-		return fmt.Sprintf("sobek:%d:%x:%x:%x", run.ChildDepth, p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
+		return fmt.Sprintf("sobek:%d:%x:%x:%x", run.ChildDepth, p.digest, sha256.Sum256(run.Input), sha256.Sum256([]byte(run.Definition)))
 	}
 	if run.ExpectedVersion != 0 {
 		if !run.Resume || run.History == nil {
@@ -126,6 +127,25 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 	}
 	vm, unhandled, stop := newVM(ctx)
 	defer stop()
+	next, err := p.bindVM(ctx, vm, unhandled, &run)
+	if err != nil {
+		return nil, err
+	}
+	if run.History != nil && run.ExpectedVersion == 0 {
+		run.Definition = fingerprint()
+	}
+	output, err := run.Execute(ctx, next)
+	if run.ChildDepth > 0 {
+		// The parent's catch block sees the same message as a durable
+		// delivery. Source-map diagnostics are for the outer caller only.
+		return output, err
+	}
+	return output, p.diagnose(err)
+}
+
+// bindVM initializes the pipeline and returns its synchronous promise pump.
+// Only its caller decides how to execute (or simulate) the requested work.
+func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejections, run *engine.Run) (engine.Advance, error) {
 	var scope scopes
 	vm.SetAsyncContextTracker(&scope)
 	// String conversion can itself execute JS and throw. Keep it inside the VM.
@@ -146,19 +166,15 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 	}
 	// Reuse the initialized VM. An absent input and an explicit JSON null
 	// are distinct for pipelines that declare an object schema.
-	if len(input) == 0 {
+	if len(run.Input) == 0 {
 		typed, err := vm.RunProgram(typedEntry)
 		if err != nil {
 			return nil, initError(err)
 		}
-		input = json.RawMessage("null")
+		run.Input = json.RawMessage("null")
 		if typed.ToBoolean() {
-			input = json.RawMessage("{}")
+			run.Input = json.RawMessage("{}")
 		}
-	}
-	if run.History != nil && run.ExpectedVersion == 0 {
-		run.Definition = fingerprint()
-		run.Input = input
 	}
 	if len(unhandled) != 0 {
 		return nil, p.diagnose(unhandled.failure(vm, "unhandled promise rejection during pipeline definition"))
@@ -261,10 +277,10 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 	}
 
 	var root *sobek.Promise
-	output, err := run.Execute(ctx, func(results []engine.Result) (engine.Turn, error) {
+	return func(results []engine.Result) (engine.Turn, error) {
 		turn = engine.Turn{}
 		if root == nil {
-			value, err := start(sobek.Undefined(), vm.ToValue(string(input)), vm.ToValue(run.ChildDepth > 0))
+			value, err := start(sobek.Undefined(), vm.ToValue(string(run.Input)), vm.ToValue(run.ChildDepth > 0))
 			if err != nil {
 				return engine.Turn{}, definitionError(describe, err)
 			}
@@ -319,11 +335,5 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 			turn.Output = json.RawMessage(root.Result().String())
 		}
 		return turn, nil
-	})
-	if run.ChildDepth > 0 {
-		// The parent's catch block sees the same message as a durable
-		// delivery. Source-map diagnostics are for the outer caller only.
-		return output, err
-	}
-	return output, p.diagnose(err)
+	}, nil
 }

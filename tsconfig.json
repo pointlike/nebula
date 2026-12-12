@@ -10,6 +10,7 @@
   },
   "include": [
     "sdk/*.ts", "examples/*.ts", "examples/linux/native.ts",
+    "examples/simulation/*.ts",
     "internal/orchestration/testdata/conformance/*.ts",
     "internal/orchestration/testdata/recovery.ts"
   ]
