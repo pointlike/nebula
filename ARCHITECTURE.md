@@ -94,15 +94,30 @@ The compiler bundles the entry and its static imports before starting the VM.
 `CompileFS` receives a filesystem and a root-relative entry name. The CLI
 confines reads to the entry directory or an explicit `--module-root`. Relative
 `.ts` and `.js` paths are resolved from the importing file. Symlinks and
-`node_modules` paths are rejected. Normalized paths identify modules, so two
-imports of the same module share module-level task handles. `Compile` still
-accepts an isolated source string.
+relative paths into `node_modules` are rejected. Normalized paths identify
+modules, so two imports of the same module share module-level task handles.
+`Compile` still accepts an isolated source string.
 
-The compiler supplies `@nebula/sdk`, `@nebula/sdk/build` and the opt-in
-`@nebula/sdk/telemetry` and `@nebula/sdk/events` modules. It has no fallback
+The compiler supplies `@nebula/sdk`, `/steps`, `/build`, `/telemetry` and
+`/events`, plus `/project` in the project configuration. It has no fallback
 to Node package resolution. Neither module loading nor a `--source` grant
-gives the VM a filesystem API. A future executor can launch a separate Node
-step for handlers that need npm dependencies or direct I/O.
+gives the VM a filesystem API.
+
+Pure libraries explicitly opt in through an exact `nebula` export in
+`package.json`. Resolution starts at the granted module root, never the
+importer's parent packages or a global install. A package's relative imports
+stay inside its own directory. Compilation captures the reachable modules
+and export bindings, not the package's whole manifest, unrelated modules,
+or install scripts. A published revision, remote submission or suspension
+can be compiled entirely from that captured graph.
+
+For a named standalone file run with package imports, the `started` commit
+includes a private dependency checkpoint. Its hash is in the journal and
+its bytes use the existing checkpoint, verification and retention paths.
+On explicit `resume`, the CLI reloads project-local modules through the
+confined root and supplies the recorded dependencies instead of looking in
+the current installation. The compiler digest and normal run fingerprint
+still have to match. Runs without installed imports need no such checkpoint.
 
 Step and pipeline calls have positional arguments. The resolver schedules
 every direct task argument before waiting for any result. It preserves
@@ -118,6 +133,24 @@ defines how to decode its payload; the scheduler doesn't interpret arity.
 `engine.Step` decodes one value and `engine.Step2` decodes an exact pair.
 Use a raw handler for other shapes. Fixed-arity step signatures keep the
 wire format and the position of mock metadata predictable.
+
+### Checks and source locations
+
+`nebula check` uses the ordinary bundled definition and metadata evaluator.
+Only `--trigger` with `--event` requests a sample mapping. It validates local
+schemas, schedules and completion edges without opening the execution store.
+The [linter](internal/lint) visits each reachable source once for both
+diagnostics and potential grant requirements. It uses esbuild to strip types
+and Sobek's module parser to follow lexical bindings, SDK imports and immutable
+aliases. It does not infer demand through arbitrary functions. Only `check`
+pays for this analysis; editor and CI type checking use `tsc` separately.
+
+The compiler emits an in-memory source map without source contents. It
+ignores input map directives and decodes the generated map on the first
+runtime failure with a stack. [Diagnostics](internal/orchestration/diagnostics.go)
+translate native Sobek frames to original, one-based UTF-16 locations and
+omit SDK and generated frames. Mapping happens after the engine records or
+compares the error, so a change in line numbers cannot break replay.
 
 ### How the Go CLI executes a pipeline today
 
@@ -295,7 +328,7 @@ applies the same transitions during execution and `inspect`:
 
 | Event | Information recorded | When it is committed |
 | --- | --- | --- |
-| `started` | Fingerprint of the compiled script including SDK, input bytes and host profile | Once per run ID |
+| `started` | Fingerprint of the program, input and host profile; optional private dependency checkpoint hash | Once per run ID |
 | `ready` | Ready attempts, input hashes, scheduling options, graph changes, wait registrations and deadlines | Before shared admission; safe to requeue |
 | `authorized` | Invocation, physical attempt and agent | After acceptance and before permission to start |
 | `dispatched` | New invocations, settlements, attempt IDs, input hashes, retry and recovery policies, wait registrations and deadlines | Before any handler in the dispatch can run |
@@ -323,8 +356,10 @@ loading checkpoints.
 During early development Nebula ships a single [SDK](internal/orchestration/modules.go)
 and reads the current journal format. Pipeline and project snapshots pin the
 compiled bundle, including transitive imports. A changed digest fails validation.
-Edits that leave the bundle identical, such as a change to an erased type,
-keep the same digest.
+Edits to local source that leave the bundle identical, such as a change to
+an erased type, keep the same digest. For installed packages the digest also
+covers the sorted, length-prefixed paths, selected exports and original
+module bytes, even if the compiler eliminated some of their code.
 
 `resume` verifies the original bundle, input and grants. Replay compares each
 decision with recorded names, IDs, dependencies, settlements, timers, signal
@@ -742,8 +777,9 @@ subscription requested retention. Only subscriptions that opted in can replay.
 
 #### Packaging and testing
 
-Use a relative import for pure adapters and a plain HTTP client or the
-[Node connector](sdk/connector.ts) for producers. A future package can expose a pure project entry point and a
+Use a relative import or a [package](README.md#distribute-a-pipeline-helper)
+for pure adapters and a plain HTTP client or the [Node connector](sdk/connector.ts)
+for producers. A package can expose a pure project entry point and a
 separate executable or library for I/O. Resolve and pin the pure entry's
 static closure at publication; only the external process installs client
 dependencies. The typed `emit(event)` helper uses the same [public wire
@@ -1365,8 +1401,33 @@ GOMAXPROCS=2 go test -run '^$' -bench '^BenchmarkScoped(Placement|History)$' \
   -benchtime=500ms -benchmem -count=5 -p=1 ./internal/scheduler ./internal/history
 ```
 
-Developer experience and the integration ecosystem remain
-longer-term priorities.
+**Milestone 16** adds generated starters, a [packaged SDK](scripts/build-sdk.mjs),
+[`nebula check`](cmd/nebula/check.go), source diagnostics, shared simulation
+fixtures and opt-in npm imports. `npm run test:pack` installs a tarball in a
+clean consumer and checks declaration emission under NodeNext and Bundler.
+The [standalone replay test](cmd/nebula/packages_test.go) upgrades and removes
+the package, replays without repeating effects, then verifies rejection of
+changed local code and corrupted checkpoints.
+The [conformance suite](internal/orchestration/conformance_test.go) runs
+seven shared scenarios in Node and Sobek. It compares results, failures,
+task edges, attempts, idempotency keys and virtual time with one FIFO worker
+to make dispatch order comparable.
+
+With the binary already built and an empty executable search path,
+`nebula init`, `nebula check` and `nebula run build.ts` took 35 ms together
+(median of five fresh directories). An independent npm consumer published
+two revisions of a helper, removed `node_modules` and launched both revisions
+on a remote agent. Each returned the digest for its own package sources.
+
+On Linux amd64, six paired samples of `BenchmarkOrchestration` on separate
+cores, swapping cores each pair (`GOMAXPROCS=1`, `-benchtime=720ms`),
+measured a median compile time of 4.33 ms before and 4.65 ms after adding
+source maps and package support. Compilation allocated about 58 KiB more
+(3.5%). Fresh VM startup added one allocation; median time was 233 µs
+before and 229 µs after. Allocated bytes for 100 sequential and 1,000
+parallel in-memory steps differed by less than 0.01%; timing varied too
+much to infer a change in throughput. The stripped binary grew by 192 KiB.
+
 Optional production infrastructure such as PostgreSQL coordination and
 S3-compatible artifact storage can sit behind the same contracts later.
 
@@ -1382,8 +1443,8 @@ Use these five scenarios as acceptance criteria:
 
 ### Open design questions
 
-- How should tooling flag unused task handles without warning on intentionally
-  unrequested branches?
+- Can lint follow library wrappers without warning on intentionally
+  undemanded branches?
 - Which orchestration restrictions can tooling enforce, and which require an
   isolated runtime for deterministic replay?
 - At what point should checkpointing replace replaying a large partition history?

@@ -8,5 +8,5 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["sdk/*.ts", "examples/*.ts"]
+  "include": ["sdk/*.ts", "examples/*.ts", "internal/orchestration/testdata/conformance/*.ts"]
 }

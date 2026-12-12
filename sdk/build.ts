@@ -10,10 +10,12 @@ export type ExecInput = Omit<Build, "input" | "outputs" | "recovery" | "environm
   outputs?: Build["outputs"]
 }
 
+/** Capture the `--source` tree in the artifact store. Pass the same task to multiple commands to share it. */
 export const snapshot = Object.assign(capture, { [handler]: "snapshot" } as Handler<void, Artifact>)
+/** Run an argv command on an authorized agent. Specify `outputs` to collect a tree artifact. */
 export const exec = Object.assign(command, { [handler]: "exec" } as Handler<ExecInput, Artifact | void>)
 
-// Test references for the two operations, independent of any live scope.
+/** Run operations in a private, mutable directory on one agent. Mock `workspace.exec` and `workspace.snapshot` in tests. */
 export const workspace = Object.assign(scoped, {
   exec: { [handler]: "workspace.exec" } as Handler<WorkspaceExec, void>,
   snapshot: { [handler]: "workspace.snapshot" } as Handler<WorkspaceSnapshot, Artifact>,

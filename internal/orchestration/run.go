@@ -41,14 +41,16 @@ func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine
 
 // Module initialization and discovery use the same restricted runtime. The
 // execution bridge is installed only after initialization has succeeded.
-func newVM(ctx context.Context) (*sobek.Runtime, map[*sobek.Promise]bool, func() bool) {
+func newVM(ctx context.Context) (*sobek.Runtime, rejections, func() bool) {
 	vm := sobek.New()
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
 	vm.SetMaxCallStackSize(1024)
-	unhandled := make(map[*sobek.Promise]bool)
+	unhandled := make(rejections)
+	var sequence uint64
 	vm.SetPromiseRejectionTracker(func(p *sobek.Promise, op sobek.PromiseRejectionOperation) {
 		if op == sobek.PromiseRejectionReject {
-			unhandled[p] = true
+			sequence++
+			unhandled[p] = sequence
 		} else {
 			delete(unhandled, p)
 		}
@@ -112,19 +114,26 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 	vm.SetAsyncContextTracker(&scope)
 	// String conversion can itself execute JS and throw. Keep it inside the VM.
 	describe, _ := sobek.AssertFunction(vm.Get("String"))
+	initError := func(err error) error {
+		failure := definitionError(describe, err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return p.diagnose(failure)
+	}
 	entry, err := vm.RunProgram(p.code)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, err
+		return nil, initError(err)
 	}
 	// Reuse the initialized VM. An absent input and an explicit JSON null
 	// are distinct for pipelines that declare an object schema.
 	if len(input) == 0 {
 		typed, err := vm.RunProgram(typedEntry)
 		if err != nil {
-			return nil, err
+			return nil, initError(err)
 		}
 		input = json.RawMessage("null")
 		if typed.ToBoolean() {
@@ -136,7 +145,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		run.Input = input
 	}
 	if len(unhandled) != 0 {
-		return nil, errors.New("unhandled promise rejection during pipeline definition")
+		return nil, p.diagnose(unhandled.failure(vm, "unhandled promise rejection during pipeline definition"))
 	}
 	start, ok := sobek.AssertFunction(entry)
 	if !ok {
@@ -146,12 +155,12 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 	var turn engine.Turn
 	if p.telemetry {
 		if err := installTelemetry(vm, &turn); err != nil {
-			return nil, err
+			return nil, initError(err)
 		}
 	}
 	if p.events && run.ID != "" {
 		if err := vm.GlobalObject().DefineDataProperty("__nebulaRunID", vm.ToValue(run.ID), sobek.FLAG_FALSE, sobek.FLAG_FALSE, sobek.FLAG_FALSE); err != nil {
-			return nil, err
+			return nil, initError(err)
 		}
 	}
 	var lastID engine.ID
@@ -162,7 +171,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		}
 		return vm.ToValue(int(scope.current))
 	}); err != nil {
-		return nil, err
+		return nil, initError(err)
 	}
 	if err := vm.Set("__nebulaDeclare", func(kind, name string, parent engine.ID, data, control []engine.ID, handler string) int {
 		lastID++
@@ -171,12 +180,12 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		})
 		return int(lastID)
 	}); err != nil {
-		return nil, err
+		return nil, initError(err)
 	}
 	if err := vm.Set("__nebulaSettle", func(id engine.ID, status string) {
 		turn.Settled = append(turn.Settled, engine.Settlement{ID: id, Status: status})
 	}); err != nil {
-		return nil, err
+		return nil, initError(err)
 	}
 	var policyApplied bool
 	if err := vm.Set("__nebulaPolicy", func(raw string) {
@@ -187,7 +196,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 			}
 		}
 	}); err != nil {
-		return nil, err
+		return nil, initError(err)
 	}
 	var scheduling map[engine.ID]*scheduler.Options
 	if err := vm.Set("__nebulaSchedule", func(id engine.ID, raw string) {
@@ -208,7 +217,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		}
 		scheduling[id] = &options
 	}); err != nil {
-		return nil, err
+		return nil, initError(err)
 	}
 	var policies map[engine.ID]*engine.Retry
 	if err := vm.Set("__nebulaRetry", func(id engine.ID, attempts int, delayMs, maxDelayMs int64, exponential bool) {
@@ -217,7 +226,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		}
 		policies[id] = &engine.Retry{Attempts: attempts, DelayMs: delayMs, MaxDelayMs: maxDelayMs, Exponential: exponential}
 	}); err != nil {
-		return nil, err
+		return nil, initError(err)
 	}
 	if err := vm.Set("__nebulaRequest", func(call sobek.FunctionCall) sobek.Value {
 		id := engine.ID(call.Argument(0).ToInteger())
@@ -232,16 +241,16 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		pending[id] = reply{resolve, reject}
 		return vm.ToValue(promise)
 	}); err != nil {
-		return nil, err
+		return nil, initError(err)
 	}
 
 	var root *sobek.Promise
-	return run.Execute(ctx, func(results []engine.Result) (engine.Turn, error) {
+	output, err := run.Execute(ctx, func(results []engine.Result) (engine.Turn, error) {
 		turn = engine.Turn{}
 		if root == nil {
 			value, err := start(sobek.Undefined(), vm.ToValue(string(input)))
 			if err != nil {
-				return engine.Turn{}, err
+				return engine.Turn{}, definitionError(describe, err)
 			}
 			root = value.Export().(*sobek.Promise)
 			// A root without options also completes policy discovery.
@@ -266,19 +275,19 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 					err = call.resolve(string(result.Output))
 				}
 				if err != nil {
-					return engine.Turn{}, err
+					return engine.Turn{}, definitionError(describe, err)
 				}
 			}
 		}
 		if root.State() == sobek.PromiseStateRejected {
 			message, err := describe(sobek.Undefined(), root.Result())
 			if err != nil {
-				return turn, errors.New("pipeline failed with an unprintable rejection")
+				return turn, rejection(vm, root.Result(), errors.New("pipeline failed with an unprintable rejection"))
 			}
-			return turn, fmt.Errorf("pipeline failed: %s", message.String())
+			return turn, rejection(vm, root.Result(), fmt.Errorf("pipeline failed: %s", message.String()))
 		}
 		if len(unhandled) != 0 {
-			return turn, errors.New("unhandled promise rejection in pipeline")
+			return turn, unhandled.failure(vm, "unhandled promise rejection in pipeline")
 		}
 		if root.State() == sobek.PromiseStateFulfilled {
 			// A race winner or a caught Promise.all rejection can settle the
@@ -295,4 +304,5 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		}
 		return turn, nil
 	})
+	return output, p.diagnose(err)
 }

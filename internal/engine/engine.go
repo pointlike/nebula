@@ -133,6 +133,7 @@ type Run struct {
 	ApplyPolicy      func(string) error
 	ID               string
 	Definition       string
+	StartData        []byte          // optional private adapter checkpoint committed with Started
 	Input            json.RawMessage // transient adapter input for the start commit
 	History          History
 	Signals          SignalReader // Defaults to History if it implements SignalReader.

@@ -2,6 +2,7 @@ import { hooks } from "../../sdk/runtime.ts"
 import { input, lazy, recoveryPolicy, request, step, type Inputs, type RecoveryOptions, type Task } from "./sdk.ts"
 import { configure, type Scheduling } from "./scheduling.ts"
 
+/** Nonnegative whole milliseconds, or a duration such as `"250ms"`, `"1.5s"` or `"2h"`. */
 export type Duration = number | `${number}${"ms" | "s" | "m" | "h" | "d"}`
 export type StepOptions<A extends unknown[] = []> = Scheduling<A> & RecoveryOptions & {
   environment?: never
@@ -37,6 +38,7 @@ export function milliseconds(value: Duration): number {
   return ms
 }
 
+/** Wait on a durable timer without holding an execution slot. Simulation advances virtual time. */
 export function sleep(duration: Duration): Task<void> {
   const ms = milliseconds(duration)
   return lazy("timer", "sleep", [], async id => { await request(id, "sleep", ms) })

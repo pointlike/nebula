@@ -6,7 +6,8 @@ import { checkSignalName, checkSignalText, type Signal } from "../internal/orche
 import { checkEnvironment, local, type EnvironmentOverride, type EnvironmentSpec, type LocalEnvironment } from "../internal/orchestration/environment.ts"
 import type { Reference } from "./index.ts"
 import type { LogEntry, Measurement } from "./telemetry.ts"
-import { handler, runtime, type Host } from "./runtime.ts"
+import { runtime, type Host } from "./runtime.ts"
+import { nameOf, type AttemptInfo, type EnvironmentInfo, type Info, type Override, type Target } from "./testing-mocks.ts"
 
 export type { LogEntry, Measurement } from "./telemetry.ts"
 export { local, type EnvironmentOverride, type LocalEnvironment }
@@ -14,30 +15,8 @@ export {
   simulateTrigger, simulateSource, simulateEvent, type TriggerResult, type SourceResult,
 } from "../internal/orchestration/project.ts"
 export { previewSchedule } from "./preview.ts"
-
-type Target = Reference<unknown[], unknown> | string
-type Info = { readonly id: number, readonly name: string }
-type EnvironmentInfo = {
-  /** Image requested by exec or its enclosing workspace, before any substitution. */
-  readonly requestedEnvironment: EnvironmentSpec
-  /** The requested image, its replacement, or local(). Absent for unconfigured operations. */
-  readonly effectiveEnvironment: EnvironmentSpec | LocalEnvironment
-}
-export type AttemptInfo = Info & (EnvironmentInfo | {
-  readonly requestedEnvironment?: never
-  readonly effectiveEnvironment?: never
-}) & {
-  readonly attempt: number
-  readonly elapsedMs: number
-  /** Stable across physical attempts of the same invocation in this run. */
-  readonly idempotencyKey: string
-}
-type Fixture<A extends unknown[], O> = O | Error | ((...args: [...A, info: AttemptInfo]) => O | PromiseLike<O>)
-
-export type Override = {
-  readonly handler: string
-  readonly run: (args: unknown[], info: AttemptInfo) => unknown
-}
+export { mock, mockSequence, mockSet, type AttemptInfo, type Override } from "./testing-mocks.ts"
+export { assertCalls, assertDependsOn } from "./testing-assertions.ts"
 
 export type SignalFixture = {
   signal: Signal<unknown>
@@ -61,6 +40,10 @@ export type SimulationOptions = {
   environments?: readonly EnvironmentOverride[]
   signals?: readonly SignalFixture[]
   interruptions?: readonly InterruptionFixture[]
+  /** Cancel before sleeps, receipts and retries due at or after this virtual
+   * time from run start. Active mocks drain first. Returns a failed result
+   * with an AbortError that pipeline code cannot catch. */
+  cancelAt?: Duration
   /** The named run exposed as run.id. Defaults to "simulation". */
   runId?: string
 }
@@ -110,12 +93,6 @@ function signalInbox(fixtures: readonly SignalFixture[]) {
   return inbox
 }
 
-function nameOf(target: Target) {
-  const name = typeof target === "string" ? target : target?.[handler]
-  if (typeof name !== "string" || !name.trim()) throw new TypeError("Expected a step, snapshot, exec or a handler name")
-  return name
-}
-
 function interruptionPlan(fixtures: readonly InterruptionFixture[], handlers: Map<string, Override["run"]>) {
   if (!Array.isArray(fixtures)) throw new TypeError("Expected an array of interruption fixtures")
   const plan = new Map<string, Set<number>>()
@@ -133,20 +110,6 @@ function interruptionPlan(fixtures: readonly InterruptionFixture[], handlers: Ma
     attempts.add(attempt)
   }
   return plan
-}
-
-/** Replace a registered handler with a function, a JSON fixture or a failure. */
-export function mock<A extends unknown[], O>(target: Reference<A, O>, fixture: NoInfer<Fixture<A, O>>): Override
-export function mock<I, O>(target: string, fixture: Fixture<[I], O>): Override
-export function mock<A extends unknown[], O>(target: string, fixture: (...args: A) => O): Override
-export function mock(target: Target, fixture: unknown): Override {
-  return {
-    handler: nameOf(target),
-    run(args, info) {
-      if (fixture instanceof Error) throw fixture
-      return typeof fixture === "function" ? fixture(...args, info) : fixture
-    },
-  }
 }
 
 export type Invocation = Info & {
@@ -205,6 +168,20 @@ type Request = {
 
 type Outcome<T> = { status: "passed", output: T } | { status: "failed", error: unknown }
 
+/** A completed simulation, including physical attempts and the logical graph. */
+export type SimulationResult<T = unknown> = Outcome<T> & {
+  elapsedMs: number
+  trace: Invocation[]
+  measurements: Measurement[]
+  logs: LogEntry[]
+  /** Physical attempts in dispatch order. Blocked steps have no calls. */
+  calls: ReturnType<typeof callsFor>
+}
+
+function cancellation(at: number): Outcome<never> {
+  return { status: "failed", error: new DOMException(`Simulation canceled at ${at}ms`, "AbortError") }
+}
+
 // Record in dispatch order, but deliver each result when its handler finishes.
 // Keep call history separate from mutable fixture and pipeline values.
 async function invoke(request: Request, run: Override["run"], history: History, elapsedMs: number) {
@@ -218,7 +195,7 @@ async function invoke(request: Request, run: Override["run"], history: History, 
   const info = { id, name, attempt: ++request.attempt, elapsedMs, idempotencyKey: request.idempotencyKey }
   if (request.environment) Object.assign(info, request.environment)
   const call = { ...info, input, args: args(input) }
-  const execute = () => run(args(JSON.parse(payload)), info)
+  const execute = () => run(args(JSON.parse(payload)), info, index)
   // Reserve the interruption in dispatch order. Neither a return value nor
   // a thrown error survives the gap between execution and commit.
   if (request.interruptions?.delete(info.attempt)) {
@@ -253,10 +230,11 @@ async function invoke(request: Request, run: Override["run"], history: History, 
   }
 }
 
-/** Resolve a lazy production task with mock handlers, signals and interruptions. */
-export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}) {
+/** Resolve a lazy production task with isolated mocks, signals and virtual time. */
+export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}): Promise<SimulationResult<T>> {
   const { runId = "simulation" } = options
   checkSignalText(runId, "run ID")
+  const cancelAt = options.cancelAt === undefined ? Infinity : milliseconds(options.cancelAt)
   let environments = options.environments === undefined ? undefined : environmentOverrides(options.environments)
   let workspaceEnvironments: Map<number, string> | undefined
   let inbox = options.signals === undefined ? undefined : signalInbox(options.signals)
@@ -331,7 +309,7 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
     },
   }
 
-  let outcome: Outcome<T> | undefined
+  let outcome: Outcome<T> | undefined = cancelAt === 0 ? cancellation(0) : undefined
   let active = 0
   let scheduled = false
   const done = Promise.withResolvers<Outcome<T>>()
@@ -491,6 +469,14 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
           b.request.row.id - a.request.row.id)
         ordered = true
       }
+      // An earlier Promise.race winner keeps its result, but a losing
+      // branch must never fire a timer or retry beyond the cutoff.
+      if (timers[timers.length - 1].at >= cancelAt) {
+        if (active) return
+        if (!outcome) elapsedMs = cancelAt
+        done.resolve(outcome ?? cancellation(elapsedMs))
+        return
+      }
       const { at, request, output } = timers.pop()!
       elapsedMs = at
       if (output !== undefined) {
@@ -505,7 +491,7 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
     if (timers.length) scheduleTurn()
   }
 
-  void context.run({ host, parent: 0 }, async () => {
+  if (!outcome) void context.run({ host, parent: 0 }, async () => {
     try {
       const result = JSON.stringify((await root) ?? null)
       if (result === undefined) throw new TypeError("Pipeline did not return JSON")
@@ -518,7 +504,7 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
   context.exit(scheduleTurn)
   const result = await done.promise
   closed = true
-  if (result.status === "failed") {
+  if (result.status === "failed" || timers.length) {
     for (const row of trace) if (row.status === "pending") row.status = "blocked"
   }
   return { ...result, elapsedMs, trace, measurements, logs, calls: callsFor(history) }

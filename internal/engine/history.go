@@ -93,6 +93,7 @@ type Event struct {
 	Kind       string `json:"kind"`
 	At         int64  `json:"at"`
 	Definition string `json:"definition,omitempty"`
+	StartHash  string `json:"startHash,omitempty"`
 	Changes
 	Authorizations []Authorization   `json:"authorizations,omitempty"`
 	Queued         bool              `json:"queued,omitempty"` // A fired retry requires separate authorization.
@@ -168,7 +169,7 @@ func (r *Run) open(ctx context.Context) (*journal, error) {
 		}
 		j.past = events
 	}
-	return j, j.commit(ctx, Event{Kind: Started, Definition: r.Definition, Input: r.Input})
+	return j, j.commit(ctx, Event{Kind: Started, Definition: r.Definition, Input: r.Input, ResumeData: r.StartData})
 }
 
 func (j *journal) replaying() bool { return j.version < len(j.past) }

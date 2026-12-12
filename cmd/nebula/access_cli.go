@@ -93,7 +93,7 @@ func accessCommand(ctx context.Context, args []string, out, logs io.Writer) erro
 		f.Int64Var(&before, "before", 0, "return events before this event ID")
 		f.StringVar(&q, "q", "", "search audit events")
 	}
-	pos, err := accessArgs(f, args)
+	pos, err := parseArgs(f, args)
 	if err != nil {
 		return err
 	}
@@ -217,31 +217,6 @@ func accessCommand(ctx context.Context, args []string, out, logs io.Writer) erro
 		return usage
 	}
 	return client(ctx, server, "/api/access", change, out)
-}
-
-// All access flags take values. Permit both "set --pools gpu project" and
-// "set project --pools gpu", retaining flag's -x=y and -- handling.
-func accessArgs(f *flag.FlagSet, args []string) ([]string, error) {
-	var pos []string
-	for len(args) > 0 {
-		arg := args[0]
-		if arg == "--" {
-			return append(pos, args[1:]...), nil
-		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			pos, args = append(pos, arg), args[1:]
-			continue
-		}
-		n := 1
-		if !strings.Contains(arg, "=") && len(args) > 1 {
-			n++
-		}
-		if err := f.Parse(args[:n]); err != nil {
-			return nil, err
-		}
-		args = args[n:]
-	}
-	return pos, nil
 }
 
 func accessIDs(ids *[]string) func(string) error {

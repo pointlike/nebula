@@ -90,6 +90,7 @@ var projectSource string
 // identity, without parsing user TS or guessing from pipeline display names.
 // All transitive imports still share the normal resolver and module identity.
 func (m moduleLoader) setupProject(build api.PluginBuild) {
+	resolver := moduleResolver{moduleLoader: m}
 	build.OnResolve(api.OnResolveOptions{Filter: ".*"}, func(a api.OnResolveArgs) (api.OnResolveResult, error) {
 		if a.Kind == api.ResolveEntryPoint {
 			return api.OnResolveResult{Namespace: "project", Path: ProjectEntry}, nil
@@ -103,7 +104,7 @@ func (m moduleLoader) setupProject(build api.PluginBuild) {
 		if a.Kind == api.ResolveJSImportStatement && len(a.With) == 0 && a.Path == "@nebula/sdk/project" {
 			return api.OnResolveResult{Namespace: "sdk", Path: a.Path}, nil
 		}
-		r, err := m.resolve(a)
+		r, err := resolver.resolve(a)
 		if err == nil && r.Namespace == "pipeline" {
 			if r.Path == ProjectEntry {
 				return api.OnResolveResult{}, errors.New("cannot import the project entry")
@@ -136,16 +137,8 @@ func (m moduleLoader) setupProject(build api.PluginBuild) {
 func (m moduleLoader) bundleProject() (*Program, error) {
 	diagnostics := maps.Clone(importErrors)
 	diagnostics["duplicate-object-key"] = api.LogLevelError
-	bundle, err := buildBundle(api.BuildOptions{
-		EntryPoints: []string{"entry"},
-		Plugins:     []api.Plugin{{Name: "project", Setup: m.setupProject}},
-		TsconfigRaw: `{"compilerOptions":{"verbatimModuleSyntax":true}}`,
-		LogOverride: diagnostics,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return compileScript(ProjectEntry, restrictedRuntime+bundle+"\n__entry.default")
+	plugin := api.Plugin{Name: "project", Setup: m.setupProject}
+	return buildBundle(m, plugin, diagnostics, "\n__entry.default")
 }
 
 // CaptureProject reads the config and all entries once, from one root.
@@ -319,10 +312,10 @@ func (p *Program) callProject(ctx context.Context, kind, name string, event json
 		return ctx.Err()
 	}
 	if err != nil {
-		return err
+		return p.diagnose(err)
 	}
 	if len(unhandled) != 0 {
-		return errors.New("unhandled promise rejection in project")
+		return p.diagnose(unhandled.failure(vm, "unhandled promise rejection in project"))
 	}
 	data, ok := raw.(sobek.String)
 	if !ok || data.Length() > 1<<20 {

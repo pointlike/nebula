@@ -152,7 +152,10 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 		defer s.appends.Unlock()
 		return s.appendOne(&r)
 	}
-	size := len(body) + len(values.checkpoint) + len(values.preview) + len(event.ResumeData)
+	size := len(body) + len(values.checkpoint) + len(values.preview)
+	if event.Kind == engine.Waiting {
+		size += len(event.ResumeData)
+	}
 	if len(r.refs) > 0 {
 		size += len(r.refs) * (len(id) + len(r.refs[0]))
 	}

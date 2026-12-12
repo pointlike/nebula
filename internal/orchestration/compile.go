@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -19,9 +20,11 @@ import (
 
 type Program struct {
 	code      *sobek.Program
+	locations sourceMap
 	digest    [sha256.Size]byte
 	telemetry bool
 	events    bool
+	packages  bool
 	modules   moduleLoader
 }
 
@@ -81,7 +84,8 @@ func (modules moduleLoader) bundle() (*Program, error) {
 	modules.imports = new(sync.Map)
 	var telemetry, events atomic.Bool
 	plugin := api.Plugin{Name: "nebula", Setup: func(build api.PluginBuild) {
-		build.OnResolve(api.OnResolveOptions{Filter: ".*"}, modules.resolve)
+		resolver := moduleResolver{moduleLoader: modules}
+		build.OnResolve(api.OnResolveOptions{Filter: ".*"}, resolver.resolve)
 		build.OnLoad(api.OnLoadOptions{Filter: ".*"}, func(a api.OnLoadArgs) (api.OnLoadResult, error) {
 			if a.Namespace == "sdk" {
 				switch a.Path {
@@ -94,25 +98,14 @@ func (modules moduleLoader) bundle() (*Program, error) {
 			return modules.load(a)
 		})
 	}}
-	// A fixed virtual entry keeps esbuild from probing the user's entry path
-	// as a file or glob. All module identities are relative to the granted FS.
-	bundle, err := buildBundle(api.BuildOptions{
-		EntryPoints: []string{"entry"}, Plugins: []api.Plugin{plugin},
-		TsconfigRaw: `{"compilerOptions":{"verbatimModuleSyntax":true}}`,
-		LogOverride: importErrors,
-	})
-	if err != nil {
-		return nil, err
-	}
-	// Sobek's native module loader isn't needed. The bundle exports one callable
-	// default value. Keep host inputs and outputs on the JSON boundary.
-	script := restrictedRuntime + bundle + `
+	// The bundle exports one callable default. Keep host inputs and outputs on
+	// the JSON boundary.
+	p, err := buildBundle(modules, plugin, importErrors, `
 		if (typeof __entry.default !== "function") {
 			throw new Error("Expected export default pipeline(...)");
 		}
 		(async input => JSON.stringify((await __entry.default(JSON.parse(input))) ?? null))
-	`
-	p, err := compileScript(modules.entry, script)
+	`)
 	if err != nil {
 		return nil, err
 	}
@@ -130,18 +123,39 @@ const restrictedRuntime = `
 		delete Math.random;
 	`
 
-func buildBundle(options api.BuildOptions) (string, error) {
-	options.Bundle, options.Platform = true, api.PlatformNeutral
-	options.Format, options.GlobalName, options.Target = api.FormatIIFE, "__entry", api.ES2017
-	bundle := api.Build(options)
-	if len(bundle.Errors) > 0 {
-		return "", errors.New(api.FormatMessages(bundle.Errors, api.FormatMessagesOptions{Kind: api.ErrorMessage})[0])
-	}
-	return string(bundle.OutputFiles[0].Contents), nil
-}
+const bundleTSConfig = `{"compilerOptions":{"verbatimModuleSyntax":true}}`
 
-func compileScript(filename, script string) (*Program, error) {
-	ast, err := sobek.Parse(filename, script, parser.WithDisableSourceMaps)
+func buildBundle(m moduleLoader, plugin api.Plugin, diagnostics map[string]api.LogLevel, footer string) (*Program, error) {
+	bundle := api.Build(api.BuildOptions{
+		// A fixed virtual entry keeps esbuild from probing the user's entry
+		// path as a file or glob. Only the plugin can supply modules.
+		EntryPoints: []string{"entry"}, Plugins: []api.Plugin{plugin},
+		TsconfigRaw: bundleTSConfig, LogOverride: diagnostics,
+		Bundle: true, Platform: api.PlatformNeutral, Target: api.ES2017,
+		Format: api.FormatIIFE, GlobalName: "__entry",
+		// Keep the map in memory, separate from the script and replay digest.
+		Outfile: "bundle.js", Sourcemap: api.SourceMapExternal, SourcesContent: api.SourcesContentExclude,
+	})
+	if len(bundle.Errors) > 0 {
+		msg := bundle.Errors[0]
+		if loc := msg.Location; loc != nil {
+			if target, ok := strings.CutPrefix(loc.File, "project:"); ok && target != ProjectEntry {
+				msg.Location = projectImportLocation(m.source, target)
+			}
+		}
+		return nil, compileDiagnostic(msg)
+	}
+	var js, mapping []byte
+	for _, file := range bundle.OutputFiles {
+		switch filepath.Ext(file.Path) {
+		case ".js":
+			js = file.Contents
+		case ".map":
+			mapping = file.Contents
+		}
+	}
+	script := restrictedRuntime + string(js) + footer
+	ast, err := sobek.Parse(m.entry, script, parser.WithDisableSourceMaps)
 	if err != nil {
 		return nil, err
 	}
@@ -149,5 +163,10 @@ func compileScript(filename, script string) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Program{code: code, digest: sha256.Sum256([]byte(script))}, nil
+	p := &Program{
+		code: code, digest: sha256.Sum256([]byte(script)),
+		locations: newSourceMap(m.entry, script, mapping),
+	}
+	m.pinPackages(p)
+	return p, nil
 }

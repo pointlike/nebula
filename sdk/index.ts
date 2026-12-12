@@ -16,16 +16,21 @@ export type Reference<A extends unknown[], O> = {
   readonly [signature]?: [A, O]
 }
 export type Handler<I, O> = Reference<Args<I>, O>
-type Step<A extends unknown[], O> = Reference<A, O> & ((...args: Inputs<A>) => Task<O>)
+/** A callable handler reference. Each argument can be a value or a lazy dependency. */
+export type Step<A extends unknown[], O> = Reference<A, O> & ((...args: Inputs<A>) => Task<O>)
 type Signature = (...args: never[]) => unknown
 
 // Each handler has one wire shape. An optional or rest parameter would
 // also make the position of invocation metadata in mocks ambiguous.
 type FixedName<A extends unknown[]> = number extends A["length"] ? never : A extends Required<A> ? string : never
 
+/** Reference a registered handler with no arguments or result. Call it to create a lazy task. */
 export function step(name: string, options?: StepOptions): Step<[], void>
+/** Declare a handler by its fixed-arity signature, e.g. `step<(a: string, b: number) => string>("format")`. */
 export function step<F extends Signature>(name: FixedName<Parameters<F>>, options?: StepOptions<Parameters<F>>): Step<Parameters<F>, Awaited<ReturnType<F>>>
+/** Reference a handler that consumes one JSON value and returns no result. */
 export function step<I>(name: [I] extends [Signature] ? never : string, options?: StepOptions<Args<I>>): Step<Args<I>, void>
+/** Reference a registered handler by input and output types. Use `void` for no input. */
 export function step<I, O>(name: string, options?: StepOptions<Args<I>>): Step<Args<I>, O>
 export function step(name: string, options?: StepOptions<never[]>) {
   return Object.assign(define(name, options), { [handler]: name })

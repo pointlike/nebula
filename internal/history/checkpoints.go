@@ -36,6 +36,12 @@ func hash(b []byte) string {
 // delivery order, followed by any terminal error. Never mutate the live event.
 func split(e engine.Event) ([]byte, payloads, error) {
 	var values payloads
+	if e.Kind == engine.Started && len(e.ResumeData) > 0 {
+		e.StartHash = hash(e.ResumeData)
+		values.checkpoint = e.ResumeData
+		body, err := json.Marshal(e)
+		return body, values, err
+	}
 	if e.Kind == engine.Signaled || e.Signal != nil {
 		// A receipt is always private, even with step previews enabled.
 		// SignalResolution.Data is omitted from the public event by design.
@@ -133,7 +139,7 @@ func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
 	defer rows.Close()
 	for i := range events {
 		e := &events[i]
-		if (e.Signal == nil || e.Signal.ReceivedAt == 0) && e.FailureHash == "" && len(e.Results) == 0 {
+		if e.StartHash == "" && (e.Signal == nil || e.Signal.ReceivedAt == 0) && e.FailureHash == "" && len(e.Results) == 0 {
 			continue
 		}
 		if !rows.Next() {
@@ -160,6 +166,13 @@ func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
 // RestoreCheckpoint validates the delivery's exact boundaries and hashes.
 // The recovered payloads borrow b; discard the event if validation fails.
 func RestoreCheckpoint(e *engine.Event, b []byte) bool {
+	if e.StartHash != "" {
+		if e.Kind != engine.Started || len(b) == 0 || hash(b) != e.StartHash {
+			return false
+		}
+		e.ResumeData = b
+		return true
+	}
 	if e.Signal != nil {
 		if len(b) == 0 || hash(b) != e.Signal.Digest {
 			return false

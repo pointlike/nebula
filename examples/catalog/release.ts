@@ -1,12 +1,10 @@
-import { input, pipeline, step } from "@nebula/sdk"
-
-const digest = step<string, string>("sha256")
-const log = step<string>("log")
+import { input, pipeline } from "@nebula/sdk"
+import { log, sha256 } from "@nebula/sdk/steps"
 
 export default pipeline("release", async params => {
   const { revision, arch, debug, rollout } = params
   const build = { revision, arch, mode: debug ? "debug" : "release" }
-  const id = await digest(JSON.stringify(build))
+  const id = await sha256(JSON.stringify(build))
   const tag = `${arch}-${id.slice(0, 12)}`
   await log(`Plan ${tag} from ${revision} for ${rollout}% of ${arch} users`)
   return { tag, build, rollout }

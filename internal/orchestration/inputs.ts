@@ -12,8 +12,8 @@ function field<T extends Field["type"], O>(type: T, options?: O) {
   return { ...options!, type } as const
 }
 
-// Keep the presence of a default and literal enum choices in the type.
-// Callers may omit a defaulted key; the body always receives its value.
+/** Declare a pipeline's `inputs` schema. Callers may omit defaulted fields;
+ * the pipeline body receives validated values, including literal enum choices. */
 export const input = {
   string<const O extends Options<string> = {}>(options?: O) {
     return field("string", options)

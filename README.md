@@ -19,6 +19,20 @@ between development builds.
 
 ## Run a pipeline
 
+With `nebula` on your PATH, create a working project and run it immediately:
+
+```sh
+nebula init my-project
+cd my-project
+nebula check
+nebula run build.ts
+```
+
+`init` also accepts `--template build` for a small native build or
+`--template automation` for a scheduled pipeline. Follow the generated
+README for the local grants and tests. The binary includes the runtime
+SDK; installing npm dependencies is optional for these runs.
+
 From the repository root with Go 1.26+:
 
 ```sh
@@ -31,11 +45,8 @@ its digest and line count in parallel, then decides whether to log a summary.
 The CLI writes the JSON result to stdout and logs to stderr. Node.js is optional.
 
 ```ts
-import { all, pipeline, step } from "@nebula/sdk"
-
-const readText = step<void, string>("readText")
-const sha256 = step<string, string>("sha256")
-const lineCount = step<string, number>("lineCount")
+import { all, pipeline } from "@nebula/sdk"
+import { lineCount, readText, sha256 } from "@nebula/sdk/steps"
 
 export default pipeline("inspect", async () => {
   const text = readText()
@@ -54,6 +65,44 @@ for one host-selected UTF-8 file up to 1 MiB. Without that flag the example
 fails with `step "readText" is not registered for this run`. The VM has no
 Node APIs, `fetch`, `setTimeout`, `Date` or `Math.random`. Use trusted pipelines:
 the VM runs in the CLI process.
+
+### Check a pipeline or project
+
+```sh
+nebula check examples/manifest.ts --file README.md
+nebula check examples/catalog/release.ts --input '{"rollout":25}'
+nebula check examples/automation --trigger publish \
+  --event '{"body":{"action":"publish","revision":"v1.2.3"}}'
+nebula check --json examples/automation
+```
+
+With no path, `check` loads `nebula.ts` or `nebula.json` in the current
+directory. It checks the static import graph, declarations, declared
+inputs, schedules, source policies and completion cycles. For `--trigger`,
+supply the **normalized** event the mapping expects. A filtered event or a
+target pinned to a different catalog revision cannot validate a mapping
+against the local schema. `check` evaluates declarations and the requested
+mapping in the restricted VM, without executing pipeline bodies or steps.
+
+The checker flags uses of unavailable globals and warns about discarded
+lazy tasks and missing local grants it can identify. Grant options only
+describe the intended execution profile: `check` never opens a granted
+file, creates an artifact store or starts a process. Warnings are advisory;
+errors cause a nonzero exit. `--json` writes an array of diagnostics to
+stdout (`[]` when clean). Paths are relative to the module root. Lines and
+UTF-16 columns start at one; zero means no position was available. For example:
+
+```text
+build.ts:5:3  warning NB1001: Discarded lazy Task will never run
+  5 │   log("ready")
+    │   ^
+  Use await, return it, or pass it to another step, pipeline, or all().
+```
+
+The static checks follow SDK imports and local aliases. They can miss calls
+through wrappers or values passed between modules. Use `npm run check` for
+full TypeScript type checking. If a pipeline throws at runtime, `nebula run`
+maps available stack frames back to the original `.ts` or `.js` files.
 
 ## Manage pipelines from the dashboard
 
@@ -690,13 +739,76 @@ Use an array for a variable-length list or an options object for optional fields
 The CLI passes one JSON value to the default export via `--input`.
 
 The CLI bundles static relative imports and re-exports with explicit `.ts` or
-`.js` extensions, plus `@nebula/sdk`, `@nebula/sdk/build` and
-`@nebula/sdk/telemetry`. The entry file's
-directory is the default module root. Use `--module-root .` to share helpers
-under the current directory. Module paths cannot traverse symlinks or
-`node_modules`. The module root controls which files can be bundled;
-`--source` separately grants a directory to `snapshot()`. Node built-ins,
-npm packages, `require()` and dynamic imports are unavailable in orchestration.
+`.js` extensions. It supplies `@nebula/sdk`, `/steps`, `/build`, `/events`
+and `/telemetry`, plus `/project` in the project configuration. The entry
+file's directory is the default module root. Use `--module-root .` to share
+helpers under the current directory. Relative imports cannot traverse
+symlinks or `node_modules`. `--source` separately grants a directory to
+`snapshot()`. Node built-ins, `require()` and dynamic imports are unavailable.
+
+### Distribute a pipeline helper
+
+An ordinary npm package can expose a pure entry point using the `nebula`
+condition. For example, compile this TypeScript to ESM with declarations:
+
+```ts
+// index.ts in @acme/build-label
+import { pipeline } from "@nebula/sdk"
+import { sha256 } from "@nebula/sdk/steps"
+
+export const buildLabel = pipeline("build-label", async (revision: string) =>
+  (await sha256(revision)).slice(0, 12))
+```
+
+```json
+{
+  "name": "@acme/build-label",
+  "version": "1.0.0",
+  "type": "module",
+  "files": ["dist"],
+  "peerDependencies": { "@nebula/sdk": "0.1.0" },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "nebula": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  }
+}
+```
+
+Use the SDK as a peer so Node simulations and your application share one
+task resolver. With TypeScript and the SDK installed for development:
+
+```sh
+npx tsc --strict --module NodeNext --target ES2021 --declaration --outDir dist index.ts
+npm pack
+```
+
+Install the resulting tarball in a different project with
+`npm install /path/to/acme-build-label-1.0.0.tgz`. Import it normally:
+
+```ts
+import { pipeline } from "@nebula/sdk"
+import { buildLabel } from "@acme/build-label"
+
+export default pipeline("release", () => buildLabel("v1.2.3"))
+```
+
+Use exact subpaths such as `"./events"` for reusable decoders or webhook
+providers. Keep I/O in a separate Node entry point **without** a `nebula`
+condition. `@nebula/sdk/connector` and `@nebula/sdk/testing` are Node-only.
+The same package can provide environments, typed step references, fixtures
+and mocks. A step reference alone does not install a handler on a worker.
+
+Install dependencies under the module root's `node_modules` before running
+or publishing. Only explicit `nebula` exports are eligible. Within a package,
+use relative imports confined to that package or import another opted-in
+package at the same top level. Symlinked installs, nested version resolution
+and wildcard exports are unsupported. Commit your lockfile and use `npm ci`
+for reproducible installs. Nebula reads the static dependency closure at
+compile time. A published revision carries the required sources, so the
+coordinator and workers need neither npm nor access to the registry.
 
 ## Wait and retry
 
@@ -1097,9 +1209,21 @@ timeouts. Lost live workspaces still require a new run.
 
 ## Test a pipeline in TypeScript
 
+For an external project, install the **matching** `@nebula/sdk` package for
+editor completions, declarations and simulation. To try the development
+SDK before a registry release, run `npm ci` and `npm run pack:sdk` in the Nebula
+checkout, then in the generated project:
+
+```sh
+npm install --save-dev /path/to/nebula-sdk-0.1.0.tgz
+npm run check
+npm test
+```
+
 Import the same pipeline the CLI runs. In the test, use `@nebula/sdk/testing`
-to supply handlers and inspect their calls. From the repository root with
-Node.js 22.18+ and npm:
+to supply handlers and inspect their calls. The generated examples use
+`node:test`; the simulation and assertion helpers also work with Vitest.
+From the repository root with Node.js 22.18+ and npm:
 
 ```sh
 npm ci
@@ -1177,6 +1301,35 @@ assert.deepEqual(result.calls(read).map(c => c.elapsedMs),
 
 `result.calls(read)` lists physical attempts. They share one invocation ID
 and one entry in `result.trace`. See the [timer tests](sdk/durable.test.ts).
+
+### Reuse mocks and check dependencies
+
+```ts
+import { step } from "@nebula/sdk"
+import { readText } from "@nebula/sdk/steps"
+import { assertCalls, assertDependsOn, mock, mockSequence, mockSet, simulate } from "@nebula/sdk/testing"
+
+const publish = step<string, string>("publish", { retry: { attempts: 2, delay: "1s" } })
+const defaults = mockSet(mock(readText, "v1"), mock(publish, "sent"))
+const result = await simulate(publish(readText()), {
+  overrides: mockSet(defaults, mockSequence(publish, Error("busy"), "sent")),
+})
+assertCalls(result, publish, [["v1"], ["v1"]])
+assertDependsOn(result, publish, readText, "data")
+```
+
+`mockSet` lets later entries override previous ones by handler name. A plain
+array still rejects duplicates. Each simulation starts each sequence at its
+first fixture, including when tests run concurrently. Physical calls consume
+fixtures in dispatch order and repeat the final one. `assertCalls` accepts
+an expected count or argument tuples. `assertDependsOn` checks a direct edge;
+pass a particular call or trace row to distinguish repeated invocations.
+Both throw standard Node assertion errors.
+
+Set `cancelAt: "500ms"` in this example to interrupt the retry backoff. The
+simulation returns a failed result with an `AbortError` before the second
+call. Cancellation wins ties with virtual deadlines and signal deliveries.
+It drains active mocks and does not impose a real-time timeout on test code.
 
 To test a lost result, let a mock perform the effect, then interrupt the
 attempt before the pipeline receives its response:
@@ -1625,7 +1778,11 @@ microseconds. Here, `sha256` and `lineCount` both consume the result of `readTex
 returns the original result without reading the granted file or logging again.
 Supply the same pipeline, JSON input, grants and artifact store. The fingerprint
 covers the compiled bundle, including imported helpers. Changing executable
-code in a helper can invalidate replay. Resume also verifies recorded artifacts
+code in a local helper can invalidate replay. Named standalone runs that
+import npm packages save those dependencies in a private, checksummed start
+checkpoint. `resume` uses those exact versions even after `node_modules`
+changes or disappears; it still reads the local pipeline and its local
+helpers. Resume also verifies recorded artifacts
 and stops if one is missing or corrupt. Use a new ID to rerun the work.
 
 Independent branches can advance as soon as their inputs are ready and a

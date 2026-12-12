@@ -207,7 +207,7 @@ func checkCheckpoint(e *engine.Event, b []byte, handlers []string, store string)
 	if (e.FailureHash != "") != (e.Kind == engine.Finished && e.Failure != "") {
 		return errCheckpoint
 	}
-	if e.Signal == nil && len(e.Results) == 0 && e.FailureHash == "" && len(b) == 0 {
+	if e.StartHash == "" && e.Signal == nil && len(e.Results) == 0 && e.FailureHash == "" && len(b) == 0 {
 		return nil
 	}
 	scratch := *e

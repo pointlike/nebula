@@ -74,11 +74,14 @@ export function configure<A extends unknown[]>(id: number, options: Scheduling<A
   }
 }
 
+/** Define a callable pipeline with validated inputs. The body receives defaults from `options.inputs`. */
 export function pipeline<S extends Schema, O>(
   name: string, body: (params: Params<S>) => O | PromiseLike<O>,
   options: PipelineOptions<[Params<S>]> & { inputs: S },
 ): (...args: Inputs<Arguments<S>>) => Task<O>
+/** Define a callable pipeline. Each call creates a lazy task with the body's inferred arguments and result. */
 export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: Untyped<A>): (...args: Inputs<A>) => Task<O>
+/** Define a pipeline with explicit input and output types. Default-export it to run it from the CLI. */
 export function pipeline<I, O = void>(name: string, body: (input: I) => O | PromiseLike<O>, options?: Untyped<Args<I>>): (...args: Inputs<Args<I>>) => Task<O>
 export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: PipelineOptions<A> & { inputs?: Schema }) {
   if (typeof name !== "string" || !name.trim() || typeof body !== "function") throw new TypeError("Expected a pipeline name and body")
@@ -109,8 +112,8 @@ export function pipeline<A extends unknown[], O>(name: string, body: (...args: A
   })
 }
 
-// Keep at most `concurrency` lazy operations demanded at a time, retaining
-// input order even if different lanes finish out of order.
+/** Run up to `concurrency` operations at once and return results in input order.
+ * Stops requesting new work on failure. Use `all` to collect failures across every branch. */
 export async function map<I, O>(items: readonly I[], options: { concurrency: number }, fn: (item: I, index: number) => O | PromiseLike<O>): Promise<O[]> {
   const count = positive(options.concurrency, "map concurrency")
   const results: O[] = []

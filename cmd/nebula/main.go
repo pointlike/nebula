@@ -77,9 +77,40 @@ func inputFlag(f *flag.FlagSet) *string {
 	return &input
 }
 
+// Allow positional arguments before or after options while preserving
+// flag's -x=y syntax, dash-prefixed option values and -- terminator.
+func parseArgs(f *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for len(args) > 0 {
+		arg := args[0]
+		if arg == "--" {
+			return append(pos, args[1:]...), nil
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			pos, args = append(pos, arg), args[1:]
+			continue
+		}
+		n := 1
+		if opt := f.Lookup(strings.TrimLeft(arg, "-")); opt != nil && len(args) > 1 {
+			if b, ok := opt.Value.(interface{ IsBoolFlag() bool }); !ok || !b.IsBoolFlag() {
+				n++
+			}
+		}
+		if err := f.Parse(args[:n]); err != nil {
+			return nil, err
+		}
+		args = args[n:]
+	}
+	return pos, nil
+}
+
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "init":
+			return initProject(args[1:], out, logs)
+		case "check":
+			return checkCommand(ctx, args[1:], out, logs)
 		case "login", "logout", "whoami", "user", "team", "service-account", "token", "grant", "revoke", "access", "audit":
 			return accessCommand(ctx, args, out, logs)
 		case "storage", "prune", "pin", "unpin", "doctor", "verify", "compact", "backup", "restore":
@@ -113,6 +144,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	flags.SetOutput(logs)
 	flags.Usage = func() {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
+		fmt.Fprintln(logs, "       nebula init [DIR] [--template minimal|build|automation]")
+		fmt.Fprintln(logs, "       nebula check [--json] [--input JSON] [DIR|pipeline.ts]")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")

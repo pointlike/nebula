@@ -122,6 +122,7 @@ function timing(options: { missed?: string, limit?: number, input?: unknown }, c
   return { missed, limit }
 }
 
+/** Start runs on a five-field cron schedule in the given time zone (UTC by default). */
 export function schedule<P extends Pipeline>(
   cron: string, target: P, ...[options]: Options<Schedule<P> & { timezone?: string }>
 ) {
@@ -130,6 +131,7 @@ export function schedule<P extends Pipeline>(
   return trigger(target, { kind: "cron", cron: text(cron, "a cron expression"), timezone, ...policy }, options ?? {})
 }
 
+/** Start runs at a fixed interval, such as `"15m"`. Use `sleep` to wait inside an existing run. */
 export function interval<P extends Pipeline>(every: string, target: P, ...[options]: Options<Schedule<P>>) {
   const policy = timing(options ?? {}, false)
   return trigger(target, { kind: "interval", every: text(every, "an interval"), ...policy }, options ?? {})

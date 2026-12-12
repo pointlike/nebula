@@ -400,6 +400,27 @@ func putConfig(ctx context.Context, tx *sql.Tx, definition any, program string) 
 	return key, err
 }
 
+// CheckDefinition runs publication's source, schedule and cycle checks without
+// a database. The project VM validates static input against unpinned targets.
+func CheckDefinition(def orchestration.ProjectDefinition) error {
+	for _, spec := range def.Sources {
+		if err := (Source{SourceSpec: spec}).validate(); err != nil {
+			return fmt.Errorf("source %q: %w", spec.Name, err)
+		}
+	}
+	edges := map[string][]string{}
+	for _, spec := range def.Triggers {
+		t := Trigger{TriggerSpec: spec, Project: def.Name, Owner: "code"}
+		if _, err := t.validate(); err != nil {
+			return fmt.Errorf("trigger %q: %w", spec.Name, err)
+		}
+		if t.Kind == "completion" {
+			edges[t.Source] = append(edges[t.Source], t.Pipeline)
+		}
+	}
+	return validateEdges(edges)
+}
+
 // Include paused edges so that a later resume cannot create an infinite chain.
 func checkCycles(ctx context.Context, tx *sql.Tx, project string) error {
 	rows, err := tx.QueryContext(ctx, `SELECT source,pipeline FROM triggers WHERE project=? AND source<>''`, project)
@@ -418,6 +439,10 @@ func checkCycles(ctx context.Context, tx *sql.Tx, project string) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	return validateEdges(edges)
+}
+
+func validateEdges(edges map[string][]string) error {
 	visiting := map[string]bool{}
 	var cycle func(string) bool
 	cycle = func(key string) bool {

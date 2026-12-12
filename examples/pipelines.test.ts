@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { exec, snapshot, type Artifact } from "@nebula/sdk/build"
+import { lineCount, log, readText, sha256 } from "@nebula/sdk/steps"
 import { mock, simulate } from "@nebula/sdk/testing"
 import build from "./build.ts"
 import manifest from "./manifest.ts"
@@ -33,18 +34,19 @@ test("build uses one source tree and checks each compiled binary", async () => {
   }
 })
 
-test("private step declarations can be mocked by registry name", async () => {
+test("built-in references share one lazy read and retain their argument types", async () => {
   const result = await simulate(manifest({ label: "release" }), {
     overrides: [
-      mock("readText", "hello\n"),
-      mock("sha256", "fixture digest"),
-      mock("lineCount", 1),
-      mock("log", () => {}),
+      mock(readText, "hello\n"),
+      mock(sha256, "fixture digest"),
+      mock(lineCount, text => text.trim().split("\n").length),
+      mock(log, () => {}),
     ],
   })
 
   assert.equal(result.status, "passed")
   assert.deepEqual(result.output, { label: "release", digest: "fixture digest", lines: 1 })
-  assert.equal(result.calls("readText").length, 1)
-  assert.equal(result.calls("log")[0].input, "release: 1 lines")
+  assert.equal(result.calls(readText).length, 1)
+  assert.equal(result.calls(sha256)[0].input, "hello\n")
+  assert.equal(result.calls(log)[0].input, "release: 1 lines")
 })

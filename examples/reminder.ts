@@ -1,6 +1,6 @@
 import { pipeline, sleep, step } from "@nebula/sdk"
+import { log } from "@nebula/sdk/steps"
 
-const log = step<string>("log")
 const digest = step<(message: string) => string>("sha256", {
   retry: { attempts: 3, delay: "500ms", backoff: "exponential", maxDelay: "2s" },
 })

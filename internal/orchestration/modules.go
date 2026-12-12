@@ -3,6 +3,7 @@ package orchestration
 import (
 	"bytes"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -18,6 +19,9 @@ var sdkSource string
 
 //go:embed durable.ts
 var durableSource string
+
+//go:embed steps.ts
+var stepsSource string
 
 //go:embed build.ts
 var buildSource string
@@ -54,6 +58,8 @@ var sdkModules = map[string]string{
 		export { input } from "./inputs.ts"
 		export { environment } from "./environment.ts"`,
 	"@nebula/sdk/build":    buildSource,
+	"@nebula/sdk/steps":    stepsSource,
+	"../../sdk/index.ts":   `export { defineStep as step } from "./durable.ts"`,
 	telemetryModule:        telemetrySource,
 	eventsModule:           `export { signal, run } from "./events.ts"`,
 	"./events.ts":          eventsSource,
@@ -73,18 +79,32 @@ type moduleLoader struct {
 	sources       map[string]string // portable closure
 }
 
-func (m moduleLoader) resolve(a api.OnResolveArgs) (api.OnResolveResult, error) {
+// Only the resolver needs package manifests. Its cache lives for one build;
+// neither the program nor its portable closure retains the original metadata.
+type moduleResolver struct {
+	moduleLoader
+	manifests sync.Map
+}
+
+func (m *moduleResolver) resolve(a api.OnResolveArgs) (api.OnResolveResult, error) {
 	if a.Kind == api.ResolveEntryPoint {
 		return api.OnResolveResult{Namespace: "pipeline", Path: m.entry}, nil
 	}
 	if a.Kind != api.ResolveJSImportStatement || len(a.With) != 0 {
 		return api.OnResolveResult{}, fmt.Errorf("only static imports are supported, got %q", a.Path)
 	}
-	if a.Namespace == "sdk" || a.Path == "@nebula/sdk" || a.Path == "@nebula/sdk/build" || a.Path == telemetryModule || a.Path == eventsModule {
+	if a.Namespace == "sdk" || a.Path == "@nebula/sdk" || a.Path == "@nebula/sdk/build" ||
+		a.Path == "@nebula/sdk/steps" || a.Path == telemetryModule || a.Path == eventsModule {
 		return api.OnResolveResult{Namespace: "sdk", Path: a.Path}, nil
 	}
-	if (m.fsys == nil && m.sources == nil) || !(strings.HasPrefix(a.Path, "./") || strings.HasPrefix(a.Path, "../")) {
+	if m.fsys == nil && m.sources == nil {
 		return api.OnResolveResult{}, fmt.Errorf("import %q is unavailable in orchestration", a.Path)
+	}
+	if !strings.HasPrefix(a.Path, "./") && !strings.HasPrefix(a.Path, "../") {
+		return m.resolvePackage(a.Path)
+	}
+	if a.Namespace == "npm" {
+		return packageRelative(a.Importer, a.Path)
 	}
 	name, err := modulePath(path.Dir(a.Importer), a.Path)
 	if err != nil {
@@ -106,8 +126,10 @@ func modulePath(dir, spec string) (string, error) {
 	if !fs.ValidPath(name) {
 		return "", fmt.Errorf("module %q escapes the module root", spec)
 	}
-	if strings.Contains("/"+name, "/node_modules/") {
-		return "", fmt.Errorf("node_modules is unavailable in orchestration: %q", spec)
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.EqualFold(strings.TrimRight(part, ". "), "node_modules") {
+			return "", fmt.Errorf("import a package by its exported name, not a node_modules path: %q", spec)
+		}
 	}
 	return name, nil
 }
@@ -141,7 +163,7 @@ func (m moduleLoader) load(a api.OnLoadArgs) (api.OnLoadResult, error) {
 			return api.OnLoadResult{Contents: &text, Loader: api.LoaderTS}, nil
 		}
 	}
-	if a.Namespace != "pipeline" {
+	if a.Namespace != "pipeline" && a.Namespace != "npm" {
 		return api.OnLoadResult{}, fmt.Errorf("cannot load %q in orchestration", a.Path)
 	}
 	text := m.source
@@ -155,6 +177,9 @@ func (m moduleLoader) load(a api.OnLoadArgs) (api.OnLoadResult, error) {
 			var err error
 			text, err = readModule(m.fsys, a.Path)
 			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					return api.OnLoadResult{}, fmt.Errorf("module %q not found", a.Path)
+				}
 				return api.OnLoadResult{}, err
 			}
 		}
@@ -163,6 +188,12 @@ func (m moduleLoader) load(a api.OnLoadArgs) (api.OnLoadResult, error) {
 	loader := api.LoaderTS
 	if path.Ext(a.Path) == ".js" {
 		loader = api.LoaderJS
+	}
+	// With source maps enabled esbuild follows even file: URLs in virtual
+	// modules. Override the last directive for both passes without changing
+	// literals, positions or the captured source.
+	if strings.Contains(text, "sourceMappingURL=") {
+		text += "\n//# sourceMappingURL=nebula:ignored"
 	}
 	if err := checkImports(a.Path, text, loader); err != nil {
 		return api.OnLoadResult{}, err
@@ -194,13 +225,14 @@ func checkImports(name, source string, loader api.Loader) error {
 	}
 	check := api.Transform(source, api.TransformOptions{
 		Loader: loader, Sourcefile: name, Format: api.FormatESModule, LogOverride: importErrors,
+		Sourcemap: api.SourceMapExternal, SourcesContent: api.SourcesContentExclude,
 		Define: map[string]string{"require": unavailable, "module.require": unavailable},
 	})
 	if len(check.Errors) != 0 {
-		return fmt.Errorf("%s: %s", name, check.Errors[0].Text)
+		return compileDiagnostic(check.Errors[0])
 	}
-	if bytes.Contains(check.Code, []byte(unavailable)) {
-		return fmt.Errorf("require is unavailable in orchestration: %q", name)
+	if offset := bytes.Index(check.Code, []byte(unavailable)); offset >= 0 {
+		return requireDiagnostic(name, source, check, offset)
 	}
 	return nil
 }

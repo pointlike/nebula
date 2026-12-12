@@ -104,6 +104,23 @@ func (f InputField) check(value any) error {
 	return nil
 }
 
+// CheckFile returns the exact sources used for diagnostics, even if a module
+// initializer fails. Don't compile a second time to inspect the metadata.
+func CheckFile(ctx context.Context, filename, root string) (Snapshot, Metadata, error) {
+	p, err := compileFile(filename, root)
+	if err != nil {
+		return Snapshot{}, Metadata{}, err
+	}
+	s := p.snapshot()
+	if err := s.checkSources(); err != nil {
+		return Snapshot{}, Metadata{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	m, err := p.describe(ctx)
+	return s, m, err
+}
+
 // Describe evaluates module declarations only, with no host hooks. There is
 // no execution input or run configuration in a pipeline definition.
 func (s Snapshot) Describe(ctx context.Context) (Metadata, error) {
@@ -171,10 +188,10 @@ func (p *Program) describe(ctx context.Context) (Metadata, error) {
 		return Metadata{}, ctx.Err()
 	}
 	if err != nil {
-		return Metadata{}, definitionError(text, err)
+		return Metadata{}, p.diagnose(definitionError(text, err))
 	}
 	if len(unhandled) != 0 {
-		return Metadata{}, errors.New("unhandled promise rejection during pipeline definition")
+		return Metadata{}, p.diagnose(unhandled.failure(vm, "unhandled promise rejection during pipeline definition"))
 	}
 	if sobek.IsUndefined(raw) {
 		entry := path.Base(p.modules.entry)
@@ -197,9 +214,12 @@ func definitionError(text sobek.Callable, err error) error {
 	if ex, ok := err.(*sobek.Exception); ok {
 		message, failed := text(sobek.Undefined(), ex.Value())
 		if failed != nil {
-			return errors.New("definition threw an unprintable exception")
+			return &scriptFailure{errors.New("definition threw an unprintable exception"), ex.Stack()}
 		}
-		return errors.New(message.String())
+		return &scriptFailure{errors.New(message.String()), ex.Stack()}
+	}
+	if ex, ok := err.(*sobek.StackOverflowError); ok {
+		return &scriptFailure{errors.New("maximum call stack size exceeded"), ex.Stack()}
 	}
 	return err
 }

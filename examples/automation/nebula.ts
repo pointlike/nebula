@@ -5,7 +5,7 @@ import synchronize from "./sync.ts"
 
 // Use one directly imported default export per pipeline. Helpers can use
 // named imports, but inline pipelines and named-only entries have no file
-// that can be launched independently. Only static relative imports are read.
+// that can be launched independently.
 export default project({
   name: "automation",
   pipelines: { build, synchronize, notify },

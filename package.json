@@ -1,5 +1,6 @@
 {
   "name": "@nebula/sdk",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,11 +9,16 @@
     "./connector": "./sdk/connector.ts",
     "./events": "./sdk/events.ts",
     "./project": "./sdk/project.ts",
+    "./steps": "./sdk/steps.ts",
     "./telemetry": "./sdk/telemetry.ts",
     "./testing": "./sdk/testing.ts"
   },
   "engines": { "node": ">=22.18" },
   "scripts": {
+    "build": "node scripts/build-sdk.mjs",
+    "prepack": "node -e \"console.error('Use npm run pack:sdk to pack the SDK instead of the repository.'); process.exit(1)\"",
+    "pack:sdk": "npm run build && npm pack ./dist",
+    "test:pack": "npm run build && node --test scripts/pack.test.mjs",
     "check": "tsc -p examples && tsc --noEmit",
     "test": "npm run check && node --test sdk/*.test.ts examples/*.test.ts"
   },

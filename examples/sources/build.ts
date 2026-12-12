@@ -1,7 +1,6 @@
-import { input, pipeline, step } from "@nebula/sdk"
+import { input, pipeline } from "@nebula/sdk"
+import { sha256 } from "@nebula/sdk/steps"
 
-const digest = step<string, string>("sha256")
-
-export default pipeline("build", ({ revision }) => digest(revision), {
+export default pipeline("build", ({ revision }) => sha256(revision), {
   inputs: { revision: input.string() },
 })

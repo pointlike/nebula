@@ -1,9 +1,5 @@
-import { all, pipeline, step } from "@nebula/sdk"
-
-const readText = step<void, string>("readText")
-const sha256 = step<string, string>("sha256")
-const lineCount = step<string, number>("lineCount")
-const log = step<string>("log")
+import { all, pipeline } from "@nebula/sdk"
+import { lineCount, log, readText, sha256 } from "@nebula/sdk/steps"
 
 export default pipeline("manifest", async (input: { label: string } | null) => {
   const text = readText()

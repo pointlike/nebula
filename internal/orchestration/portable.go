@@ -81,7 +81,16 @@ func (p *Program) snapshot() Snapshot {
 }
 
 func ExecutePortableFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run, timeout time.Duration) (json.RawMessage, error) {
-	p, err := compileFile(filename, root)
+	var p *Program
+	var err error
+	if run.Resume && run.History != nil {
+		p, err = compileResume(ctx, filename, root, &run)
+	} else {
+		p, err = compileFile(filename, root)
+		if err == nil && run.History != nil {
+			run.StartData, err = p.dependencies()
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

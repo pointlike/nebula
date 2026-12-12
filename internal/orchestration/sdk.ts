@@ -7,6 +7,8 @@ export const lazy = bindTasks(schedule, createResolver)
 const ready = Promise.resolve()
 type Pending<T> = { id: number, output: Promise<T> }
 type Run<T> = (id: number, values: unknown[]) => Promise<T>
+/** A lazy invocation. Await, return or pass it to another task to demand it.
+ * Reusing the same handle shares one invocation within a run. */
 export type Task<T> = PromiseLike<T> & { [schedule](parent: number): Pending<T> }
 export type Args<I> = [I] extends [void] ? [] : [input: I]
 export type Inputs<A extends unknown[]> = { [K in keyof A]: A[K] | Task<A[K]> }
@@ -138,6 +140,8 @@ export function pipeline<O>(name: string, body: (...args: unknown[]) => O | Prom
   })
 }
 
+/** Demand every task in parallel and return results in input order.
+ * Waits for every branch before throwing an AggregateError on failure. */
 export function all<T extends unknown[]>(tasks: { [K in keyof T]: Task<T[K]> }): Task<T> {
   return lazy("join", "all", tasks, async (id, values) => {
     const results = await Promise.allSettled(values)

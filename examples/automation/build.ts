@@ -1,10 +1,9 @@
-import { input, pipeline, step } from "@nebula/sdk"
-
-const digest = step<string, string>("sha256")
+import { input, pipeline } from "@nebula/sdk"
+import { sha256 } from "@nebula/sdk/steps"
 
 export default pipeline("build", async ({ revision }) => ({
   revision,
-  label: (await digest(revision)).slice(0, 12),
+  label: (await sha256(revision)).slice(0, 12),
 }), {
   title: "Generate a build label",
   inputs: { revision: input.string() },
