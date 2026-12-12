@@ -1,3 +1,18 @@
 /node_modules/
 /dist/
 /nebula-sdk-*.tgz
+
+# Local CLI builds and run data
+/nebula
+/nebula.exe
+/.nebula/
+/objects/
+/*.db
+/*.db-journal
+/*.db-shm
+/*.db-wal
+/*.db.nebula-*.lock
+/*.nebula
+
+# Temporary Go source files
+*.go.[0-9]*
