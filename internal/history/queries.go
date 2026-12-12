@@ -3,9 +3,13 @@ package history
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"nebula/internal/engine"
 	"nebula/internal/runs"
@@ -33,20 +37,44 @@ CREATE INDEX IF NOT EXISTS run_time ON events(` + started + `,run) WHERE seq=1;
 CREATE INDEX IF NOT EXISTS launch_time ON launch_failures(accepted,run);
 CREATE INDEX IF NOT EXISTS pipeline_scope ON pipeline_runs(project,pipeline);`
 
-// Merge ordered keys before looking up root, last event, activity or logs.
-// Search and display status need actual summaries: stream those until Collect
-// has enough matches instead of limiting the candidates prematurely.
-func pageSQL(q runs.PageQuery) (string, []any) {
-	limit := -1
-	if q.Limit > 0 && q.Search == "" && q.Status == "" {
-		limit = q.Limit + 1
+func init() {
+	// SQLite's built-in lower() is ASCII-only. Match the List fallback even
+	// for Unicode step names and literal searches containing % or _.
+	sqlite.MustRegisterDeterministicScalarFunction("nebula_lower", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			s, _ := args[0].(string)
+			return strings.ToLower(s), nil
+		})
+}
+
+// Uncorrelated IN sets are built once per scan with two parameters even for
+// large ACLs. Keep both arms so project-only grants also walk the time index
+// instead of sorting every run in the granted projects.
+func scopeSQL(scope *runs.Scope) (string, []any) {
+	if scope == nil {
+		return "", nil
 	}
-	args := []any{sql.Named("limit", limit)}
+	if len(scope.Projects) == 0 && len(scope.Pipelines) == 0 {
+		return ` AND 0`, nil
+	}
+	const catalog = ` AND project<>'' AND pipeline<>''`
+	if scope.AllCatalog() {
+		return catalog, nil
+	}
+	projects, _ := json.Marshal(scope.Projects)
+	pipelines, _ := json.Marshal(scope.Pipelines)
+	return catalog + ` AND (project IN (SELECT value FROM json_each(:projects))
+		OR project||'/'||pipeline IN (SELECT value FROM json_each(:pipelines)))`,
+		[]any{sql.Named("projects", string(projects)), sql.Named("pipelines", string(pipelines))}
+}
+
+// Scope both journal starts and launch failures before merging ordered keys.
+func pageSQL(q runs.PageQuery) (string, []any) {
+	filter, args := scopeSQL(q.Scope)
 	starts := `SELECT run, ` + started + ` AS started, NULL AS ended FROM events`
-	if q.Project != "" || q.Pipeline != "" {
+	if q.Scope != nil || q.Project != "" || q.Pipeline != "" {
 		starts += ` JOIN pipeline_runs USING(run)`
 	}
-	var filter string
 	if q.Project != "" {
 		filter += ` AND project=:project`
 		args = append(args, sql.Named("project", q.Project))
@@ -61,7 +89,7 @@ func pageSQL(q runs.PageQuery) (string, []any) {
 	}
 	starts += ` WHERE seq=1` + filter
 	failures := `SELECT run,accepted,ended FROM launch_failures JOIN pipeline_runs USING(run) WHERE 1` + filter
-	if c := q.Before; c != nil && q.ID == "" {
+	if c := q.Before; c != nil {
 		// SQLite can't seek a tuple beginning with an expression. Split it
 		// into two seeks. IN (SELECT ...) keeps the tied range in index
 		// order; equality makes SQLite sort every remaining tie.
@@ -70,15 +98,24 @@ func pageSQL(q runs.PageQuery) (string, []any) {
 		failures += ` AND (accepted,run)<(:at,:before)`
 		args = append(args, sql.Named("at", c.StartedAt), sql.Named("before", c.ID))
 	}
+
+	// Usually limit keys before looking up the root, last event, activity
+	// or logs. Search and status need some of these, so limit matches instead.
+	where, args := summarySQL(q, args)
+	keys, matches := `:limit`, ``
+	if where != "" {
+		keys, matches = `-1`, ` LIMIT :limit`
+		where = ` WHERE 1` + where
+	}
 	return `WITH first AS (` + starts + ` UNION ALL ` + failures + `
-			ORDER BY started DESC,run DESC LIMIT :limit)
+			ORDER BY started DESC,run DESC LIMIT ` + keys + `)
 		SELECT first.run,
 			CASE WHEN first.ended IS NOT NULL THEN p.pipeline ELSE
-				coalesce(json_extract(CAST(root.body AS TEXT), '$.invocations[0].name'), '') END,
+				coalesce(json_extract(CAST(root.body AS TEXT), '$.invocations[0].name'), '') END AS name,
 			first.started, coalesce(last.seq,0),
-			CASE WHEN first.ended IS NOT NULL THEN 'finished' ELSE json_extract(CAST(last.body AS TEXT), '$.kind') END,
+			CASE WHEN first.ended IS NOT NULL THEN 'finished' ELSE json_extract(CAST(last.body AS TEXT), '$.kind') END AS kind,
 			coalesce(first.ended,json_extract(CAST(last.body AS TEXT), '$.at')),
-			first.ended IS NOT NULL OR json_type(CAST(last.body AS TEXT), '$.failure') IS NOT NULL,
+			first.ended IS NOT NULL OR json_type(CAST(last.body AS TEXT), '$.failure') IS NOT NULL AS failed,
 			coalesce(a.at, 0), coalesce(a.cancel, 0),
 			coalesce(json_extract(CAST(last.body AS TEXT), '$.wakeAt'), 0),
 			coalesce((SELECT max(seq) FROM logs WHERE run = first.run AND first.ended IS NULL), 0),
@@ -88,8 +125,44 @@ func pageSQL(q runs.PageQuery) (string, []any) {
 		LEFT JOIN events last ON last.run = first.run AND last.seq =
 			(SELECT max(seq) FROM events WHERE run = first.run)
 		LEFT JOIN activity a ON a.run = first.run
-		LEFT JOIN pipeline_runs p ON p.run = first.run
-		ORDER BY first.started DESC,first.run DESC`, args
+		LEFT JOIN pipeline_runs p ON p.run = first.run` + where + `
+		ORDER BY first.started DESC,first.run DESC` + matches, args
+}
+
+func summarySQL(q runs.PageQuery, args []any) (string, []any) {
+	limit := -1
+	if q.Limit > 0 {
+		limit = q.Limit + 1
+	}
+	var where string
+	switch q.Status {
+	case "":
+	case "passed":
+		where = ` AND kind='finished' AND NOT failed`
+	case "failed":
+		where = ` AND kind='finished' AND failed`
+	case "waiting", "canceled":
+		where = ` AND kind=:status`
+		args = append(args, sql.Named("status", q.Status))
+	case "running", "interrupted":
+		where = ` AND kind NOT IN ('finished','canceled','waiting')`
+		if q.Status == "running" {
+			where += ` AND max(first.started,coalesce(a.at,0))>=:cutoff`
+			args = append(args, sql.Named("cutoff", runs.InterruptionCutoff()))
+		} else {
+			// Collect also needs live rows to schedule RefreshAt, even when
+			// no runs are interrupted yet. It stops at limit+1 matches.
+			limit = -1
+		}
+	default:
+		where = ` AND 0`
+	}
+	if search := strings.ToLower(strings.TrimSpace(q.Search)); search != "" {
+		where += ` AND instr(nebula_lower(first.run||' '||name||' '||
+			coalesce(p.project,'')||'/'||coalesce(p.pipeline,'')),:search)>0`
+		args = append(args, sql.Named("search", search))
+	}
+	return where, append(args, sql.Named("limit", limit))
 }
 
 func (s *SQLite) List(ctx context.Context) ([]runs.Summary, error) {

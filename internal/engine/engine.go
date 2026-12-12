@@ -88,6 +88,7 @@ type Result struct {
 	Checkpoint *Checkpoint `json:"checkpoint,omitempty"`
 	// Set by the engine, regardless of what the handler returns.
 	Invocation ID              `json:"invocation"`
+	Handler    string          `json:"-"` // trusted output provenance for storage adapters
 	Output     json.RawMessage `json:"-"` // stored separately in the checkpoint
 	Error      string          `json:"error,omitempty"`
 	Cache      *CacheInfo      `json:"cache,omitempty"`

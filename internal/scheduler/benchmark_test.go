@@ -44,7 +44,7 @@ func BenchmarkFanout(b *testing.B) {
 						batch[i].Options.Concurrency = scheduler.Concurrency{Group: fmt.Sprintf("deploy-%d", i%permit), Limit: 1}
 					}
 				}
-				benchmarkBatch(b, []scheduler.Agent{a}, batch, width)
+				benchmarkBatch(b, []scheduler.Agent{a}, batch, width, nil)
 			})
 		}
 	}
@@ -73,12 +73,21 @@ func BenchmarkHeterogeneousPlacement(b *testing.B) {
 					Resources: scheduler.Resources{CPUMillis: a.Capacity.CPUMillis / 2, Memory: a.Capacity.Memory / 2},
 				}
 			}
-			benchmarkBatch(b, agents, batch, 2*n)
+			benchmarkBatch(b, agents, batch, 2*n, nil)
 		})
 	}
 }
 
-func benchmarkBatch(b *testing.B, agents []scheduler.Agent, batch []scheduler.Request, width int) {
+func BenchmarkScopedPlacement(b *testing.B) {
+	agents := []scheduler.Agent{{ID: "worker", Pool: "ci", MaxConcurrent: 16, Handlers: []string{"build"}}}
+	batch := requests(1000)
+	b.Run("open", func(b *testing.B) { benchmarkBatch(b, agents, batch, 16, nil) })
+	b.Run("scoped", func(b *testing.B) {
+		benchmarkBatch(b, agents, batch, 16, &scheduler.Scope{Agents: map[string]string{"worker": "ci"}})
+	})
+}
+
+func benchmarkBatch(b *testing.B, agents []scheduler.Agent, batch []scheduler.Request, width int, scope *scheduler.Scope) {
 	s := scheduler.New(scheduler.Config{})
 	byID := make(map[string]scheduler.Agent, len(agents))
 	for _, a := range agents {
@@ -89,7 +98,7 @@ func benchmarkBatch(b *testing.B, agents []scheduler.Agent, batch []scheduler.Re
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := s.Begin("r", scheduler.Policy{}); err != nil {
+		if err := s.BeginScoped("r", scheduler.Policy{}, scope); err != nil {
 			b.Fatal(err)
 		}
 		c, err := s.Open(b.Context(), "r", 0)

@@ -1,8 +1,9 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
-import { ChevronDown, ChevronUp, Clock3, FileBox, Search, X } from "lucide-solid"
+import { ChevronDown, ChevronUp, Clock3, Download, FileBox, Search, X } from "lucide-solid"
+import { post } from "./catalog"
 import {
-  Artifact, CopyButton, dateTime, Detail, duration, elapsed, label, Log, Resources, scheduleKind, Selection, size, Status,
+  Artifact, CopyButton, createAction, dateTime, Detail, duration, elapsed, label, Log, request, Resources, scheduleKind, Selection, size, Status,
   Step, StepIcon, stepNote, stepStatus, stepTitle, stepType, time, UsageDetails, UsageDisclosure, Values,
 } from "./model"
 
@@ -135,15 +136,50 @@ export function artifacts(nodes: Step[], run: Detail) {
   })
 }
 
+function ArtifactRow(p: { item: Artifact; name?: string; runID?: string }) {
+  return <article>
+    <span class="step-icon"><FileBox /></span>
+    <div><strong>{p.name || "Artifact"}</strong><small>Tree · {size(p.item.size)}</small><code>{p.item.digest}</code></div>
+    <CopyButton what="digest" value={p.item.digest} />
+    <Show when={p.runID}>{id =>
+      <a class="link" download="" href={`/api/run-artifact?${new URLSearchParams({ id: id(), digest: p.item.digest })}`}>
+        <Download />Download tar
+      </a>
+    }</Show>
+  </article>
+}
+
 export function Artifacts(p: { items: ReturnType<typeof artifacts> }) {
   return <div class="scroll artifacts">
     <For each={p.items} fallback={<div class="blank">No artifact previews. Use --previews when recording a build.</div>}>
-      {({ node, ref }) => <article>
-        <span class="step-icon"><FileBox /></span>
-        <div><strong>{node.name}</strong><small>Tree · {size(ref.size)}</small><code>{ref.digest}</code></div>
-        <CopyButton what="digest" value={ref.digest} />
-      </article>}
+      {({ node, ref }) => <ArtifactRow name={node.name} item={ref} />}
     </For>
+  </div>
+}
+
+// Mount only on tab selection. Previews may label an output, but only the
+// run-scoped artifact index determines which trees can be downloaded.
+export function RunArtifacts(p: { id: string; previews: ReturnType<typeof artifacts> }) {
+  const [cursors, setCursors] = createSignal<string[]>([])
+  const names = createMemo(() => new Map(p.previews.map(({ node, ref }) => [ref.digest, node.name])))
+  const [items, { refetch }] = createResource(cursors, stack => {
+    const query = new URLSearchParams({ id: p.id })
+    if (stack.length) query.set("after", stack.at(-1)!)
+    return request<Artifact[]>(`/api/run-artifact?${query}`)
+  })
+  return <div class="scroll artifacts">
+    <div class="history-pager">
+      <button disabled={items.loading || !cursors().length} onClick={() => setCursors(stack => stack.slice(0, -1))}>Previous</button>
+      <button disabled={items.loading} onClick={() => refetch()}>Refresh</button>
+      <button disabled={items.loading || items.error || items()?.length !== 100}
+        onClick={() => setCursors(stack => [...stack, items()!.at(-1)!.digest])}>Next</button>
+    </div>
+    <Show when={items.error}><div class="error" role="alert">{items.error.message}</div></Show>
+    <Show when={!items.error && !items.loading} fallback={items.loading && <p class="missing">Loading artifacts…</p>}>
+      <For each={items()} fallback={<p class="missing">{cursors().length ? "No more artifacts." : "No artifacts available."}</p>}>
+        {item => <ArtifactRow item={item} name={names().get(item.digest)} runID={p.id} />}
+      </For>
+    </Show>
   </div>
 }
 
@@ -248,8 +284,34 @@ function AttemptHistory(p: { node: Step }) {
   </ol>
 }
 
+function SendSignal(p: { run: string; node: Step }) {
+  const action = createAction()
+  const [receipt, setReceipt] = createSignal("")
+  function submit(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
+    e.preventDefault()
+    const form = new FormData(e.currentTarget)
+    void action.run(async () => {
+      const result = await post<{ id: string; status: string }>("/api/signal", {
+        run: p.run, name: p.node.name, key: p.node.signalKey, id: String(form.get("id")).trim(),
+        data: JSON.parse(String(form.get("data"))),
+      })
+      setReceipt(`${result.id} · ${result.status}`)
+    })
+  }
+  return <div class="catalog signal-form">
+    <Show when={!receipt()} fallback={<p role="status">{receipt()}</p>}>
+      <form onSubmit={submit}>
+        <label>Message ID<input name="id" required placeholder="review-1" /></label>
+        <label>Signal data (JSON)<input name="data" required spellcheck={false} value="null" /></label>
+        <button class="primary" type="submit" disabled={action.busy()}>Send signal</button>
+      </form>
+      <Show when={action.error()}><div role="alert" class="error">{action.error()}</div></Show>
+    </Show>
+  </div>
+}
+
 export function Inspector(p: Selection & {
-  node: Step; values?: Values; logs: Log[]; close: () => void
+  node: Step; values?: Values; logs?: Log[]; canReadPreviews: boolean; signalRun?: string; close: () => void
 }) {
   const [expanded, setExpanded] = createSignal(false)
   const status = () => stepStatus(p.node, p.run)
@@ -283,23 +345,29 @@ export function Inspector(p: Selection & {
         <div><dt>Elapsed</dt><dd>{elapsed(p.node, p.now, p.run.endedAt)}</dd></div>
         {dependencies}
       </dl>
+      <Show when={status() === "waiting" && p.node.signalKey && p.signalRun}>{id =>
+        <SendSignal run={id()} node={p.node} />
+      }</Show>
     </div>
   </section>
 
-  const logs = createMemo(() => p.logs.filter(log => log.id === p.node.id))
+  const logs = createMemo(() => p.logs?.filter(log => log.id === p.node.id) || [])
+  const tabs = createMemo(() => ["Overview", ...(p.logs ? ["Logs"] : []), ...(p.canReadPreviews ? ["Input", "Output"] : [])])
+  const [tab, setTab] = createSignal("Overview")
   const command = createMemo(() => {
     const argv = (p.values?.input as { argv?: string[] } | undefined)?.argv
     if (stepType(p.node) !== "exec" || !Array.isArray(argv)) return
     return argv.map(arg => /^[\w./:=+-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" ")
   })
-  return <Tabs.Root class="inspector" classList={{ expanded: expanded() }} defaultValue="Overview" lazyMount>
+  return <Tabs.Root class="inspector" classList={{ expanded: expanded() }} lazyMount
+    value={tabs().includes(tab()) ? tab() : "Overview"} onValueChange={e => setTab(e.value)}>
     <div class="inspector-head">
       <div class="step-title"><StepIcon node={p.node} /><strong title={p.node.name}>{p.node.name}</strong>
         <Status value={status()} badge />
         <span class="elapsed">{elapsed(p.node, p.now)}</span>
       </div>
       <Tabs.List>
-        <For each={["Overview", "Logs", "Input", "Output"]}>{tab => <Tabs.Trigger value={tab}>
+        <For each={tabs()}>{tab => <Tabs.Trigger value={tab}>
           {tab}<Show when={tab === "Logs" && logs().length}><small>{logs().length}</small></Show>
         </Tabs.Trigger>}</For>
       </Tabs.List>
@@ -346,12 +414,14 @@ export function Inspector(p: Selection & {
         </dd></div>
       </dl>
     </Tabs.Content>
-    <Tabs.Content value="Logs"><Logs logs={logs()} /></Tabs.Content>
-    <Tabs.Content value="Input" class="scroll">
-      <Payload value={p.values?.input} fallback={p.values ? `Only the input digest was recorded: sha256:${p.values.inputHash}` : "No handler input."} />
-    </Tabs.Content>
-    <Tabs.Content value="Output" class="scroll">
-      <Payload value={p.values?.output} fallback={p.values?.size ? `Output preview unavailable (${size(p.values.size)}).` : "No output recorded."} />
-    </Tabs.Content>
+    <Show when={p.logs}><Tabs.Content value="Logs"><Logs logs={logs()} /></Tabs.Content></Show>
+    <Show when={p.canReadPreviews}>
+      <Tabs.Content value="Input" class="scroll">
+        <Payload value={p.values?.input} fallback={p.values ? `Only the input digest was recorded: sha256:${p.values.inputHash}` : "No handler input."} />
+      </Tabs.Content>
+      <Tabs.Content value="Output" class="scroll">
+        <Payload value={p.values?.output} fallback={p.values?.size ? `Output preview unavailable (${size(p.values.size)}).` : "No output recorded."} />
+      </Tabs.Content>
+    </Show>
   </Tabs.Root>
 }

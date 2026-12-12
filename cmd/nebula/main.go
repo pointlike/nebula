@@ -26,7 +26,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
-	if err != nil {
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "nebula:", err)
 		os.Exit(1)
 	}
@@ -80,6 +80,8 @@ func inputFlag(f *flag.FlagSet) *string {
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "login", "logout", "whoami", "user", "team", "service-account", "token", "grant", "revoke", "access", "audit":
+			return accessCommand(ctx, args, out, logs)
 		case "storage", "prune", "pin", "unpin", "doctor", "verify", "compact", "backup", "restore":
 			return maintenanceCommand(ctx, args, out, logs)
 		case "env":
@@ -118,6 +120,11 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula insights [--db PATH] [--since 24h] [--project NAME] [--pipeline NAME] [RUN]")
 		fmt.Fprintln(logs, "       nebula compare [--db PATH] BASELINE CANDIDATE")
 		fmt.Fprintln(logs, "       nebula serve [--project DIR] [--listen HOST:PORT] [--db PATH] [grants]")
+		fmt.Fprintln(logs, "       nebula login [URL] [--user NAME] | logout [URL] | whoami")
+		fmt.Fprintln(logs, "       nebula user | service-account | team | token <command> [flags]")
+		fmt.Fprintln(logs, "       nebula grant | revoke SUBJECT ROLE SCOPE")
+		fmt.Fprintln(logs, "       nebula access list | check ACCOUNT PROJECT/PIPELINE | set SCOPE [flags] | clear SCOPE")
+		fmt.Fprintln(logs, "       nebula audit [--q TEXT] [--before ID]")
 		fmt.Fprintln(logs, "       nebula publish [DIR] | publish --project NAME pipeline.ts")
 		fmt.Fprintln(logs, "       nebula pipelines | launch [flags] PROJECT/PIPELINE")
 		fmt.Fprintln(logs, "       nebula agent --connect URL [--name NAME] [--allow-exec]")
@@ -149,7 +156,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	timeout := flags.Duration("timeout", 30*time.Second, "execution timeout")
 	if len(args) == 0 || (args[0] != "run" && args[0] != "resume" && args[0] != "inspect") {
 		flags.Usage()
-		return flag.ErrHelp
+		if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+			return flag.ErrHelp
+		}
+		return fmt.Errorf("unknown command %q", args[0])
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -157,7 +167,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	inspect := args[0] == "inspect"
 	if (inspect && flags.NArg() != 0) || (!inspect && flags.NArg() != 1) {
 		flags.Usage()
-		return flag.ErrHelp
+		return fmt.Errorf("invalid arguments for %s", args[0])
 	}
 	if *jobs < 0 {
 		return fmt.Errorf("--jobs must be positive or zero for automatic sizing")

@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -17,7 +18,47 @@ CREATE TABLE IF NOT EXISTS storage_identity (
 INSERT OR IGNORE INTO storage_identity(singleton,id) VALUES(1, lower(hex(randomblob(16))));
 CREATE TABLE IF NOT EXISTS run_objects (
 	run TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(run,digest)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS run_exports (
+	run TEXT NOT NULL, digest TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(run,digest)
 ) WITHOUT ROWID;`
+
+// GC roots may occur anywhere in user input. Download rights come only
+// from committed outputs of the built-in tree-producing handlers.
+func exports(e engine.Event) []artifact.Ref {
+	var out []artifact.Ref
+	for _, r := range e.Results {
+		switch r.Handler {
+		case "exec", "snapshot", "workspace.snapshot":
+			var ref artifact.Ref
+			if r.Error == "" && json.Unmarshal(r.Output, &ref) == nil && ref.Kind == "tree" && ref.Digest != "" {
+				out = append(out, ref)
+			}
+		}
+	}
+	return out
+}
+
+func (s *SQLite) Exports(ctx context.Context, id, after string) ([]artifact.Ref, error) {
+	rows, err := s.readers.QueryContext(ctx, "SELECT digest,size FROM run_exports WHERE run=? AND digest>? ORDER BY digest LIMIT 100", id, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []artifact.Ref{}
+	for rows.Next() {
+		ref := artifact.Ref{Kind: "tree"}
+		if err := rows.Scan(&ref.Digest, &ref.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) HasExport(ctx context.Context, id, digest string) bool {
+	return s.readers.QueryRowContext(ctx, `SELECT 1 FROM run_exports WHERE run=? AND digest=?`, id, digest).Scan(new(int)) == nil
+}
 
 // Extract references before taking the writer. Private inputs need no preview
 // to keep an artifact alive, even across a suspension before its first use.

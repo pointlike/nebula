@@ -168,6 +168,9 @@ func (r *measuredResponse) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 func (r *measuredResponse) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
 	n, err := r.ResponseWriter.Write(b)
 	r.bytes += uint64(n)
 	return n, err

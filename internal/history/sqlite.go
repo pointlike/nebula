@@ -81,6 +81,14 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 	) WITHOUT ROWID;
 	CREATE TABLE IF NOT EXISTS run_pins (run TEXT PRIMARY KEY) WITHOUT ROWID;
 	CREATE TABLE IF NOT EXISTS retired_runs (run TEXT PRIMARY KEY) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS run_access (
+		run TEXT PRIMARY KEY, actor TEXT NOT NULL, origin TEXT NOT NULL, run_as TEXT NOT NULL
+	) WITHOUT ROWID;
+	CREATE TRIGGER IF NOT EXISTS retire_access AFTER INSERT ON retired_runs
+	BEGIN
+		DELETE FROM run_access WHERE run=NEW.run;
+		DELETE FROM run_exports WHERE run=NEW.run;
+	END;
 	CREATE TABLE IF NOT EXISTS checkpoints (
 		run TEXT NOT NULL, seq INTEGER NOT NULL, value BLOB NOT NULL,
 		PRIMARY KEY(run,seq)
@@ -137,6 +145,9 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 	}
 	r := appendRequest{ctx: ctx, id: id, version: version, event: event, insert: insert, body: body, values: values}
 	r.refs = objectRefs(event)
+	if len(r.refs) > 0 {
+		r.exports = exports(event)
+	}
 	if s.appends.TryLock() {
 		defer s.appends.Unlock()
 		return s.appendOne(&r)
@@ -194,6 +205,11 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 	}
 	if err := recordObjects(ctx, tx, id, r.refs); err != nil {
 		return err
+	}
+	for _, ref := range r.exports {
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO run_exports(run,digest,size) VALUES(?,?,?)", id, ref.Digest, ref.Size); err != nil {
+			return err
+		}
 	}
 	if len(event.Signals) != 0 {
 		if err := registerSignals(ctx, tx, id, event); err != nil {

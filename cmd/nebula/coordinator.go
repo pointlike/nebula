@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"nebula/internal/access"
 	"nebula/internal/catalog"
 	"nebula/internal/cluster"
 	"nebula/internal/engine"
@@ -24,6 +25,7 @@ import (
 // All admission is bounded, including runs blocked on an exclusive group.
 // Queueing for a run gate reserves no agent capacity or execution permits.
 type coordinator struct {
+	managed   bool
 	artifacts string
 	obs       *observation
 	ctx       context.Context
@@ -44,6 +46,7 @@ type coordinator struct {
 }
 
 type running struct {
+	who      access.Run
 	ID       string `json:"id"`
 	Queue    string `json:"queue"`
 	Priority string `json:"priority"`
@@ -61,6 +64,7 @@ type reply struct {
 }
 
 type admission struct {
+	caller  access.Principal
 	link    string
 	fresh   bool
 	resume  bool
@@ -91,14 +95,20 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	if len(c.live) >= c.cfg.MaxRuns {
 		return nil, errCapacity
 	}
+	p, release := c.ledger.Access.Fence()
+	defer release()
+	who, err := c.executionIdentity(id, p, a)
+	if err != nil {
+		return nil, err
+	}
 	policy := scheduler.Policy{Queue: s.Queue, Priority: s.Priority}
-	if err := c.scheduler.Begin(id, policy); err != nil {
+	if err := c.scheduler.BeginScoped(id, policy, c.agentScope(p, who)); err != nil {
 		return nil, err
 	}
 	if a.fresh {
 		data, err := json.Marshal(s)
 		if err == nil {
-			err = c.ledger.Submit(c.ctx, id, c.profile.ResumeKey, data, s.Priority, a.launch)
+			err = c.ledger.SubmitAs(c.ctx, id, c.profile.ResumeKey, data, s.Priority, a.launch, who)
 		}
 		if err != nil {
 			c.scheduler.End(id)
@@ -106,7 +116,7 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 		}
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, min(c.timeout, s.Timeout))
-	r := &running{ID: id, Queue: s.Queue, Priority: s.Priority, Status: "running", open: make(chan struct{}), cancel: cancel}
+	r := &running{ID: id, who: who, Queue: s.Queue, Priority: s.Priority, Status: "running", open: make(chan struct{}), cancel: cancel}
 	if len(a.link) == 55 {
 		r.link = a.link
 	}
@@ -234,14 +244,11 @@ func (c *coordinator) policy(ctx context.Context, r *running, raw string) error 
 		}
 	case "latest", "cancel-previous":
 		if len(queue) > 0 {
-			for _, prev := range queue[1:] {
-				prev.Status = "superseded"
-				prev.cancel()
+			if err := c.supersede(r.who, queue, opts.Policy == "cancel-previous"); err != nil {
+				c.mu.Unlock()
+				return err
 			}
 			queue = queue[:1]
-			if opts.Policy == "cancel-previous" {
-				queue[0].cancel()
-			}
 		}
 	default:
 		c.mu.Unlock()
@@ -393,6 +400,7 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 	}
 	service := runs.Service{Store: c.store}
 	exec, flush := service.Record(ctx, &run)
+	run.History = &authorizedHistory{History: run.History, c: c, who: r.who}
 	var h *observedHistory
 	if c.obs != nil {
 		h = &observedHistory{History: run.History, o: c.obs}

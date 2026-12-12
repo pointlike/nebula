@@ -286,6 +286,14 @@ func TestCoordinatorRemoteWorkspace(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
+	query := coordinatorQuery(t, ctx, address)
+	if files := query("test-admin", "/api/run-artifact?id=remote", "", 200); !strings.Contains(files, result.Digest) {
+		t.Fatalf("output not downloadable without previews: %s", files)
+	}
+	if data := query("test-admin", "/api/run-artifact?id=remote&digest="+result.Digest, "", 200); !strings.Contains(data, "changed") {
+		t.Fatal("wrong output archive")
+	}
+	query("test-admin", "/api/run-artifact?id=pending&digest="+result.Digest, "", 404)
 	target := filepath.Join(dir, "export")
 	if err := run(ctx, []string{"export", "--artifacts", filepath.Join(dir, "objects"), result.Digest, target}, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)

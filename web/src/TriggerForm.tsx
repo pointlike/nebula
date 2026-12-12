@@ -3,8 +3,8 @@ import { unwrap } from "solid-js/store"
 import { CalendarClock } from "lucide-solid"
 import { api, key, post, short, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { Parameters, parseInput } from "./Launch"
-import { dateTime, label, request } from "./model"
-import { auth, createAction, dashboardKinds, events, hook, kinds, missed, scheduled, type Kind, type Schedule, type Trigger, type TriggerConfig } from "./trigger"
+import { createAction, dateTime, label, request } from "./model"
+import { auth, dashboardKinds, events, hook, kinds, missed, scheduled, type Kind, type Schedule, type Trigger, type TriggerConfig } from "./trigger"
 
 export function SchedulePreview(p: { schedule: Schedule; activeID?: string }) {
   const action = createAction()

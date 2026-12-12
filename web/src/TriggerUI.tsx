@@ -2,8 +2,8 @@ import { createSignal, Show, type JSX } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
 import { ArrowRight, History, Pause, Pencil, Play, Trash2 } from "lucide-solid"
 import { key, post } from "./catalog"
-import { label } from "./model"
-import { createAction, editable, endpoint, link, type Source, type Trigger } from "./trigger"
+import { createAction, label } from "./model"
+import { editable, endpoint, link, type Source, type Trigger } from "./trigger"
 import "./triggers.css"
 
 export function Badge(p: { status: string }) {

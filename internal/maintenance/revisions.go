@@ -21,6 +21,7 @@ const deliveryPins = `SELECT d.project,d.revision,json_extract(CAST(c.spec AS TE
 // Missing delivery metadata conservatively pins the digest project-wide.
 const unusedRevision = `r.created<?1
 	AND NOT EXISTS (SELECT 1 FROM pipelines p WHERE p.project=r.project AND p.pipeline=r.pipeline AND p.current=r.digest)
+	AND NOT EXISTS (SELECT 1 FROM execution_pins p WHERE p.project=r.project AND p.pipeline=r.pipeline AND p.revision=r.digest)
 	AND NOT EXISTS (SELECT 1 FROM run_refs u WHERE u.project=r.project AND u.pipeline=r.pipeline AND u.revision=r.digest)
 	AND NOT EXISTS (SELECT 1 FROM trigger_pins t WHERE t.project=r.project AND t.pipeline=r.pipeline AND t.revision=r.digest)
 	AND NOT EXISTS (SELECT 1 FROM delivery_pins d WHERE d.project=r.project AND d.revision=r.digest

@@ -130,7 +130,8 @@ func TestRunPagePlan(t *testing.T) {
 	db := statsDB(t, filepath.Join(t.TempDir(), "runs.db"))
 	for q, want := range map[runs.PageQuery][]string{
 		{Limit: 10}: {"run_time", "launch_time"},
-		{Limit: 10, Before: &runs.Cursor{StartedAt: 42, ID: "b"}}: {"run<?", "(accepted,run)<"},
+		{Limit: 50, Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}: {"run_time", "launch_time"},
+		{Limit: 10, Before: &runs.Cursor{StartedAt: 42, ID: "b"}}:    {"run<?", "(accepted,run)<"},
 		{Limit: 1, ID: "b"}:                      {"SEARCH events USING PRIMARY KEY", "SEARCH launch_failures USING PRIMARY KEY"},
 		{Limit: 1, Project: "p", Pipeline: "ci"}: {"pipeline_scope"},
 	} {

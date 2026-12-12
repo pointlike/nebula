@@ -216,6 +216,9 @@ func (t *Trace) apply(e Event) error {
 		if e.Kind == Canceled || e.Failure != "" {
 			status := "blocked"
 			t.Status, t.Error = "failed", e.Failure
+			if e.Issue != nil && e.Issue.Kind == "agent_access" {
+				t.Error = scheduler.ErrAccess.Error()
+			}
 			if e.Kind == Canceled {
 				t.Status, status = Canceled, Canceled
 			}

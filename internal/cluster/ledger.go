@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"nebula/internal/access"
 	"nebula/internal/catalog"
 	"nebula/internal/engine"
 	"nebula/internal/groupcommit"
@@ -17,7 +18,9 @@ import (
 // tokens to their durable attempt identities for acknowledgement recovery.
 type Ledger struct {
 	db              *sql.DB
+	readers         *sql.DB
 	Catalog         *catalog.Store
+	Access          *access.Service
 	OnLaunchFailure func(string)
 
 	inserts groupcommit.Writer[leaseInsert]
@@ -56,12 +59,26 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 		db.Close()
 		return nil, err
 	}
+	// Browsing audit history and checking credentials must not queue behind
+	// (or occupy) the single lease writer.
+	readers, err := sql.Open("sqlite", uri.String()+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	readers.SetMaxOpenConns(2)
+	auth, err := access.Open(ctx, db, readers)
+	if err != nil {
+		readers.Close()
+		db.Close()
+		return nil, err
+	}
 	return &Ledger{
-		db: db, Catalog: pipelines,
+		db: db, readers: readers, Catalog: pipelines, Access: auth,
 		inserts: groupcommit.New[leaseInsert](128),
 	}, nil
 }
-func (l *Ledger) Close() error { return l.db.Close() }
+func (l *Ledger) Close() error { return errors.Join(l.readers.Close(), l.db.Close()) }
 
 const insertLease = `INSERT INTO leases(token,generation,expires,agent,run,invocation,attempt)
 	SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?5)
@@ -179,6 +196,10 @@ func (l *Ledger) acknowledged(ctx context.Context, agent, token string, h engine
 // A submit is accepted only once. Interrupted orchestration can reconstruct
 // its exact source closure and input without trusting grants from the client.
 func (l *Ledger) Submit(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch) error {
+	return l.SubmitAs(ctx, run, profile, data, priority, launch, access.Run{Actor: access.Admin, RunAs: access.Admin, Origin: "internal"})
+}
+
+func (l *Ledger) SubmitAs(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch, who access.Run) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -198,6 +219,9 @@ func (l *Ledger) Submit(ctx context.Context, run, profile string, data []byte, p
 		if err := launch.Record(ctx, tx, run); err != nil {
 			return err
 		}
+	}
+	if err := who.Record(ctx, tx, run); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -231,6 +255,10 @@ func (l *Ledger) Fail(ctx context.Context, id string, cause error) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM submissions WHERE run=?", id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM run_access WHERE run=?1 AND NOT EXISTS (SELECT 1 FROM pipeline_runs WHERE run=?1)
+	 AND NOT EXISTS (SELECT 1 FROM events WHERE run=?1)`, id); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

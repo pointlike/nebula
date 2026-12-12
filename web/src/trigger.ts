@@ -88,17 +88,3 @@ export function liveList<T extends { id: string }>(url: string) {
   })
   return { items, loaded, error, refresh }
 }
-
-export function createAction() {
-  const [busy, setBusy] = createSignal(false)
-  const [error, fail] = createSignal("")
-  async function run(task: () => Promise<void>) {
-    if (busy()) return
-    setBusy(true)
-    fail("")
-    try { await task() }
-    catch (e) { fail((e as Error).message) }
-    finally { setBusy(false) }
-  }
-  return { busy, error, run }
-}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,8 +53,33 @@ type Summary struct {
 type PageQuery struct {
 	Limit              int
 	Before             *Cursor
+	Scope              *Scope
 	Project, Pipeline  string
 	ID, Search, Status string
+}
+
+// Scope restricts history to catalog runs. Both lists are sorted; pipelines
+// are qualified as project/pipeline. A nil scope also includes standalone runs.
+type Scope struct {
+	Projects, Pipelines []string
+}
+
+func (s *Scope) AllCatalog() bool {
+	return len(s.Projects) > 0 && s.Projects[0] == "*"
+}
+
+func (s *Scope) allows(project, pipeline string) bool {
+	if s == nil {
+		return true
+	}
+	if project == "" || pipeline == "" {
+		return false
+	}
+	if _, ok := slices.BinarySearch(s.Projects, project); ok || s.AllCatalog() {
+		return true
+	}
+	_, ok := slices.BinarySearch(s.Pipelines, project+"/"+pipeline)
+	return ok
 }
 
 type Cursor struct {
@@ -109,14 +135,19 @@ type Values struct {
 
 const staleAfter = 5 * time.Second
 
+// InterruptionCutoff is the exclusive heartbeat cutoff for live history queries.
+func InterruptionCutoff() int64 {
+	return time.Now().Add(-staleAfter).UnixMicro()
+}
+
 // Interrupted is a display hint for an unfinished run, never an execution grant.
 func (a Activity) Interrupted(startedAt int64) bool {
-	return max(startedAt, a.At) < time.Now().Add(-staleAfter).UnixMicro()
+	return max(startedAt, a.At) < InterruptionCutoff()
 }
 
 func (s Service) List(ctx context.Context) ([]Summary, error) {
 	list, err := s.Store.List(ctx)
-	cutoff := time.Now().Add(-staleAfter).UnixMicro()
+	cutoff := InterruptionCutoff()
 	for i := range list {
 		list[i].markInterrupted(cutoff)
 	}
@@ -154,14 +185,14 @@ func (q PageQuery) Collect(scan func(visit func(Summary) bool) error) (Page, err
 		return Page{}, errors.New("page limit must be positive")
 	}
 	page := Page{Runs: make([]Summary, 0, min(q.Limit, 256))}
-	cutoff := time.Now().Add(-staleAfter).UnixMicro()
+	cutoff := InterruptionCutoff()
 	search := strings.ToLower(strings.TrimSpace(q.Search))
 	err := scan(func(run Summary) bool {
 		if c := q.Before; c != nil && (run.StartedAt > c.StartedAt || run.StartedAt == c.StartedAt && run.ID >= c.ID) {
 			return true
 		}
 		if q.ID != "" && q.ID != run.ID || q.Project != "" && q.Project != run.Project ||
-			q.Pipeline != "" && q.Pipeline != run.Pipeline {
+			q.Pipeline != "" && q.Pipeline != run.Pipeline || !q.Scope.allows(run.Project, run.Pipeline) {
 			return true
 		}
 		run.markInterrupted(cutoff)
@@ -192,7 +223,7 @@ func (q PageQuery) Collect(scan func(visit func(Summary) bool) error) (Page, err
 }
 
 func (s Service) Cancel(ctx context.Context, id string) (bool, error) {
-	return s.Store.RequestCancel(ctx, id, time.Now().Add(-staleAfter).UnixMicro())
+	return s.Store.RequestCancel(ctx, id, InterruptionCutoff())
 }
 
 func (s Service) Inspect(ctx context.Context, id string, values bool) (Detail, error) {

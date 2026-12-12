@@ -36,6 +36,9 @@ type Launch struct {
 	params       Parameters
 }
 
+func (l *Launch) Scope() string    { return l.project + "/" + l.key }
+func (l *Launch) Revision() string { return l.params.Revision }
+
 func (s *Store) Parameters(ctx context.Context, project, key, run string) (Parameters, error) {
 	var data []byte
 	err := s.db.QueryRowContext(ctx, `SELECT parameters FROM pipeline_runs WHERE run=? AND project=? AND pipeline=?`, run, project, key).Scan(&data)
@@ -78,6 +81,16 @@ func (s *Store) Sources(ctx context.Context, project, key, revision string) (map
 }
 
 func (s *Store) Prepare(ctx context.Context, project, key string, params Parameters, admin bool, timeout time.Duration) (*Launch, error) {
+	return s.prepare(ctx, project, key, params, admin, false, timeout)
+}
+
+// PrepareGranted uses an explicit launch grant instead of the shared runner
+// switch. Only the current revision and operator defaults may be used.
+func (s *Store) PrepareGranted(ctx context.Context, project, key string, params Parameters, timeout time.Duration) (*Launch, error) {
+	return s.prepare(ctx, project, key, params, false, true, timeout)
+}
+
+func (s *Store) prepare(ctx context.Context, project, key string, params Parameters, admin, granted bool, timeout time.Duration) (*Launch, error) {
 	cfg, program, r, err := s.resolve(ctx, project, key, params.Revision)
 	if err != nil {
 		return nil, err
@@ -85,7 +98,7 @@ func (s *Store) Prepare(ctx context.Context, project, key string, params Paramet
 	if cfg.State != "active" {
 		return nil, ErrDisabled
 	}
-	if !admin && (!cfg.AllowRun || r.Digest != cfg.Current || params.OverridesExecution()) {
+	if !admin && (!granted && !cfg.AllowRun || r.Digest != cfg.Current || params.OverridesExecution()) {
 		return nil, ErrForbidden
 	}
 	if params.Jobs < 0 || params.TimeoutMs < 0 || params.TimeoutMs > int64((1<<63-1)/time.Millisecond) {

@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -25,17 +27,153 @@ type submission struct {
 	Detach  bool                   `json:"detach,omitempty"`
 }
 
+type savedLogin struct {
+	Token   string `json:"token"`
+	Session bool   `json:"session,omitempty"`
+}
+
+// Keep the default URL and its credentials in the same atomic update. Keys
+// are complete validated coordinator URLs, including scheme, port and prefix.
+type cliLogins struct {
+	path    string
+	Server  string                `json:"server,omitempty"`
+	Servers map[string]savedLogin `json:"servers"`
+}
+
+func loadLogins() (cliLogins, error) {
+	c := cliLogins{Servers: make(map[string]savedLogin)}
+	dir := os.Getenv("NEBULA_CONFIG_DIR")
+	if dir == "" {
+		root, err := os.UserConfigDir()
+		if err != nil {
+			// A headless invocation may not have a home directory. It can
+			// still use an anonymous coordinator or an environment token.
+			return c, nil
+		}
+		dir = filepath.Join(root, "nebula")
+	}
+	if !filepath.IsAbs(dir) {
+		return c, errors.New("expected an absolute Nebula configuration directory")
+	}
+	c.path = filepath.Join(dir, "credentials.json")
+	private := func(path string, kind os.FileMode) error {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode().Type() != kind || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+			return fmt.Errorf("expected a private, non-symlink path: %s", path)
+		}
+		return nil
+	}
+	err := private(dir, os.ModeDir)
+	if err == nil {
+		err = private(c.path, 0)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return c, err
+	}
+	data, err := os.ReadFile(c.path)
+	if err != nil {
+		return c, err
+	}
+	if json.Unmarshal(data, &c) != nil || len(c.Servers) == 0 || c.Server != "" && c.Servers[c.Server].Token == "" {
+		return cliLogins{}, errors.New("invalid Nebula credentials file")
+	}
+	return c, nil
+}
+
+func (c cliLogins) save() error {
+	if c.path == "" {
+		return errors.New("set NEBULA_CONFIG_DIR to save credentials")
+	}
+	if len(c.Servers) == 0 {
+		return os.Remove(c.path)
+	}
+	dir := filepath.Dir(c.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".credentials-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := errors.Join(json.NewEncoder(tmp).Encode(c), tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), c.path)
+}
+
 func defaultServer() string {
 	if env := os.Getenv("NEBULA_SERVER"); env != "" {
 		return env
 	}
+	c, err := loadLogins()
+	if err != nil {
+		// Never silently direct credentials at loopback if the selected
+		// server can't be determined from the user's saved configuration.
+		return ""
+	}
+	if c.Server != "" {
+		return c.Server
+	}
 	return "http://127.0.0.1:7331"
 }
+
+func coordinatorToken(base string) (string, error) {
+	if key := os.Getenv("NEBULA_TOKEN"); key != "" {
+		return key, nil
+	}
+	c, err := loadLogins()
+	return c.Servers[base].Token, err
+}
+
+func coordinatorURL(server string) (string, error) {
+	if server == "" {
+		if _, err := loadLogins(); err != nil {
+			return "", err
+		}
+	}
+	return cluster.Endpoint(server)
+}
+
 func client(ctx context.Context, server, path string, body any, out io.Writer) error {
-	base, err := cluster.Endpoint(server)
+	base, err := coordinatorURL(server)
 	if err != nil {
 		return err
 	}
+	key, err := coordinatorToken(base)
+	if err != nil {
+		return err
+	}
+	resp, err := coordinatorRequest(ctx, base, path, key, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+		message := strings.TrimSpace(string(b))
+		if message == "" || key != "" && strings.Contains(message, key) {
+			return fmt.Errorf("coordinator returned HTTP %d", resp.StatusCode)
+		}
+		return errors.New(message)
+	}
+	_, err = io.Copy(out, resp.Body)
+	return err
+}
+
+// Even a same-host redirect can select another port, or replay a password
+// or submitted code in a POST body. Require the exact coordinator URL.
+var coordinatorHTTP = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}}
+
+func coordinatorRequest(ctx context.Context, base, path, key string, body any) (*http.Response, error) {
 	method := "GET"
 	var src io.Reader
 	if body != nil {
@@ -45,31 +183,22 @@ func client(ctx context.Context, server, path string, body any, out io.Writer) e
 		// like '<' could push an otherwise valid signal over its byte limit.
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(body); err != nil {
-			return err
+			return nil, err
 		}
 		method, src = "POST", &data
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+path, src)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("X-Nebula-Action", "schedule")
 	req.Header.Set("Content-Type", "application/json")
-	if key := os.Getenv("NEBULA_TOKEN"); key != "" {
+	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
-		return errors.New(strings.TrimSpace(string(b)))
-	}
-	_, err = io.Copy(out, resp.Body)
-	return err
+	return coordinatorHTTP.Do(req)
 }
+
 func submit(ctx context.Context, server, id, entry, root, input, priority, queue string, jobs int, timeout time.Duration, previews, detach bool, out io.Writer) error {
 	p, err := orchestration.CaptureSubmission(ctx, entry, root, input)
 	if err != nil {

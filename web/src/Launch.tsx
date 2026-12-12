@@ -1,9 +1,9 @@
 import { createSignal, For, Match, Show, Switch } from "solid-js"
 import { ArrowRight, Play, RotateCcw, SlidersHorizontal } from "lucide-solid"
-import { api, href, key, launch, priorities, short, title, type Catalog, type Field, type Launch, type Pipeline, type Revision } from "./catalog"
+import { api, canRun, href, key, launch, priorities, short, title, type Catalog, type Field, type Launch, type Pipeline, type Revision } from "./catalog"
 import { dateTime, label, request, type Run } from "./model"
 
-export function RunActions(p: { run: Run; admin: boolean }) {
+export function RunActions(p: { run: Run; admin: boolean; pipe?: Pipeline }) {
   const [error, fail] = createSignal("")
   const [busy, setBusy] = createSignal(false)
   async function repeat(latest: boolean) {
@@ -15,10 +15,12 @@ export function RunActions(p: { run: Run; admin: boolean }) {
   return <>
     <div class="run-actions">
       <a href={href(p.run)}>{key(p.run)}</a><code title={p.run.revision}>{short(p.run.revision!)}</code>
-      <Show when={p.admin}>
-        <button disabled={busy()} onClick={() => repeat(false)}><RotateCcw /> Run again</button>
-        <a href={`${href(p.run)}/run?from=${encodeURIComponent(p.run.id)}`}><SlidersHorizontal /> Run with changes</a>
-        <button disabled={busy()} onClick={() => repeat(true)}>Run latest <ArrowRight /></button>
+      <Show when={p.pipe && canRun(p.pipe, p.admin)}>
+        <Show when={p.admin} fallback={<a href={`${href(p.run)}/run`}><Play /> Run pipeline</a>}>
+          <button disabled={busy()} onClick={() => repeat(false)}><RotateCcw /> Run again</button>
+          <a href={`${href(p.run)}/run?from=${encodeURIComponent(p.run.id)}`}><SlidersHorizontal /> Run with changes</a>
+          <button disabled={busy()} onClick={() => repeat(true)}>Run latest <ArrowRight /></button>
+        </Show>
       </Show>
     </div>
     <Show when={error()}><div role="alert" class="error">{error()}</div></Show>

@@ -289,12 +289,15 @@ func (s *execution) authorize(ctx context.Context, batch []proposal) error {
 		e.Authorizations[i] = Authorization{id, s.trace.Nodes[id-1].Attempts, p.lease.Agent}
 	}
 	if err := s.commit(ctx, e); err != nil {
-		if errors.Is(err, ErrCanceled) {
+		if errors.Is(err, ErrCanceled) || errors.Is(err, scheduler.ErrAccess) {
 			// SQLite declined the fence; only prior grants need outcomes.
 			for _, a := range e.Authorizations {
 				n := &s.trace.Nodes[a.Invocation-1]
 				n.Status, n.Agent, n.AuthorizedAt = Ready, "", 0
 				s.trace.queued++
+			}
+			if errors.Is(err, scheduler.ErrAccess) {
+				return s.reject(ctx, err)
 			}
 			return s.cancelClaim(ctx, err)
 		}

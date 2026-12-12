@@ -126,6 +126,14 @@ func (c *Session) Submit(requests []Request) error {
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
+	// A permanent denial takes precedence over transient backpressure.
+	if scope := c.run.scope; scope != nil {
+		for i := range requests {
+			if !scope.admits(&requests[i]) {
+				return ErrAccess
+			}
+		}
+	}
 	if s.maxReady > 0 && len(requests) > s.maxReady-s.waiting {
 		return ErrQueueFull
 	}
@@ -275,14 +283,15 @@ func (s *Scheduler) unref(name string) {
 	}
 }
 
-// Current checks the agent generation before an accepted offer is
-// authorized. A stale offer must never target a replacement registration.
+// Current checks the agent generation and run scope before an offer is
+// authorized. A stale offer must be retried under the current scope.
 func (l *Lease) Current() bool {
 	s := l.ticket.owner.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, active := s.active[l]
-	return active && s.agents[l.Agent] == l.runner && l.ticket.owner.err == nil
+	return active && s.agents[l.Agent] == l.runner && l.ticket.owner.err == nil &&
+		l.ticket.owner.run.scope.allows(l.runner)
 }
 
 func (l *Lease) Release() {

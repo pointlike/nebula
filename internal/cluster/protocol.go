@@ -8,8 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,20 +16,27 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-	"nebula/internal/artifact"
 	"nebula/internal/engine"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
 )
 
-// v3 requires environment-aware offers. Earlier agents would silently
-// ignore a container pin and run the command on the host.
-const protocol = 3
+// v4 sends input only with start and requires the execution token on each
+// HTTP archive transfer. An offer reserves capacity without granting data.
+const protocol = 4
 const (
-	heartbeat = 5 * time.Second
-	lease     = 30 * time.Second
-	maxFrame  = 8 << 20
+	agentHeader   = "X-Nebula-Agent"
+	attemptHeader = "X-Nebula-Attempt"
+	heartbeat     = 5 * time.Second
+	lease         = 30 * time.Second
+	maxFrame      = 8 << 20
 )
+
+// Neither the archive attempt header nor a reconnect's session and active
+// tokens may be forwarded to a redirect target.
+var agentClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}}
 
 type frame struct {
 	Pool        string             `json:"pool,omitempty"`
@@ -54,6 +59,21 @@ type frame struct {
 	Outcome     *outcome           `json:"outcome,omitempty"`
 	Reports     reportBatch        `json:"reports,omitempty"`
 	Error       string             `json:"error,omitempty"`
+}
+
+// Reject an unsendable start before the engine durably authorizes it. Reserve
+// room for the token, traceparent and framing. JSON escaping grows a byte by
+// at most 6x, so only unusually large inputs need a preflight encoding.
+func fitsStart(input json.RawMessage) bool {
+	const limit = maxFrame - 512
+	if len(input) <= limit/6 {
+		return true
+	}
+	if len(input) > maxFrame {
+		return false
+	}
+	b, err := json.Marshal(input)
+	return err == nil && len(b) <= limit
 }
 
 type outcome struct {
@@ -181,77 +201,4 @@ func invalidFrame(err error) bool {
 		return true
 	}
 	return errors.As(err, &syntax) || errors.As(err, &field) || errors.Is(err, websocket.ErrMessageTooBig)
-}
-
-func Archives(store *artifact.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		digest := r.PathValue("digest")
-		switch r.Method {
-		case "GET":
-			f, err := store.Archive(digest)
-			if err != nil {
-				http.NotFound(w, r)
-				return
-			}
-			defer f.Close()
-			w.Header().Set("Content-Type", "application/octet-stream")
-			io.Copy(w, f)
-		case "PUT":
-			ref := artifact.Ref{Kind: "tree", Digest: digest, Size: r.ContentLength}
-			if err := store.Receive(r.Context(), ref, r.Body); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.Error(w, "GET or PUT required", http.StatusMethodNotAllowed)
-		}
-	}
-}
-
-func (a *Agent) transfer(ctx context.Context, ref artifact.Ref, upload bool) error {
-	var body io.Reader
-	method := "GET"
-	if upload {
-		f, err := a.Store.Archive(ref.Digest)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		body, method = f, "PUT"
-	} else if a.Store.Verify(ctx, ref) == nil {
-		return nil
-	}
-	req, err := http.NewRequestWithContext(ctx, method, a.Server+"/api/artifacts/"+url.PathEscape(ref.Digest), body)
-	if err != nil {
-		return err
-	}
-	if upload {
-		req.ContentLength = ref.Size
-	}
-	req.Header.Set("Authorization", "Bearer "+a.Key)
-	req.Header.Set("X-Nebula-Agent", a.Info.ID)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("artifact %s: %s", method, resp.Status)
-	}
-	if upload {
-		return nil
-	}
-	return a.Store.Receive(ctx, ref, resp.Body)
-}
-
-func InputDigest(handler string, input json.RawMessage) string {
-	if handler != "exec" && !strings.HasPrefix(handler, "workspace.") {
-		return ""
-	}
-	var build struct{ Input artifact.Ref }
-	if json.Unmarshal(input, &build) != nil {
-		return ""
-	}
-	return build.Input.Digest
 }

@@ -23,6 +23,7 @@ export type Pipeline = Identity & Revision & {
 }
 export type Catalog = {
   pipelines: Pipeline[]
+  permissions?: Record<string, string[]>
   queues: string[]
   timeoutMs: number
   diagnostics: string[] | null
@@ -33,6 +34,8 @@ export type Launch = {
 }
 export const priorities = ["critical", "high", "normal", "low", "idle"]
 export const key = (p: Identity | Run) => `${p.project}/${p.pipeline}`
+export const canRun = (p: Pipeline, admin: boolean) => p.state === "active" && (admin || p.allowRun)
+export const boundaryHref = (scope: string) => `#@access/boundaries?${new URLSearchParams({ scope })}`
 export const href = (p: Identity | Run) => `#@pipelines/${key(p)}`
 export const api = (p: Identity | Run) => `/api/pipelines/${key(p)}`
 export const title = (p: Pipeline) => p.metadata.title || p.metadata.name || p.pipeline

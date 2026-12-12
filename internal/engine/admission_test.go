@@ -61,6 +61,87 @@ type fault struct {
 	before, after string
 }
 
+type refuseAuthorization struct{ engine.History }
+
+func (h refuseAuthorization) Append(ctx context.Context, id string, version int, e engine.Event) error {
+	if e.Kind == engine.Authorized {
+		return scheduler.ErrAccess
+	}
+	return h.History.Append(ctx, id, version, e)
+}
+
+func TestRevocationAfterOfferBeforeCommit(t *testing.T) {
+	db := journal(t)
+	run := scheduled(t, refuseAuthorization{db}, "remote")
+	var offers, starts, releases atomic.Int32
+	run.Offer = func(context.Context, engine.Assignment) (engine.Reservation, error) {
+		offers.Add(1)
+		return engine.Reservation{Start: func(context.Context, json.RawMessage) (engine.Result, error) {
+			starts.Add(1)
+			return engine.Result{}, nil
+		}, Release: func() { releases.Add(1) }}, nil
+	}
+	for range 2 {
+		_, err := run.Execute(t.Context(), once(batch(1)))
+		if err == nil || !strings.Contains(err.Error(), "agent access denied") {
+			t.Fatal(err)
+		}
+		run.Resume, run.History = true, db
+	}
+	events := load(t, db)
+	if len(events) != 3 || events[2].Kind != engine.Finished || events[2].Issue.Kind != "agent_access" ||
+		offers.Load() != 1 || releases.Load() != 1 || starts.Load() != 0 || len(run.Scheduler.Snapshot().Active) != 0 {
+		t.Fatalf("refused authorization leaked or replayed: %v, offers %d, starts %d, releases %d", events, offers.Load(), starts.Load(), releases.Load())
+	}
+}
+
+func TestRecoveryRepeatRespectsRevokedScope(t *testing.T) {
+	turn := batch(1)
+	turn.Commands[0].Recovery = "repeat"
+	run := interruptedBatch(t, turn, "local")
+	run.Scheduler.SetScope(run.ID, &scheduler.Scope{})
+	var calls atomic.Int32
+	run.Steps["echo"] = engine.Step(func(context.Context, int) (int, error) {
+		calls.Add(1)
+		return 1, nil
+	})
+	for range 2 {
+		_, err := run.Execute(t.Context(), once(turn))
+		if err == nil || !strings.Contains(err.Error(), "agent access denied") || calls.Load() != 0 {
+			t.Fatalf("recovery escaped revocation: %v, starts %d", err, calls.Load())
+		}
+	}
+	events := load(t, run.History)
+	for _, e := range events[3:] {
+		if len(e.Authorizations) != 0 {
+			t.Fatalf("new authorization after revocation: %+v", e)
+		}
+	}
+}
+
+func TestExportProvenanceIgnoresUntrustedReferences(t *testing.T) {
+	db := journal(t)
+	run := scheduled(t, db, "local")
+	digest := "sha256:" + strings.Repeat("a", 64)
+	turn := batch(1)
+	turn.Invocations[0].Handler = "echo"
+	turn.Invocations[0].Name = "snapshot"
+	turn.Commands[0].Input = json.RawMessage(`{"kind":"tree","size":42,"digest":"` + digest + `"}`)
+	run.Steps["echo"] = func(_ context.Context, data json.RawMessage) (engine.Result, error) {
+		return engine.Result{Handler: "exec", Output: data}, nil
+	}
+	for range 2 {
+		if _, err := run.Execute(t.Context(), once(turn)); err != nil {
+			t.Fatal(err)
+		}
+		refs, err := db.Exports(t.Context(), run.ID, "")
+		if err != nil || len(refs) != 0 || db.HasExport(t.Context(), run.ID, digest) {
+			t.Fatalf("untrusted export: %+v %v", refs, err)
+		}
+		run.Resume = true
+	}
+}
+
 func (f fault) Append(ctx context.Context, id string, version int, e engine.Event) error {
 	if e.Kind == f.before {
 		return diskError

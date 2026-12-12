@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"modernc.org/sqlite"
+	"nebula/internal/access"
 	"nebula/internal/catalog"
 	"nebula/internal/telemetry/export/otlp"
 	"nebula/internal/trigger"
@@ -23,6 +24,9 @@ func (c *coordinator) schedules() {
 	for c.ctx.Err() == nil {
 		now := time.Now()
 		if !now.Before(sweep) {
+			if err := c.ledger.Access.Expire(c.ctx, now.AddDate(0, 0, -c.cfg.AuditRetentionDays)); err != nil && c.ctx.Err() == nil {
+				fmt.Fprintln(c.logs, "audit retention:", err)
+			}
 			if err := s.Expire(c.ctx, now.AddDate(0, 0, -c.cfg.DeliveryRetentionDays)); err != nil && c.ctx.Err() == nil {
 				fmt.Fprintln(c.logs, "trigger retention:", err)
 			}
@@ -125,6 +129,9 @@ func (c *coordinator) deliver(w trigger.Work) error {
 		a.link = otlp.EventParent("nebula.delivery", w.ID)
 	}
 	_, err = c.launch(newRunID(), plan.Program, a)
+	if errors.Is(err, access.ErrDenied) {
+		return c.ledger.Catalog.Triggers.Reject(c.ctx, w, "invalid", "execution identity or revision not authorized")
+	}
 	if err == nil && c.obs != nil {
 		if c.obs.traces != nil {
 			span := otlp.Span{Operation: "nebula.delivery", EventID: w.ID, Status: "submitted",

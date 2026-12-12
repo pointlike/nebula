@@ -24,6 +24,8 @@
 .pipeline-row, .run-row, .revision-row { display: grid; align-items: center; gap: 16px; padding: 17px 20px; font-size: 13px }
 .pipeline-row { grid-template-columns: minmax(160px, 1fr) 135px 185px 86px }
 .pipeline-row > :last-child { justify-self: end }
+.pipeline-access { margin-top: 6px }
+.pipeline-access a { margin-left: 8px; font-weight: 550 }
 .pipe-label, .hash, .primary, .launch-link, .run-actions a { display: inline-flex; gap: 8px; align-items: center }
 .pipe-label { gap: 14px; min-width: 0 }
 .pipe-label strong { font-size: 15px; letter-spacing: -.3px }

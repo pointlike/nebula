@@ -54,6 +54,7 @@ type queue struct {
 type run struct {
 	id       string
 	queue    *queue
+	scope    *agentScope
 	priority int
 	last     uint64
 	active   int
@@ -161,12 +162,17 @@ func (s *Scheduler) Pause(name string, paused bool) error {
 }
 
 func (s *Scheduler) Begin(id string, policy Policy) error {
+	return s.BeginScoped(id, policy, nil)
+}
+
+// BeginScoped registers a run with a snapshot of its execution scope.
+func (s *Scheduler) BeginScoped(id string, policy Policy, scope *Scope) error {
+	r := &run{id: id, scope: scope.snapshot()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runs[id] != nil {
 		return fmt.Errorf("run %q already registered", id)
 	}
-	r := &run{id: id}
 	if err := s.configure(r, policy); err != nil {
 		return err
 	}

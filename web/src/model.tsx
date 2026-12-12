@@ -3,6 +3,7 @@ import {
   Ban, Check, Circle, CircleHelp, Clock3, ClockAlert, Copy, Folder, GitMerge, LoaderCircle, Package, Radio,
   SquareFunction, Terminal, Workflow, X,
 } from "lucide-solid"
+import { checkSession } from "./session"
 
 export type Times = { startedAt?: number; endedAt?: number; status: string }
 export type Run = Times & {
@@ -37,6 +38,8 @@ export type Step = Times & {
 }
 export type Values = { inputHash: string; outputHash?: string; input?: unknown; output?: unknown; size?: number }
 export type Detail = Times & {
+  actor?: string; origin?: string; runAs?: string
+  canCancel?: boolean; canResume?: boolean; canReadLogs?: boolean; canReadPreviews?: boolean; canReadArtifacts?: boolean
   invocations: Step[] | null; error?: string; values?: Record<number, Values>
   totals?: { count: number; steps: number; passed: number; cached: number; waiting: number; recoveries: number; unknown: number; canResume: boolean; issue?: number }
 }
@@ -46,8 +49,24 @@ export type Selection = { run: Times; nodes: Step[]; selected?: number; select: 
 
 export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options)
+  if (res.status === 401 && url.startsWith("/api/")) checkSession()
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).trim() || res.statusText}`)
+  if (res.status === 204) return undefined as T
   return res.json()
+}
+
+export function createAction() {
+  const [busy, setBusy] = createSignal(false)
+  const [error, fail] = createSignal("")
+  async function run(task: () => Promise<void>) {
+    if (busy()) return
+    setBusy(true)
+    fail("")
+    try { await task() }
+    catch (e) { fail((e as Error).message) }
+    finally { setBusy(false) }
+  }
+  return { busy, error, run }
 }
 
 export function duration(us?: number) {

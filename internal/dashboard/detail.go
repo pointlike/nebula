@@ -62,42 +62,99 @@ func summarize(d *runs.Detail) totals {
 func inspect(service runs.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if !q.Has("limit") {
-			// A log can reference steps on other graph pages. Labels suffice
-			// for filtering; neither histories nor previews are needed.
-			if q.Get("view") == "names" {
-				d, err := service.Inspect(r.Context(), q.Get("id"), false)
-				names := make([]string, len(d.Nodes))
-				for i := range d.Nodes {
-					names[i] = d.Nodes[i].Name
-				}
-				respond(w, names, err)
+		id, view := q.Get("id"), q.Get("view")
+		grant, ok := checkRun(w, r, id)
+		if !ok {
+			return
+		}
+		// This view summarizes previews for the standalone inspector. On a
+		// coordinator only /api/run-artifact lists committed exports.
+		if view == "artifacts" && grant != nil {
+			forbidden(w)
+			return
+		}
+		var offset, limit int
+		var err error
+		if q.Has("limit") {
+			limit, err = strconv.Atoi(q.Get("limit"))
+			if err == nil && q.Has("offset") {
+				offset, err = strconv.Atoi(q.Get("offset"))
+			}
+			if err != nil || limit < 1 || limit > 500 || offset < 0 {
+				http.Error(w, "invalid invocation window", http.StatusBadRequest)
 				return
 			}
-			d, err := service.Inspect(r.Context(), q.Get("id"), true)
-			if err == nil && q.Get("view") == "artifacts" {
-				d = artifactPreviews(d)
+		}
+
+		// Window inspection loads preview batches. A plain journal read still
+		// validates the entire graph and supplies all the recovery decisions.
+		previews := grant == nil || grant.CanReadPreviews
+		var d runs.Detail
+		if limit != 0 && previews {
+			d, err = service.InspectWindow(r.Context(), id, offset, limit)
+		} else {
+			d, err = service.Inspect(r.Context(), id, previews && view != "names")
+		}
+		if err != nil {
+			respondRun(w, r, nil, err)
+			return
+		}
+		var t *totals
+		switch {
+		case limit != 0:
+			all := summarize(&d)
+			t = &all
+			from := min(offset, t.Count)
+			d.Nodes = d.Nodes[from : from+min(limit, t.Count-from)]
+		case view == "names":
+			names := make([]string, len(d.Nodes))
+			for i := range d.Nodes {
+				names[i] = d.Nodes[i].Name
 			}
-			respond(w, d, err)
+			respondRun(w, r, names, nil)
 			return
+		case view == "artifacts":
+			d = artifactPreviews(d)
 		}
-		limit, err := strconv.Atoi(q.Get("limit"))
-		offset := 0
-		if err == nil && q.Has("offset") {
-			offset, err = strconv.Atoi(q.Get("offset"))
+		if a := access(r.Context()); a != nil && !a.All {
+			redact(&d, previews)
 		}
-		if err != nil || limit < 1 || limit > 500 || offset < 0 {
-			http.Error(w, "invalid invocation window", http.StatusBadRequest)
-			return
-		}
-		d, err := service.InspectWindow(r.Context(), q.Get("id"), offset, limit)
-		t := summarize(&d)
-		from := min(offset, t.Count)
-		d.Nodes = d.Nodes[from : from+min(limit, t.Count-from)]
-		respond(w, struct {
+		respondRun(w, r, struct {
 			runs.Detail
-			Totals totals `json:"totals"`
-		}{d, t}, err)
+			*RunAccess
+			Totals *totals `json:"totals,omitempty"`
+		}{d, grant, t}, nil)
+	}
+}
+
+// Run visibility does not grant infrastructure access. Keep the remote/local
+// distinction used by recovery, without exposing worker identities or pins.
+func redact(d *runs.Detail, previews bool) {
+	agent := func(id string) string {
+		if id != "" && id != "local" {
+			return "remote"
+		}
+		return id
+	}
+	if !previews && (d.Failure == nil || d.Failure.Kind != "agent_access") {
+		d.Error = ""
+	}
+	for i := range d.Nodes {
+		n := &d.Nodes[i]
+		n.Agent, n.Options = agent(n.Agent), nil
+		if n.Cache != nil {
+			n.Cache.Key, n.Cache.Reason = "", ""
+		}
+		if !previews {
+			n.Error = ""
+		}
+		for j := range n.History {
+			h := &n.History[j]
+			h.Agent = agent(h.Agent)
+			if !previews {
+				h.Error = ""
+			}
+		}
 	}
 }
 

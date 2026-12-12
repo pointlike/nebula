@@ -1,6 +1,6 @@
 import { createMemo, createResource, createSignal, For, lazy, onCleanup, Show, Switch, Match } from "solid-js"
 import { ArrowRight, ChevronRight, CircleCheck, Folder, GitCommitHorizontal, Play, Search, Workflow } from "lucide-solid"
-import { api, href, key, post, short, title, type Catalog, type Pipeline, type Revision } from "./catalog"
+import { api, boundaryHref, canRun, href, key, post, short, title, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { CopyButton, dateTime, duration, elapsed, label, request, Status, type Run } from "./model"
 import { ExecutionDefaults, LaunchForm } from "./Launch"
 import { createPager, Pager, watchRuns } from "./history"
@@ -11,11 +11,12 @@ const Triggers = lazy(() => import("./Triggers"))
 const Sources = lazy(() => import("./Sources"))
 
 type Props = {
-  catalog: Catalog; runs: Run[]; hasMore: boolean; admin: boolean; hash: string; now: number; refresh: () => void
+  catalog: Catalog; runs: Run[]; hasMore: boolean; admin: boolean; managed?: boolean; hash: string; now: number; refresh: () => void
 }
 type Selected = Props & { pipe: Pipeline }
 type Stats = { total: number; passed: number; decided: number; pending: number; medianUs?: number }
-const canRun = (p: Pipeline, admin: boolean) => p.state === "active" && (admin || p.allowRun)
+const allowed = (p: Selected, action: string) => p.admin || p.catalog.permissions?.[key(p.pipe)]?.includes(action)
+const canReadSources = (p: Selected) => allowed(p, "publish") || allowed(p, "sources")
 const runURL = (r: Run) => `#${encodeURIComponent(r.id)}`
 const pending = (r: Run) => ["running", "waiting", "interrupted"].includes(r.status)
 
@@ -27,7 +28,7 @@ function refreshWhile(needed: () => boolean, refresh: () => void) {
 
 function Start(p: { pipe: Pipeline; admin: boolean; compact?: boolean }) {
   return <Show when={canRun(p.pipe, p.admin)} fallback={
-    <small>{p.pipe.state === "active" ? "View only" : label(p.pipe.state)}</small>
+    <small>{p.pipe.state === "active" ? "Unavailable" : label(p.pipe.state)}</small>
   }>
     <a class={p.compact ? "launch-link" : "primary"} href={href(p.pipe) + "/run"}>
       <Play /> {p.compact ? "Run" : "Run pipeline"}
@@ -75,15 +76,17 @@ function PipelineIndex(p: Props) {
     <Show when={projectName()}><div class="eyebrow"><a href="#@pipelines">All projects</a></div></Show>
     <div class="catalog-title">
       <h1>{projectName() || "Pipelines"}</h1>
-      <Show when={p.admin}><details class="howto" open={!p.catalog.pipelines.length}>
-        <summary>Publish a project</summary>
-        <div class="sheet">
-          <strong>From your project directory</strong>
-          <p>Publish entries from nebula.json to this coordinator.</p>
-          <div class="command"><code>{command}</code><CopyButton value={command} what="command" /></div>
-          <p>Or start a local coordinator with <code>nebula serve --project .</code> to follow edits.</p>
-        </div>
-      </details></Show>
+      <Show when={p.admin || Object.values(p.catalog.permissions || {}).some(actions => actions.includes("publish"))}>
+        <details class="howto" open={!p.catalog.pipelines.length}>
+          <summary>Publish a project</summary>
+          <div class="sheet">
+            <strong>From your project directory</strong>
+            <p>Publish entries from nebula.json to this coordinator.</p>
+            <div class="command"><code>{command}</code><CopyButton value={command} what="command" /></div>
+            <p>Or start a local coordinator with <code>nebula serve --project .</code> to follow edits.</p>
+          </div>
+        </details>
+      </Show>
     </div>
     <div class="catalog-tools">
       <label class="search"><Search /><input type="search" aria-label="Search pipelines" placeholder="Search projects and pipelines…" value={query()} onInput={e => search(e.currentTarget.value)} /></label>
@@ -94,7 +97,9 @@ function PipelineIndex(p: Props) {
     </div>
     <For each={groups()} fallback={<p class="missing">{p.catalog.pipelines.length ? "No matching pipelines." : "No pipelines published yet."}</p>}>
       {([project, pipes]) => <section>
-        <h2><Folder /> <Show when={!projectName()} fallback="Pipelines"><a href={"#@pipelines/"+project}>{project}</a></Show> <small>{pipes.length}</small></h2>
+        <h2><Folder /> <Show when={!projectName()} fallback="Pipelines"><a href={"#@pipelines/"+project}>{project}</a></Show> <small>{pipes.length}</small>
+          <Show when={p.admin && p.managed}><a href={boundaryHref(project)}>Project boundary</a></Show>
+        </h2>
         <div class="sheet rows">
           <For each={pipes}>{pipe => <div class="pipeline-row">
             <a class="pipe-label" href={href(pipe)}>
@@ -169,7 +174,7 @@ function Settings(p: Selected) {
     try {
       await post(api(p.pipe)+"/settings", {
         version: original.version, current: original.current, state: form.get("state"),
-        queue: form.get("queue"), priority: form.get("priority"), allowRun: form.has("allowRun"),
+        queue: form.get("queue"), priority: form.get("priority"), allowRun: p.admin ? form.has("allowRun") : undefined,
       })
       p.refresh()
       location.hash = href(p.pipe)
@@ -184,7 +189,9 @@ function Settings(p: Selected) {
       </select>
     </label>
     <p>Disabling stops new launches. Archiving also hides this pipeline from the default list. Existing runs continue.</p>
-    <label class="inline"><input type="checkbox" name="allowRun" checked={original.allowRun} /> Allow runner credentials to launch the current revision</label>
+    <Show when={p.admin}>
+      <label class="inline"><input type="checkbox" name="allowRun" checked={original.allowRun} /> Allow runner credentials to launch the current revision</label>
+    </Show>
     <Show when={message()}><div role="alert" class="error">{message()}</div></Show>
     <div class="form-end"><a href={href(p.pipe)}>Cancel</a><button type="submit" class="primary" disabled={busy()}>Save settings</button></div>
   </form>
@@ -227,10 +234,12 @@ function Revisions(p: Selected & { entries: Revision[] }) {
       <For each={p.entries}>{r => <div class="revision-row">
         <span class="hash"><GitCommitHorizontal /> {short(r.digest)} <CopyButton what="digest" value={r.digest} /></span>
         <div><strong>{r.entry}</strong><p>{label(r.source)} · {dateTime(r.created)}</p></div>
-        <Show when={r.digest === p.pipe.current} fallback={<Show when={p.admin}>
-          <button onClick={() => setCompare(compare() === r.digest ? "" : r.digest)}>Compare</button>
-          <button onClick={() => promote(r.digest)}>Make current</button>
-        </Show>}>
+        <Show when={r.digest === p.pipe.current} fallback={<>
+          <Show when={canReadSources(p)}>
+            <button onClick={() => setCompare(compare() === r.digest ? "" : r.digest)}>Compare</button>
+          </Show>
+          <Show when={p.admin}><button onClick={() => promote(r.digest)}>Make current</button></Show>
+        </>}>
           <span class="current"><CircleCheck /> Current</span>
         </Show>
         <Show when={canRun(p.pipe,p.admin) && (p.admin || r.digest === p.pipe.current)}>
@@ -238,13 +247,15 @@ function Revisions(p: Selected & { entries: Revision[] }) {
         </Show>
       </div>}</For>
     </div>
-    <Show when={compare()}>{id => <Compare pipe={p.pipe} digest={id()} />}</Show>
+    <Show when={canReadSources(p) && compare()}>{id => <Compare pipe={p.pipe} digest={id()} />}</Show>
   </>
 }
 
 function Details(p: Selected) {
   const page = () => p.hash.split("?")[0].split("/")[3] || "overview"
-  const [entries] = createResource(() => page() === "run" ? p.hash : page() === "revisions" && `${key(p.pipe)}:${p.pipe.version}`,
+  const tabs = () => ["overview", "runs", ...(p.admin ? ["insights"] : []), "revisions",
+    ...(p.admin ? ["triggers"] : []), ...(allowed(p, "maintain") ? ["settings"] : [])]
+  const [entries] = createResource(() => page() === "run" ? canRun(p.pipe, p.admin) && p.hash : page() === "revisions" && `${key(p.pipe)}:${p.pipe.version}`,
     () => request<Revision[]>(api(p.pipe)))
   return <Show when={page() !== "run"} fallback={
     <Show when={canRun(p.pipe,p.admin)} fallback={<p>Launching is unavailable for this pipeline.</p>}>
@@ -255,8 +266,13 @@ function Details(p: Selected) {
     <div class="eyebrow"><a href={"#@pipelines/"+p.pipe.project}>{p.pipe.project}</a> / {p.pipe.pipeline}</div>
     <div class="catalog-title"><h1>{title(p.pipe)}</h1><Start pipe={p.pipe} admin={p.admin} /></div>
     <p>{p.pipe.metadata.description || p.pipe.entry}</p>
+    <Show when={p.catalog.permissions?.[key(p.pipe)]}>{actions =>
+      <p class="pipeline-access">Your access: {actions().join(", ")}{" "}
+        <Show when={p.admin && p.managed}><a class="link" href={boundaryHref(key(p.pipe))}>Execution boundary</a></Show>
+      </p>
+    }</Show>
     <div class="subnav">
-      <For each={p.admin ? ["overview","runs","insights","revisions","triggers","settings"] : ["overview","runs","revisions"]}>{tab =>
+      <For each={tabs()}>{tab =>
         <a href={`${href(p.pipe)}/${tab}`} aria-current={page()===tab ? "page" : undefined}>{label(tab)}</a>
       }</For>
     </div>
@@ -268,7 +284,7 @@ function Details(p: Selected) {
         </Show>
       </Match>
       <Match when={page()==="triggers" && p.admin}><Triggers catalog={p.catalog} hash={p.hash} pipe={p.pipe} /></Match>
-      <Match when={page()==="settings" && p.admin}><Settings {...p} /></Match>
+      <Match when={page()==="settings" && allowed(p, "maintain")}><Settings {...p} /></Match>
       <Match when={page()==="revisions"}><Show when={entries()}>{list => <Revisions {...p} entries={list()} />}</Show></Match>
     </Switch>
   </Show>

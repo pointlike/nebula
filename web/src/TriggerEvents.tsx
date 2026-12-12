@@ -1,8 +1,8 @@
 import { createSignal, For, Show } from "solid-js"
 import { RotateCcw } from "lucide-solid"
 import { post, short } from "./catalog"
-import { dateTime } from "./model"
-import { createAction, endpoint, liveList, scheduled, type Delivery, type TestResult, type Trigger } from "./trigger"
+import { createAction, dateTime } from "./model"
+import { endpoint, liveList, scheduled, type Delivery, type TestResult, type Trigger } from "./trigger"
 import { Badge, RunLink, TestForm } from "./TriggerUI"
 
 const explanations = {

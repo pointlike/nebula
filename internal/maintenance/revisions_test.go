@@ -53,6 +53,18 @@ func TestPreparedLaunchCannotOutliveRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO execution_pins VALUES('p','job',?)", old); err != nil {
+		t.Fatal(err)
+	}
+	for _, apply := range []bool{false, true} {
+		n, _, err := pruneRevisions(ctx, db, Policy{Revisions: time.Hour}, time.Now().Add(2*time.Hour), apply)
+		if err != nil || n.Revisions != 0 {
+			t.Fatalf("delegated revision eligible: %+v %v", n, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM execution_pins"); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := pruneRevisions(ctx, db, Policy{Revisions: time.Hour}, time.Now().Add(2*time.Hour), true); err != nil {
 		t.Fatal(err)
 	}

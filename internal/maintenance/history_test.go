@@ -80,6 +80,8 @@ func TestHistoryRetentionAndPins(t *testing.T) {
 		t.Fatal(err)
 	}
 	historySQL(t, db, `INSERT INTO run_objects VALUES('old','hash'),('middle','hash')`)
+	historySQL(t, db, `INSERT INTO run_exports VALUES('old','hash',1),('middle','hash',1)`)
+	historySQL(t, db, `INSERT INTO run_access VALUES('old','alice','catalog','ci'),('middle','alice','catalog','ci')`)
 	p := Policy{Runs: 24 * time.Hour, Logs: time.Hour}
 	for _, apply := range []bool{false, true} {
 		got, err := PruneHistory(ctx, db, p, now, apply)
@@ -97,6 +99,10 @@ func TestHistoryRetentionAndPins(t *testing.T) {
 	checkHistoryRows(t, db, `execution_stats WHERE run='old'`, 0)
 	checkHistoryRows(t, db, `run_objects WHERE run='middle'`, 1)
 	checkHistoryRows(t, db, `run_objects WHERE run='old'`, 0)
+	for _, table := range []string{"run_access", "run_exports"} {
+		checkHistoryRows(t, db, table+` WHERE run='old'`, 0)
+		checkHistoryRows(t, db, table+` WHERE run='middle'`, 1)
+	}
 	if got, err := PruneHistory(ctx, db, Policy{Previews: time.Hour}, now, true); err != nil || got != (Pruned{Previews: 1}) {
 		t.Fatalf("preview-only: %+v %v", got, err)
 	}

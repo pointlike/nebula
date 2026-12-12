@@ -59,6 +59,21 @@ func (s *Scheduler) Snapshot() Snapshot {
 	return s.Inspect("", 0)
 }
 
+// Agents avoids walking any queued or running work on inventory requests.
+func (s *Scheduler) Agents() []AgentState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agentStates()
+}
+
+func (s *Scheduler) agentStates() []AgentState {
+	states := make([]AgentState, 0, len(s.agents))
+	for _, a := range s.agents {
+		states = append(states, AgentState{a.Agent.clone(), a.used, a.active, a.draining})
+	}
+	return states
+}
+
 // Inspect limits work before copying options or computing placement
 // explanations, so a dashboard poll does not expand a wide fan-out.
 func (s *Scheduler) Inspect(run string, limit int) Snapshot {
@@ -77,11 +92,8 @@ func (s *Scheduler) Inspect(run string, limit int) Snapshot {
 	}
 	result := Snapshot{
 		Total:  total,
-		Agents: make([]AgentState, 0, len(s.agents)), Queues: make([]QueueState, 0, len(s.queues)),
+		Agents: s.agentStates(), Queues: make([]QueueState, 0, len(s.queues)),
 		Waiting: make([]Work, 0, count), Active: make([]Work, 0, len(s.active)),
-	}
-	for _, a := range s.agents {
-		result.Agents = append(result.Agents, AgentState{a.Agent.clone(), a.used, a.active, a.draining})
 	}
 	running := make(map[*queue]int)
 	for l := range s.active {

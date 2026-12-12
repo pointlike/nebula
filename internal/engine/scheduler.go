@@ -225,7 +225,7 @@ func (s *execution) replay(ctx context.Context) ([]Result, error) {
 		case Finished:
 			recorded := s.past[s.version]
 			failure := errLiveScope
-			if recorded.Issue != nil && recorded.Issue.Kind == "scheduling" {
+			if recorded.Issue != nil && (recorded.Issue.Kind == "scheduling" || recorded.Issue.Kind == "agent_access") {
 				failure = errors.New(recorded.Failure)
 			} else if recorded.Failure != errLiveScope.Error() {
 				return nil, ErrDiverged
@@ -338,6 +338,9 @@ func (s *execution) reject(ctx context.Context, cause error) error {
 		return s.cancel(ctx, results)
 	}
 	e := Event{Kind: Finished, Results: results, Failure: cause.Error(), Issue: &Failure{Kind: "scheduling"}}
+	if errors.Is(cause, scheduler.ErrAccess) {
+		e.Issue.Kind = "agent_access"
+	}
 	return errors.Join(cause, s.commit(ctx, e))
 }
 

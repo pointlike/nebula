@@ -39,12 +39,17 @@ func Open(ctx context.Context, db *sql.DB) (*Store, error) {
 		project TEXT NOT NULL, pipeline TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
 		source TEXT NOT NULL, PRIMARY KEY(project,pipeline,digest)
 	) WITHOUT ROWID;
+	CREATE TABLE IF NOT EXISTS execution_pins (
+		project TEXT NOT NULL, pipeline TEXT NOT NULL, revision TEXT NOT NULL,
+		PRIMARY KEY(project,pipeline)
+	) WITHOUT ROWID;
 	CREATE TABLE IF NOT EXISTS pipelines (
 		project TEXT NOT NULL, pipeline TEXT NOT NULL, current TEXT NOT NULL,
 		state TEXT NOT NULL DEFAULT 'active', queue TEXT NOT NULL DEFAULT '',
 		priority TEXT NOT NULL DEFAULT '', allow_run INTEGER NOT NULL DEFAULT 0,
 		version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(project,pipeline)
-	) WITHOUT ROWID`)
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS shared_launch ON pipelines(project,pipeline) WHERE allow_run=1`)
 	if err != nil {
 		return nil, err
 	}
@@ -56,6 +61,12 @@ func Open(ctx context.Context, db *sql.DB) (*Store, error) {
 }
 
 func (s *Store) Version() uint64 { return s.version.Load() }
+
+func (s *Store) Current(ctx context.Context, project, pipeline string) (revision, state string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT current,state FROM pipelines WHERE project=? AND pipeline=?`, project, pipeline).
+		Scan(&revision, &state)
+	return
+}
 
 type Settings struct {
 	Version  int64  `json:"version"`
@@ -101,6 +112,7 @@ func VerifyRevisions(ctx context.Context, tx *sql.Tx) error {
 	err := tx.QueryRowContext(ctx, `WITH pins(project,pipeline,digest) AS (
 		SELECT project,pipeline,current FROM pipelines
 		UNION ALL SELECT project,pipeline,revision FROM pipeline_runs
+		UNION ALL SELECT project,pipeline,revision FROM execution_pins
 		UNION ALL SELECT project,pipeline,revision FROM triggers WHERE revision<>''
 	)
 	SELECT EXISTS(SELECT 1 FROM pins p WHERE NOT EXISTS (
@@ -131,9 +143,25 @@ func VerifyRevisions(ctx context.Context, tx *sql.Tx) error {
 	return rows.Err()
 }
 
-// Validate the full project before taking SQLite's write lock. Only source
-// and metadata belong to a revision, never per-execution flags or grants.
 func (s *Store) Publish(ctx context.Context, p project.Project, source string) (map[string]string, error) {
+	publication, err := PreparePublication(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return s.CommitPublication(ctx, publication, source)
+}
+
+type Publication struct {
+	project string
+	sources []orchestration.SourceSpec
+	specs   []orchestration.TriggerSpec
+	config  []byte
+	batch   []bundle
+}
+
+// Compile user code before taking either the policy fence or SQLite's write
+// lock. The prepared publication owns its data, including the target names.
+func PreparePublication(ctx context.Context, p project.Project) (*Publication, error) {
 	if !project.ValidID(p.Name) || len(p.Pipelines) == 0 || len(p.Pipelines) > project.MaxPipelines {
 		return nil, fmt.Errorf("expected a valid project name and 1–%d pipeline entries", project.MaxPipelines)
 	}
@@ -149,7 +177,6 @@ func (s *Store) Publish(ctx context.Context, p project.Project, source string) (
 		}
 	}
 	var batch []bundle
-	refs := make(map[string]string, len(p.Pipelines))
 	for _, key := range slices.Sorted(maps.Keys(p.Pipelines)) {
 		program := p.Pipelines[key]
 		if !project.ValidID(key) || program.Jobs != 0 || program.Timeout != 0 || program.Input != "" || program.Queue != "" || program.Priority != "" || program.Previews {
@@ -168,9 +195,12 @@ func (s *Store) Publish(ctx context.Context, p project.Project, source string) (
 			return nil, err
 		}
 		id := digest(code, data)
-		refs[key] = id
 		batch = append(batch, bundle{key, id, program.Entry, code, data})
 	}
+	return &Publication{p.Name, sources, specs, config, batch}, nil
+}
+
+func (s *Store) CommitPublication(ctx context.Context, p *Publication, source string) (map[string]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -178,18 +208,20 @@ func (s *Store) Publish(ctx context.Context, p project.Project, source string) (
 	defer tx.Rollback()
 	now := time.Now().UnixMicro()
 	changed := false
-	for _, b := range batch {
+	refs := make(map[string]string, len(p.batch))
+	for _, b := range p.batch {
+		refs[b.key] = b.digest
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO bundles(digest,code,metadata,entry) VALUES(?,?,?,?)`, b.digest, b.code, b.metadata, b.entry); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO pipeline_revisions(project,pipeline,digest,created,source)
-			VALUES(?,?,?,?,?)`, p.Name, b.key, b.digest, now, source); err != nil {
+			VALUES(?,?,?,?,?)`, p.project, b.key, b.digest, now, source); err != nil {
 			return nil, err
 		}
 		// Republish never re-enables a pipeline or overwrites operator defaults.
 		res, err := tx.ExecContext(ctx, `INSERT INTO pipelines(project,pipeline,current) VALUES(?,?,?)
 			ON CONFLICT(project,pipeline) DO UPDATE SET current=excluded.current,version=version+1
-			WHERE current<>excluded.current`, p.Name, b.key, b.digest)
+			WHERE current<>excluded.current`, p.project, b.key, b.digest)
 		if err != nil {
 			return nil, err
 		}
@@ -197,15 +229,15 @@ func (s *Store) Publish(ctx context.Context, p project.Project, source string) (
 			changed = true
 		}
 	}
-	if p.Config != nil {
-		if err := trigger.Reconcile(ctx, tx, p.Name, sources, specs, config, time.UnixMicro(now)); err != nil {
+	if p.config != nil {
+		if err := trigger.Reconcile(ctx, tx, p.project, p.sources, p.specs, p.config, time.UnixMicro(now)); err != nil {
 			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	if p.Config != nil {
+	if p.config != nil {
 		s.Triggers.Changed()
 	}
 	if changed {
@@ -271,15 +303,25 @@ func (s *Store) Revisions(ctx context.Context, project, key string) ([]Revision,
 
 // Versions protect both settings and promotion from stale browser tabs.
 func (s *Store) Update(ctx context.Context, project, key string, cfg Settings) error {
+	return s.update(ctx, project, key, cfg, true)
+}
+
+// Maintain changes operational defaults only. Promotion and granting access
+// to the shared runner remain administrator actions.
+func (s *Store) Maintain(ctx context.Context, project, key string, cfg Settings) error {
+	return s.update(ctx, project, key, cfg, false)
+}
+
+func (s *Store) update(ctx context.Context, project, key string, cfg Settings, admin bool) error {
 	switch cfg.State {
 	case "active", "disabled", "archived":
 	default:
 		return errors.New("invalid pipeline state")
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE pipelines SET state=?,queue=?,priority=?,allow_run=?,current=?,version=version+1
-		WHERE project=? AND pipeline=? AND version=? AND EXISTS
-		(SELECT 1 FROM pipeline_revisions r WHERE r.project=pipelines.project AND r.pipeline=pipelines.pipeline AND r.digest=?)`,
-		cfg.State, cfg.Queue, cfg.Priority, cfg.AllowRun, cfg.Current, project, key, cfg.Version, cfg.Current)
+	result, err := s.db.ExecContext(ctx, `UPDATE pipelines SET state=?,queue=?,priority=?,allow_run=CASE WHEN ?9 THEN ?4 ELSE allow_run END,current=?5,version=version+1
+		WHERE project=?6 AND pipeline=?7 AND version=?8 AND (?9 OR current=?5) AND EXISTS
+		(SELECT 1 FROM pipeline_revisions r WHERE r.project=pipelines.project AND r.pipeline=pipelines.pipeline AND r.digest=?5)`,
+		cfg.State, cfg.Queue, cfg.Priority, cfg.AllowRun, cfg.Current, project, key, cfg.Version, admin)
 	if err != nil {
 		return err
 	}

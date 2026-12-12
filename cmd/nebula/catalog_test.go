@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"nebula/internal/access"
 	"nebula/internal/catalog"
 	"nebula/internal/cluster"
 	"nebula/internal/engine"
@@ -120,7 +121,7 @@ func TestCatalogSubmissionFence(t *testing.T) {
 	get := func(url string, v any) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		view.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		view.ServeHTTP(w, httptest.NewRequestWithContext(context.WithValue(ctx, principalKey{}, ledger.Access.System(access.Runner)), "GET", url, nil))
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), v) != nil {
 			t.Fatalf("%s: %d %s", url, w.Code, w.Body)
 		}

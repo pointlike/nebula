@@ -103,7 +103,7 @@ func TestAgentRejectsIncompatibleEnvironmentOffers(t *testing.T) {
 		},
 		scopes: make(map[scopeKey]*workspace),
 	}
-	m := frame{Run: "job", Scope: 1, Invocation: 2, Handler: "workspace.exec", Input: json.RawMessage(`{}`),
+	m := frame{Run: "job", Scope: 1, Invocation: 2, Handler: "workspace.exec",
 		Options: &scheduler.Options{Resources: agent.Info.Capacity, Environment: &spec}}
 	agent.Info.Network = false
 	if agent.accept(m) {
@@ -122,7 +122,12 @@ func TestAgentRejectsIncompatibleEnvironmentOffers(t *testing.T) {
 	if !agent.accept(m) {
 		t.Fatal("rejected valid offer")
 	}
-	if _, err := agent.invoke(t.Context(), m); err != nil {
+	command := m
+	command.Input = json.RawMessage(`{}`)
+	if agent.accept(command) {
+		t.Fatal("accepted an offer containing the command input")
+	}
+	if _, err := agent.invoke(t.Context(), command); err != nil {
 		t.Fatal(err)
 	}
 	m.Handler, m.Invocation = "workspace.snapshot", 3

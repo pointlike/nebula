@@ -50,7 +50,7 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 			return
 		}
 		page, err := service.Page(r.Context(), q)
-		respond(w, page, err)
+		respondRun(w, r, page, err)
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := pageQuery(w, r)
@@ -70,8 +70,17 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 			}
 			after = n
 		}
-		page, err := service.Store.Logs(r.Context(), q.Get("id"), after)
-		respond(w, page, err)
+		id := q.Get("id")
+		grant, ok := checkRun(w, r, id)
+		if !ok {
+			return
+		}
+		if grant != nil && !grant.CanReadLogs {
+			forbidden(w)
+			return
+		}
+		page, err := service.Store.Logs(r.Context(), id, after)
+		respondRun(w, r, page, err)
 	})
 	mux.HandleFunc("POST /api/cancel", func(w http.ResponseWriter, r *http.Request) {
 		// Require same-origin JavaScript; cross-site forms cannot set this.
@@ -79,12 +88,21 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 			http.Error(w, "missing cancellation header", http.StatusForbidden)
 			return
 		}
-		ok, err := service.Cancel(r.Context(), r.URL.Query().Get("id"))
+		id := r.URL.Query().Get("id")
+		grant, ok := checkRun(w, r, id)
+		if !ok {
+			return
+		}
+		if grant != nil && !grant.CanCancel {
+			forbidden(w)
+			return
+		}
+		ok, err := service.Cancel(r.Context(), id)
 		if err == nil && !ok {
 			http.Error(w, "Run is no longer active", http.StatusConflict)
 			return
 		}
-		respond(w, ok, err)
+		respondRun(w, r, ok, err)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.Host)
@@ -98,6 +116,10 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
+		if !access(r.Context()).valid() {
+			forbidden(w)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -115,7 +137,7 @@ func respond(w http.ResponseWriter, body any, err error) {
 
 func pageQuery(w http.ResponseWriter, r *http.Request) (runs.PageQuery, bool) {
 	v := r.URL.Query()
-	q := runs.PageQuery{Limit: 50, ID: v.Get("id"), Project: v.Get("project"), Pipeline: v.Get("pipeline"),
+	q := runs.PageQuery{Limit: 50, Scope: access(r.Context()).scope(), ID: v.Get("id"), Project: v.Get("project"), Pipeline: v.Get("pipeline"),
 		Search: v.Get("q"), Status: v.Get("status")}
 	if v.Has("limit") {
 		q.Limit, _ = strconv.Atoi(v.Get("limit"))
@@ -183,6 +205,10 @@ func same[T comparable](a, b *T) bool {
 // heartbeat expiry even after a crash. A pinned run can leave the window.
 func stream(w http.ResponseWriter, r *http.Request, service runs.Service, database string, catalogVersion func() uint64, runner bool, revision func(context.Context) (int64, error), q runs.PageQuery) {
 	ctx := r.Context()
+	a := access(ctx)
+	if q.Scope != nil {
+		database = ""
+	}
 	watch, delta := r.URL.Query().Get("watch"), r.URL.Query().Has("delta")
 	w.Header().Set("Content-Type", "text/event-stream")
 	controller := http.NewResponseController(w)
@@ -192,7 +218,7 @@ func stream(w http.ResponseWriter, r *http.Request, service runs.Service, databa
 	var current, previousCatalog uint64
 	var last *snapshot
 	var check time.Time
-	for {
+	for a.valid() {
 		version, err := revision(ctx)
 		if err != nil {
 			return
@@ -208,7 +234,7 @@ func stream(w http.ResponseWriter, r *http.Request, service runs.Service, databa
 			s := snapshot{Page: page, Database: database, Coordinator: catalogVersion != nil, Catalog: current, Runner: runner}
 			check = page.RefreshAt
 			if watch != "" && !slices.ContainsFunc(page.Runs, func(x runs.Summary) bool { return x.ID == watch }) {
-				pinned, err := service.Page(ctx, runs.PageQuery{ID: watch, Limit: 1})
+				pinned, err := service.Page(ctx, runs.PageQuery{Scope: q.Scope, ID: watch, Limit: 1})
 				if err != nil {
 					return
 				}
@@ -222,7 +248,7 @@ func stream(w http.ResponseWriter, r *http.Request, service runs.Service, databa
 			previous, previousCatalog = version, current
 			if msg := s.message(last); msg != nil {
 				data, err := json.Marshal(msg)
-				if err != nil {
+				if err != nil || !a.valid() {
 					return
 				}
 				if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil || controller.Flush() != nil {

@@ -202,6 +202,37 @@ func historyID(i, n int) string {
 	return fmt.Sprintf("run-%08d", (n/2+i*7919)%n)
 }
 
+// Exercise the live dashboard query with interleaved catalog history. Each
+// project owns every tenth run, so a scoped window spans 500 ordered keys.
+func BenchmarkScopedHistory(b *testing.B) {
+	const n = 10_000
+	db, _ := seedHistory(b, n, false)
+	if _, err := db.db.ExecContext(b.Context(), `INSERT INTO pipeline_runs
+		SELECT run,'project-'||substr(run,-1),'build','rev',X'00' FROM events WHERE seq=1`); err != nil {
+		b.Fatal(err)
+	}
+	for _, test := range []struct {
+		name  string
+		scope *runs.Scope
+		last  string
+	}{
+		{"admin", nil, "run-00009950"},
+		{"all-catalog", &runs.Scope{Projects: []string{"*"}}, "run-00009950"},
+		{"pipeline", &runs.Scope{Pipelines: []string{"project-9/build"}}, "run-00009509"},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			q := runs.PageQuery{Limit: 50, Scope: test.scope}
+			b.ReportAllocs()
+			for b.Loop() {
+				page, err := db.Page(b.Context(), q)
+				if err != nil || len(page.Runs) != 50 || page.Next == nil || page.Next.ID != test.last {
+					b.Fatalf("scoped page: %d rows, next %+v, %v", len(page.Runs), page.Next, err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkSQLiteHistory(b *testing.B) {
 	for _, n := range historyScales([]int{1000, 10_000}, 1_000_000) {
 		b.Run(fmt.Sprintf("runs=%d", n), func(b *testing.B) {

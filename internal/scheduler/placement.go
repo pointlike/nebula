@@ -95,6 +95,9 @@ func (a *Agent) mismatch(handler string, opt *Options) string {
 }
 
 func (a *runner) static(t *ticket) string {
+	if !t.owner.run.scope.allows(a) {
+		return ErrAccess.Error()
+	}
 	if t.Affinity.runner != nil && a != t.Affinity.runner {
 		return "workspace pinned to " + t.Affinity.runner.ID
 	}

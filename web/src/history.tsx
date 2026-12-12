@@ -9,7 +9,7 @@ type Feed = {
   ready: boolean; connected: boolean
 }
 
-export function watchRuns(params: () => URLSearchParams | undefined) {
+export function watchRuns(params: () => URLSearchParams | undefined, checkSession?: () => void) {
   const [data, setData] = createStore<Feed>({ runs: [], database: "", ready: false, connected: false })
   createEffect(() => {
     const query = params()
@@ -18,6 +18,12 @@ export function watchRuns(params: () => URLSearchParams | undefined) {
     setData({ next: undefined, connected: false })
     query.set("delta", "1")
     const feed = new EventSource(`/api/events?${query}`)
+    // A policy change ends the old stream even if the run version is unchanged.
+    let opened = false
+    feed.onopen = () => {
+      if (opened) checkSession?.()
+      opened = true
+    }
     feed.onmessage = e => {
       const event: Feed | { updates: Run[] | null; selected?: Run } = JSON.parse(e.data)
       if ("updates" in event) {
@@ -29,7 +35,11 @@ export function watchRuns(params: () => URLSearchParams | undefined) {
         setData(reconcile({ ...event, ready: true, connected: true }))
       }
     }
-    feed.onerror = () => setData("connected", false)
+    feed.onerror = () => {
+      setData("connected", false)
+      // EventSource does not expose a failed handshake's HTTP status.
+      if (feed.readyState === EventSource.CLOSED) checkSession?.()
+    }
     onCleanup(() => feed.close())
   })
   return data

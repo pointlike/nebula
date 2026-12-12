@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,8 +16,10 @@ import (
 	"strings"
 	"time"
 
+	"nebula/internal/access"
 	"nebula/internal/artifact"
 	"nebula/internal/cluster"
+	"nebula/internal/dashboard"
 	"nebula/internal/engine"
 	"nebula/internal/history"
 	"nebula/internal/local"
@@ -104,6 +105,15 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		return err
 	}
 	defer ledger.Close()
+	if admin == "" {
+		state, err := ledger.Access.State(parent)
+		if err != nil {
+			return err
+		}
+		if cfg.OIDC != nil || len(state.Accounts) != 0 || len(state.Teams) != 0 || len(state.Grants) != 0 || len(state.Boundaries) != 0 {
+			return errors.New("managed coordinator requires NEBULA_TOKEN")
+		}
+	}
 	governor, err := local.NewGovernor(options.capacity.cgroup, embedded.Capacity.CPUMillis)
 	if err != nil {
 		return err
@@ -123,7 +133,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	}
 	profile.Definition = domain + profile.Definition
 	profile.ResumeKey = domain + profile.ResumeKey
-	c := &coordinator{ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout, artifacts: host.artifacts,
+	c := &coordinator{managed: admin != "", ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout, artifacts: host.artifacts,
 		live: map[string]*running{}, groups: map[string][]*running{}, wake: make(chan struct{}, 1)}
 	c.obs = &observation{Metrics: telemetry.New(), scheduler: sch}
 	if w, ok := logs.(diagnosticWriter); ok {
@@ -153,34 +163,29 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	hooks := http.NewServeMux()
 	hooks.HandleFunc("POST /hooks/{id}", c.hook)
 	c.sourceRoutes(mux, hooks)
-	// A separate handler set keeps runner credentials away from all existing
-	// and future administrative operations, including arbitrary source upload.
-	var restricted *http.ServeMux
-	if runner != "" {
-		restricted = catalog.routes(path, false, api)
+	// Instance-wide endpoints opt in to the scoped API, never the reverse.
+	restricted := catalog.routes(path, false, api)
+	login, err := c.loginRoutes()
+	if err != nil {
+		return err
 	}
+	assets := dashboard.Assets()
+	c.accessRoutes(mux, true)
+	c.accessRoutes(restricted, false)
 	mux.HandleFunc("GET /api/cluster", c.snapshot)
+	restricted.HandleFunc("GET /api/cluster", c.explain)
 	mux.HandleFunc("POST /api/submit", c.submission)
-	mux.HandleFunc("POST /api/signal", c.signal)
-	mux.HandleFunc("POST /api/control", func(w http.ResponseWriter, r *http.Request) {
-		var op change
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&op); err != nil {
-			http.Error(w, "invalid action", 400)
-			return
-		}
-		if err := c.change(r.Context(), op); err != nil {
-			http.Error(w, err.Error(), 409)
-			return
-		}
-		json.NewEncoder(w).Encode(true)
-	})
+	for _, m := range []*http.ServeMux{mux, restricted} {
+		m.HandleFunc("POST /api/signal", c.signal)
+		m.HandleFunc("POST /api/control", c.control)
+	}
 	agents := http.NewServeMux()
 	if host.artifacts != "" {
 		objects, err := artifact.Open(host.artifacts)
 		if err != nil {
 			return err
 		}
-		archives := cluster.Archives(objects)
+		archives := hub.Archives(objects)
 		agents.HandleFunc("/api/artifacts/{digest}", func(w http.ResponseWriter, r *http.Request) {
 			release, err := maintenance.AcquireStore(host.artifacts)
 			if err != nil {
@@ -190,9 +195,6 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 			defer release()
 			archives(w, r)
 		})
-	}
-	check := func(expected, got string) bool {
-		return expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(got)) == 1
 	}
 	router := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/hooks/") || strings.HasPrefix(r.URL.Path, "/v1/sources/") {
@@ -209,7 +211,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 			if cfg.Agents != nil {
 				g = cfg.Agents[name]
 			}
-			if name == "" || g.TokenEnv == "" || !check(os.Getenv(g.TokenEnv), key) {
+			if name == "" || g.Disabled || g.TokenEnv == "" || !check(os.Getenv(g.TokenEnv), key) {
 				http.Error(w, "invalid agent credential", 401)
 				return
 			}
@@ -220,17 +222,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 			agents.ServeHTTP(w, r)
 			return
 		}
-		target := mux
-		if admin != "" {
-			_, pw, _ := r.BasicAuth()
-			if check(runner, key) || check(runner, pw) {
-				target = restricted
-			} else if !check(admin, key) && !check(admin, pw) {
-				w.Header().Set("WWW-Authenticate", `Basic realm="Nebula"`)
-				http.Error(w, "coordinator authentication required", 401)
-				return
-			}
-		} else if !cluster.Loopback(r.Host) {
+		if admin == "" && !cluster.Loopback(r.Host) {
 			http.Error(w, "expected a local host", 403)
 			return
 		}
@@ -240,7 +232,24 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		target.ServeHTTP(w, r)
+		if r.Method == "GET" && (r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/nebula.svg" || strings.HasPrefix(r.URL.Path, "/assets/")) {
+			assets.ServeHTTP(w, r)
+			return
+		}
+		if c.managed && (r.URL.Path == "/auth/login" || strings.HasPrefix(r.URL.Path, "/auth/oidc/")) {
+			login.ServeHTTP(w, r)
+			return
+		}
+		u, err := c.authenticate(r, admin, runner, key)
+		if err != nil {
+			catalogResponse(w, 401, map[string]bool{"oidc": cfg.OIDC != nil}, nil)
+			return
+		}
+		target := restricted
+		if u.Admin() {
+			target = mux
+		}
+		c.serveAs(w, r, u, target)
 	})
 	server := http.Server{Handler: c.obs.http(router), ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
 	if err := c.recover(); err != nil {
@@ -280,6 +289,32 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	return err
 }
 
+func (c *coordinator) control(w http.ResponseWriter, r *http.Request) {
+	var op change
+	if err := decodeBody(w, r, 8192, &op); err != nil {
+		http.Error(w, "invalid action", 400)
+		return
+	}
+	u := principal(r)
+	allowed := u.Admin()
+	switch op.Action {
+	case "drain", "undrain":
+		allowed = u.Agent(u.Name, "manage", op.ID, c.agentPool(op.ID))
+	case "cancel":
+		allowed = c.canRunAction(r.Context(), u, op.ID, "operate")
+	}
+	if !allowed || !u.Valid() {
+		http.Error(w, "access denied", 403)
+		return
+	}
+	if err := c.change(r.Context(), op); err != nil {
+		http.Error(w, err.Error(), 409)
+		return
+	}
+	c.audit(u.Name, op.Action, op.ID, "ok")
+	catalogResponse(w, 200, true, nil)
+}
+
 func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
 	runID := r.URL.Query().Get("run")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -310,7 +345,11 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	done, err := c.launch(b.ID, b.Program, admission{fresh: true, link: r.Header.Get("traceparent")})
+	done, err := c.launch(b.ID, b.Program, admission{caller: principal(r), fresh: true, link: r.Header.Get("traceparent")})
+	if errors.Is(err, access.ErrDenied) {
+		http.Error(w, "access denied", 403)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), 409)
 		return

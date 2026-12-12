@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"nebula/internal/access"
 	"nebula/internal/catalog"
 	"nebula/internal/dashboard"
 	"nebula/internal/engine"
@@ -135,7 +136,7 @@ func catalogResponse(w http.ResponseWriter, status int, data any, err error) {
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			http.Error(w, "pipeline, revision, run or trigger not found", http.StatusNotFound)
-		case errors.Is(err, catalog.ErrForbidden), errors.Is(err, trigger.ErrOwner):
+		case errors.Is(err, access.ErrDenied), errors.Is(err, catalog.ErrForbidden), errors.Is(err, trigger.ErrOwner):
 			http.Error(w, err.Error(), http.StatusForbidden)
 		case errors.Is(err, trigger.ErrConflict), errors.Is(err, catalog.ErrConflict), errors.Is(err, catalog.ErrDisabled), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrIndeterminate):
 			http.Error(w, err.Error(), http.StatusConflict)
@@ -151,6 +152,38 @@ func catalogResponse(w http.ResponseWriter, status int, data any, err error) {
 
 const pipelinePath = "/api/pipelines/{project}/{pipeline}"
 
+func pipelineScope(r *http.Request) string {
+	return r.PathValue("project") + "/" + r.PathValue("pipeline")
+}
+
+func permittedPipeline(w http.ResponseWriter, r *http.Request, action string) bool {
+	u := principal(r)
+	scope := pipelineScope(r)
+	if !project.ValidID(r.PathValue("project")) || !project.ValidID(r.PathValue("pipeline")) || !u.Can(action, scope) {
+		http.NotFound(w, r)
+		return false
+	}
+	return true
+}
+
+func pipelineActions(p *access.Policy, name, scope string) []string {
+	out := []string{}
+	protected := !p.Admin(name) && p.Binding(scope).RunAs != ""
+	for _, action := range []string{"view", "run", "operate", "maintain", "logs", "previews", "artifacts", "signal", "publish"} {
+		if !p.Can(name, action, scope) {
+			continue
+		}
+		if protected && action == "maintain" {
+			continue
+		}
+		if protected && action == "publish" {
+			action = "sources"
+		}
+		out = append(out, action)
+	}
+	return out
+}
+
 func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *http.ServeMux {
 	mux := http.NewServeMux()
 	service := runs.Service{Store: a.c.store}
@@ -158,13 +191,24 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 	mux.Handle("GET /", view)
 	mux.HandleFunc("GET /api/pipelines", func(w http.ResponseWriter, r *http.Request) {
 		items, err := a.store.List(r.Context())
+		u := principal(r)
+		permissions := map[string][]string{}
+		items = slices.DeleteFunc(items, func(p catalog.Pipeline) bool { return !u.Can("view", p.Project+"/"+p.Pipeline) })
+		for i := range items {
+			p := &items[i]
+			key := p.Project + "/" + p.Pipeline
+			if !admin {
+				p.AllowRun = u.Can("run", key)
+			}
+			permissions[key] = pipelineActions(u.Policy, u.Name, key)
+		}
 		var issues []string
 		if admin {
 			a.mu.Lock()
 			issues = a.diagnostics
 			a.mu.Unlock()
 		}
-		catalogResponse(w, 200, map[string]any{"pipelines": items, "queues": a.queues, "diagnostics": issues, "timeoutMs": a.c.timeout.Milliseconds()}, err)
+		catalogResponse(w, 200, map[string]any{"pipelines": items, "permissions": permissions, "queues": a.queues, "diagnostics": issues, "timeoutMs": a.c.timeout.Milliseconds()}, err)
 	})
 	mux.HandleFunc("GET /api/pipelines/latest", func(w http.ResponseWriter, r *http.Request) {
 		items, err := a.store.List(r.Context())
@@ -176,7 +220,7 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 		latest := make(map[string]runs.Summary)
 		for _, p := range items {
 			key := p.Project + "/" + p.Pipeline
-			if slices.Contains(skip, key) {
+			if !principal(r).Can("view", key) || slices.Contains(skip, key) {
 				continue
 			}
 			page, err := service.Page(r.Context(), runs.PageQuery{Project: p.Project, Pipeline: p.Pipeline, Limit: 1})
@@ -191,36 +235,54 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 		catalogResponse(w, 200, latest, nil)
 	})
 	mux.HandleFunc("GET "+pipelinePath+"/stats", func(w http.ResponseWriter, r *http.Request) {
+		if !permittedPipeline(w, r, "view") {
+			return
+		}
 		stats, err := a.c.store.CatalogStats(r.Context(), r.PathValue("project"), r.PathValue("pipeline"))
 		catalogResponse(w, 200, stats, err)
 	})
 	mux.HandleFunc("GET "+pipelinePath, func(w http.ResponseWriter, r *http.Request) {
+		if !permittedPipeline(w, r, "view") {
+			return
+		}
 		revisions, err := a.store.Revisions(r.Context(), r.PathValue("project"), r.PathValue("pipeline"))
 		catalogResponse(w, 200, revisions, err)
 	})
 	mux.HandleFunc("POST "+pipelinePath+"/run", func(w http.ResponseWriter, r *http.Request) {
 		a.run(w, r, admin)
 	})
-	if !admin {
-		return mux
-	}
 	mux.Handle("POST /api/cancel", view)
 	mux.HandleFunc("POST /api/resume", func(w http.ResponseWriter, r *http.Request) {
+		u := principal(r)
+		if u.Name == access.Runner {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
 		var req struct {
 			ID      string `json:"id"`
 			Version int    `json:"version"`
 		}
 		err := decodeBody(w, r, 4096, &req)
+		if err == nil && !a.c.canRunAction(r.Context(), u, req.ID, "operate") {
+			err = access.ErrDenied
+		}
 		if err == nil {
 			err = a.c.resumeInterrupted(r.Context(), req.ID, req.Version)
 		}
 		catalogResponse(w, http.StatusAccepted, true, err)
 	})
 	mux.HandleFunc("GET "+pipelinePath+"/parameters", func(w http.ResponseWriter, r *http.Request) {
+		if !admin {
+			http.NotFound(w, r)
+			return
+		}
 		params, err := a.store.Parameters(r.Context(), r.PathValue("project"), r.PathValue("pipeline"), r.URL.Query().Get("run"))
 		catalogResponse(w, 200, params, err)
 	})
 	mux.HandleFunc("GET "+pipelinePath+"/sources", func(w http.ResponseWriter, r *http.Request) {
+		if !permittedPipeline(w, r, "publish") {
+			return
+		}
 		files, err := a.store.Sources(r.Context(), r.PathValue("project"), r.PathValue("pipeline"), r.URL.Query().Get("revision"))
 		catalogResponse(w, 200, files, err)
 	})
@@ -230,6 +292,11 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 }
 
 func (a *catalogAPI) publish(w http.ResponseWriter, r *http.Request) {
+	u := principal(r)
+	if u.Name == access.Runner {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
 	var p project.Project
 	if err := decodeBody(w, r, 16<<20, &p); err != nil {
 		catalogResponse(w, 0, nil, err)
@@ -237,11 +304,50 @@ func (a *catalogAPI) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	refs, err := a.store.Publish(ctx, p, "published")
+	refs, err := a.publishAs(ctx, u, p)
+	if err == nil {
+		targets := make([]string, 0, len(refs))
+		for _, k := range slices.Sorted(maps.Keys(refs)) {
+			targets = append(targets, p.Name+"/"+k+" "+refs[k])
+		}
+		a.c.audit(u.Name, "publish", strings.Join(targets, ", "), "ok")
+	}
 	catalogResponse(w, 200, map[string]any{"project": p.Name, "revisions": refs}, err)
 }
 
+func (a *catalogAPI) publishAs(ctx context.Context, u access.Principal, p project.Project) (map[string]string, error) {
+	// A project manifest can also reroute events and reference operator
+	// credentials. Publishing individual definitions does not grant that power.
+	if !u.Valid() || !u.Admin() && (p.Config != nil || len(p.Pipelines) == 0) {
+		return nil, access.ErrDenied
+	}
+	for k := range p.Pipelines {
+		scope := p.Name + "/" + k
+		if !u.Can("publish", scope) || !u.Admin() && u.Binding(scope).RunAs != "" {
+			return nil, access.ErrDenied
+		}
+	}
+	publication, err := catalog.PreparePublication(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	_, release := a.c.ledger.Access.Fence()
+	defer release()
+	if !u.Valid() {
+		return nil, access.ErrDenied
+	}
+	return a.store.CommitPublication(ctx, publication, "published")
+}
+
 func (a *catalogAPI) settings(w http.ResponseWriter, r *http.Request) {
+	u := principal(r)
+	if u.Name == access.Runner {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !permittedPipeline(w, r, "maintain") {
+		return
+	}
 	var cfg catalog.Settings
 	err := decodeBody(w, r, 4096, &cfg)
 	if err == nil && cfg.Queue != "" && !slices.Contains(a.queues, cfg.Queue) {
@@ -250,8 +356,21 @@ func (a *catalogAPI) settings(w http.ResponseWriter, r *http.Request) {
 	if err == nil && cfg.Priority != "" && !slices.Contains([]string{"idle", "low", "normal", "high", "critical"}, cfg.Priority) {
 		err = errors.New("invalid priority")
 	}
-	if err == nil {
-		err = a.store.Update(r.Context(), r.PathValue("project"), r.PathValue("pipeline"), cfg)
+	if err == nil && u.Admin() {
+		err = a.c.ledger.Access.UpdateSettings(u, pipelineScope(r), cfg.AllowRun, func() error {
+			return a.store.Update(r.Context(), r.PathValue("project"), r.PathValue("pipeline"), cfg)
+		})
+		if err == nil {
+			a.c.refreshAccess()
+		}
+	} else if err == nil {
+		_, release := a.c.ledger.Access.Fence()
+		if !u.Valid() || u.Binding(pipelineScope(r)).RunAs != "" {
+			err = access.ErrDenied
+		} else {
+			err = a.store.Maintain(r.Context(), r.PathValue("project"), r.PathValue("pipeline"), cfg)
+		}
+		release()
 	}
 	catalogResponse(w, 200, true, err)
 }
@@ -265,6 +384,14 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 	}
 	ctx := r.Context()
 	name, key := r.PathValue("project"), r.PathValue("pipeline")
+	u := principal(r)
+	if !permittedPipeline(w, r, "view") {
+		return
+	}
+	if !u.Can("run", pipelineScope(r)) {
+		catalogResponse(w, 0, nil, access.ErrDenied)
+		return
+	}
 	if err := decodeBody(w, r, 2<<20, &req); err != nil {
 		catalogResponse(w, 0, nil, err)
 		return
@@ -292,7 +419,13 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 			req.Revision = ""
 		}
 	}
-	launch, err := a.store.Prepare(ctx, name, key, req.Parameters, admin, a.c.timeout)
+	var launch *catalog.Launch
+	var err error
+	if !admin && u.Name != access.Runner {
+		launch, err = a.store.PrepareGranted(ctx, name, key, req.Parameters, a.c.timeout)
+	} else {
+		launch, err = a.store.Prepare(ctx, name, key, req.Parameters, admin, a.c.timeout)
+	}
 	if err != nil {
 		catalogResponse(w, 0, nil, err)
 		return
@@ -300,7 +433,11 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 	if req.ID == "" {
 		req.ID = newRunID()
 	}
-	if _, err := a.c.launch(req.ID, launch.Program, admission{fresh: true, launch: launch, link: r.Header.Get("traceparent")}); err != nil {
+	if _, err := a.c.launch(req.ID, launch.Program, admission{caller: u, fresh: true, launch: launch, link: r.Header.Get("traceparent")}); err != nil {
+		if errors.Is(err, access.ErrDenied) {
+			catalogResponse(w, 0, nil, err)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}

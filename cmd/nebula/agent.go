@@ -20,6 +20,8 @@ import (
 	"nebula/internal/engine"
 	"nebula/internal/local"
 	"nebula/internal/maintenance"
+	"nebula/internal/oidclogin"
+	"nebula/internal/project"
 	"nebula/internal/scheduler"
 )
 
@@ -69,8 +71,11 @@ func (a capacityFlags) agent(id, pool string, run engine.Run) (scheduler.Agent, 
 type agentGrant struct {
 	Pool     string `json:"pool"`
 	TokenEnv string `json:"tokenEnv"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 type serverConfig struct {
+	OIDC                  *oidclogin.Config          `json:"oidc"`
+	AuditRetentionDays    int                        `json:"auditRetentionDays"`
 	Retention             maintenance.Settings       `json:"retention"`
 	PreemptForCritical    bool                       `json:"preemptForCritical"`
 	Queues                map[string]scheduler.Queue `json:"queues"`
@@ -84,7 +89,7 @@ type serverConfig struct {
 }
 
 func config(path string) (serverConfig, error) {
-	cfg := serverConfig{MaxRuns: 128, MaxReady: 100000, LocalPool: "general", DeliveryRetentionDays: 30,
+	cfg := serverConfig{MaxRuns: 128, MaxReady: 100000, LocalPool: "general", DeliveryRetentionDays: 30, AuditRetentionDays: 90,
 		MaxPendingEvents: 10_000, MaxPendingBytes: 64 << 20}
 	if err := readConfig(path, &cfg); err != nil {
 		return cfg, err
@@ -95,6 +100,9 @@ func config(path string) (serverConfig, error) {
 	if cfg.DeliveryRetentionDays < 1 || cfg.DeliveryRetentionDays > 3650 {
 		return cfg, errors.New("deliveryRetentionDays must be 1–3650")
 	}
+	if cfg.AuditRetentionDays < 1 || cfg.AuditRetentionDays > 3650 {
+		return cfg, errors.New("auditRetentionDays must be 1–3650")
+	}
 	if cfg.MaxPendingEvents < 1 || cfg.MaxPendingBytes < 1 {
 		return cfg, errors.New("maxPendingEvents and maxPendingBytes must be positive")
 	}
@@ -103,10 +111,24 @@ func config(path string) (serverConfig, error) {
 			return cfg, fmt.Errorf("invalid queue %q", name)
 		}
 	}
+	keys := map[string]bool{"": true, os.Getenv("NEBULA_TOKEN"): true, os.Getenv("NEBULA_RUN_TOKEN"): true}
+	if cfg.Agents == nil && os.Getenv("NEBULA_AGENT_TOKEN") != "" && keys[os.Getenv("NEBULA_AGENT_TOKEN")] {
+		return cfg, errors.New("agent credential must be distinct")
+	}
+	if !project.ValidID(cfg.LocalPool) {
+		return cfg, errors.New("invalid local pool")
+	}
 	for id, g := range cfg.Agents {
-		if g.Pool == "" || g.TokenEnv == "" || os.Getenv(g.TokenEnv) == "" || id == "local" {
+		if !project.ValidID(id) || !project.ValidID(g.Pool) || id == "local" {
+			return cfg, fmt.Errorf("invalid agent name or pool for %q", id)
+		}
+		if g.Disabled {
+			continue
+		}
+		if g.TokenEnv == "" || keys[os.Getenv(g.TokenEnv)] {
 			return cfg, fmt.Errorf("invalid pool or missing agent credentials for %q", id)
 		}
+		keys[os.Getenv(g.TokenEnv)] = true
 	}
 	return cfg, nil
 }

@@ -219,6 +219,10 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 			defer stop()
 		}
 		event.Private = j.private
+		for i := range event.Results {
+			r := &event.Results[i]
+			r.Handler = j.trace.Nodes[r.Invocation-1].target()
+		}
 		if err := j.store.Append(ctx, j.id, j.version, event); err != nil {
 			return fmt.Errorf("record %s for run %q: %w", event.Kind, j.id, err)
 		}

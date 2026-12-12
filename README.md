@@ -156,22 +156,177 @@ build must use exactly the same application inputs.
 - **Settings** overrides the queue and priority declared in code. An explicit
   administrator launch override takes precedence. Disabling or archiving a
   pipeline blocks new launches and leaves existing runs intact.
-- By default only administrators can launch. To share the dashboard with
-  runners, configure distinct `NEBULA_TOKEN` (admin) and `NEBULA_RUN_TOKEN`
-  (runner) values on the coordinator. Use the appropriate token as the HTTP
-  Basic password, or as `NEBULA_TOKEN` on a CLI client. Enable runner launches
-  per pipeline in **Settings**. Runners can view the catalog, runs, logs and
-  enabled previews across this coordinator and supply inputs to enabled
-  current revisions. Publishing, arbitrary code submission, source comparison,
-  stored run parameters, overrides and operator controls require admin access.
-  This is a shared trust domain. Launch parameters are retained in SQLite for
-  reruns even without previews.
+- Grant access to named users, teams or service accounts as described below.
+  Administrator-only launch overrides include replaying saved parameters,
+  which are retained privately in SQLite even without previews.
 
 The HTTP equivalents are `GET /api/pipelines`, `GET /api/pipelines/{project}/{key}`
 and `POST /api/pipelines/{project}/{key}/run`. Send `X-Nebula-Action: schedule`
 on writes, a JSON object such as `{"input":{"arch":"arm64"}}`, and a bearer
 token when authentication is enabled. A successful launch returns HTTP 202.
 For unregistered one-offs, `nebula run pipeline.ts` still needs no service.
+
+## Users, teams and execution access
+
+Standalone `nebula run` needs no setup. A loopback-only coordinator without
+`NEBULA_TOKEN` trusts local clients. Set a private, random `NEBULA_TOKEN`
+on the coordinator to enable sign-in and use it as the bootstrap admin's
+bearer token on the CLI. Keep this value for recovery. A coordinator with
+managed accounts refuses to reopen anonymously.
+
+```sh
+# Administration terminal, NEBULA_TOKEN set. Read passwords from stdin.
+nebula user create alice < alice-password
+nebula team create engineering
+nebula team add engineering alice
+nebula grant team:engineering runner backend
+nebula grant team:engineering logs backend/tests
+nebula grant team:engineering use pool:general
+
+# Give a named account dashboard administration rights.
+nebula user create operator < operator-password
+nebula grant user:operator admin '*'
+
+# Alice's terminal, no NEBULA_TOKEN
+nebula login https://ci.example.org --user alice < alice-password
+nebula whoami
+nebula launch backend/tests
+nebula logout
+```
+
+In the browser, sign in with the account name and password. **Access** shows
+the current account's grants and teams. Administrators can inspect and edit
+access, manage credentials and search audit activity. `nebula access list`
+and `nebula audit --q alice` expose the same records. The audit log has its
+own `auditRetentionDays` setting (default 90, range 1–3650).
+
+**Catalog grants** are additive through team membership and inherited from
+`'*'` to project to `project/pipeline`. New accounts have no grants.
+
+| Role | Grants |
+|---|---|
+| `viewer` | Catalog metadata and run history |
+| `runner` | Viewer plus launch the current revision with validated inputs |
+| `operator` | Runner plus cancel and resume |
+| `maintainer` | Operator plus edit operational defaults and lifecycle |
+| `admin` | Instance administration; only at `'*'` |
+
+`logs`, `previews`, `artifacts`, `signal` and `publish` are separate grants
+that also imply viewing the target. `publish` allows source access and publishing
+definitions. Changing event routing, publishing or changing settings on a
+service-bound pipeline, promoting revisions, raw `run --remote` submissions
+and instance-wide diagnostics require an administrator. A job's logs, outputs
+and source may contain sensitive data. Grant these capabilities deliberately.
+`nebula revoke team:engineering runner backend` removes that grant; other
+memberships may still provide access.
+
+The optional shared `NEBULA_RUN_TOKEN` maps to `system:runner`: catalog-wide
+view, logs and previews, use of `general`, and current-revision launches only
+where **Settings** enables shared runners. Keep it distinct from the admin
+and agent tokens. Named accounts use explicit grants instead of this switch.
+
+### Limit execution to particular machines
+
+`view`, `use` and `manage` apply to `pool:NAME` or `agent:ID`. Both `use`
+and `manage` imply view; managing a worker permits drain/undrain without
+granting execution. A pool grant covers **all** its machines. Grant individual
+agents instead for a subset. Enroll restricted workers with the named
+[`agents` configuration](#add-an-agent). The embedded agent is `agent:local`.
+
+```sh
+nebula grant team:engineering use agent:large-01
+nebula grant team:platform manage pool:build
+nebula access set backend --pools general,build
+nebula access set backend/tests --agents local,large-01
+nebula access check alice backend/tests
+```
+
+`access set` replaces the entire boundary for its scope; omitted lists are
+unrestricted. `access clear backend/tests` removes that boundary. Project and
+pipeline restrictions intersect, including for admins. They can narrow the
+execution identity's rights, never expand them. A step's `requires.pool`,
+labels, resources and environment further narrow placement. Queues and
+labels confer no privileges. An explicitly forbidden pool fails immediately;
+an eligible but busy or offline worker waits within the run timeout.
+Administrators can use **Access → Grants → Check effective access** or
+`nebula access check ACCOUNT PROJECT/PIPELINE` to see the account's teams,
+actions, execution identity and permitted machines for the current revision.
+`nebula explain RUN` shows scheduling status for a visible run.
+
+To let someone start a deployment without shell access to production, bind
+one **reviewed immutable revision** to a service account:
+
+```sh
+nebula service-account create deployer
+nebula grant service:deployer use pool:production
+nebula access set releases/deploy --pools production \
+  --run-as service:deployer --revision "$REVISION"
+nebula grant team:release runner releases/deploy
+```
+
+Use the 64-character digest from `nebula publish`. Publishing different
+code cannot inherit the binding: launches of the new revision are refused
+until an administrator replaces the binding. Treat inputs and signals as
+untrusted in delegated code. Never allow them to select arbitrary commands,
+scripts or executable artifacts. A trigger uses the same pinned identity;
+without one, managed triggers use `system:automation`, which needs an explicit
+grant such as `nebula grant system:automation use pool:general`. Such a grant
+applies across unbound automated pipelines, so only allow trusted publishers.
+
+Each run records who initiated it, its origin and who executes it. Removing
+launch or machine rights, disabling the account, or replacing its delegation
+blocks new authorizations, including after a wait, retry or restart. Already
+authorized work can finish; use cancel to stop a run. A mutable workspace
+never moves to work around revocation. Revoking a login token ends that
+credential's access; it does not disable its owner's submitted jobs.
+
+The **Artifacts** tab lists committed output trees even when previews are off.
+With the `artifacts` capability, `GET /api/run-artifact?id=RUN` lists up to
+100 trees. Pass the last digest as `after` for the next page, or use
+`digest=sha256:…` to download a listed tar file. Knowing a digest or
+supplying it as a pipeline input does not make it a downloadable output.
+
+### Tokens and single sign-on
+
+```sh
+nebula service-account create ci
+nebula token issue service:ci --label build-bot --ttl 720h
+nebula token list
+nebula token revoke TOKEN_ID
+nebula login https://ci.example.org < token-file
+```
+
+The issue response contains `secret` once. Use that value alone in the file
+or as `NEBULA_TOKEN`. Browser and password CLI logins last 12 hours. Personal
+and service tokens expire after at most 365 days. Password reset and disable
+revoke all outstanding credentials. CLI credentials are stored per server
+in a private `nebula/credentials.json` under the user config directory
+(`NEBULA_CONFIG_DIR` overrides the directory). `NEBULA_SERVER` overrides the
+most recent server; `NEBULA_TOKEN` overrides saved credentials. Logout revokes
+a password login and forgets a supplied personal token locally.
+
+Optional OpenID Connect uses one issuer and explicitly provisioned subjects.
+Add this to the coordinator `--config`, set the secret environment variable
+and register the exact redirect URL with the provider:
+
+```json
+{
+  "oidc": {
+    "issuer": "https://id.example.org",
+    "clientId": "nebula",
+    "secretEnv": "NEBULA_OIDC_SECRET",
+    "redirectUrl": "https://ci.example.org/auth/oidc/callback"
+  }
+}
+```
+
+```sh
+nebula user create bob --issuer https://id.example.org --subject "$SUBJECT"
+```
+
+SSO uses the verified issuer and subject, never a self-asserted email or
+group name. Coordinator backups contain the account database, token hashes,
+permissions and audit records. Protect them like the live database.
 
 ## Automate a pipeline
 
@@ -717,13 +872,14 @@ and use `--server URL` or `NEBULA_SERVER`, as for `launch`.
   to steps follow normal visibility rules. **Insights** reports summed
   signal wait time separately from execution and queue time.
 
-The administrator endpoint `POST /api/signal` accepts
+With the `signal` grant on the target pipeline, `POST /api/signal` accepts
 `{"run":"release-42","name":"review.completed","key":"v1.0","id":"event-1","data":"approved"}`
 with `X-Nebula-Action: schedule` and coordinator authentication. It returns
 HTTP 202 with the ID and `accepted` or `duplicate` after durable handoff.
-An unknown run returns 404, a closed address or conflicting ID 409. Runner
-credentials cannot send signals. Give external producers a scoped source
-credential instead.
+An administrator sees 404 for an unknown run; a scoped caller sees 403 for
+an unknown or unauthorized run. A closed address or conflicting ID returns
+409. Shared runner credentials cannot send signals. External producers can
+also use a scoped source credential.
 
 ### Route a source to a wait
 
@@ -841,13 +997,14 @@ and exposes normalized requests on `trace[i].scheduling`.
   gates entire active runs. `queue` serializes them, `reject` fails when busy,
   `latest` keeps the active run and newest waiter, and `cancel-previous` also
   asks the active run to stop. A suspended run releases the gate and reacquires
-  it on wake. These policies are separate from step permits.
+  it on wake. Superseding a different pipeline's runs requires operator access
+  to that pipeline. These policies are separate from step permits.
 
 ### Add an agent
 
-Upgrade the coordinator and agents together. Agent protocol **v3** carries
-the invocation identity and pinned execution environment. Older agents could
-ignore a container request and execute the command directly on the host.
+Upgrade the coordinator and agents together. Agent protocol **v4** sends
+command inputs only at authorized start and scopes artifact transfers to
+that assignment. Offers still carry the pinned execution environment.
 
 For a two-process build on one machine, set the same `NEBULA_AGENT_TOKEN`
 in both terminals. Use a fresh private directory for each agent. This example
@@ -875,8 +1032,8 @@ The submitting client supplies code, not execution grants.
 
 For different machines, use HTTPS. A non-loopback listener requires
 `--tls-cert`, `--tls-key` and `NEBULA_TOKEN`. Set `NEBULA_TOKEN` on the
-submitting client too. In the browser, use the token as the HTTP Basic
-password. Agent credentials are separate. A coordinator `--config` can
+submitting client or use `nebula login`. Agent credentials are separate.
+A coordinator `--config` can
 restrict agent IDs, credentials and pools and set scheduling limits:
 
 ```json
@@ -892,10 +1049,13 @@ restrict agent IDs, credentials and pools and set scheduling limits:
 ```
 
 Set `BUILDER_TOKEN` on the coordinator and its value as `NEBULA_AGENT_TOKEN`
-on `builder`. Without an `agents` map the shared agent token enrolls workers
-in `general`. The `default` queue always exists. Queues divide capacity;
-they do not grant access to a pool. Use one trust domain per coordinator:
-agents share artifact access, and `--allow-exec` permits host processes.
+on `builder`. Use distinct secrets. Rotate the environment value or set
+`"disabled":true` on the agent and restart the coordinator to revoke enrollment.
+Without an `agents` map the shared token enrolls workers in `general` for
+unrestricted execution only; it cannot establish a trusted individual ID.
+The `default` queue always exists. Use one execution trust domain per
+coordinator: agents retain local caches, `--allow-exec` permits host processes
+and trusted pipeline authors can influence what data a command receives.
 Resource requests account for capacity; they do not sandbox a command.
 
 ### Inspect and control scheduling

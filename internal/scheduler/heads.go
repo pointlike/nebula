@@ -57,9 +57,18 @@ func (c *Session) indexReady() {
 		return
 	}
 	h := r.queue.heads
-	if r.active == 0 && (len(h) == 0 || r.priority == h[0].run.priority && c.ready[0].equivalent(h[0].ready[0])) {
-		heap.Push(&r.queue.heads, c)
-	} else {
+	if r.active != 0 {
 		s.others.Push(c)
+		return
 	}
+	if len(h) != 0 {
+		first := h[0]
+		if r.priority != first.run.priority || !c.ready[0].equivalent(first.ready[0]) || !r.scope.equal(first.run.scope) {
+			s.others.Push(c)
+			return
+		}
+		// Share immutable scopes so subsequent rotations compare pointers.
+		r.scope = first.run.scope
+	}
+	heap.Push(&r.queue.heads, c)
 }

@@ -571,8 +571,9 @@ each heartbeat.
 
 The [launch endpoint](cmd/nebula/catalog.go) resolves a member revision,
 verifies its digest and validates inputs against stored metadata without
-starting a VM. An optional runner credential has a separate route set and
-can only launch enabled current revisions with operator-approved settings.
+starting a VM. Named launch grants and the optional shared runner switch
+permit the current revision with operator-approved settings. Executable
+source publication is independent of maintaining a pipeline's defaults.
 No launch request grants host capabilities. The ordinary coordinator inbox
 transaction also verifies the pipeline version and stores the revision and
 private parameters for reruns. This fences concurrent edits, revocations and
@@ -580,6 +581,54 @@ disables. If initialization fails before the first event, the inbox retires
 atomically with a failure projection; there is no invented replay history.
 An interrupted run can resume only with its original retained submission,
 matching execution profile and unchanged prefix. Unknown effects remain fenced.
+
+### Identity and access
+
+Standalone execution and local history inspection rely on OS file access.
+The [coordinator](cmd/nebula/server.go) adds an authenticated boundary around
+the same engine. Loopback can run unmanaged. With `NEBULA_TOKEN`, the public
+shell presents sign-in; API requests resolve to a named account, bootstrap
+administrator or optional shared runner. Agent, webhook and source endpoints
+each have their own credentials. Restricted accounts have an explicit route
+set; instance-wide diagnostics, trigger administration, project configuration
+and arbitrary submissions belong to administrators.
+
+[Accounts](internal/identity/) use independently salted PBKDF2-SHA256 hashes
+with 600,000 iterations. Password verification is concurrency-limited and
+hashing runs outside the SQLite writer. A credential is 32 random bytes;
+SQLite stores its SHA-256 digest, independent revocation ID, owner, purpose
+and expiry. Browser sessions use HttpOnly, SameSite cookies, Secure on TLS;
+bearer and cookie credentials are distinct. Mutations require an action
+header. [OpenID Connect](internal/oidclogin/) uses discovery, a reusable key
+cache, S256 PKCE, a nonce and one-use browser-bound state. Only the exact
+verified issuer and subject of a provisioned account can start a session.
+
+The [access service](internal/access/) compiles additive grants and direct
+team memberships into immutable principal and boundary indexes. A catalog
+grant applies at `*`, project or pipeline scope. Logs, previews, artifacts,
+signal delivery and publication have independent bits. History queries apply
+visibility before keyset pagination, search, status filtering and selected-run
+lookups. Exact resources check the run's catalog association. A credential
+expiry or policy version change ends the live stream, so reconnects must
+authenticate and select a fresh window. Read-only connections serve credential,
+attribution and audit lookups independently of the lease writer.
+
+The submission transaction records actor, origin, execution identity and
+accepted-launch audit event beside the inbox and pipeline revision. Direct
+submissions execute as their administrator. Catalog launches use the caller,
+or `system:automation` for triggers, unless an administrator binds a service
+account to that pipeline and an exact revision. The binding transaction
+checks membership and pins the revision against pruning. A new revision
+cannot inherit that authority. Policy edits, credential changes and their
+audit entries commit together. Audit rows age out separately from run history
+using `auditRetentionDays` (90 by default); retiring a run removes its
+attribution and download index.
+
+Only successful outputs from `snapshot`, `exec` and `workspace.snapshot`
+populate `run_exports`, in the same commit as the checkpoint. The engine
+supplies the handler from the validated invocation, never from wire data.
+This keeps artifact downloads independent of previews. Neither caller inputs
+nor the conservative `run_objects` garbage-collection index confer access.
 
 ### Triggers and durable delivery
 
@@ -762,14 +811,33 @@ A workspace retains its registration generation and disk high-water mark
 until cleanup. Other resources return on each completion. Reusing an agent
 name never transfers ownership of a directory.
 
+The [coordinator](cmd/nebula/execution_access.go) intersects the execution
+account's `use` grants with project and pipeline boundaries. Each scoped
+run receives exact agent IDs and assigned pools, including configured
+offline workers. A nil scope is unrestricted; an empty scope denies all.
+The embedded `local` registration follows the same checks. Named credentials
+establish machine identity; shared enrollment cannot satisfy a restricted
+run. `manage` permits drain and resume without implying `use`. Queue weights,
+labels and workspace affinity never expand permissions.
+
+The [scheduler](internal/scheduler/scope.go) checks scope in memory during
+admission, placement, backfill, preemption and stale-offer handling. Policy
+edits refresh live scopes. A forbidden pool or revoked workspace pin fails
+with `agent_access`; eligible offline workers can still reconnect. A root
+run group may supersede another pipeline's runs only with operator authority
+over that pipeline.
+
 ### Authorization and recovery
 
 1. Commit `ready` with inputs identified by digest. A [lease](internal/scheduler/session.go)
    holds capacity. An offer is revocable. The agent validates the assignment
    and accepts it without running a handler. The VM owner keeps processing
    other grants, results and deadlines during network round trips.
-2. Commit `authorized` with the exact attempt and agent, checking cancellation
-   and the journal sequence atomically. Only then can a local worker execute.
+2. Recheck the original actor, execution account, revision and chosen agent
+   under a policy read fence. Hold it through the `authorized` commit, which
+   checks cancellation and the journal sequence atomically. Only then can a
+   local worker execute. Revocation stops new authorizations, including on
+   retry, recovery repeats and wake-up. It does not erase existing outcomes.
    Remote execution also persists an opaque token bound to the run, invocation,
    attempt, agent and connection generation **before** sending `start`.
 3. Remote agents verify inputs, run the handler, publish outputs, and atomically
@@ -788,14 +856,19 @@ name never transfers ownership of a directory.
    lease ledger; expiry or a generation renewal cannot turn invalid evidence
    into permission to repeat.
 
-The [transport adapter](internal/cluster/protocol.go) uses protocol v3 JSON on
+The [transport adapter](internal/cluster/protocol.go) uses protocol v4 JSON on
 an authenticated outbound WebSocket, with bounded best-effort logs and a
 priority control channel. Heartbeats are sent every five seconds when idle;
-the reconnect grace is 30 seconds. Separate authenticated HTTP requests move
-immutable tar archives. A receiver verifies size and SHA-256 before atomic
-publication. The coordinator, not agent-provided metadata, selects the pool
-and limits advertised handlers to its grants. All participants are trusted
-within a coordinator. Neither Sobek nor a working directory is a sandbox.
+the reconnect grace is 30 seconds. An offer contains placement metadata.
+Only the accepting connection receives command input with `start`.
+[Archive transfers](internal/cluster/archives.go) require agent authentication,
+`X-Nebula-Agent` and `X-Nebula-Attempt`. The active assignment permits its
+input tree and at most one upload for a declared output. Completion, release,
+cancellation or lease expiry ends access. Recovered receipts grant none.
+Receivers verify size and SHA-256 before atomic publication. The coordinator
+assigns pools and limits advertised handlers to its grants. Workers and
+publishers remain trusted within their execution domain. Neither Sobek nor
+a working directory is a sandbox.
 
 ### Resource enforcement and preemption
 
@@ -827,7 +900,7 @@ audit trail and business rules.
    and absolute deadline. There is no physical attempt, worker reservation or
    agent assignment. The execution owner can still process other completions.
    When all remaining work is waiting, one wake-up row covers the entire run.
-2. **Admit.** A local writer, an administrator or a declared source route
+2. **Admit.** A local writer, a caller with `signal` or a declared source route
    can deliver to a started run. Message IDs deduplicate per run. A source
    route fixes the project, pipeline and signal; the source decoder supplies
    the run ID, key and payload. The writer verifies run provenance and commits
@@ -947,7 +1020,7 @@ the request alongside scheduling metadata, outside the handler's JSON input.
 4. **Place.** A run grant limits what can reach the queue, including after
    recovery. The scheduler separately checks worker capabilities, platform,
    labels, pool, capacity and affinity. Agents validate offers again before
-   accepting. Protocol v3 rejects peers that would ignore the environment
+    accepting. Protocol v4 rejects peers that would ignore the environment
    field. Docker and Podman implement the same contract; the local CLI name
    and credentials do not enter the pin.
 5. **Execute.** The [container backend](internal/local/container.go) uses
@@ -1139,6 +1212,14 @@ exercise reruns after source removal and distinguish recoverable prefixes
 from authorized effects. Embedding remains optional: an SDK may eventually
 manage the local process without a second implementation of orchestration.
 
+The [access integration tests](cmd/nebula/access_integration_test.go) cover
+delegated runs on a named worker, scoped publication, trigger execution,
+group supersession and revocation across a restored signal wait.
+[Dashboard tests](internal/dashboard/access_test.go) exercise filtered
+pagination, live stream expiry and independent run-data permissions.
+[Protocol tests](internal/cluster/protocol_test.go) check that input stays
+on the coordinator until durable authorization.
+
 The [durability tests](internal/orchestration/durable_test.go) advance a
 virtual clock across restarts, exercise parallel timers and reject retries
 with missing outcomes. The [service tests](cmd/nebula/serve_test.go) race
@@ -1266,6 +1347,22 @@ To measure the storage paths independently:
 ```sh
 NEBULA_BENCH_SCALE=large go test -run '^$' -bench 'Benchmark(DatabaseReportSparse|HistoryPrune)$' \
   -benchtime=1x -benchmem ./internal/maintenance
+```
+
+**Milestone 15** adds [scoped placement](internal/scheduler/benchmark_test.go)
+and [scoped history](internal/history/sqlite_benchmark_test.go) benchmarks.
+On Linux amd64 with two Go processors, the median of five 1,000-request
+placement samples was 635 µs unrestricted and 638 µs with a one-agent
+scope. The scope added five allocations per run. In six alternating pairs
+against the pre-15 scheduler, median changes in unrestricted fan-out and
+16-agent heterogeneous placement were under 0.2%. Individual timings varied
+substantially. A 50-row page from 10,000 interleaved catalog runs took
+0.68 ms with catalog-wide visibility and 1.56 ms when one in ten runs was
+visible (median of three samples). Reproduce the scoped comparisons with:
+
+```sh
+GOMAXPROCS=2 go test -run '^$' -bench '^BenchmarkScoped(Placement|History)$' \
+  -benchtime=500ms -benchmem -count=5 -p=1 ./internal/scheduler ./internal/history
 ```
 
 Developer experience and the integration ecosystem remain

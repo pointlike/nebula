@@ -79,7 +79,7 @@ func (s *Scheduler) reclaim() {
 				if l.state == "stopping" {
 					return
 				}
-				if l.cancel == nil || l.ticket.class() == 2 || l.runner.static(t) != "" {
+				if l.cancel == nil || l.ticket.class() == 2 || s.agents[l.Agent] != l.runner || l.runner.static(t) != "" {
 					continue
 				}
 				used := l.runner.used

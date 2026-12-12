@@ -45,6 +45,7 @@ type offer struct {
 	link     *link
 	accepted chan frame
 	complete chan outcome
+	archives archiveGrant
 	started  bool
 	stopping bool
 	faulted  bool
@@ -79,7 +80,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		return
 	}
 	a := *hello.Agent
-	if a.ID == "" || a.ID == "local" || r.Header.Get("X-Nebula-Agent") != a.ID {
+	if a.ID == "" || a.ID == "local" || r.Header.Get(agentHeader) != a.ID {
 		return
 	}
 	a.Pool = pool
@@ -206,6 +207,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 				}
 			case "lost", "completed":
 				if o.started {
+					o.archives = archiveGrant{}
 					o.live = nil
 					select {
 					case o.complete <- m.completion():
@@ -334,11 +336,15 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 	if p == nil {
 		return engine.Reservation{}, engine.ErrOfferLost
 	}
+	if !fitsStart(a.Input) {
+		return engine.Reservation{}, errors.New("agent input exceeds frame limit")
+	}
 	id := token()
-	o, err := h.request(ctx, p, frame{Type: "offer", Token: id, Run: a.Run, Invocation: a.Invocation, Handler: a.Handler, Input: a.Input, Options: &a.Options, Scope: a.Scope})
+	o, err := h.request(ctx, p, frame{Type: "offer", Token: id, Run: a.Run, Invocation: a.Invocation, Handler: a.Handler, Options: &a.Options, Scope: a.Scope})
 	if err != nil {
 		return engine.Reservation{}, err
 	}
+	archives := grantArchives(a.Handler, a.Input)
 	release := func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -351,8 +357,15 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		if err := h.Ledger.authorize(ctx, id, p.generation, a); err != nil {
 			return engine.Result{}, fmt.Errorf("%w: %v", engine.ErrIndeterminate, err)
 		}
-		parent := local.TraceParent(ctx)
+		m := frame{Type: "start", Token: id, Input: a.Input, TraceParent: local.TraceParent(ctx)}
 		h.mu.Lock()
+		// Release or a connection change during the durable write revokes
+		// the offer. Only the accepting link can receive the command input.
+		if p.pending[id] != o || p.conn != o.link || ctx.Err() != nil || !p.conn.send(m) {
+			h.mu.Unlock()
+			return engine.Result{}, lostOutcome(ctx)
+		}
+		o.started, o.archives = true, archives
 		if a.Scope != 0 {
 			h.owners[scopeKey{a.Run, a.Scope}] = p
 		}
@@ -360,13 +373,7 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		if a.Handler == "exec" || a.Handler == "workspace.exec" {
 			o.live = &LiveUsage{Agent: a.Agent, Run: a.Run, Invocation: int(a.Invocation), Attempt: a.Attempt}
 		}
-		o.started = p.conn == o.link && p.conn.send(frame{Type: "start", Token: id, TraceParent: parent})
 		h.mu.Unlock()
-		if !o.started {
-			// The start was never enqueued, even if the socket changed
-			// between acceptance and the durable authorization.
-			return engine.Result{}, lostOutcome(ctx)
-		}
 		var result outcome
 		select {
 		case result = <-o.complete:
@@ -405,7 +412,7 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		r, err := h.decodeReceipt(ctx, id, a.Handler, result)
 		o.verified = !errors.Is(err, engine.ErrIndeterminate)
 		if err == nil {
-			h.Scheduler.Remember(a.Agent, InputDigest(a.Handler, a.Input))
+			h.Scheduler.Remember(a.Agent, archives.input)
 			if a.Handler == "exec" || a.Handler == "workspace.snapshot" {
 				var ref struct{ Digest string }
 				if json.Unmarshal(result.Output, &ref) == nil {

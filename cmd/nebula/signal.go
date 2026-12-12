@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 
+	"nebula/internal/access"
 	"nebula/internal/history"
 	"nebula/internal/runs"
 )
@@ -65,9 +66,12 @@ func signalReceipt(m history.Signal, duplicate bool) map[string]string {
 	return map[string]string{"id": m.ID, "status": status}
 }
 
-// Only the administrator mux installs this handler. External producers use
-// the narrower, project-defined routes on authenticated event sources.
 func (c *coordinator) signal(w http.ResponseWriter, r *http.Request) {
+	u := principal(r)
+	if u.Name == access.Runner {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
 	var m history.Signal
 	if err := decodeBody(w, r, 80<<10, &m); err != nil {
 		var large *http.MaxBytesError
@@ -78,9 +82,14 @@ func (c *coordinator) signal(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if !c.canRunAction(r.Context(), u, m.Run, "signal") {
+		http.Error(w, "access denied", 403)
+		return
+	}
 	duplicate, err := c.store.SendSignal(r.Context(), m)
 	switch {
 	case err == nil:
+		c.audit(u.Name, "signal", m.Run, "accepted")
 		if !duplicate {
 			c.notifyWake()
 		}

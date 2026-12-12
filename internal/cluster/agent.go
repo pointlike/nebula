@@ -72,9 +72,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		hdr := http.Header{}
 		hdr.Set("Authorization", "Bearer "+a.Key)
-		hdr.Set("X-Nebula-Agent", a.Info.ID)
+		hdr.Set(agentHeader, a.Info.ID)
 		dial, cancel := context.WithTimeout(ctx, heartbeat)
-		ws, resp, err := websocket.Dial(dial, a.Server+"/api/agent", &websocket.DialOptions{HTTPHeader: hdr})
+		ws, resp, err := websocket.Dial(dial, a.Server+"/api/agent", &websocket.DialOptions{HTTPClient: agentClient, HTTPHeader: hdr})
 		cancel()
 		if err == nil {
 			connected := false
@@ -83,8 +83,8 @@ func (a *Agent) Run(ctx context.Context) error {
 				backoff = 200 * time.Millisecond
 				disconnected = time.Now()
 			}
-		} else if resp != nil && (resp.StatusCode == 401 || resp.StatusCode == 403) {
-			return fmt.Errorf("agent enrollment: %s", resp.Status)
+		} else if resp != nil && (resp.StatusCode/100 == 3 || resp.StatusCode == 401 || resp.StatusCode == 403) {
+			return fmt.Errorf("agent enrollment: %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 		}
 		if ctx.Err() != nil {
 			break
@@ -237,7 +237,8 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 					run = local.WithTraceParent(run, func(context.Context) string { return parent })
 				}
 				j.done = make(chan struct{})
-				a.wg.Go(func() { defer j.cancel(); a.execute(run, j) })
+				input := m.Input
+				a.wg.Go(func() { defer j.cancel(); a.execute(run, j, input) })
 			} else if j == nil {
 				l.send(frame{Type: "lost", Token: m.Token})
 			}
@@ -291,7 +292,7 @@ func validToken(id string) bool        { _, err := hex.DecodeString(id); return 
 func (a *Agent) path(id string) string { return filepath.Join(a.Dir, "receipts", id) }
 
 func (a *Agent) accept(m frame) bool {
-	if m.Run != "" && m.Invocation <= 0 {
+	if len(m.Input) != 0 || m.Run != "" && m.Invocation <= 0 {
 		return false
 	}
 	if m.Options == nil || !a.Info.Fits(m.Handler, *m.Options) || m.Options.Resources.CPUMillis <= 0 {
@@ -364,8 +365,9 @@ func (s *stream) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (a *Agent) execute(ctx context.Context, job *task) {
+func (a *Agent) execute(ctx context.Context, job *task, input json.RawMessage) {
 	m := job.offer
+	m.Input = input
 	result, err := a.invoke(ctx, m)
 
 	o := outcome{Usage: result.Usage}
@@ -408,7 +410,8 @@ func (a *Agent) execute(ctx context.Context, job *task) {
 	}
 	close(job.done)
 	if err != nil {
-		fmt.Fprintf(a.Logs, "cannot preserve completion: %v\n", err)
+		// A failed rename can include the execution token in its destination.
+		fmt.Fprintf(a.Logs, "cannot preserve completion: %s\n", strings.ReplaceAll(err.Error(), m.Token, "[redacted]"))
 		// Storage failure is not proof of a lost execution. Report the
 		// unusable receipt even if the session has to reconnect first.
 		receipt.Outcome = nil
@@ -463,16 +466,16 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 	if handler == nil {
 		return engine.Result{}, engine.InvalidInput(errors.New("handler unavailable"))
 	}
-	build := m.Handler == "exec" || strings.HasPrefix(m.Handler, "workspace.")
+	build := usesArchives(m.Handler)
 	var transferUs int64
 	if build && first {
-		var input struct{ Input *artifact.Ref }
+		var input treeInput
 		if err := json.Unmarshal(m.Input, &input); err != nil {
 			return engine.Result{}, engine.InvalidInput(err)
 		}
 		if input.Input != nil {
 			start := time.Now()
-			err := a.transfer(ctx, *input.Input, false)
+			err := a.transfer(ctx, m.Token, *input.Input, false)
 			transferUs = time.Since(start).Microseconds()
 			if err != nil {
 				return engine.Result{Usage: &resource.Usage{ArtifactUs: transferUs}}, err
@@ -507,7 +510,7 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 		}
 		if ref != nil {
 			start := time.Now()
-			err = a.transfer(ctx, *ref, true)
+			err = a.transfer(ctx, m.Token, *ref, true)
 			transferUs += time.Since(start).Microseconds()
 			if err != nil {
 				// The process has already succeeded. An upload failure is

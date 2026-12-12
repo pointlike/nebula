@@ -1,0 +1,277 @@
+package dashboard_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"nebula/internal/dashboard"
+	"nebula/internal/engine"
+	"nebula/internal/environment"
+	"nebula/internal/history"
+	"nebula/internal/runs"
+	"nebula/internal/scheduler"
+)
+
+func scopedDB(t *testing.T) *history.SQLite {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "history.db")
+	db, err := history.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	catalog, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer catalog.Close()
+	if _, err := catalog.ExecContext(t.Context(), `
+		INSERT INTO pipeline_runs(run,project,pipeline,revision,parameters) VALUES
+			('hidden','b','private','r',X''), ('denied','c','ci','r',X''),
+			('top','a','test','r',X''), ('job','b','ci','r',X''),
+			('init','a','ci','r',X''), ('old','b','ci','r',X'');
+		INSERT INTO launch_failures VALUES ('denied',70,71,'private'), ('init',50,51,'private')`); err != nil {
+		t.Fatal(err)
+	}
+	for id, at := range map[string]int64{"local": 90, "hidden": 80, "top": 60, "job": 50, "old": 40} {
+		end := engine.Event{Kind: engine.Finished, At: at + 1, Failure: "private", Changes: engine.Changes{
+			Invocations: []engine.Invocation{{ID: 1, Kind: "pipeline", Name: "DÉPLOY"}},
+		}}
+		if id == "top" {
+			end.Failure = ""
+		}
+		appendEvents(t, db, id, engine.Event{Kind: engine.Started, At: at}, end)
+	}
+	return db
+}
+
+func appendEvents(t *testing.T, db *history.SQLite, id string, events ...engine.Event) {
+	t.Helper()
+	for i, event := range events {
+		if err := db.Append(t.Context(), id, i, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func request(t *testing.T, h http.Handler, a *dashboard.Access, path string, status int) string {
+	t.Helper()
+	method := http.MethodGet
+	if strings.HasPrefix(path, "cancel?") {
+		method = http.MethodPost
+	}
+	req := httptest.NewRequestWithContext(dashboard.WithAccess(t.Context(), a), method, "http://localhost/api/"+path, nil)
+	req.Header.Set("X-Nebula-Action", "cancel")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != status {
+		t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+	}
+	return w.Body.String()
+}
+
+func TestScopedRunPages(t *testing.T) {
+	db := scopedDB(t)
+	a := &dashboard.Access{Projects: []string{"a"}, Pipelines: []string{"b/ci"},
+		Check: func(context.Context, string) (dashboard.RunAccess, error) {
+			t.Fatal("run lists must not check individual resources")
+			return dashboard.RunAccess{}, nil
+		}}
+	for _, store := range []runs.Store{db, struct{ runs.Store }{db}} {
+		h := dashboard.CoordinatorHandler(runs.Service{Store: store}, "private.db", func() uint64 { return 1 }, true, nil)
+		for _, test := range []struct {
+			access *dashboard.Access
+			query  string
+			ids    string
+			next   bool
+		}{
+			{a, "limit=2", "top,job", true},
+			{a, "limit=2&before=50&beforeID=job", "init,old", false},
+			{a, "project=b&pipeline=private", "", false},
+			{a, "project=c", "", false},
+			{a, "pipeline=ci&status=failed&limit=1&q=CI", "job", true},
+			{a, "status=failed&q=+dÉploy+&limit=2", "job,old", false},
+			{a, "id=hidden", "", false},
+			{a, "id=job&before=50&beforeID=job", "", false},
+			{&dashboard.Access{}, "", "", false},
+			{&dashboard.Access{Pipelines: []string{"b/ci"}}, "", "job,old", false},
+			{&dashboard.Access{Projects: []string{"a"}}, "", "top,init", false},
+			{&dashboard.Access{Projects: []string{"*"}}, "", "hidden,denied,top,job,init,old", false},
+			{&dashboard.Access{All: true}, "limit=1", "local", true},
+			{nil, "limit=1", "local", true},
+		} {
+			body := request(t, h, test.access, "runs?"+test.query, 200)
+			var page runs.Page
+			if err := json.Unmarshal([]byte(body), &page); err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, run := range page.Runs {
+				ids = append(ids, run.ID)
+			}
+			if page.Runs == nil || strings.Join(ids, ",") != test.ids || (page.Next != nil) != test.next {
+				t.Errorf("%T %s: expected %q next=%v, got %s", store, test.query, test.ids, test.next, body)
+			}
+		}
+	}
+}
+
+type streamWriter struct {
+	*httptest.ResponseRecorder
+	onFlush func()
+}
+
+func (w streamWriter) Flush() { w.onFlush() }
+
+func TestScopedRunStream(t *testing.T) {
+	db := scopedDB(t)
+	for _, watch := range []string{"hidden", "init", "revoked"} {
+		valid := true
+		a := &dashboard.Access{Projects: []string{"a"}, Valid: func() bool { return valid }}
+		// Revocation while building a snapshot must prevent even the first write.
+		version := func() uint64 {
+			if watch == "revoked" {
+				valid = false
+			}
+			return 1
+		}
+		h := dashboard.CoordinatorHandler(runs.Service{Store: db}, "private.db", version, true, nil)
+		ctx, cancel := context.WithTimeout(dashboard.WithAccess(t.Context(), a), 2*time.Second)
+		req := httptest.NewRequestWithContext(ctx, "GET", "http://localhost/api/events?limit=1&delta&watch="+watch, nil)
+		w := streamWriter{httptest.NewRecorder(), func() { valid = false }}
+		h.ServeHTTP(w, req)
+		err := ctx.Err()
+		cancel()
+		if err != nil {
+			t.Fatal("idle stream did not stop on revocation")
+		}
+		body := w.Body.String()
+		if watch == "revoked" {
+			if body != "" {
+				t.Fatalf("snapshot sent after revocation: %s", body)
+			}
+			continue
+		}
+		var s struct {
+			runs.Page
+			Database string
+			Runner   bool
+			Selected *runs.Summary
+		}
+		if json.Unmarshal([]byte(strings.TrimPrefix(body, "data: ")), &s) != nil ||
+			s.Database != "" || !s.Runner || len(s.Runs) != 1 || s.Runs[0].ID != "top" ||
+			(watch == "hidden" && s.Selected != nil) || (watch == "init" && (s.Selected == nil || s.Selected.ID != "init")) {
+			t.Fatalf("watch=%s: %s", watch, body)
+		}
+	}
+}
+
+type guardedStore struct {
+	*history.SQLite
+	t             *testing.T
+	allowPreviews bool
+}
+
+func (s *guardedStore) InspectEvents(ctx context.Context, id string, previews bool) ([]engine.Event, error) {
+	if previews && !s.allowPreviews {
+		s.t.Fatal("loaded unauthorized previews")
+	}
+	return s.SQLite.InspectEvents(ctx, id, previews)
+}
+
+func (s *guardedStore) InspectWindowEvents(ctx context.Context, id string, offset, limit int) ([]engine.Event, error) {
+	if !s.allowPreviews {
+		s.t.Fatal("loaded unauthorized window previews")
+	}
+	return s.SQLite.InspectWindowEvents(ctx, id, offset, limit)
+}
+
+func TestRunResourceAccess(t *testing.T) {
+	db := scopedDB(t)
+	store := &guardedStore{SQLite: db, t: t}
+	h := dashboard.CoordinatorHandler(runs.Service{Store: store}, "private.db", func() uint64 { return 1 }, true, nil)
+	digest := "sha256:" + strings.Repeat("a", 64)
+	ref := json.RawMessage(`{"kind":"tree","size":42,"digest":"` + digest + `","note":"private-field"}`)
+	env := &environment.Spec{Name: "private-env", Image: "private-image", Network: "none",
+		Pin: &environment.Pin{Version: 1, Executor: "host", OS: "linux", Arch: "amd64"}}
+	appendEvents(t, db, "build",
+		engine.Event{Kind: engine.Started, At: 1},
+		engine.Event{Kind: engine.Ready, Changes: engine.Changes{Invocations: []engine.Invocation{
+			{ID: 1, Kind: "step", Name: "build", Handler: "exec"}, {ID: 2, Kind: "step", Name: "other"},
+		}}, Attempts: []engine.Attempt{
+			{Invocation: 1, Number: 1, Recovery: "repeat", Options: &scheduler.Options{Environment: env}},
+			{Invocation: 2, Number: 1},
+		}},
+		engine.Event{Kind: engine.Authorized, Authorizations: []engine.Authorization{
+			{Invocation: 1, Number: 1, Agent: "private-agent"}, {Invocation: 2, Number: 1, Agent: "local"},
+		}},
+		engine.Event{Kind: engine.Completed, Results: []engine.Result{
+			{Invocation: 1, Attempt: 1, Output: ref, Cache: &engine.CacheInfo{Status: "hit", Key: "private-key"}},
+			{Invocation: 2, Attempt: 1, Output: json.RawMessage(`"private-output"`)},
+		}},
+		engine.Event{Kind: engine.Finished, At: 2, Failure: "private-failure"},
+	)
+	appendEvents(t, db, "live", engine.Event{Kind: engine.Started, At: 1})
+	if _, err := db.Heartbeat(t.Context(), "live", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AppendLogs(t.Context(), "build", []runs.Log{{ID: 1, Text: "private-log"}}); err != nil {
+		t.Fatal(err)
+	}
+	grant := dashboard.RunAccess{Actor: "alice", Origin: "manual", RunAs: "bob", CanResume: true}
+	a := &dashboard.Access{Check: func(_ context.Context, id string) (dashboard.RunAccess, error) {
+		if id != "build" && id != "live" {
+			return dashboard.RunAccess{}, runs.ErrNotFound
+		}
+		return grant, nil
+	}}
+	for _, path := range []string{"run?id=hidden", "run?id=hidden&view=names", "run?id=hidden&limit=1", "run?id=hidden&view=artifacts", "logs?id=hidden", "cancel?id=hidden"} {
+		request(t, h, a, path, 404)
+	}
+	for _, path := range []string{"run?id=build", "run?id=build&limit=1"} {
+		body := request(t, h, a, path, 200)
+		var d struct {
+			runs.Detail
+			dashboard.RunAccess
+		}
+		if json.Unmarshal([]byte(body), &d) != nil || d.RunAccess != grant || d.Status != "failed" ||
+			len(d.Nodes) == 0 || d.Values != nil || strings.Contains(body, "private") || !strings.Contains(body, `"canCancel":false`) {
+			t.Fatalf("%s: %s", path, body)
+		}
+	}
+	if names := request(t, h, a, "run?id=build&view=names", 200); strings.TrimSpace(names) != `["build","other"]` {
+		t.Fatal(names)
+	}
+	request(t, h, a, "run?id=build&view=artifacts", 403)
+	request(t, h, a, "logs?id=build", 403)
+	request(t, h, a, "cancel?id=live&actor=alice", 403)
+	if canceled, err := db.CancelRequested(t.Context(), "live"); err != nil || canceled {
+		t.Fatalf("unauthorized cancellation: %t %v", canceled, err)
+	}
+	grant.CanReadArtifacts = true
+	request(t, h, a, "run?id=build&view=artifacts", 403)
+	grant.CanReadLogs, grant.CanCancel = true, true
+	if body := request(t, h, a, "logs?id=build", 200); !strings.Contains(body, "private-log") {
+		t.Fatal(body)
+	}
+	request(t, h, a, "cancel?id=live", 200)
+	if canceled, err := db.CancelRequested(t.Context(), "live"); err != nil || !canceled {
+		t.Fatalf("operator cancellation: %t %v", canceled, err)
+	}
+	grant.CanReadPreviews, store.allowPreviews = true, true
+	body := request(t, h, a, "run?id=build&offset=1&limit=1", 200)
+	if !strings.Contains(body, "private-output") || !strings.Contains(body, "private-failure") || strings.Contains(body, digest) {
+		t.Fatalf("preview window: %s", body)
+	}
+	body = request(t, h, nil, "run?id=build", 200)
+	if !strings.Contains(body, "private-agent") || !strings.Contains(body, "private-env") || strings.Contains(body, "canCancel") {
+		t.Fatalf("standalone detail: %s", body)
+	}
+}

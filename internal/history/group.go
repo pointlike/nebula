@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"nebula/internal/artifact"
 	"nebula/internal/engine"
 	"nebula/internal/groupcommit"
 )
@@ -16,6 +17,7 @@ type appendRequest struct {
 	insert  string
 	body    []byte
 	refs    []string
+	exports []artifact.Ref
 	values  payloads
 }
 
