@@ -1,0 +1,6 @@
+{
+  "money": [],
+  "cart": ["money"],
+  "tax": ["money"],
+  "receipt": ["cart", "tax"]
+}

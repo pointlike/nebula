@@ -1,0 +1,7 @@
+{
+  "name": "nebula-shop",
+  "version": "1.0.0",
+  "private": true,
+  "exports": "./receipt/index.mjs",
+  "files": ["money", "cart", "tax", "receipt"]
+}
