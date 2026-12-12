@@ -1,0 +1,12 @@
+{
+  "name": "Double CI demand during GPU maintenance",
+  "duration": "30m",
+  "seed": 42,
+  "workload": { "kernel/ci": { "frequency": 2 } },
+  "faults": [
+    { "type": "drain", "agent": "gpu-b", "at": "3m", "duration": "5m" }
+  ],
+  "sweep": [0.5, 1, 1.25, 1.5, 2],
+  "sensitivity": true,
+  "nMinusOne": true
+}

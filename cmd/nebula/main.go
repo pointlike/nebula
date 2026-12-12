@@ -122,6 +122,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			return signalCommand(ctx, args[1:], out, logs)
 		case "insights", "compare":
 			return insightCommand(ctx, args, out, logs)
+		case "simulate":
+			return simulateCommand(ctx, args[1:], out, logs)
 		case "publish":
 			return publish(ctx, args[1:], out, logs)
 		case "pipelines", "launch":
@@ -153,6 +155,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula env list|check [flags] [file.ts] | env inspect NAME [file.ts]")
 		fmt.Fprintln(logs, "       nebula insights [--db PATH] [--since 24h] [--project NAME] [--pipeline NAME] [RUN]")
 		fmt.Fprintln(logs, "       nebula compare [--db PATH] BASELINE CANDIDATE")
+		fmt.Fprintln(logs, "       nebula simulate [scenario.json|scenario.ts] [--workload FILE | --db PATH | --server URL] [--json]")
+		fmt.Fprintln(logs, "       nebula simulate capture [--db PATH | --server URL] [--since 7d] --out FILE")
 		fmt.Fprintln(logs, "       nebula serve [--project DIR] [--listen HOST:PORT] [--db PATH | --postgres --replica NAME --no-local-exec] [grants]")
 		fmt.Fprintln(logs, "       nebula login [URL] [--user NAME] | logout [URL] | whoami")
 		fmt.Fprintln(logs, "       nebula user | service-account | team | token <command> [flags]")

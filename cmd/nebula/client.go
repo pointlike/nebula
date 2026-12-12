@@ -142,29 +142,38 @@ func coordinatorURL(server string) (string, error) {
 }
 
 func client(ctx context.Context, server, path string, body any, out io.Writer) error {
-	base, err := coordinatorURL(server)
+	data, err := coordinatorResponse(ctx, server, path, body)
 	if err != nil {
 		return err
+	}
+	defer data.Close()
+	_, err = io.Copy(out, data)
+	return err
+}
+
+func coordinatorResponse(ctx context.Context, server, path string, body any) (io.ReadCloser, error) {
+	base, err := coordinatorURL(server)
+	if err != nil {
+		return nil, err
 	}
 	key, err := coordinatorToken(base)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := coordinatorRequest(ctx, base, path, key, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
+		defer resp.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
 		message := strings.TrimSpace(string(b))
 		if message == "" || key != "" && strings.Contains(message, key) {
-			return fmt.Errorf("coordinator returned HTTP %d", resp.StatusCode)
+			return nil, fmt.Errorf("coordinator returned HTTP %d", resp.StatusCode)
 		}
-		return errors.New(message)
+		return nil, errors.New(message)
 	}
-	_, err = io.Copy(out, resp.Body)
-	return err
+	return resp.Body, nil
 }
 
 // Even a same-host redirect can select another port, or replay a password

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "durationUs": 60000000,
+  "agents": [
+    { "id": "builder", "pool": "linux", "handlers": ["compile"], "maxConcurrent": 2 },
+    { "id": "gpu-a", "pool": "gpu", "handlers": ["test"], "maxConcurrent": 1, "labels": ["rack-1"] },
+    { "id": "gpu-b", "pool": "gpu", "handlers": ["test"], "maxConcurrent": 1, "labels": ["rack-2"] }
+  ],
+  "runs": [
+    {
+      "pipeline": "kernel/ci", "atUs": 0,
+      "steps": [
+        { "name": "compile", "durationUs": 4000000 },
+        { "name": "test", "after": [1], "durationUs": 15000000, "transferUs": 1000000, "recovery": "repeat" }
+      ]
+    },
+    {
+      "pipeline": "kernel/ci", "atUs": 15000000,
+      "steps": [
+        { "name": "compile", "durationUs": 5000000 },
+        { "name": "test", "after": [1], "durationUs": 18000000, "transferUs": 2000000, "recovery": "repeat" }
+      ]
+    },
+    {
+      "pipeline": "kernel/ci", "atUs": 30000000,
+      "steps": [
+        { "name": "compile", "durationUs": 4000000 },
+        { "name": "test", "after": [1], "durationUs": 15000000, "transferUs": 1000000, "recovery": "repeat" }
+      ]
+    }
+  ]
+}
