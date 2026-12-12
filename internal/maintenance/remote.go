@@ -32,6 +32,13 @@ func bindRemote(ctx context.Context, db *sql.DB, store *artifact.Store, create b
 // Materialize a complete inventory before any deletion. Batch inserts and
 // keep the inventory in PostgreSQL so memory is bounded by the page size.
 func (s Service) inventory(ctx context.Context, db *sql.DB, verify bool) error {
+	var namespace string
+	if err := db.QueryRowContext(ctx, `SELECT namespace FROM archive_binding WHERE singleton`).Scan(&namespace); err != nil {
+		return err
+	}
+	if namespace != s.Remote.Namespace() {
+		return errors.New("S3 location differs from the journal's registered archive")
+	}
 	if err := bindRemote(ctx, db, s.Remote, false); err != nil {
 		return err
 	}

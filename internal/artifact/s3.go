@@ -112,6 +112,14 @@ func safeOrigin(u *url.URL) bool {
 
 func (s *Store) Remote() bool { return s.s3 != nil }
 
+// Namespace is the normalized, credential-free execution fingerprint. A
+// replica's cache directory and any credential rotation are deliberately
+// absent. Include delimiters so different components cannot collide.
+func (s *Store) Namespace() string {
+	c := s.s3.cfg
+	return "s3-v1:" + hashHex([]byte(strings.Join([]string{c.Endpoint, c.Region, c.Bucket, c.Prefix}, "\x00")))
+}
+
 func (s *s3Store) key(digest string) string {
 	return s.cfg.Prefix + "sha256/" + strings.TrimPrefix(digest, "sha256:") + ".tar"
 }

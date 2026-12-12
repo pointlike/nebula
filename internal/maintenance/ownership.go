@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -10,10 +11,68 @@ import (
 	"os"
 	"path/filepath"
 
+	"nebula/internal/artifact"
 	"nebula/internal/postgres"
 )
 
 var errStoreBusy = errors.New("artifact collection requires exclusive access")
+
+// RegisterArchive binds a PostgreSQL journal to its authoritative store.
+// Identical absolute paths on different hosts need not be the same volume.
+// Check even after all submissions finish: prior exports must stay readable.
+func RegisterArchive(ctx context.Context, path, dir string, remote *artifact.Store) error {
+	db, err := Open(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS archive_binding (
+		singleton BOOLEAN PRIMARY KEY CHECK(singleton), namespace TEXT NOT NULL)`); err != nil {
+		return err
+	}
+	var namespace string
+	switch {
+	case remote != nil:
+		namespace = remote.Namespace()
+	case dir != "":
+		key := filepath.Join(dir, "sha256", ".nebula-volume")
+		file, err := os.OpenFile(key, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+		if err == nil {
+			_, err = file.WriteString(rand.Text())
+			if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
+				return err
+			}
+			if err := syncStoreDir(filepath.Dir(key)); err != nil {
+				return err
+			}
+		} else if !os.IsExist(err) {
+			return err
+		}
+		b, err := os.ReadFile(key)
+		if err != nil || len(b) < 26 {
+			return errors.New("invalid shared archive volume marker")
+		}
+		namespace = "volume:" + string(b)
+	}
+	var registered string
+	err = db.QueryRowContext(ctx, `SELECT namespace FROM archive_binding WHERE singleton`).Scan(&registered)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if registered != "" && registered != namespace {
+		return errors.New("replica artifact store differs from the PostgreSQL journal's registered archive")
+	}
+	if remote != nil {
+		if err := bindRemote(ctx, db, remote, registered == ""); err != nil {
+			return fmt.Errorf("S3 archive registration: %w", err)
+		}
+	}
+	if registered == "" && namespace != "" {
+		_, err = db.ExecContext(ctx, `INSERT INTO archive_binding VALUES(true,?)`, namespace)
+		return err
+	}
+	return nil
+}
 
 // AcquireStore spans production through journal commit, not just file I/O:
 // an old cache hit can become a new durable reference without touching disk.

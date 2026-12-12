@@ -14,6 +14,20 @@ import (
 	"nebula/internal/postgres"
 )
 
+func TestPostgresVolumeIdentity(t *testing.T) {
+	ctx := t.Context()
+	_, _, path := historyAt(t, pgtest.Path(t))
+	first, second := t.TempDir(), t.TempDir()
+	for _, dir := range []string{first, first, second, ""} {
+		if err := RegisterStore(ctx, path, dir, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := RegisterArchive(ctx, path, dir, nil); (err == nil) != (dir == first) {
+			t.Fatal("wrong volume decision", dir, err)
+		}
+	}
+}
+
 func TestPostgresRemoteSweep(t *testing.T) {
 	ctx := t.Context()
 	dsn := pgtest.DSN(t)
@@ -72,6 +86,9 @@ func TestPostgresRemoteSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Service{Path: path, Remote: store, Retention: Settings{UnusedArtifacts: "1d"}}
+	if err := RegisterArchive(ctx, path, "", store); err != nil {
+		t.Fatal(err)
+	}
 	wrongOwner.Store(true)
 	if _, err := s.Prune(ctx, true); err == nil {
 		t.Fatal("accepted a foreign prefix")
