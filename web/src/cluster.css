@@ -9,7 +9,6 @@
 .cluster td:last-child, .cluster th:last-child { text-align: right }
 .cluster button, .cluster select { border: 1px solid var(--edge); border-radius: 7px; height: 30px; padding: 0 10px; background: var(--paper) }
 .cluster p { font-size: 12px; color: var(--mute); margin-top: 4px }
-.cluster .agent-capabilities { color: var(--secondary) }
 .cluster progress { display: block; width: 93px; height: 6px; margin-top: 5px; accent-color: var(--accent) }
 .cluster summary { cursor: pointer; color: var(--secondary) }
 .cluster td details { font-size: 12px; margin-top: 4px }

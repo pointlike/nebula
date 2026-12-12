@@ -1,15 +1,12 @@
 import { createMemo, createSignal, For, Index, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
-import { Cpu, Layers3, ListOrdered, Network, Workflow } from "lucide-solid"
+import { Layers3, ListOrdered, Network, Workflow } from "lucide-solid"
 import { dateTime, duration, label, measured, request, type Resources, size, time, type Usage, UsageDisclosure } from "./model"
-import { priorities } from "./catalog"
+import { post, priorities } from "./catalog"
 import "./cluster.css"
+import FleetPanel from "./FleetPanel"
+import type { AgentState } from "./fleet"
 
-type Agent = {
-  id: string; pool: string; os: string; arch: string; draining?: boolean; labels?: string[]
-  container?: boolean; network?: boolean; containerOnly?: boolean
-  capacity: Resources; used: Resources; reserved: Resources; running: number
-}
 type Queue = { name: string; weight: number; paused?: boolean; activeRuns: number; running: number; waiting: number }
 type Live = { id: string; queue: string; priority: string; status: string; group?: string }
 type Work = {
@@ -27,12 +24,11 @@ type Infrastructure = {
   transfers: { uploaded: number; downloaded: number; failures: number }
 }
 type State = {
-  agents: Agent[]; queues: Queue[]; runs: Live[]; waiting: Work[]; active: Work[]; total?: number; usage?: Sample[]
+  agents: AgentState[]; queues: Queue[]; runs: Live[]; waiting: Work[]; active: Work[]; total?: number; usage?: Sample[]
   infrastructure?: Infrastructure
 }
 const attemptKey = (w: Work | Sample) => JSON.stringify([w.run, w.invocation, w.attempt, w.agent])
 const cores = (r?: Resources) => (r?.cpuMillis || 0) / 1000
-const gib = (n: number) => +(n / 2 ** 30).toFixed(2)
 const link = (id: string) => `#${encodeURIComponent(id)}`
 
 function Records(p: { title: string; count: number; children: JSX.Element }) {
@@ -43,7 +39,7 @@ function Records(p: { title: string; count: number; children: JSX.Element }) {
   </details>
 }
 
-function InfrastructurePanel(p: { data: Infrastructure; agents: Agent[]; queues: Queue[] }) {
+function InfrastructurePanel(p: { data: Infrastructure; agents: AgentState[]; queues: Queue[] }) {
   const draining = createMemo(() => p.agents.reduce((n, a) => a.draining ? n + 1 : n, 0))
   // Queue totals cover all attempts, even when the waiting list is truncated.
   const backlog = createMemo(() => {
@@ -86,7 +82,7 @@ function InfrastructurePanel(p: { data: Infrastructure; agents: Agent[]; queues:
           }</Show>
         </div>
         <div>
-          <dt>Agent health</dt>
+          <dt>Registered agents</dt>
           <dd role="status" classList={{ problem: draining() === p.agents.length }}>
             <Show when={p.agents.length} fallback="No agents registered">
               {p.agents.length - draining()} accepting · {draining()} draining
@@ -156,17 +152,14 @@ export default function Cluster() {
   async function control(action: string, id: string, value?: string) {
     fail("")
     try {
-      await request("/api/control", {
-        method: "POST", headers: { "Content-Type": "application/json", "X-Nebula-Action": "schedule" },
-        body: JSON.stringify({ action, id, value }),
-      })
+      await post("/api/control", { action, id, value })
     } catch (e) { fail((e as Error).message) }
     await refresh()
   }
   return <section class="cluster scroll">
     <h1>Cluster</h1>
     <div class="metrics">
-      <span>{data.agents.length} {data.agents.length === 1 ? "agent" : "agents"}</span>
+      <span>{data.agents.length} registered {data.agents.length === 1 ? "agent" : "agents"}</span>
       <span>{data.active.length} active</span>
       <span>{data.total ?? 0} queued</span>
       <a href="#@insights/system">System metrics</a>
@@ -176,27 +169,7 @@ export default function Cluster() {
     <Show when={data.infrastructure?.database && data.infrastructure}>{infra =>
       <InfrastructurePanel data={infra()} agents={data.agents} queues={data.queues} />
     }</Show>
-    <h2><Cpu /> Agents <small>Allocated / capacity</small></h2>
-    <div class="scroll"><table>
-      <thead><tr><th>Agent</th><th>Pool</th><th>CPU</th><th>Memory (GiB)</th><th>Disk (GiB)</th><th>Tasks</th><th>Admission</th></tr></thead>
-      <tbody><For each={data.agents}>{a => <tr>
-        <td><strong>{a.id}</strong> <Show when={a.draining}><small>Draining</small></Show>
-          <p>{[a.os, a.arch, ...a.labels || []].filter(Boolean).join(" · ")}</p>
-          <Show when={a.container || a.containerOnly}>
-            <p class="agent-capabilities">{a.containerOnly ? "Container only" : "Container"} · {a.network ? "Bridge network" : "No bridge"}</p>
-          </Show>
-        </td>
-        <td>{a.pool}</td>
-        <td>{cores(a.used)} / {cores(a.capacity)}
-          <progress value={cores(a.used)} max={cores(a.capacity) || 1} aria-label={`${a.id} CPU`} />
-          <Show when={cores(a.reserved)}><p>{cores(a.reserved)} reserved</p></Show></td>
-        <td>{gib(a.used?.memory || 0)} / {a.capacity?.memory ? gib(a.capacity.memory) : "∞"}</td>
-        <td>{gib(a.used.disk)} / {a.capacity.disk ? gib(a.capacity.disk) : "∞"}</td>
-        <td>{a.running}</td>
-        <td><button aria-label={`${a.draining ? "Resume" : "Drain"} agent ${a.id}`}
-          onClick={() => control(a.draining ? "undrain" : "drain", a.id)}>{a.draining ? "Resume" : "Drain"}</button></td>
-      </tr>}</For></tbody>
-    </table></div>
+    <FleetPanel registered={data.agents} />
     <h2><Layers3 /> Queues</h2>
     <div class="scroll"><table>
       <thead><tr><th>Queue</th><th>Weight</th><th>Active runs</th><th>Running</th><th>Waiting</th><th>Admission</th></tr></thead>
