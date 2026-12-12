@@ -1,0 +1,5 @@
+{
+  "agents": {
+    "builder": { "pool": "build", "tokenEnv": "BUILDER_TOKEN" }
+  }
+}

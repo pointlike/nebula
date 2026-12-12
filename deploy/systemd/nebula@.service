@@ -1,0 +1,27 @@
+[Unit]
+Description=Nebula coordinator %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=nebula
+EnvironmentFile=/etc/nebula/coordinator.env
+Environment=SSL_CERT_FILE=/etc/nebula/ca.crt
+CacheDirectory=nebula-%i
+CacheDirectoryMode=0700
+ExecStart=/usr/local/bin/nebula serve --listen :7331 --postgres --replica %i \
+    --no-local-exec --allow-exec --artifacts /var/cache/nebula-%i \
+    --s3-config /etc/nebula/s3.json --config /etc/nebula/config.json \
+    --tls-cert /etc/nebula/tls.crt --tls-key /etc/nebula/tls.key
+Restart=always
+RestartSec=3s
+TimeoutStopSec=60s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,78 @@
+name: nebula
+
+x-process: &process
+  image: ${NEBULA_IMAGE:?Set NEBULA_IMAGE to the verified release image}
+  restart: unless-stopped
+  stop_grace_period: 1m
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  environment:
+    SSL_CERT_FILE: /etc/nebula/ca.crt
+
+x-coordinator: &coordinator
+  <<: *process
+  entrypoint: >-
+    /usr/local/bin/nebula serve --listen :7331 --postgres
+    --no-local-exec --allow-exec --artifacts /cache
+    --s3-config /etc/nebula/s3.json --config /etc/nebula/config.json
+    --tls-cert /etc/nebula/tls.crt --tls-key /etc/nebula/tls.key
+  env_file:
+    - path: ${NEBULA_DIR:-/etc/nebula}/coordinator.env
+      format: raw
+  configs:
+    - &ca {source: ca, target: /etc/nebula/ca.crt}
+    - {source: config, target: /etc/nebula/config.json}
+    - {source: s3, target: /etc/nebula/s3.json}
+    - {source: cert, target: /etc/nebula/tls.crt}
+  secrets:
+    - {source: key, target: /etc/nebula/tls.key}
+
+services:
+  nebula-a:
+    <<: *coordinator
+    command: [--replica, nebula-a]
+    volumes: [cache-a:/cache]
+  nebula-b:
+    <<: *coordinator
+    command: [--replica, nebula-b]
+    volumes: [cache-b:/cache]
+  router:
+    image: haproxy:3.2-alpine
+    restart: unless-stopped
+    ports: ["7331:7331"]
+    networks:
+      default:
+        aliases: [nebula.example.com]
+    configs:
+      - *ca
+      - {source: router, target: /usr/local/etc/haproxy/haproxy.cfg}
+  builder:
+    <<: *process
+    command: [agent, --connect, "https://nebula.example.com:7331", --name, builder,
+              --dir, /state, --allow-exec]
+    env_file:
+      - path: ${NEBULA_DIR:-/etc/nebula}/builder.env
+        format: raw
+    configs: [*ca]
+    volumes: [builder:/state]
+
+configs:
+  ca:
+    file: ${NEBULA_DIR:-/etc/nebula}/ca.crt
+  config:
+    file: ${NEBULA_DIR:-/etc/nebula}/config.json
+  s3:
+    file: ${NEBULA_DIR:-/etc/nebula}/s3.json
+  cert:
+    file: ${NEBULA_DIR:-/etc/nebula}/tls.crt
+  router:
+    file: ./haproxy.cfg
+secrets:
+  key:
+    file: ${NEBULA_DIR:-/etc/nebula}/tls.key
+volumes:
+  cache-a:
+  cache-b:
+  builder:

@@ -1,0 +1,6 @@
+{
+  "endpoint": "https://s3.us-east-1.amazonaws.com",
+  "region": "us-east-1",
+  "bucket": "replace-with-your-bucket",
+  "prefix": "nebula-prod"
+}

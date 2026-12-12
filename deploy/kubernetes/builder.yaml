@@ -1,0 +1,60 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nebula-builder
+spec:
+  accessModes: [ReadWriteOncePod]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nebula-builder
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: nebula-builder}
+  template:
+    metadata:
+      labels: {app: nebula-builder}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: builder
+          image: registry.example.com/nebula:release
+          args: [agent, --connect, "https://nebula:7331", --name, builder,
+                 --dir, /state, --allow-exec, --cpu, "1"]
+          resources:
+            requests: {cpu: "1", memory: 512Mi}
+          env:
+            - {name: SSL_CERT_FILE, value: /etc/nebula/ca.crt}
+          envFrom:
+            - secretRef: {name: nebula-builder}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: ca, mountPath: /etc/nebula, readOnly: true}
+            - {name: state, mountPath: /state}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: ca
+          configMap:
+            name: nebula-config
+            items:
+              - {key: ca.crt, path: ca.crt}
+        - name: state
+          persistentVolumeClaim: {claimName: nebula-builder}
+        - name: tmp
+          emptyDir: {}
