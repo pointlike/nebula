@@ -229,6 +229,23 @@ func TestS3StagingFaults(t *testing.T) {
 	}
 }
 
+func TestS3RejectsOccupiedPrefix(t *testing.T) {
+	s := testS3(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/.nebula-owner"):
+			http.NotFound(w, r)
+		case r.Method == "GET" && r.URL.Query().Get("prefix") == "ci/run/":
+			fmt.Fprint(w, `<ListBucketResult><Contents><Key>ci/run/unrelated</Key></Contents></ListBucketResult>`)
+		default:
+			t.Errorf("unexpected request to occupied prefix: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(400)
+		}
+	})
+	if err := s.BindRemote(t.Context(), strings.Repeat("a", 32), true); err == nil || !strings.Contains(err.Error(), "nonempty") {
+		t.Fatal("expected occupied prefix error, got", err)
+	}
+}
+
 func TestS3GCOnlyVisitsCanonicalObjects(t *testing.T) {
 	const prefix = "ci/run/sha256/"
 	sum := strings.Repeat("a", 64)

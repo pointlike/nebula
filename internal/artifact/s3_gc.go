@@ -21,10 +21,23 @@ func (s *Store) BindRemote(ctx context.Context, id string, create bool) error {
 	key := s.s3.cfg.Prefix + ".nebula-owner"
 	resp, err := s.s3.request(ctx, "GET", key, nil, nil, nil, 0)
 	if create && errors.Is(err, os.ErrNotExist) {
-		if err := s.WalkRemote(ctx, func(RemoteObject) error {
-			return errors.New("cannot claim a nonempty S3 archive prefix")
-		}); err != nil {
+		// Check the entire namespace. WalkRemote deliberately ignores
+		// non-CAS keys, which are also evidence of another owner's data.
+		q := url.Values{"list-type": {"2"}, "prefix": {s.s3.cfg.Prefix}, "max-keys": {"1"}}
+		list, err := s.s3.request(ctx, "GET", "", q, nil, nil, 0)
+		if err != nil {
 			return err
+		}
+		var page struct {
+			XMLName     xml.Name `xml:"ListBucketResult"`
+			IsTruncated bool
+			Contents    []struct{}
+		}
+		if err := decodeXML(list, &page); err != nil {
+			return err
+		}
+		if page.IsTruncated || len(page.Contents) != 0 {
+			return errors.New("cannot claim a nonempty S3 archive prefix")
 		}
 		h := newOnly()
 		h.Set("X-Amz-Content-Sha256", hashHex([]byte(id)))
