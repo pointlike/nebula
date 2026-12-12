@@ -868,6 +868,23 @@ crash immediately after a firing can still recover. The execution fingerprint
 and wake profile distinguish standalone, shared and remote-only process
 execution. A manual resume cannot bypass coordinator admission.
 
+On [restart](cmd/nebula/restart_test.go), read the accepted IDs and journal
+tails, excluding sleepers. Inspect interrupted histories one at a time and
+restore outstanding remote permits before starting any VM. If the backlog
+exceeds `maxRuns`, admit permit owners first, preserving order within each
+class. Reject an unsafe limit smaller than the number of such owners before
+starting effects: otherwise every slot could wait for a permit held by a
+run that cannot enter. Load each pinned program only as a slot opens.
+The remaining queue holds IDs and event kinds; SQLite owns the payloads.
+
+On [shutdown](cmd/nebula/shutdown_test.go), close admission and readiness
+before canceling the coordinator context. Allow in-flight turns to suspend
+or finish, including committing outcomes and replying to attached clients.
+After grace expires, a shutdown cause distinguishes a safe, queued stop
+from an operator cancellation. When draining returns attempt results, the
+engine still records the terminal event, including any uncertainty.
+WebSocket handlers join the coordinator's workers before the ledger closes.
+
 Each ready **physical attempt** is a scheduling unit. Joins, pipeline frames,
 sleeps and retry delays consume no worker capacity. A session batches ready
 requests and uses one buffered notification for grants. The policy runs
@@ -1462,7 +1479,7 @@ The [standalone replay test](cmd/nebula/packages_test.go) upgrades and removes
 the package, replays without repeating effects, then verifies rejection of
 changed local code and corrupted checkpoints.
 The [conformance suite](internal/orchestration/conformance_test.go) runs
-nine shared scenarios in Node and Sobek. It compares results, failures,
+shared scenarios in Node and Sobek. It compares results, failures,
 task edges, attempts, idempotency keys and virtual time with one FIFO worker
 to make dispatch order comparable.
 
@@ -1522,6 +1539,91 @@ Compilation allocated about 79 KiB more. VM startup added one allocation;
 execution allocation counts were unchanged. The stripped Linux amd64
 binary grew by 164 KiB.
 
+### Milestone 18: Reliability and release checks
+
+The [reference workflows](examples/workflows/README.md) run unchanged on a
+standalone CLI and coordinator. In a separate-agent trial, four CI children
+checked one shared input tree. The release and incident workflows suspended,
+both peers restarted, and an external signal and routed event resumed the
+original runs. Repeated producer input returned the same receipt and one
+launch; changed content with the same ID returned 409. The
+[self-build](RELEASE.md) produced byte-identical CLI and SDK artifacts to a
+direct build and installed them into a fresh starter.
+
+The SDK review found that simulation could reject a slow child or return
+success after cancellation during a retry even though the engine still had
+outstanding work. Twelve Node/Sobek scenarios now include race winners with
+timers, children and retry backoff. Both sides preserve the winning value
+while draining previously dispatched work. Simulator permits are shared
+across children; consumed callbacks are discarded in batches. The trace
+and typed call history still scale with the number of invocations and
+attempts. `map` limits concurrent demand, not the size of a returned array.
+
+#### Fault and resource checks
+
+- [Seeded recovery](internal/orchestration/seeded_recovery_test.go) compares
+  parallel DAG results with an independent evaluation. Losing a write or its
+  acknowledgement must preserve recorded checkpoints and either produce the
+  original result or consistently refuse an unknown effect. Seeds 1–60
+  passed under the race detector. To reproduce a single case:
+  `NEBULA_TEST_RECOVERY_SEEDS=42 go test -count=1 -run '^TestSeededRecovery$' -v ./internal/orchestration`.
+- [Process drills](cmd/nebula/fleet_failure_test.go) kill real loopback peers
+  after artifact publication, drop an acknowledgement, corrupt a receipt
+  and lose cancellation during disconnect. The tests check an external
+  effect marker, original result, permit release and worker cleanup.
+- [Page limits](internal/history/storage_fault_test.go), a
+  [commit failure](internal/maintenance/retention_fault_test.go) and
+  [backup stream faults](internal/maintenance/backup_fault_test.go) exercise
+  rollback, cleanup and retry without filling a filesystem.
+- A 35-second [mixed workload](benchmarks/stability.md) under `-race` on
+  tmpfs completed 50 cycles, 100 resumes and 550 grants. Two goroutines
+  and six descriptors remained at each sample. Retained heap increased
+  about 38 KiB; the largest database and WAL samples were 168 and 644 KiB.
+  An idle coordinator with metrics enabled used 0.03 CPU seconds over the
+  last 25 seconds of a 30-second sample, with 16 open descriptors and RSS
+  near 28 MiB. These short checks do not establish long-term stability,
+  power-loss durability or performance on a growing database.
+
+#### Builds and timing
+
+The [Linux 6.18 recipe](examples/linux/README.md) used GCC 16.2.1, GNU Make
+4.4.1, `-j3` and tmpfs on Linux amd64. One extraction fed two serial
+`tinyconfig` builds. Both final configs, both `bzImage` files and the
+manifest matched byte for byte across all three paths. The 672,768-byte
+image without `PRINTK` and 726,016-byte image with it passed x86 header
+checks. `verify` passed on both databases. Standalone replay with an empty
+executable search path returned the identical artifact and left all 46
+journal events unchanged.
+
+| One trial per mode | End to end | `bzImage` off | `bzImage` on |
+| --- | ---: | ---: | ---: |
+| Native control | 212.94 s | 91.34 s | 102.49 s |
+| Standalone | 188.62 s | 89.21 s | 81.58 s |
+| Coordinator + loopback agent | 201.92 s | 85.44 s | 98.04 s |
+
+These are validation runs under variable host load, not a speed ranking.
+Keep Make responsible for compiler scheduling. The regular kernel-style
+fixture took 3.71 s total for both paths, including clean and incremental
+checks. The full Linux archive and builds are opt-in.
+
+Against the milestone 17 tree (`72d3fc0`), six pairs of
+`BenchmarkOrchestration` on an i7-1165G7 used Go 1.27.4, `GOMAXPROCS=1`,
+720 ms samples and separate cores swapped each pair. The two timing columns
+are sample medians. Changes are medians of the paired ratios.
+
+| Workload | Before | After | Paired change |
+| --- | ---: | ---: | ---: |
+| Compile | 4.790 ms | 4.782 ms | −0.07% |
+| Start a VM | 235.6 µs | 233.3 µs | −0.07% |
+| 100 sequential steps, in memory | 5.734 ms | 5.714 ms | −0.01% |
+| 1,000 parallel steps, in memory | 48.03 ms | 48.59 ms | +0.39% |
+
+Individual pairs varied more than these median changes. Median allocations
+per operation differed by at most one. `go build -trimpath -ldflags '-s -w'`
+grew from 29,667,591 to 29,696,263 bytes (+28 KiB).
+
+### Future work
+
 Optional production infrastructure such as PostgreSQL coordination and
 S3-compatible artifact storage can sit behind the same contracts later.
 
@@ -1530,7 +1632,7 @@ Use these five scenarios as acceptance criteria:
 | Scenario | Observable behavior |
 | --- | --- |
 | Hello world | Constructing a notification sends nothing; awaiting the same handle twice sends once in a failure-free run. |
-| Linux kernel | Two builds share one checkout but see independent configurations and produce separate artifacts. |
+| Linux kernel | Two builds share one checkout but use independent configurations and produce distinct boot images. |
 | CI/CD | Both failed checks are visible in collect mode; neither failure permits publication. |
 | External review | Early messages survive restart; advancing virtual time by 48 hours expires an unanswered request without deployment. |
 | Large dataset | A bounded map pulls partitions as capacity frees up; restart from a recorded manifest and checkpoint counts each partition once in the aggregate. |

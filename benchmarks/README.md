@@ -2,6 +2,9 @@
 
 See the [13A baseline](baseline.md) and [13B before/after measurements](optimizations.md),
 including the native Make comparison and the tradeoffs of each optimization.
+For a short mixed workload with bounded storage, see the
+[stability harness](stability.md). The [Linux 6.18 build](../examples/linux/README.md)
+is a separate, opt-in trial with a shared native and Nebula recipe.
 
 Run from the repository root. These are native Go benchmarks: regular
 `go test ./...` compiles them but does not run the workloads. There are no

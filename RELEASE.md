@@ -27,3 +27,46 @@ the results, checks both against the direct build by SHA-256, then exercises
 `init`, `check` and `run` with just the exported CLI on `PATH`. Finally it
 installs the local tarball in the starter, using the repository lockfile for
 the TypeScript tools, and runs the starter's type check and simulation test.
+
+## Install from the verified directory
+
+```sh
+release=$(cd ../nebula-release && pwd)
+export PATH="$release:$PATH"
+nebula init first-job
+cd first-job
+nebula check
+nebula run build.ts
+# Optional authoring tools and tests
+npm install --save-dev "$release/nebula-sdk-$(cat "$release/VERSION").tgz"
+npm run check
+npm test
+```
+
+The CLI includes the runtime SDK and dashboard. The tarball supplies
+editor types and Node simulation. The version comes from the source
+package; different development builds can have the same version. Record
+the Git commit, toolchain versions and checksums with a build you deploy.
+
+## Compatibility and recovery
+
+Before 1.0, use matching CLI, agent and SDK builds. Keep the binary with
+its [backup](README.md#check-back-up-and-restore), including the artifacts.
+To recover an existing run, use that build and its original grants. A
+breaking development build requires a new database and republication from
+source. Never run two coordinators against a restored copy and the original
+with access to the same external effects.
+
+The target for 1.0 is a versioned public SDK and CLI contract. Within a
+major version, preserve documented calls and commands, announce protocol
+changes with their required upgrade order, and require a tested migration
+and restore procedure for storage changes. Release notes should state which
+versions can resume in-flight runs. Until that is established, finish or
+cancel outstanding work before upgrading.
+
+For release validation, use a clean checkout, rebuild the
+[dashboard](README.md#develop-the-dashboard) and check for generated
+changes. Run `go vet ./...`, `go test -race ./...`, `go mod tidy -diff`
+and `npm run test:pack` in addition to the self-build. The
+[bounded workload](benchmarks/stability.md) and [real kernel build](examples/linux/README.md)
+are separate opt-in checks.

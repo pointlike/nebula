@@ -16,7 +16,8 @@ resume workflows across restarts, schedule work across agents,
 During early development, each build supports one SDK and one storage format.
 Use the same build to resume a run. After a breaking change, start with a
 fresh database and republish projects from source. There are no migrations
-between development builds.
+between development builds. [Build and verify a local release](RELEASE.md)
+to get a standalone CLI and a matching npm tarball.
 
 ## Run a pipeline
 
@@ -66,6 +67,13 @@ for one host-selected UTF-8 file up to 1 MiB. Without that flag the example
 fails with `step "readText" is not registered for this run`. The VM has no
 Node APIs, `fetch`, `setTimeout`, `Date` or `Math.random`. Use trusted pipelines:
 the VM runs in the CLI process.
+
+For larger examples, [run the shop workflows](examples/workflows/README.md):
+test affected packages in child runs, review an offline npm release by
+signal, aggregate partitions, or route incident events to a waiting run.
+The [Linux build](examples/linux/README.md) compiles two real x86-64 kernels
+in one workspace. [Nebula's own build](examples/self.ts) runs the Go and
+TypeScript suites before packaging the CLI and SDK.
 
 ### Check a pipeline or project
 
@@ -809,10 +817,24 @@ nebula inspect --tree --db builds.db --id release-42
   Trigger and artifact links are separate from ownership. A completion
   trigger starts independent automation; child runs do not fire it.
 
+For a blocked tree, follow the `waits` entries down to the waiting run.
+`pendingChildren` covers all pages. `childReady` means a child result
+is ready for delivery. `wakeAt` is the recorded deadline in Unix
+microseconds; an earlier receipt can make the run runnable now.
+`signals` shows up to eight names, keys, deadlines and arrival times,
+without payloads. If `moreSignals` is set, inspect that run without
+`--tree`. An `indeterminate` sample identifies a dispatch at the journal
+tail. Inspect the full run to check for older unresolved attempts.
+
 ### Collect failures in parallel
 
 `all` waits for every branch and throws an `AggregateError` on failure.
 `map` bounds concurrency and stops taking new items on failure.
+
+`Promise.race` selects a value without canceling the other branches.
+A successful run waits for already dispatched work, including child runs
+and pending retries. Returning with new, unjoined requests fails the run.
+
 `settled([a, b])` is a lazy join that preserves tuple types. `mapSettled`
 keeps taking items up to the concurrency limit even when earlier items
 fail. Both return outcomes in input order:
@@ -1292,6 +1314,38 @@ expired lease does not prove a command stopped. Opt in only if overlapping
 attempts are safe. Allow time for the 30-second agent lease in both execution
 timeouts. Lost live workspaces still require a new run.
 
+### Stop and restart a coordinator
+
+On SIGTERM or Ctrl+C, a coordinator stops admitting runs and returns
+503 from `/readyz` and new launch requests. It keeps agent connections
+open while active runs finish or reach a durable wait. Set
+`serve --shutdown-grace 30s` to change the default five seconds; `0s`
+skips the grace period. Execution timeouts still apply. Allow extra time
+for process cleanup and journal commits after the grace period.
+
+Work still queued without execution authorization can resume on restart.
+Attempts still executing when grace expires are stopped and their
+outcomes recorded where possible. That can cancel a run or leave an
+uncertain effect. Check the original ID before submitting anything again,
+especially if the client lost its response. To stop a particular run,
+use `nebula cancel RUN`.
+
+Restart with the same binary, database, artifact store, grants and
+`--no-local-exec` setting. Keep each agent's name and `--dir` for receipt
+recovery. For planned agent maintenance, let mutable workspaces finish,
+`nebula drain AGENT`, check `nebula cluster` for remaining attempts,
+then stop the agent. After it reconnects, `nebula undrain AGENT`.
+Drains and queue pauses survive coordinator restarts.
+
+| Symptom | What to check |
+| --- | --- |
+| Launch returns 429 | `maxRuns` (default 128) limits active runs, including group waiters. Honor `Retry-After`. Accepted restart work gets the next available slots. |
+| Restart requires a higher `maxRuns` | Restore at least the reported number of slots so owners of outstanding remote permits can reconcile before other work runs. |
+| `scheduler ready limit exceeded` | A batch would exceed `maxReady` (default 100,000 ready attempts). Bound fan-out with `map` or reduce competing work. |
+| Running but no progress | `nebula explain RUN` shows placement constraints. Check agent grants, paused queues, labels and capacity. |
+| A signal arrived but nothing resumed | Inspect `--tree` for the owning child, key and deadline. Check that the service has the original grants and access to the same database. |
+| Uncertain effect or missing artifact | Check the external system using the invocation's idempotency key. Run `nebula verify --db runs.db --artifacts objects` and follow the [recovery rules](#recover-an-interrupted-step). |
+
 ## Test a pipeline in TypeScript
 
 For an external project, install the **matching** `@nebula/sdk` package for
@@ -1597,9 +1651,10 @@ go run ./cmd/nebula serve --project examples/telemetry --db demo.db \
   --metrics --log-json
 ```
 
-`GET /healthz` and `GET /readyz` return 204 for a live coordinator and a
-responsive history database respectively. `GET /api/telemetry` returns
-live JSON; `--metrics` adds Prometheus text at `GET /metrics`. Insights,
+`GET /healthz` returns 204 for a live coordinator. `GET /readyz` returns
+204 when history responds and the coordinator isn't draining.
+`GET /api/telemetry` returns live JSON; `--metrics` adds Prometheus text
+at `GET /metrics`. Insights,
 health and monitoring endpoints use the coordinator's administrator access
 rules. Set `NEBULA_TOKEN` and use bearer authentication when scraping a
 protected coordinator. Runner, agent and source credentials don't grant access.
