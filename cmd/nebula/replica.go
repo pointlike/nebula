@@ -128,13 +128,16 @@ func serveReplicas(ctx context.Context, options serverOptions, host grants, time
 		scheme = "https"
 	}
 	fmt.Fprintf(logs, "Nebula replica %s: %s://%s\n", options.replica, scheme, ln.Addr())
+	var blocked bool
 	for ctx.Err() == nil {
 		start := time.Now()
 		probe, stop := context.WithTimeout(ctx, 2*time.Second)
 		lease, err := db.Acquire(probe)
 		stop()
+		wasBlocked := blocked
+		blocked = errors.Is(err, postgres.ErrSweepInterrupted)
 		if err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !(blocked && wasBlocked) {
 				fmt.Fprintln(logs, "coordinator election:", err)
 			}
 		} else if lease != nil {

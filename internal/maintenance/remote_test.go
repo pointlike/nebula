@@ -1,6 +1,8 @@
 package maintenance
 
 import (
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +26,53 @@ func TestPostgresVolumeIdentity(t *testing.T) {
 		}
 		if err := RegisterArchive(ctx, path, dir, nil); (err == nil) != (dir == first) {
 			t.Fatal("wrong volume decision", dir, err)
+		}
+	}
+}
+
+func TestPostgresRemoteVerification(t *testing.T) {
+	ctx := t.Context()
+	_, db, path := historyAt(t, pgtest.Path(t))
+	var owner string
+	if err := db.QueryRowContext(ctx, `SELECT id FROM storage_identity`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("good")))
+	historySQL(t, db, `INSERT INTO run_exports VALUES ('job',?,4)`, "sha256:"+digest)
+	var content atomic.Value
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := content.Load().(string)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/.nebula-owner"):
+			fmt.Fprint(w, owner)
+		case r.URL.Query().Get("list-type") == "2":
+			fmt.Fprint(w, "<ListBucketResult>")
+			if data != "" {
+				fmt.Fprintf(w, `<Contents><Key>sha256/%s.tar</Key><Size>4</Size><ETag>"etag"</ETag><LastModified>2020-01-01T00:00:00Z</LastModified></Contents>`, digest)
+			}
+			fmt.Fprint(w, "</ListBucketResult>")
+		case r.URL.Path == "/test/sha256/"+digest+".tar" && data != "":
+			w.Header().Set("ETag", `"etag"`)
+			fmt.Fprint(w, data)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer endpoint.Close()
+	store, err := artifact.OpenS3(t.TempDir(), artifact.S3Config{Endpoint: endpoint.URL, Bucket: "test", AccessKey: "test", SecretKey: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterArchive(ctx, path, "", store); err != nil {
+		t.Fatal(err)
+	}
+	s := Service{Path: path, Remote: store}
+	// A prior valid read and an unchanged ETag must not mask corruption.
+	for _, data := range []string{"good", "evil", ""} {
+		content.Store(data)
+		err := s.VerifyRemote(ctx)
+		if (err == nil) != (data == "good") || err != nil && !strings.Contains(err.Error(), digest) {
+			t.Fatalf("verify %q: %v", data, err)
 		}
 	}
 }
@@ -112,7 +161,7 @@ func TestPostgresRemoteSweep(t *testing.T) {
 	if err := lease.Release(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if next, err := c.Acquire(ctx); err != nil || next != nil {
+	if next, err := c.Acquire(ctx); !errors.Is(err, postgres.ErrSweepInterrupted) || next != nil {
 		t.Fatal("elected a new writer after an interrupted sweep", next, err)
 	}
 }

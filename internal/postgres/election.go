@@ -60,27 +60,38 @@ func (c *Cluster) initialize(ctx context.Context) error {
 	return tx.Commit()
 }
 
+// ErrSweepInterrupted distinguishes an abandoned maintenance interlock
+// from an ordinary standby. Only an operator may clear it after recovery.
+var ErrSweepInterrupted = errors.New("postgres: an interrupted S3 sweep blocks election; see deploy/README.md for recovery")
+
 // Acquire tries once and returns (nil, nil) on standby. Never queue a
 // promotion behind an admitted writer, even after its lease has expired.
 func (c *Cluster) Acquire(ctx context.Context) (*Lease, error) {
 	owner := rand.Text()
-	var epoch int64
+	var epoch sql.NullInt64
+	var interrupted bool
 	err := c.db.QueryRowContext(ctx, `WITH presence AS (`+heartbeat+`),
 		won AS (
 			UPDATE nebula_leader SET epoch=epoch+1, replica=$1, owner=$2, expires=clock_timestamp()+`+ttl+`
 			WHERE singleton AND version=$3 AND NOT sweeping AND expires<=clock_timestamp()
 				AND pg_try_advisory_xact_lock(`+writerKey+`)
 			RETURNING epoch, replica
+		), recorded AS (
+			INSERT INTO nebula_leadership SELECT epoch,replica,clock_timestamp() FROM won RETURNING epoch
 		)
-		INSERT INTO nebula_leadership SELECT epoch,replica,clock_timestamp() FROM won RETURNING epoch`,
-		c.replica, owner, schemaVersion).Scan(&epoch)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+		SELECT (SELECT epoch FROM recorded), sweeping AND expires<=clock_timestamp()
+		FROM nebula_leader WHERE singleton`,
+		c.replica, owner, schemaVersion).Scan(&epoch, &interrupted)
 	if err != nil {
 		return nil, failure(err)
 	}
-	return c.register(epoch, owner)
+	if epoch.Valid {
+		return c.register(epoch.Int64, owner)
+	}
+	if interrupted {
+		return nil, ErrSweepInterrupted
+	}
+	return nil, nil
 }
 
 // Renew cannot resurrect an expired lease. Heartbeats don't take the writer
