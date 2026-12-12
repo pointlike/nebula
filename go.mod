@@ -8,6 +8,7 @@ require (
 	github.com/evanw/esbuild v0.28.2
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible
 	github.com/grafana/sobek v0.0.0-20261214135830-32fe722227d3
+	github.com/lib/pq v1.12.3
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.47.0
 	modernc.org/sqlite v1.57.0
