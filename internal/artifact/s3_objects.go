@@ -364,6 +364,9 @@ func (u *Upload) commit(ctx context.Context, tags []string) error {
 		return err
 	}
 	tag, err := r.check(ctx, m.key, ref, nil)
+	if err == nil && !validETag(tag) {
+		err = errors.New("S3 staging object lacks a valid ETag")
+	}
 	if err != nil {
 		u.store.transfers.failures.Add(1)
 		return err
@@ -372,9 +375,7 @@ func (u *Upload) commit(ctx context.Context, tags []string) error {
 	err = r.multipart(ctx, key, ref.Size, func(ctx context.Context, q url.Values, off, n int64) (string, error) {
 		h := make(http.Header)
 		h.Set("X-Amz-Copy-Source", "/"+r.cfg.Bucket+"/"+m.key)
-		if tag != "" {
-			h.Set("X-Amz-Copy-Source-If-Match", tag)
-		}
+		h.Set("X-Amz-Copy-Source-If-Match", tag)
 		if n != ref.Size {
 			h.Set("X-Amz-Copy-Source-Range", fmt.Sprintf("bytes=%d-%d", off, off+n-1))
 		}

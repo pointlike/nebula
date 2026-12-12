@@ -148,7 +148,7 @@ func TestS3PublicationRace(t *testing.T) {
 func TestS3StagingFaults(t *testing.T) {
 	const initiate = `<InitiateMultipartUploadResult><UploadId>id/+=</UploadId></InitiateMultipartUploadResult>`
 	const complete = `<CompleteMultipartUploadResult><ETag>"tag"</ETag></CompleteMultipartUploadResult>`
-	for _, fault := range []string{"cancel", "stage", "size", "digest", "copy", "complete"} {
+	for _, fault := range []string{"cancel", "stage", "size", "digest", "etag", "copy", "complete"} {
 		t.Run(fault, func(t *testing.T) {
 			var aborted, deleted, copies atomic.Int32
 			s := testS3(t, func(w http.ResponseWriter, r *http.Request) {
@@ -179,6 +179,9 @@ func TestS3StagingFaults(t *testing.T) {
 					}
 					io.WriteString(w, complete)
 				case r.Method == "GET" && stage:
+					if fault != "etag" {
+						w.Header().Set("ETag", `"staged"`)
+					}
 					switch fault {
 					case "size":
 						io.WriteString(w, "good+")
@@ -188,6 +191,9 @@ func TestS3StagingFaults(t *testing.T) {
 						io.WriteString(w, "good")
 					}
 				case r.Method == "PUT" && !stage:
+					if r.Header.Get("X-Amz-Copy-Source-If-Match") != `"staged"` {
+						t.Error("copy did not pin the verified version")
+					}
 					copies.Add(1)
 					if fault == "copy" {
 						io.WriteString(w, `<Error><Code>InternalError</Code></Error>`)
@@ -215,7 +221,7 @@ func TestS3StagingFaults(t *testing.T) {
 			if deleted.Load() != 1 {
 				t.Error("missing staging cleanup")
 			}
-			if fault == "digest" || fault == "size" {
+			if fault == "digest" || fault == "size" || fault == "etag" {
 				if copies.Load() != 0 {
 					t.Fatal("copied unverified bytes")
 				}

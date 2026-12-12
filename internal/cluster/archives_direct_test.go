@@ -113,6 +113,7 @@ func TestDirectAttemptArchives(t *testing.T) {
 			}
 			fmt.Fprint(w, `<CompleteMultipartUploadResult><ETag>"object"</ETag></CompleteMultipartUploadResult>`)
 		case r.Method == "GET" && stage:
+			w.Header().Set("ETag", `"object"`)
 			w.Write(data)
 		case r.Method == "PUT" && !stage && strings.HasPrefix(r.Header.Get("X-Amz-Copy-Source"), root+"staging/"):
 			copies.Add(1)
