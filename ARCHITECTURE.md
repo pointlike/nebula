@@ -1104,6 +1104,95 @@ audit trail and business rules.
    counts newly committed registrations, receipts and timeouts with fixed
    metric names, never a label per key, signal or run.
 
+## Workload and resilience simulation (24–25)
+
+The [simulator](internal/simulation) owns a private scheduler, a virtual
+clock and an event heap. No coordinator, execution registry, process
+runner or artifact store is attached. Three inputs are independent:
+
+- A [workload](internal/simulation/model.go) supplies relative arrivals,
+  dependency graphs, timings, policies and complete fleet snapshots.
+  Workloads can be synthetic. [Capture](internal/simulation/capture.go)
+  scans the terminal-run index, closes that cursor and inspects public
+  journals one at a time. It keeps only scheduling metadata. An ephemeral
+  join on run ID adds optional admission samples. Group numbers preserve
+  equality across runs without publishing argument-derived keys.
+- A [scenario](sdk/simulation.ts) changes the workload. Preparation
+  preserves ordering, gaps and coincident arrivals. Fractional demand
+  carries across arrivals per pipeline. A longer horizon repeats the
+  original window, restoring its opening topology on each boundary.
+  Fleet and step overrides apply to every occurrence. Unmodified
+  graphs are shared; a scenario cannot mutate a later baseline.
+- An optional [local flow](internal/orchestration/simulation_flow.go)
+  replaces the candidate's graphs. Every arrival uses a new Sobek VM
+  and the same promise pump as production. The simulator returns mock
+  deliveries on completion, so a `catch` can issue different work.
+  Baseline and calibration still replay the original graphs. The
+  dashboard accepts scenario data only.
+
+### Sampling and reconstructing work
+
+`--record-simulation` enables a [bounded recorder](cmd/nebula/simulation_record.go).
+Admissions enter a 1,024-item channel without blocking. The analytics
+worker flushes up to 128 rows per statement and checks for fleet changes
+every 250 ms. The scheduler timestamps the latest change, returning no
+copy if the worker has already seen it. A fast connect/disconnect or
+drain/undrain can disappear between reads. Drops increment telemetry.
+The [SQLite and PostgreSQL tables](internal/history/simulation.go) are
+disposable, with bounded pruning and a 30-day history plus the preceding
+fleet snapshot. Disabled recording creates no simulation tables.
+
+[Graph reconstruction](internal/simulation/capture_graph.go) uses data
+and control edges and nested entry/exit joins. Settlement order keeps late
+race losers off the path to the winning result. A ready delay subtracts
+observed predecessor completion from observed readiness; it never adds the
+old queue time to the new queue. Attempt samples retain correlated service,
+transfer and backoff times. Timers, external waits and orchestration gaps
+hold no leases. Without samples, overlapping observed work gives a lower
+bound on relevant fleet capacity. Filtering out competitors can make
+that estimate optimistic for the selected pipeline.
+
+### Deterministic scheduling and fault boundaries
+
+The [event loop](internal/simulation/clock.go) merges a sorted arrival
+cursor with pending events ordered by microsecond, kind and insertion
+sequence. At a boundary, finishing commands deliver before control
+changes. Simultaneous controls take effect together. After arrivals and
+zero-time joins, the [scheduler driver](internal/scheduler/driver.go)
+dispatches ready work in reservation order. It runs the production
+placement, priority, queue, fairness, concurrency and reclaim decisions.
+The simulator releases reservations on acknowledgment; losing contact
+does not immediately free a running command's permit.
+
+Fault masks layer over the latest snapshot. Disconnects model the
+15-second detached execution grace and 30-second receipt deadline.
+Crashes interrupt active work. A lost outcome stops the run or consumes
+its one allowed recovery repeat; loss of a mutable scope stops the run.
+Ordinary failure backoff uses the [engine's retry policy](internal/engine/timer.go).
+Coordinator and database outages hold grants and commits. Service
+recovery spans first onset to final restoration. Workload recovery adds
+the time until pending receipts clear and the ready queue returns to its
+pre-fault size. Unrecovered intervals are censored at the horizon.
+
+[Analysis](internal/simulation/analysis.go) compares equal-duration
+baseline and candidate windows. Calibration always compares the original
+window. Queue attribution integrates scheduler blocking counts between
+events. Critical paths maximize execution time, excluding queue and waits.
+A rising minimum among samples in each successive quarter flags growth
+over that window. Sensitivity and N−1 replay independent changes against
+the candidate. Iterations resample whole historical runs by pipeline;
+traffic bursts use a separate random stream from attempt failures.
+Trial seeds and report order are independent of worker assignment.
+
+The model does not extrapolate new branches from a recording, replace
+recorded child waits with simulated child completions, predict future
+cache hits or infer hardware speed from CPU capacity. It excludes
+in-progress demand and does not recreate run-level group admission,
+coordinator startup or broker behavior. Missing measurements, inferred
+capacity and unfinished work belong alongside the projection. A close
+calibration alone is not evidence that a different fleet will behave
+as predicted.
+
 ## Data, workspaces and caching
 
 | Data | Representation | Ownership |
@@ -1775,6 +1864,85 @@ Median allocations differed by at most one. A stripped native build with
 `-trimpath -buildvcs=false` grew from 29,696,263 to 30,712,071 bytes
 (+992 KiB). The static self-build produced a 30,580,896-byte Linux amd64
 CLI and a matching SDK tarball, both byte-identical to the bootstrap build.
+
+### Milestones 24–25: Forecast and failure checks
+
+The [capture round trip](internal/simulation/capture_history_test.go)
+executes a run, strips private data and replays its graph. The
+[CLI integration test](cmd/nebula/simulate_test.go) removes the original
+database and source before running the saved workload. Other tests cover
+SQLite and fenced PostgreSQL recording, administrator access, correlated
+retries, counterfactual isolation, seeded iteration order, lost workspaces,
+overlapping outages, late receipts and [dynamic fallback](examples/simulation).
+The [capacity example](examples/capacity) produces byte-identical JSON
+including a capped trace on two successive runs. Removing the sole
+compiler blocks all 180 candidate builds.
+
+#### Controlled prediction check
+
+The coordinator and two single-slot WebSocket agents ran on loopback.
+Only the remote agents matched the `gcc` label. The source workload was
+ten real 300 ms process steps, each in its own run, submitted 62 ms apart.
+Capture started immediately after the agents connected. Each forecast
+used only that four-second capture, clipped to a 2.05-second horizon.
+The three changed cases used separate real submissions for validation.
+Traffic doubled by submitting two runs at each original arrival. The
+temporary drain started at 470 ms and lasted 800 ms. P95 is nearest rank
+over runs completed by the horizon.
+
+| Case | Completions, projected / actual | P95 projected | P95 actual | Error |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline calibration | 10 / 10 | 1,037 ms | 1,040 ms | −0.35% |
+| Remove one builder; drain it in the real trial | 6 / 6 | 1,526 ms | 1,516 ms | +0.66% |
+| Temporarily drain one builder | 10 / 10 | 1,341 ms | 1,329 ms | +0.87% |
+| Double traffic | 12 / 12 | 1,526 ms | 1,541 ms | −0.97% |
+
+These are small, controlled checks with fixed service times. Matching
+completion counts means matching throughput for this horizon. The trials
+do not establish an error bound for other hardware, service distributions,
+long backlogs or changes to workflow logic.
+
+#### Performance and integration
+
+On Linux amd64, i7-1165G7, Go 1.27.4 and `GOMAXPROCS=2`, three timed
+iterations per [runner benchmark](internal/simulation/runner_benchmark_test.go)
+averaged 89 ms for 100,000-way fan-out, 225 ms for 100,000 one-step
+arrivals and 200 ms for 10,000 competing ten-step runs. A single
+million-arrival trial took 1.33 s. No handlers ran in these measurements.
+
+The CLI also loaded JSON and produced an unchanged baseline/candidate
+report for 10,000 linear graphs on eight single-slot workers. Each step
+took 1 ms of virtual time. Ten steps per graph, arriving 1.25 ms apart,
+took 0.24 s wall time. At 100 steps per graph and 12.5 ms between arrivals,
+the million-attempt study took 1.32 s and peaked at about 473 MiB resident
+with `GOMEMLIMIT=2GiB`. Both completed all runs. An unchanged candidate
+shares its baseline pass. Parameter sweeps and Monte Carlo trials require
+additional passes; live graph width and backlog affect memory use.
+
+For disabled recording, eight pairs compared `bcdc9ca` with the simulation
+build, pinned to separate cores swapped each pair, `GOMAXPROCS=1`. Each
+coordinator had a fresh SQLite database on tmpfs. After eight warm-ups,
+the client submitted 60 one-step `sha256` runs serially over an existing
+HTTP connection, waiting for each terminal notification. No recording
+tables appeared. Median elapsed time per run was 6.670 ms before and
+6.671 ms after. Median within-pair change was −0.38%, with individual
+pairs from −1.44% to +2.27%. This check did not resolve a consistent
+slowdown below the noise of the trial.
+
+The same six-pair orchestration method as milestone 19 gave paired
+median changes of +0.14% for compilation, +0.11% for startup, +0.84%
+for 100 sequential steps and −2.43% for 1,000 parallel steps. Median
+allocation counts differed by at most one. The stripped native binary
+grew from 30,712,071 to 31,318,279 bytes (+592 KiB).
+
+Chromium exercised a 30-run history in the embedded dashboard at 1440,
+390 and 320 pixels: save and reload, submit, inspect and filter a trace,
+step and play, jump to a fault, view bottlenecks, sweep and recovery,
+then edit and compare with the prior candidate. Go race tests, vet,
+module consistency, 121 TypeScript tests, the packed SDK consumer and
+the dashboard build passed. The offline self-build matched the direct
+build byte for byte for both the 31,187,104-byte static Linux amd64
+executable and the SDK tarball.
 
 ### Acceptance scenarios
 

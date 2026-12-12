@@ -14,7 +14,8 @@ new dependencies in the Nebula binary.
 # One pass, including the native and Nebula builds.
 GOMAXPROCS=4 go test -p 1 -run '^$' -bench . -benchmem -benchtime=1x \
   ./benchmarks ./internal/orchestration ./internal/engine ./internal/scheduler \
-  ./internal/history ./internal/cluster ./internal/artifact ./internal/dashboard
+  ./internal/history ./internal/cluster ./internal/artifact ./internal/dashboard \
+  ./internal/simulation
 
 # Independent compiler fixture.
 GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkKernelBuild$' \
@@ -49,6 +50,12 @@ helps separate storage latency from CPU costs but is not a durability test.
   rejection/retry against a full queue. `grants/s` includes submission and
   release; `ns/decision` averages a scheduler pass, which may grant multiple
   requests. These benchmarks run no handlers.
+- [Simulation](../internal/simulation/runner_benchmark_test.go): 100,000
+  virtual attempts on a 16-slot agent. `fanout` submits one wide graph,
+  `arrivals` streams single-step runs and `contention` admits batches of
+  ten steps at once across many runs. Includes scheduler sessions, event
+  processing and aggregate reporting. Excludes parsing, capture, comparison
+  studies and trace retention. Checks attempt counts and completion.
 - [Distributed loopback](../internal/cluster/benchmark_test.go): one tiny
   echo per connected single-slot agent. Times a new durable engine run
   through the terminal commit with real authenticated WebSockets, lease
@@ -124,6 +131,10 @@ The large SQLite sequential and narrow map cases can take minutes on disk.
 
 ```sh
 # Launch each case in a separate process to compare peak memory.
+# One million virtual attempts. Replace arrivals with fanout or contention.
+NEBULA_BENCH_SCALE=large GOMAXPROCS=2 go test -run '^$' -benchmem -benchtime=1x \
+  -bench '^BenchmarkSimulate$/^arrivals$' ./internal/simulation
+
 NEBULA_BENCH_SCALE=large GOMAXPROCS=4 go test -run '^$' -benchmem -benchtime=1x \
   -bench '^BenchmarkOrchestration$/^Parallel$/^steps=100000$/^Memory$/^Live$' \
   ./internal/orchestration

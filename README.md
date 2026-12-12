@@ -10,7 +10,8 @@ and dispatches named steps. Only the steps have access to host I/O.
 [split a workflow into child runs](#when-to-use-child-runs),
 resume workflows across restarts, schedule work across agents,
 [fail over between coordinators](#run-a-high-availability-coordinator),
-[compare run performance](#inspect-performance-and-telemetry) and
+[compare run performance](#inspect-performance-and-telemetry),
+[simulate capacity and failures](#simulate-capacity-and-failures) and
 [manage local storage](#manage-storage). See the
 [architecture](ARCHITECTURE.md) for the execution model.
 
@@ -203,6 +204,7 @@ build must use exactly the same application inputs.
 
 - **Overview** and **Runs** show history for the selected project and pipeline.
 - **Insights** shows execution trends, resource use and comparisons for administrators.
+- **Simulations** lets administrators compare capacity changes and model failures.
   **Revisions** compares changed source files, runs a particular revision or
   makes it current. Publishing again moves the current pointer and retains
   operator settings. A watched directory also publishes on service startup.
@@ -1620,6 +1622,179 @@ The server binds to loopback. `--db` defaults to `runs.db`; `--port 0` selects
 a free port. The binary includes the UI, icons and font. No Node installation
 or internet access is required to use it.
 
+## Simulate capacity and failures
+
+Use **Simulations** in the dashboard or `nebula simulate` to compare a
+workload against a proposed change. Both run the scheduler against virtual
+agents. They never dispatch a step, send a signal, change a real queue or
+drain a real machine. To test the behavior of one pipeline with mocked
+handlers in a TypeScript test, use `@nebula/sdk/testing` instead.
+
+Try a [synthetic fleet](examples/capacity/workload.json) and a
+[maintenance scenario](examples/capacity/study.json) from this repository:
+
+```sh
+nebula simulate examples/capacity/study.json --workload examples/capacity/workload.json
+```
+
+The one-minute workload has three kernel builds and two GPU testers.
+The scenario repeats the minute for half an hour, doubles demand and
+drains one tester for five minutes. Compare the candidate with the
+unmodified **simulated baseline** over the same period. Check unfinished
+runs and queue depth alongside throughput. P95 measures completed runs;
+a blocked pipeline can make that number look better.
+
+In this example, all 180 runs finish, but P95 rises from 23 seconds to
+126 seconds. A third GPU tester brings P95 back to 23 seconds. Speeding
+up compilation has no effect on P95, yet removing the only compiler
+stalls every build. The bottleneck and the single point of failure are
+different machines.
+
+In `nebula ui` or as a coordinator administrator, select **Simulations**,
+pick a history window and edit the scenario. **Overview** has playback
+and calibration; **Bottlenecks** ranks steps by execution, queue or
+critical-path time. Enable a sweep, sensitivity or N−1 to see **What-if**.
+**Resilience** shows fault recovery and the share of trials meeting your
+thresholds. Save drafts in the current tab or edit and rerun to compare
+against up to five earlier candidates.
+
+### Capture and calibrate
+
+```sh
+# Coordinator: opt into recording fleet and admission metadata.
+nebula serve --listen 127.0.0.1:7331 --db builds.db --record-simulation
+
+# After running work, export from the active coordinator as an administrator.
+nebula simulate capture --server http://127.0.0.1:7331 --since 7d --out week.json
+
+# Or use an existing local journal. No coordinator is needed.
+nebula simulate capture --db builds.db --since 24h --out day.json
+nebula simulate --workload day.json
+```
+
+A capture is a portable JSON workload. It contains timings, step names,
+scheduling constraints and fleet metadata. It excludes handler inputs,
+outputs, logs, original run IDs and credentials. Concurrency keys are
+replaced by group numbers. Treat machine and project names, labels
+and other scheduling metadata as internal information. `--out` creates
+a new private file. Without `--out`, capture writes to stdout.
+
+Recording is optional. While enabled, the coordinator keeps 30 days of
+admissions and topology changes plus the last earlier fleet state.
+Changes between flushes (normally 250 ms apart) can collapse into one.
+Without samples, Nebula estimates capacity from agents, requirements
+and overlapping executions visible in the selected runs. It cannot
+infer idle machines or unused capacity.
+
+Use `--project` and `--pipeline` to narrow history. Excluding competing
+work can make capacity look more available than it was. Capture uses the
+same terminal-run index as Insights. The server indexes asynchronously;
+the local CLI catches up before reading. Rejections are demand evidence,
+not executable graphs. Review warnings about missing data and inferred
+capacity. Before changing the fleet, compare observed and simulated
+throughput and latency. A close baseline fit is a sanity check; test the
+prediction separately against a real change.
+
+### Run a scenario
+
+Save this as `monday.json`, replacing the pipeline and agent names with
+ones from your workload:
+
+```json
+{
+  "name": "Monday morning",
+  "seed": 42,
+  "workload": { "kernel/ci": { "frequency": 2 } },
+  "faults": [
+    { "at": "1h", "type": "disconnect", "agent": "builder-03", "duration": "30m" },
+    { "at": "1h15m", "type": "latency", "storage": "s3", "multiplier": 5, "duration": "15m" }
+  ],
+  "expectations": { "p95Duration": "<30m", "maxBacklog": 100, "maxUnfinished": 0, "indeterminateRuns": 0 }
+}
+```
+
+```sh
+nebula simulate monday.json --workload day.json
+nebula simulate monday.json --workload day.json --iterations 100 --seed 42 --json > report.json
+```
+
+The report is written even when an expectation fails and the command
+exits unsuccessfully. `--trace 5000 --json` includes a bounded playback
+trace. Keep the scenario, captured workload, CLI version and seed together
+to reproduce a result. A new capture of a relative time window selects
+different runs. The first iteration is the reported candidate. Later
+iterations use successive seeds for fault draws and resample recorded
+runs within each pipeline, preserving whole graphs and arrival times.
+Any iteration that misses a threshold fails the command. Throughput
+counts all completions per hour, including failures. Set `failedRuns`,
+`indeterminateRuns` and `maxUnfinished` to zero to require all runs to pass.
+
+### What changes in a study?
+
+Workload times ending in `Us` are microseconds relative to the window
+(`fromUs` is its Unix origin). A step's `after` entries are one-based
+indices in that run. `transferUs` is part of `durationUs`. Scenario
+times use duration strings such as `20s`, `15m` or `2h30m`. See the
+[typed fields](sdk/simulation.ts) and [workload format](internal/simulation/model.go).
+
+| Question | Scenario fields |
+| --- | --- |
+| What if a trigger fires more often? | `frequency` multiplies all traffic; `workload` applies a further multiplier by pipeline. A longer `duration` repeats the captured window, including quiet periods. `sweep` tries alternative global multipliers. |
+| What if we lose a builder? | `remove` takes agent IDs. `nMinusOne` tests removing each candidate agent separately. `add` supplies new agent profiles; `fleet` changes a pool's replica count, slots or capacity. Placement constraints still apply. |
+| Which improvement helps most? | `sensitivity` separately cuts each step's duration by 20% and adds one agent to each pool. `steps` accepts a step name or `project/pipeline/step`. `transferSpeed: 2` halves measured transfer time. |
+| Can we catch up after an outage? | Supply `faults` with window-relative `at` and optional `duration` (default: through the end). `recoveryTime` measures from the first fault until service returns and the ready queue falls to its pre-fault size. |
+
+`drain` stops new placements. A `disconnect` allows in-flight work to
+continue for 15 seconds and receipts to reconcile for 30 seconds. A
+`crash` loses active attempts immediately. Unknown outcomes become
+indeterminate unless the step allows one recovery repeat. A lost
+mutable workspace cannot be recreated. A coordinator or database
+`outage` pauses grants and result commits; it does not simulate the
+database internals or measure actual failover time.
+
+`failure`, `timeout` and `latency` apply at attempt start. Ordinary
+failures can retry; timeouts cannot. `storage` selects the measured
+transfer portion, without distinguishing individual buckets.
+`burst` changes arrivals in the interval. `probability` is drawn per
+matching attempt for command faults and once per event for fleet,
+service and traffic faults.
+
+The interactive API accepts a JSON scenario via `POST /api/simulations`
+with `X-Nebula-Action: schedule` and the same query filters as capture.
+It admits one request at a time, with a 30-second budget, 1 MiB request
+body, 100 iterations, 24 sweep points and a 10,000-event playback limit.
+Use the CLI for larger studies.
+
+### Exercise a different TypeScript branch
+
+Trace simulation reuses the recorded branch. If a failed request could
+change the workflow, run a local TypeScript pipeline with explicit mocks:
+
+```sh
+cd examples/simulation
+nebula simulate scenario.ts --workload workload.json \
+  --flow pipeline.ts --fixtures fixtures.json
+```
+
+Here, a failed cache check retries before the TypeScript `catch` runs.
+The pipeline then waits one virtual second and requests a rebuild.
+Each arrival gets a fresh VM and the same fixture input. For each
+requested step, `steps` in [fixtures.json](examples/simulation/fixtures.json)
+provides a required `duration`, optional `transfer` included in that
+duration, and JSON `output` (default `null`). The step name takes
+precedence over the handler name. The workload sets queue and priority.
+This mode supports up to 256 simultaneous flows and simulates timers and
+step placement. It rejects child runs, external signals, environment
+resolution and run-level concurrency groups. Historical replay treats
+signal and child waits as fixed delays; captured children run independently.
+It cannot predict a different parent branch or run-group admission order.
+
+A [typed scenario](examples/simulation/scenario.ts) imports
+`scenario` from `@nebula/sdk/simulation` and default-exports the data.
+Local scenario modules can import relative helpers. Node APIs, application
+handlers, wall-clock time and `Math.random` are unavailable. The dashboard
+and coordinator accept JSON scenarios only.
+
 ## Inspect performance and telemetry
 
 Open **Insights** in the standalone dashboard or coordinator. Pick a time
@@ -1653,6 +1828,7 @@ The same reports are available over HTTP:
 | `/api/insights/run` | `id` |
 | `/api/insights/compare` | `first` (baseline), `second` (candidate) |
 | `/api/insights/system` | Optional `from` and `to` |
+| `/api/simulations` | Same filters as Insights; `capture=1` exports the workload |
 
 Time ranges use Unix microseconds, inclusive start and exclusive end,
 defaulting to the last 24 hours. The maximum range is 366 days. The overview
