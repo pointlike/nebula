@@ -438,7 +438,7 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 			catalogResponse(w, 0, nil, err)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusConflict)
+		launchError(w, err)
 		return
 	}
 	catalogResponse(w, http.StatusAccepted, map[string]string{"id": req.ID, "status": "accepted"}, nil)

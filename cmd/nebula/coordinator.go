@@ -41,7 +41,8 @@ type coordinator struct {
 	live      map[string]*running
 	attached  map[string]chan reply // HTTP clients awaiting a root result across child-only suspensions
 	groups    map[string][]*running
-	admitting []*running // submissions whose root policy is still unknown
+	admitting []*running        // submissions whose root policy is still unknown
+	restarts  []cluster.Pending // accepted before this coordinator started
 	wg        sync.WaitGroup
 	wake      chan struct{}
 }
@@ -71,6 +72,7 @@ type admission struct {
 	fresh   bool
 	attach  bool
 	resume  bool
+	startup bool
 	version int
 	launch  *catalog.Launch
 	parent  string
@@ -101,7 +103,7 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	if c.live[id] != nil {
 		return nil, engine.ErrConflict
 	}
-	if len(c.live) >= c.cfg.MaxRuns {
+	if len(c.live) >= c.cfg.MaxRuns || len(c.restarts) != 0 && !a.startup {
 		return nil, errCapacity
 	}
 	p, release := c.ledger.Access.Fence()
@@ -518,6 +520,7 @@ func (c *coordinator) recover() error {
 	}
 	// Rebuild pending permits across the entire inbox before any writer
 	// can admit a new attempt on the embedded agent.
+	pending := saved[:0]
 	for _, item := range saved {
 		if item.Kind == engine.Waiting {
 			continue
@@ -541,17 +544,57 @@ func (c *coordinator) recover() error {
 				return err
 			}
 		}
+		pending = append(pending, item)
 	}
-	for _, item := range saved {
-		if item.Kind == engine.Waiting || item.Kind == engine.Finished || item.Kind == engine.Canceled {
-			continue
+	// Never queue a restored permit behind work that might require it.
+	// Check the limit before starting any VM, while no effects can run.
+	if len(pending) > c.cfg.MaxRuns {
+		owners := c.hub.PermitOwners()
+		if len(owners) > c.cfg.MaxRuns {
+			return fmt.Errorf("restart requires maxRuns of at least %d to reconcile outstanding remote permits", len(owners))
+		}
+		slices.SortStableFunc(pending, func(a, b cluster.Pending) int {
+			if owners[a.ID] == owners[b.ID] {
+				return 0
+			}
+			if owners[a.ID] {
+				return -1
+			}
+			return 1
+		})
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	c.restarts = pending
+	return c.recoverAvailable()
+}
+
+// Only startup and then the wake loop refill this queue. Unadmitted work
+// remains durable across another restart and consumes no VM or worker.
+func (c *coordinator) recoverAvailable() error {
+	for len(c.restarts) != 0 {
+		next := c.restarts[0]
+		item, err := c.ledger.Submission(c.ctx, c.profile.ResumeKey, next.ID)
+		if err != nil {
+			return err
 		}
 		var s orchestration.Snapshot
 		if err := json.Unmarshal(item.Data, &s); err != nil {
 			return err
 		}
 		s.Priority = item.Priority
-		if _, err := c.launch(item.ID, s, admission{resume: item.Kind != ""}); err != nil {
+		c.mu.Lock()
+		_, err = c.launchLocked(item.ID, s, admission{resume: next.Kind != "", startup: true})
+		if err == nil {
+			c.restarts = c.restarts[1:]
+			if len(c.restarts) == 0 {
+				c.restarts = nil
+			}
+		}
+		full := len(c.live) == c.cfg.MaxRuns
+		c.mu.Unlock()
+		if err != nil || full {
 			return err
 		}
 	}
@@ -584,6 +627,12 @@ func (c *coordinator) watch() error {
 			case <-c.wake:
 				continue
 			}
+		}
+		if len(c.restarts) != 0 {
+			if err := c.recoverAvailable(); err != nil {
+				return err
+			}
+			continue
 		}
 		var more bool
 		if budget > 0 {

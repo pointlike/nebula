@@ -300,12 +300,22 @@ func (l *Ledger) Interrupted(ctx context.Context, profile, id string, version in
 	return s, err
 }
 
-func (l *Ledger) Saved(ctx context.Context, profile string) ([]Saved, error) {
+// Pending is the small startup index. Fetch the pinned program only once
+// there is capacity to run it; interrupted submissions can outnumber slots.
+type Pending struct{ ID, Kind string }
+
+func (l *Ledger) Submission(ctx context.Context, profile, id string) (Saved, error) {
+	s := Saved{ID: id}
+	err := l.readers.QueryRowContext(ctx, `SELECT payload,priority FROM submissions WHERE run=? AND profile=?`, id, profile).Scan(&s.Data, &s.Priority)
+	return s, err
+}
+
+func (l *Ledger) Saved(ctx context.Context, profile string) ([]Pending, error) {
 	// Sleepers stay in the inbox for crash recovery after a firing, but
 	// thousands of their pinned bundles need not be read on startup.
 	// A child may have been canceled or rejected before Started, just
 	// before the owner could remove its submission. Only cleanup is due.
-	rows, err := l.db.QueryContext(ctx, `SELECT run,payload,priority,
+	rows, err := l.db.QueryContext(ctx, `SELECT run,
 		coalesce((SELECT json_extract(CAST(body AS TEXT),'$.kind') FROM events e
 			WHERE e.run=s.run ORDER BY seq DESC LIMIT 1),
 			(SELECT CASE status WHEN 'canceled' THEN 'canceled' ELSE 'finished' END
@@ -316,10 +326,10 @@ func (l *Ledger) Saved(ctx context.Context, profile string) ([]Saved, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Saved
+	var out []Pending
 	for rows.Next() {
-		var s Saved
-		if err := rows.Scan(&s.ID, &s.Data, &s.Priority, &s.Kind); err != nil {
+		var s Pending
+		if err := rows.Scan(&s.ID, &s.Kind); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

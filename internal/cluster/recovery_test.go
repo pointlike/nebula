@@ -43,6 +43,9 @@ func TestReconnectOnlyAcceptsUnexpiredOwnedReceipt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if owners := hub.PermitOwners(); len(owners) != 1 || !owners["active"] {
+		t.Fatalf("only the unexpired permit must get a startup slot: %v", owners)
+	}
 	if _, err := hub.Reconcile(ctx, "expired", n); !errors.Is(err, engine.ErrIndeterminate) || !errors.Is(err, engine.ErrOutcomeLost) {
 		t.Fatalf("expired receipt: %v", err)
 	}

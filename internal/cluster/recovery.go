@@ -58,6 +58,20 @@ func (h *Hub) Expect(ctx context.Context, run string, trace engine.Trace) error 
 	return nil
 }
 
+// PermitOwners identifies the runs which must be able to reconcile before
+// ordinary placement can make progress under a smaller admission limit.
+func (h *Hub) PermitOwners() map[string]bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	owners := make(map[string]bool)
+	for _, m := range h.missing {
+		if m.release != nil {
+			owners[m.run] = true
+		}
+	}
+	return owners
+}
+
 // A replay may fail before it reaches every outstanding authorization.
 func (h *Hub) EndRecovery(run string) {
 	h.mu.Lock()

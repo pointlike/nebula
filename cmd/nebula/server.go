@@ -343,6 +343,16 @@ func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
 }
+
+func launchError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errCapacity) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
+	http.Error(w, err.Error(), http.StatusConflict)
+}
+
 func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 	var b submission
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
@@ -357,7 +367,7 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		http.Error(w, err.Error(), 409)
+		launchError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
