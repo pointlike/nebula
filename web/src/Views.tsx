@@ -3,7 +3,7 @@ import { Tabs } from "@ark-ui/solid/tabs"
 import { ChevronDown, ChevronUp, Clock3, Download, FileBox, Search, X } from "lucide-solid"
 import { post } from "./catalog"
 import {
-  Artifact, CopyButton, createAction, dateTime, Detail, duration, elapsed, label, Log, request, Resources, scheduleKind, Selection, size, Status,
+  Artifact, CopyButton, createAction, dateTime, deadline, Detail, duration, elapsed, label, Log, request, Resources, runHref, scheduleKind, Selection, size, Status,
   Step, StepIcon, stepNote, stepStatus, stepTitle, stepType, time, UsageDetails, UsageDisclosure, Values,
 } from "./model"
 
@@ -20,7 +20,7 @@ export function Timeline(p: Selection) {
           <span>Duration</span>
         </div>
         <For each={p.nodes}>{node => {
-          const signal = node.kind === "signal"
+          const wait = node.kind === "signal" || node.kind === "child"
           const end = () => node.endedAt || p.run.endedAt || (live() ? p.now : undefined)
           const queueEnd = () => node.startedAt || (live() && (node.status === "dispatched" || node.status === "ready") ? p.now : undefined)
           return <button aria-pressed={p.selected === node.id} onClick={() => p.select(node.id)} title={stepTitle(node, p.run)}>
@@ -28,27 +28,28 @@ export function Timeline(p: Selection) {
               <Show when={stepNote(node, p.run)}>{note => <span>{note()}</span>}</Show>
             </strong></span>
             <div class="track">
-              <For each={!signal && node.history?.filter(a => a.startedAt && a.endedAt && a.number < (node.attempts || 0))}>{attempt =>
+              <For each={!wait && node.history?.filter(a => a.startedAt && a.endedAt && a.number < (node.attempts || 0))}>{attempt =>
                 <i class={`bar ${attempt.status}`} title={`Attempt ${attempt.number} · ${elapsed(attempt, p.now)}`} style={{
                   left: offset(attempt.startedAt), right: `calc(100% - ${offset(attempt.endedAt)})`,
                 }} />
               }</For>
-              <Show when={!signal && node.queuedAt && queueEnd()}>{until =>
+              <Show when={!wait && node.queuedAt && queueEnd()}>{until =>
                 <i class="queue" title={`Queued ${duration(node.queueUs ?? (until() - node.queuedAt!))}`} style={{
                   left: offset(node.queuedAt), right: `calc(100% - ${offset(until())})`,
                 }} />
               }</Show>
               <Show when={node.startedAt && end()}>
-                <i class={signal ? "bar signal" : `bar ${node.status}`} title={signal ? undefined : `${node.name} · ${elapsed(node, p.now)}`} style={{
+                <i class={`bar ${wait ? node.kind : node.status}`} title={wait ? undefined : `${node.name} · ${elapsed(node, p.now)}`} style={{
                   left: offset(node.startedAt), right: `calc(100% - ${offset(end())})`,
                 }} />
               </Show>
             </div>
-            <span>{elapsed(node, p.now, signal ? p.run.endedAt : undefined)}</span>
+            <span>{elapsed(node, p.now, wait ? p.run.endedAt : undefined)}</span>
           </button>
         }}</For>
         <div class="key"><i class="queue" />Queued<i class="bar" />Execution
           <Show when={p.nodes.some(node => node.kind === "signal")}><i class="bar signal" />Signal wait</Show>
+          <Show when={p.nodes.some(node => node.kind === "child")}><i class="bar child" />Child run wait</Show>
         </div>
       </div>
     </Show>
@@ -328,24 +329,32 @@ export function Inspector(p: Selection & {
     }</For>
   </dd></div>
 
-  if (p.node.kind === "signal") return <section class="inspector signal-wait" classList={{ expanded: expanded() }}>
+  const child = p.node.kind === "child"
+  if (child || p.node.kind === "signal") return <section class="inspector run-wait" classList={{ expanded: expanded() }}>
     <div class="inspector-head">
-      <div class="step-title"><StepIcon node={p.node} /><strong>Signal wait</strong><Status value={status()} badge /></div>
+      <div class="step-title"><StepIcon node={p.node} /><strong>{child ? "Child run" : "Signal wait"}</strong><Status value={status()} badge /></div>
       {actions}
     </div>
     <div class="scroll">
       <Show when={p.node.error}><div class="error">{p.node.error}</div></Show>
       <dl>
-        <div><dt>Signal name</dt><dd>{p.node.name}</dd></div>
-        <div><dt>Signal key</dt><dd><Show when={p.node.signalKey} fallback="—">{key =>
-          <><code>{key()}</code><CopyButton what="signal key" value={key()} /></>
-        }</Show></dd></div>
-        <div><dt>Deadline</dt><dd>{p.node.deadline ? dateTime(p.node.deadline) : "—"}</dd></div>
+        <div><dt>{child ? `Invocation #${p.node.id}` : "Signal name"}</dt><dd>{p.node.name}</dd></div>
+        <Show when={child} fallback={<>
+          <div><dt>Signal key</dt><dd><Show when={p.node.signalKey} fallback="—">{key =>
+            <><code>{key()}</code><CopyButton what="signal key" value={key()} /></>
+          }</Show></dd></div>
+          <div><dt>Deadline</dt><dd><Show when={deadline(p.node.deadline)} fallback="—">{at => dateTime(at())}</Show></dd></div>
+        </>}>
+          <div class="child-id"><dt>Child run ID</dt><dd><Show when={p.node.childId} fallback="Unavailable">{id => <>
+            <a class="link" href={runHref(id())} title="Open child run"><code>{id()}</code></a>
+            <CopyButton what="child run ID" value={id()} />
+          </>}</Show></dd></div>
+        </Show>
         <div><dt>Started</dt><dd>{p.node.startedAt ? dateTime(p.node.startedAt) : "—"}</dd></div>
         <div><dt>Elapsed</dt><dd>{elapsed(p.node, p.now, p.run.endedAt)}</dd></div>
         {dependencies}
       </dl>
-      <Show when={status() === "waiting" && p.node.signalKey && p.signalRun}>{id =>
+      <Show when={!child && status() === "waiting" && p.node.signalKey && p.signalRun}>{id =>
         <SendSignal run={id()} node={p.node} />
       }</Show>
     </div>
@@ -375,9 +384,9 @@ export function Inspector(p: Selection & {
     </div>
     <Tabs.Content value="Overview" class="scroll">
       <Show when={uncertain()}><RecoveryDetails node={p.node} pending={status() === "unknown"} /></Show>
-      <Show when={p.node.deadline}>{deadline =>
+      <Show when={deadline(p.node.deadline)}>{at =>
         <div class="deadline"><Clock3 />
-          {p.node.kind === "timer" ? "Deadline" : `${scheduleKind(p.node.history?.at(-1) ?? p.node)} · Attempt ${1 + (p.node.attempts || 0)} due`} · {dateTime(deadline())}
+          {p.node.kind === "timer" ? "Deadline" : `${scheduleKind(p.node.history?.at(-1) ?? p.node)} · Attempt ${1 + (p.node.attempts || 0)} due`} · {dateTime(at())}
         </div>
       }</Show>
       <Show when={p.node.history?.length}><AttemptHistory node={p.node} /></Show>

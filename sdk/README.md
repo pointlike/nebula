@@ -33,6 +33,17 @@ test("hashes the input once", async () => {
 })
 ```
 
+Call a pipeline directly to compose it in the current run. `child(build)`
+creates a lazy task for a separate run of a module-level declaration.
+Direct task arguments resolve in the parent. Pass JSON values and artifact
+references across the boundary. `settled([a, b])` and
+`mapSettled(items, { concurrency: 4 }, fn)` preserve input order and return
+`{ status: "passed", value }` or `{ status: "failed", error }`.
+
+`simulate` runs the child with the same leaf mocks by default. To isolate
+the parent, use `mockChild(build, "digest")` from `/testing`. Inspect
+`result.calls(build)` or check `assertChildRuns(result, build, 1)`.
+
 Use `/build` for artifacts and commands, `/events` for durable signals,
 `/telemetry` for observations, and `/project` for sources and triggers in
 `nebula.ts`. Keep `/testing` and `/connector` in Node programs. Pipeline

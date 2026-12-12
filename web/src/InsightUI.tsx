@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } fro
 import { Radio, RefreshCw } from "lucide-solid"
 import { dateTime, duration, request, time } from "./model"
 
-export const runHref = (id: string) => `#${encodeURIComponent(id)}`
+export { runHref } from "./model"
 const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 })
 export const number = (n: number) => numbers.format(n)
 export const stamp = (at: number) => `${time(at)}.${String(Math.floor(at / 1000) % 1000).padStart(3, "0")}`

@@ -41,7 +41,8 @@ func (l *Launch) Revision() string { return l.params.Revision }
 
 func (s *Store) Parameters(ctx context.Context, project, key, run string) (Parameters, error) {
 	var data []byte
-	err := s.db.QueryRowContext(ctx, `SELECT parameters FROM pipeline_runs WHERE run=? AND project=? AND pipeline=?`, run, project, key).Scan(&data)
+	err := s.db.QueryRowContext(ctx, `SELECT parameters FROM pipeline_runs WHERE run=? AND project=? AND pipeline=?
+		AND NOT EXISTS (SELECT 1 FROM child_runs WHERE child=pipeline_runs.run)`, run, project, key).Scan(&data)
 	var p Parameters
 	if err == nil {
 		err = json.Unmarshal(data, &p)

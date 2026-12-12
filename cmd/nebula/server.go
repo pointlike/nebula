@@ -141,6 +141,12 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	}
 	store.OnWaitingCanceled = func(id string, started, ended int64, seq int) {
 		c.obs.canceledRun(id, started, ended, seq)
+		// No active execution will run finish for this committed cancellation.
+		if err := ledger.Forget(ctx, id); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(logs, "forget canceled run %q: %v\n", id, err)
+		}
+		c.notifyWake()
+		c.respond(id, reply{err: engine.ErrCanceled})
 		if c.obs.log != nil {
 			c.obs.log.Info("run canceled", "run", id)
 		}
@@ -345,7 +351,7 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	done, err := c.launch(b.ID, b.Program, admission{caller: principal(r), fresh: true, link: r.Header.Get("traceparent")})
+	done, err := c.launch(b.ID, b.Program, admission{caller: principal(r), fresh: true, attach: !b.Detach, link: r.Header.Get("traceparent")})
 	if errors.Is(err, access.ErrDenied) {
 		http.Error(w, "access denied", 403)
 		return
@@ -362,6 +368,9 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 	}
 	select {
 	case <-r.Context().Done():
+		c.mu.Lock()
+		delete(c.attached, b.ID)
+		c.mu.Unlock()
 		return
 	case result := <-done:
 		var wait *engine.WaitingError

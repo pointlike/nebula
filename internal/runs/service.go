@@ -275,6 +275,11 @@ func (s Service) inspect(ctx context.Context, id string, values bool, offset, li
 		detail.Values = make(map[engine.ID]Values)
 		for i := range events {
 			e := &events[i]
+			for _, child := range e.Children {
+				if visible(child.Invocation) {
+					detail.Values[child.Invocation] = Values{InputHash: child.InputHash}
+				}
+			}
 			for _, a := range e.Attempts {
 				if a.Number == 1 && visible(a.Invocation) {
 					detail.Values[a.Invocation] = Values{InputHash: a.InputHash, Input: a.Input}

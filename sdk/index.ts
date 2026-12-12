@@ -3,10 +3,13 @@ import type { Args, Inputs, Task } from "../internal/orchestration/sdk.ts"
 import { handler } from "./runtime.ts"
 
 export { sleep, type Duration, type StepOptions } from "../internal/orchestration/durable.ts"
-export { all, type Task } from "../internal/orchestration/sdk.ts"
+export { all, settled, type Settled, type Task } from "../internal/orchestration/sdk.ts"
 export { input } from "../internal/orchestration/inputs.ts"
 export { environment, type Environment, type EnvironmentOptions, type EnvironmentSpec } from "../internal/orchestration/environment.ts"
-export { pipeline, map, type Resources, type Scheduling, type Requirements, type PipelineOptions, type Priority } from "../internal/orchestration/scheduling.ts"
+export {
+  pipeline, child, map, mapSettled,
+  type Pipeline, type Resources, type Scheduling, type Requirements, type PipelineOptions, type Priority,
+} from "../internal/orchestration/scheduling.ts"
 
 // The registry name identifies a handler, even for separately declared
 // references to the same step. Keep its input/output types for test doubles.

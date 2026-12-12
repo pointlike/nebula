@@ -22,12 +22,13 @@ type Trace struct {
 	EndedAt    int64    `json:"endedAt,omitempty"`
 	DurationUs int64    `json:"durationUs,omitempty"`
 
-	WakeAt  int64 `json:"wakeAt,omitempty"`
-	timers  timers
-	signals timers
-	pending int
-	queued  int
-	bound   *bindings
+	WakeAt   int64 `json:"wakeAt,omitempty"`
+	timers   timers
+	signals  timers
+	children int
+	pending  int
+	queued   int
+	bound    *bindings
 }
 
 // Keep optional run-wide indexes off the ordinary steps-only path.
@@ -67,6 +68,7 @@ type Node struct {
 	Deadline     int64              `json:"deadline,omitempty"`
 	SignalKey    string             `json:"signalKey,omitempty"`
 	SignalStatus string             `json:"signalStatus,omitempty"`
+	ChildID      string             `json:"childId,omitempty"`
 	Retry        *Retry             `json:"retry,omitempty"`
 	History      []AttemptDetail    `json:"history,omitempty"`
 	Usage        *resource.Usage    `json:"usage,omitempty"`
@@ -107,7 +109,7 @@ func Inspect(events []Event) (Trace, error) {
 
 func (e *Event) hasDelivery() bool {
 	switch e.Kind {
-	case Signaled:
+	case Signaled, ChildCompleted:
 		return true
 	case Fired:
 		return len(e.Attempts) == 0
@@ -117,13 +119,20 @@ func (e *Event) hasDelivery() bool {
 	return false
 }
 
+func (e *Event) isWake() bool {
+	return e.Kind == Fired || e.Kind == Signaled || e.Kind == ChildCompleted
+}
+
 // A wake competes with new receipts even after the journal version has
 // been checked. Keep validation read-only until its claim succeeds.
 func (t *Trace) checkWake(e Event) error {
-	if (t.Status != "running" && t.Status != Waiting) || len(e.Signals) != 0 {
+	if (t.Status != "running" && t.Status != Waiting) || len(e.Signals) != 0 || len(e.Children) != 0 {
 		return fmt.Errorf("unexpected %s event", e.Kind)
 	}
-	if e.Kind == Signaled {
+	switch e.Kind {
+	case ChildCompleted:
+		return t.checkChildren(e)
+	case Signaled:
 		return t.checkSignal(e)
 	}
 	if e.Signal != nil {
@@ -134,15 +143,21 @@ func (t *Trace) checkWake(e Event) error {
 
 func (t *Trace) applyWake(e Event) {
 	t.Status, t.WakeAt = "running", 0
-	if e.Kind == Signaled {
+	switch e.Kind {
+	case ChildCompleted:
+		t.resolveChildren(e)
+	case Signaled:
 		t.resolveSignal(e)
-	} else {
+	case Fired:
 		t.fire(e)
 	}
 }
 
 func (t *Trace) apply(e Event) error {
-	if e.Kind == Fired || e.Kind == Signaled {
+	if len(e.Results) != 0 && e.Kind != Completed && e.Kind != ChildCompleted && e.Kind != Finished && e.Kind != Canceled {
+		return fmt.Errorf("unexpected results on %s event", e.Kind)
+	}
+	if e.isWake() {
 		if err := t.checkWake(e); err != nil {
 			return err
 		}
@@ -151,6 +166,9 @@ func (t *Trace) apply(e Event) error {
 	}
 	if e.Signal != nil || (len(e.Signals) != 0 && e.Kind != Ready && e.Kind != Dispatched) {
 		return fmt.Errorf("unexpected signal metadata on %s event", e.Kind)
+	}
+	if len(e.Children) != 0 && e.Kind != Ready && e.Kind != Dispatched {
+		return fmt.Errorf("unexpected child requests on %s event", e.Kind)
 	}
 	if t.Status == "" && e.Kind == Started {
 		t.Status = "running"
@@ -178,18 +196,13 @@ func (t *Trace) apply(e Event) error {
 		if err := t.update(e.Changes); err != nil {
 			return err
 		}
-		for _, timer := range e.Timers {
-			if err := t.schedule(timer, e.At); err != nil {
+		if e.waitCount() != 0 {
+			if err := t.registerWaits(&e); err != nil {
 				return err
 			}
-		}
-		for _, wait := range e.Signals {
-			if err := t.registerSignal(wait, e.At); err != nil {
-				return err
+			if len(e.Attempts) == 0 {
+				return nil
 			}
-		}
-		if (len(e.Timers) > 0 || len(e.Signals) > 0) && len(e.Attempts) == 0 {
-			return nil
 		}
 		return t.dispatch(e.Attempts, e.At, e.Kind == Ready)
 	case Advanced:
@@ -209,7 +222,7 @@ func (t *Trace) apply(e Event) error {
 		}
 		t.WakeAt = 0
 		t.timers, t.signals, t.bound = nil, nil, nil
-		t.pending, t.queued = 0, 0
+		t.pending, t.queued, t.children = 0, 0, 0
 		t.EndedAt, t.Failure = e.At, e.Issue
 		t.DurationUs = max(0, e.At-t.StartedAt)
 		t.Status = "passed"
@@ -225,7 +238,7 @@ func (t *Trace) apply(e Event) error {
 			for i := range t.Nodes {
 				n := &t.Nodes[i]
 				if n.Status == Ready || n.Status == "pending" || n.Status == Waiting {
-					if n.Kind == "signal" && n.Status == Waiting {
+					if (n.Kind == "signal" || n.Kind == "child") && n.Status == Waiting {
 						n.endWait(e.At)
 					} else {
 						n.Deadline = 0
@@ -240,13 +253,34 @@ func (t *Trace) apply(e Event) error {
 	}
 }
 
+func (e *Event) waitCount() int { return len(e.Timers) + len(e.Signals) + len(e.Children) }
+
+func (t *Trace) registerWaits(e *Event) error {
+	for _, timer := range e.Timers {
+		if err := t.schedule(timer, e.At); err != nil {
+			return err
+		}
+	}
+	for _, wait := range e.Signals {
+		if err := t.registerSignal(wait, e.At); err != nil {
+			return err
+		}
+	}
+	for _, child := range e.Children {
+		if err := t.registerChild(child, e.At); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (t *Trace) update(changes Changes) error {
 	t.Nodes = slices.Grow(t.Nodes, len(changes.Invocations))
 	for _, v := range changes.Invocations {
 		if v.ID != ID(len(t.Nodes)+1) || v.Name == "" || v.Parent < 0 || v.Parent >= v.ID {
 			return fmt.Errorf("invalid invocation %d", v.ID)
 		}
-		if v.Kind != "step" && v.Kind != "pipeline" && v.Kind != "join" && v.Kind != "timer" && v.Kind != "signal" {
+		if v.Kind != "step" && v.Kind != "pipeline" && v.Kind != "join" && !v.isWait() {
 			return fmt.Errorf("unknown invocation kind %q", v.Kind)
 		}
 		if v.Parent != 0 && t.Nodes[v.Parent-1].Kind != "pipeline" {
@@ -268,11 +302,11 @@ func (t *Trace) update(changes Changes) error {
 		if s.Status != "passed" && s.Status != "failed" && s.Status != "blocked" {
 			return fmt.Errorf("invalid status for invocation %d", s.ID)
 		}
-		kind := t.Nodes[s.ID-1].Kind
-		if s.Status == "passed" && (kind == "step" || kind == "timer" || kind == "signal") {
-			return fmt.Errorf("%s %d cannot succeed without a result", kind, s.ID)
+		n := &t.Nodes[s.ID-1]
+		if s.Status == "passed" && (n.Kind == "step" || n.isWait()) {
+			return fmt.Errorf("%s %d cannot succeed without a result", n.Kind, s.ID)
 		}
-		t.Nodes[s.ID-1].Status = s.Status
+		n.Status = s.Status
 	}
 	return nil
 }
@@ -392,6 +426,20 @@ func (t *Trace) authorize(e Event) error {
 	return nil
 }
 
+// Inspection may see only the checkpoint, without its private output.
+func (r *Result) status() string {
+	switch {
+	case r.Error != "" && len(r.Output) == 0:
+		if r.Failure != nil && (r.Failure.Kind == "canceled" || r.Failure.Kind == "timeout") {
+			return Canceled
+		}
+		return "failed"
+	case r.Error == "" && (len(r.Output) != 0 || r.Checkpoint != nil):
+		return "passed"
+	}
+	return ""
+}
+
 func (t *Trace) complete(e Event) error {
 	for _, result := range e.Results {
 		id := result.Invocation
@@ -406,15 +454,8 @@ func (t *Trace) complete(e Event) error {
 			node.DurationUs = max(0, node.EndedAt-node.StartedAt)
 			node.QueueUs = max(0, node.StartedAt-node.QueuedAt)
 		}
-		switch {
-		case result.Error != "" && len(result.Output) == 0:
-			node.Status, node.Error = "failed", result.Error
-			if result.Failure != nil && (result.Failure.Kind == "canceled" || result.Failure.Kind == "timeout") {
-				node.Status = Canceled
-			}
-		case result.Error == "" && (len(result.Output) != 0 || result.Checkpoint != nil):
-			node.Status = "passed"
-		default:
+		node.Status, node.Error = result.status(), result.Error
+		if node.Status == "" {
 			return fmt.Errorf("step %q: invalid recorded result", node.Name)
 		}
 		// Only a cancellation before work starts has no physical attempt.

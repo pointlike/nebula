@@ -3,6 +3,7 @@
 package orchestration
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ type Program struct {
 	digest    [sha256.Size]byte
 	telemetry bool
 	events    bool
+	children  bool
 	packages  bool
 	modules   moduleLoader
 }
@@ -98,14 +100,7 @@ func (modules moduleLoader) bundle() (*Program, error) {
 			return modules.load(a)
 		})
 	}}
-	// The bundle exports one callable default. Keep host inputs and outputs on
-	// the JSON boundary.
-	p, err := buildBundle(modules, plugin, importErrors, `
-		if (typeof __entry.default !== "function") {
-			throw new Error("Expected export default pipeline(...)");
-		}
-		(async input => JSON.stringify((await __entry.default(JSON.parse(input))) ?? null))
-	`)
+	p, err := buildBundle(modules, plugin, importErrors, "")
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +117,38 @@ const restrictedRuntime = `
 		delete globalThis.Date;
 		delete Math.random;
 	`
+
+const checkEntry = `
+		if (typeof __entry.default !== "function") {
+			throw new Error("Expected export default pipeline(...)");
+		}
+	`
+
+const rootEntry = checkEntry + `
+		(async (input, isChild) => {
+			if (isChild) throw new TypeError("Invalid child pipeline target");
+			return JSON.stringify((await __entry.default(JSON.parse(input))) ?? null);
+		})
+	`
+
+// Keep the declaration table block-local, leaving __entry available for
+// discovery. Close registration before any promise jobs or run hooks.
+// The prefix shares esbuild's unmapped IIFE line to preserve source positions.
+const childScope = `{ let __nebulaEntries = []; `
+const childEntry = checkEntry + `
+		((pipelines) => {
+			__nebulaEntries = undefined;
+			return async (input, isChild) => {
+				const value = JSON.parse(input);
+				if (!isChild) return JSON.stringify((await __entry.default(value)) ?? null);
+				const { target, args } = value ?? {};
+				if (!Number.isSafeInteger(target) || target < 1 || target > pipelines.length || !Array.isArray(args)) {
+					throw new TypeError("Invalid child pipeline target or arguments");
+				}
+				return JSON.stringify((await pipelines[target - 1](...args)) ?? null);
+			};
+		})(Object.freeze(__nebulaEntries))
+	}`
 
 const bundleTSConfig = `{"compilerOptions":{"verbatimModuleSyntax":true}}`
 
@@ -154,7 +181,22 @@ func buildBundle(m moduleLoader, plugin api.Plugin, diagnostics map[string]api.L
 			mapping = file.Contents
 		}
 	}
-	script := restrictedRuntime + string(js) + footer
+	// Look for the SDK hook after tree shaking. A matching string literal
+	// can conservatively opt a bundle in; the host still enforces grants.
+	children := bytes.Contains(js, []byte("__nebulaChild"))
+	var scope string
+	if children {
+		scope = childScope
+		if footer == "" {
+			footer = childEntry
+		} else {
+			// Project discovery may import module-level child handles too.
+			footer = "\n__nebulaEntries = undefined;" + footer + "\n}"
+		}
+	} else if footer == "" {
+		footer = rootEntry
+	}
+	script := restrictedRuntime + scope + string(js) + footer
 	ast, err := sobek.Parse(m.entry, script, parser.WithDisableSourceMaps)
 	if err != nil {
 		return nil, err
@@ -166,6 +208,7 @@ func buildBundle(m moduleLoader, plugin api.Plugin, diagnostics map[string]api.L
 	p := &Program{
 		code: code, digest: sha256.Sum256([]byte(script)),
 		locations: newSourceMap(m.entry, script, mapping),
+		children:  children,
 	}
 	m.pinPackages(p)
 	return p, nil

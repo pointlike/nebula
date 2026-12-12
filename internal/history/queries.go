@@ -265,57 +265,6 @@ func (s *SQLite) Activity(ctx context.Context, id string) (runs.Activity, error)
 	return a, err
 }
 
-func (s *SQLite) RequestCancel(ctx context.Context, id string, cutoff int64) (bool, error) {
-	// A waiting run has no owner. Race its next firing with a terminal
-	// compare-and-append, then fall back to signaling a live writer.
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	end := engine.Event{Kind: engine.Canceled, At: time.Now().UnixMicro(), Failure: "context canceled", Issue: &engine.Failure{Kind: engine.Canceled}}
-	body, err := json.Marshal(end)
-	if err != nil {
-		return false, err
-	}
-	var started int64
-	var seq int
-	err = tx.QueryRowContext(ctx, `INSERT INTO events(run,seq,body)
-		SELECT run,seq+1,?2 FROM events WHERE run=?1 AND seq=(SELECT max(seq) FROM events WHERE run=?1)
-		AND json_extract(CAST(body AS TEXT),'$.kind')='waiting'
-		RETURNING seq,(SELECT json_extract(CAST(body AS TEXT),'$.at')
-			FROM events WHERE run=?1 AND seq=1)`, id, body).Scan(&seq, &started)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	if err == nil {
-		if err := recordEnd(ctx, tx, id, end); err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM wakeups WHERE run=?`, id); err != nil {
-			return false, err
-		}
-		if err := tx.Commit(); err != nil {
-			return false, err
-		}
-		if s.OnWaitingCanceled != nil {
-			s.OnWaitingCanceled(id, started, end.At, seq)
-		}
-		return true, nil
-	}
-	result, err := tx.ExecContext(ctx, `UPDATE activity SET cancel=1 WHERE run=?1 AND at>=?2
-		AND (SELECT json_extract(CAST(body AS TEXT), '$.kind') FROM events
-			WHERE run=?1 ORDER BY seq DESC LIMIT 1) NOT IN ('finished','canceled')`, id, cutoff)
-	if err != nil {
-		return false, err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n == 1, tx.Commit()
-}
-
 func (s *SQLite) CancelRequested(ctx context.Context, id string) (bool, error) {
 	var cancel bool
 	err := s.db.QueryRowContext(ctx, `SELECT cancel FROM activity WHERE run = ?`, id).Scan(&cancel)

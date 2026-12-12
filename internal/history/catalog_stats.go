@@ -24,6 +24,7 @@ func (s *SQLite) CatalogStats(ctx context.Context, project, pipeline string) (Ca
 			LEFT JOIN launch_failures f ON f.run=p.run
 			LEFT JOIN run_endings e ON e.run=p.run
 			WHERE p.project=? AND p.pipeline=? AND (events.run IS NOT NULL OR f.run IS NOT NULL)
+				AND NOT EXISTS (SELECT 1 FROM child_runs WHERE child=p.run)
 		), ranked AS (
 			SELECT duration, row_number() OVER (ORDER BY duration) AS i, count(*) OVER () AS n
 			FROM scope WHERE status IN ('passed','failed') AND duration>=0

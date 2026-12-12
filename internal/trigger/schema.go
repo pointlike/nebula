@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS trigger_deliveries (
 CREATE INDEX IF NOT EXISTS trigger_pending ON trigger_deliveries(received) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS pending_completion ON trigger_deliveries(dedupe) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS pending_run ON trigger_deliveries(run) WHERE status='pending' AND run<>'';
+CREATE INDEX IF NOT EXISTS completion_from ON trigger_deliveries(dedupe,run) WHERE status='submitted' AND dedupe GLOB 'run:*';
+CREATE INDEX IF NOT EXISTS completion_to ON trigger_deliveries(run,dedupe) WHERE status='submitted' AND dedupe GLOB 'run:*';
 CREATE INDEX IF NOT EXISTS trigger_recent ON trigger_deliveries(trigger_id,received DESC);
 CREATE INDEX IF NOT EXISTS trigger_expiry ON trigger_deliveries(received) WHERE status<>'pending';
 CREATE INDEX IF NOT EXISTS delivery_config ON trigger_deliveries(config);
@@ -92,6 +94,7 @@ CREATE TRIGGER IF NOT EXISTS trigger_completion AFTER INSERT ON run_endings BEGI
 	JOIN pipelines p ON p.project=t.project AND p.pipeline=t.pipeline
 	WHERE r.run=NEW.run AND t.paused=0 AND t.source<>'';
 END;
-CREATE TRIGGER IF NOT EXISTS trigger_failed_start AFTER INSERT ON launch_failures BEGIN
+CREATE TRIGGER IF NOT EXISTS trigger_failed_start AFTER INSERT ON launch_failures
+WHEN NOT EXISTS (SELECT 1 FROM child_runs WHERE child=NEW.run) BEGIN
 	INSERT INTO run_endings(run,status,ended) VALUES(NEW.run,'failed',NEW.ended);
 END;`

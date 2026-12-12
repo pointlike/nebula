@@ -4,10 +4,14 @@ import { createResolver, type Args, type Kind, type RecoveryPolicy, type Task } 
 import { milliseconds, type Duration, type Retry } from "../internal/orchestration/durable.ts"
 import { checkSignalName, checkSignalText, type Signal } from "../internal/orchestration/events.ts"
 import { checkEnvironment, local, type EnvironmentOverride, type EnvironmentSpec, type LocalEnvironment } from "../internal/orchestration/environment.ts"
-import type { Reference } from "./index.ts"
+import type { Pipeline, Reference } from "./index.ts"
 import type { LogEntry, Measurement } from "./telemetry.ts"
 import { runtime, type Host } from "./runtime.ts"
-import { nameOf, type AttemptInfo, type EnvironmentInfo, type Info, type Override, type Target } from "./testing-mocks.ts"
+import { Clock } from "./testing-clock.ts"
+import {
+  nameOf, pipelineMetadata, type AttemptInfo, type ChildInfo, type ChildOverride, type EnvironmentInfo,
+  type Info, type Override, type StepOverride, type Target,
+} from "./testing-mocks.ts"
 
 export type { LogEntry, Measurement } from "./telemetry.ts"
 export { local, type EnvironmentOverride, type LocalEnvironment }
@@ -15,8 +19,10 @@ export {
   simulateTrigger, simulateSource, simulateEvent, type TriggerResult, type SourceResult,
 } from "../internal/orchestration/project.ts"
 export { previewSchedule } from "./preview.ts"
-export { mock, mockSequence, mockSet, type AttemptInfo, type Override } from "./testing-mocks.ts"
-export { assertCalls, assertDependsOn } from "./testing-assertions.ts"
+export {
+  mock, mockChild, mockSequence, mockSet, type AttemptInfo, type ChildInfo, type ChildOverride, type Override, type StepOverride,
+} from "./testing-mocks.ts"
+export { assertCalls, assertChildRuns, assertDependsOn } from "./testing-assertions.ts"
 
 export type SignalFixture = {
   signal: Signal<unknown>
@@ -63,11 +69,10 @@ function environmentOverrides(overrides: readonly EnvironmentOverride[]) {
 
 type Delivery = { at: number, output: string }
 
-// Index early arrivals without advancing the clock for unused fixtures.
-// A null entry reserves the key for the rest of the run, even on timeout.
+// Index early arrivals once without advancing the clock for unused fixtures.
 function signalInbox(fixtures: readonly SignalFixture[]) {
   if (!Array.isArray(fixtures)) throw new TypeError("Expected an array of signal fixtures")
-  const inbox = new Map<string, Delivery | null>()
+  const inbox = new Map<string, Delivery>()
   let bytes = 0
   for (const { signal, key, after = 0, data } of fixtures) {
     if (typeof signal !== "function") throw new TypeError("Expected a signal fixture")
@@ -93,7 +98,7 @@ function signalInbox(fixtures: readonly SignalFixture[]) {
   return inbox
 }
 
-function interruptionPlan(fixtures: readonly InterruptionFixture[], handlers: Map<string, Override["run"]>) {
+function interruptionPlan(fixtures: readonly InterruptionFixture[], handlers: Map<string, StepOverride["run"]>) {
   if (!Array.isArray(fixtures)) throw new TypeError("Expected an array of interruption fixtures")
   const plan = new Map<string, Set<number>>()
   for (const fixture of fixtures) {
@@ -115,6 +120,7 @@ function interruptionPlan(fixtures: readonly InterruptionFixture[], handlers: Ma
 export type Invocation = Info & {
   kind: Kind
   handler: string
+  childId?: string
   parent: number
   data: number[]
   control: number[]
@@ -129,20 +135,32 @@ export type Invocation = Info & {
   }
 }
 
-type Payload<A extends unknown[]> = A extends [] ? null : A extends [infer I] ? I : A
-export type Call<I, O, A extends unknown[] = Args<I>> = AttemptInfo & { readonly args: A, readonly input: I } & (
+type Payload<A extends unknown[]> = number extends A["length"] ? unknown :
+  A extends [] ? null : A extends [infer I] ? I : A extends [unknown?] ? A[0] | null : A
+type Completed<O> =
   | { readonly status: "passed", readonly output: O, readonly error?: never }
   | { readonly status: "failed", readonly error: unknown, readonly output?: never }
+export type Call<I, O, A extends unknown[] = Args<I>> = AttemptInfo & { readonly args: A, readonly input: I } & (
+  | Completed<O>
   | { readonly status: "interrupted", readonly output?: never, readonly error?: never }
 )
+export type ChildRun<A extends unknown[], O> = ChildInfo & Completed<O> & {
+  readonly args: A
+  readonly input: Payload<A>
+  /** The child's own trace, telemetry and calls. Absent for mockChild fixtures. */
+  readonly result?: SimulationResult<O>
+}
 
 type History = Map<string, Call<unknown, unknown, unknown[]>[]>
+type ChildHistory = Map<Function, ChildRun<unknown[], unknown>[]>
 
 // Keep only the history alive when the caller retains a simulation result.
-function callsFor(history: History) {
+function callsFor(history: History, children?: ChildHistory) {
+  function calls<A extends unknown[], O>(target: Pipeline<A, O>): readonly ChildRun<A, O>[]
   function calls<A extends unknown[], O>(target: Reference<A, O>): readonly Call<Payload<A>, O, A>[]
   function calls<I = unknown, O = unknown>(target: string): readonly Call<I, O, unknown[]>[]
-  function calls(target: Target) {
+  function calls(target: Target | Function): readonly (Call<unknown, unknown, unknown[]> | ChildRun<unknown[], unknown>)[] {
+    if (typeof target === "function" && "__nebulaMetadata" in target) return children?.get(target) ?? []
     return history.get(nameOf(target)) ?? []
   }
   return calls
@@ -166,15 +184,24 @@ type Request = {
   reject: (reason: string) => void
 }
 
+type ChildRequest = {
+  row: Invocation
+  pipeline: Function
+  payload: string
+  resolve: (value: unknown) => void
+  reject: (error: unknown) => void
+}
+
 type Outcome<T> = { status: "passed", output: T } | { status: "failed", error: unknown }
 
 /** A completed simulation, including physical attempts and the logical graph. */
 export type SimulationResult<T = unknown> = Outcome<T> & {
+  runId: string
   elapsedMs: number
   trace: Invocation[]
   measurements: Measurement[]
   logs: LogEntry[]
-  /** Physical attempts in dispatch order. Blocked steps have no calls. */
+  /** Physical step attempts or direct child runs in dispatch order. Blocked tasks have no calls. */
   calls: ReturnType<typeof callsFor>
 }
 
@@ -182,9 +209,26 @@ function cancellation(at: number): Outcome<never> {
   return { status: "failed", error: new DOMException(`Simulation canceled at ${at}ms`, "AbortError") }
 }
 
+function encodeResult(value: unknown) {
+  const raw = JSON.stringify(value ?? null)
+  if (raw === undefined) throw new TypeError("Expected a JSON result")
+  return raw
+}
+
+// Sobek reports a rejected root promise as a pipeline failure. A mocked
+// child instead supplies the failure message directly, like a mocked step.
+function childFailure(name: string, error: unknown, mocked: boolean) {
+  try {
+    const message = mocked ? (error instanceof Error ? error.message : String(error)) : `pipeline failed: ${String(error)}`
+    return new Error(`${name}: ${message}`)
+  } catch {
+    return new Error(`${name}: pipeline failed with an unprintable rejection`)
+  }
+}
+
 // Record in dispatch order, but deliver each result when its handler finishes.
 // Keep call history separate from mutable fixture and pipeline values.
-async function invoke(request: Request, run: Override["run"], history: History, elapsedMs: number) {
+async function invoke(request: Request, run: StepOverride["run"], history: History, elapsedMs: number) {
   const { row, payload, arity, resolve, reject, retry } = request
   const { handler, name, id } = row
   let records = history.get(handler)
@@ -212,8 +256,7 @@ async function invoke(request: Request, run: Override["run"], history: History, 
   try {
     const value = await execute()
     eligible = false
-    const result = JSON.stringify(value ?? null)
-    if (result === undefined) throw new TypeError("Expected a JSON result")
+    const result = encodeResult(value)
     records[index] = { ...call, status: "passed", output: JSON.parse(result) }
     row.status = "passed"
     resolve(result)
@@ -230,28 +273,61 @@ async function invoke(request: Request, run: Override["run"], history: History, 
   }
 }
 
-/** Resolve a lazy production task with isolated mocks, signals and virtual time. */
+type Simulation = {
+  clock: Clock
+  permits: Map<string, { used: number, limit: number, waiting: (() => void)[], head: number }>
+  handlers: Map<string, StepOverride["run"]>
+  children: Map<Function, ChildOverride["run"]>
+  environments?: ReturnType<typeof environmentOverrides>
+  signals?: ReturnType<typeof signalInbox>
+  interruptions?: ReturnType<typeof interruptionPlan>
+}
+
+/** Resolve a lazy production task with isolated mocks, signals and virtual time.
+ * Each child gets a fresh run with the same fixtures, unless replaced by mockChild. */
 export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}): Promise<SimulationResult<T>> {
   const { runId = "simulation" } = options
   checkSignalText(runId, "run ID")
   const cancelAt = options.cancelAt === undefined ? Infinity : milliseconds(options.cancelAt)
-  let environments = options.environments === undefined ? undefined : environmentOverrides(options.environments)
-  let workspaceEnvironments: Map<number, string> | undefined
-  let inbox = options.signals === undefined ? undefined : signalInbox(options.signals)
-  const handlers = new Map<string, Override["run"]>()
-  for (const { handler, run } of options.overrides ?? []) {
-    if (handlers.has(handler)) throw new Error(`Duplicate mock for "${handler}"`)
-    handlers.set(handler, run)
+  const handlers = new Map<string, StepOverride["run"]>()
+  const children = new Map<Function, ChildOverride["run"]>()
+  for (const entry of options.overrides ?? []) {
+    if ("pipeline" in entry) {
+      if (children.has(entry.pipeline)) throw new Error(`Duplicate child mock for "${pipelineMetadata(entry.pipeline).name}"`)
+      children.set(entry.pipeline, entry.run)
+    } else {
+      if (handlers.has(entry.handler)) throw new Error(`Duplicate mock for "${entry.handler}"`)
+      handlers.set(entry.handler, entry.run)
+    }
   }
-  const interruptions = options.interruptions === undefined ? undefined : interruptionPlan(options.interruptions, handlers)
+  return simulateRun(() => root, runId, {
+    clock: new Clock(cancelAt), permits: new Map(), handlers, children,
+    environments: options.environments === undefined ? undefined : environmentOverrides(options.environments),
+    signals: options.signals === undefined ? undefined : signalInbox(options.signals),
+    interruptions: options.interruptions === undefined ? undefined : interruptionPlan(options.interruptions, handlers),
+  })
+}
 
+async function simulateRun<T>(
+  root: () => Task<T>, runId: string, simulation: Simulation, depth = 0, parent?: AbortSignal,
+): Promise<SimulationResult<T>> {
+  const { clock, handlers, permits } = simulation
+  const start = clock.now
+  let environments: Map<string, EnvironmentInfo> | undefined
+  let workspaceEnvironments: Map<number, string> | undefined
+  let waits: Set<string> | undefined
+  const interruptions = simulation.interruptions && new Map(
+    Array.from(simulation.interruptions, ([name, attempts]) => [name, new Set(attempts)] as const),
+  )
   const trace: Invocation[] = []
   const measurements: Measurement[] = []
   const logs: LogEntry[] = []
   let series: Set<string> | undefined
   let bytes = 0
   const history: History = new Map()
-  const queue: Request[] = []
+  let children: ChildHistory | undefined
+  let descendants: AbortController | undefined
+  const queue: (Request | ChildRequest)[] = []
   const policies = new Map<number, Retry>()
   let closed = false
   const host: Host = {
@@ -265,7 +341,7 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
     declare(kind, name, parent, data, control, handler) {
       if (closed) throw new Error("Simulation has finished")
       const id = trace.length + 1
-      trace.push({ id, kind, name, parent, data, control, handler: kind === "signal" ? "" : handler || name, status: "pending" })
+      trace.push({ id, kind, name, parent, data, control, handler: kind === "signal" || kind === "child" ? "" : handler || name, status: "pending" })
       return id
     },
     settle(id, status) {
@@ -307,30 +383,40 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
         policies.delete(id)
       })
     },
+    child(id, pipeline, args) {
+      return new Promise((resolve, reject) => {
+        const row = trace[id - 1]
+        try {
+          queue.push({ row, pipeline, payload: JSON.stringify(args), resolve, reject })
+        } catch (error) {
+          row.status = "failed"
+          reject(error)
+        }
+      })
+    },
   }
 
-  let outcome: Outcome<T> | undefined = cancelAt === 0 ? cancellation(0) : undefined
+  let outcome: Outcome<T> | undefined
   let active = 0
-  let scheduled = false
+  let timers = 0
+  let canceledAt: number | undefined
   const done = Promise.withResolvers<Outcome<T>>()
 
-  // Coalesce completions and let promise continuations drain before dispatch.
-  function scheduleTurn() {
-    if (scheduled) return
-    scheduled = true
-    setImmediate(advance)
-  }
-
-  // Fire the next virtual deadline only after the current turn drains. A
-  // retry reuses both the original JSON payload and the pending resolver.
-  const timers: { at: number, request: Request, output?: string }[] = []
-  const permits = new Map<string, { used: number, limit: number, waiting: Request[], head: number }>()
-  let elapsedMs = 0
-  let ordered = true
-
   function defer(request: Request, delay: number, output?: string) {
-    timers.push({ at: elapsedMs + delay, request, output })
-    ordered = false
+    timers++
+    clock.defer(delay, request.row, () => {
+      if (!clock.canceled && outcome?.status !== "failed") {
+        timers--
+        if (output !== undefined) {
+          request.row.status = "passed"
+          request.resolve(output)
+        } else {
+          // A retry reuses the original JSON payload and pending resolver.
+          dispatch(request)
+        }
+      }
+      clock.schedule(advance)
+    })
   }
 
   function dispatch(request: Request) {
@@ -339,14 +425,23 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
     if (group) {
       if (!permit) permits.set(group.group, permit = { used: 0, limit: group.limit, waiting: [], head: 0 })
       if (permit.used >= group.limit) {
-        permit.waiting.push(request)
+        // The next waiter can belong to a different child run. Resume it
+        // with its own call history and cancellation state.
+        active++
+        permit.waiting.push(() => {
+          active--
+          if (!outcome && !clock.canceled) dispatch(request)
+          else clock.schedule(advance)
+        })
         return
       }
       permit.used++
     }
     active++
-    void invoke(request, handlers.get(request.row.handler)!, history, elapsedMs).then(next => {
+    clock.mocks++
+    void invoke(request, handlers.get(request.row.handler)!, history, clock.now - start).then(next => {
       active--
+      clock.mocks--
       if (next === "stop") {
         // Never reject the handler promise: orchestration cannot catch an
         // unknown result and dispatch follow-up effects.
@@ -354,27 +449,91 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
       }
       if (permit && group) {
         permit.used--
-        if (permit.head < permit.waiting.length && outcome?.status !== "failed") dispatch(permit.waiting[permit.head++])
+        while (permit.head < permit.waiting.length && permit.used < permit.limit) permit.waiting[permit.head++]()
         if (!permit.used) permits.delete(group.group)
       }
       if (typeof next === "number" && outcome?.status !== "failed") {
         defer(request, next)
       }
-      scheduleTurn()
+      clock.schedule(advance)
     })
   }
 
+  async function dispatchChild({ row, pipeline, payload, resolve, reject }: ChildRequest) {
+    children ??= new Map()
+    let records = children.get(pipeline)
+    if (!records) children.set(pipeline, records = [])
+    const index = records.length++
+    const { id, name } = row
+    const childId = row.childId = `child-${hash("sha256", `nebula:child:v1\0${runId}\0${id}`)}`
+    const info = { id, name, runId: childId, parentRunId: runId, elapsedMs: clock.now - start }
+    const args: unknown[] = JSON.parse(payload)
+    const call = { ...info, args, input: args.length > 1 ? args : args.length ? args[0] : null }
+    const mock = simulation.children.get(pipeline)
+    let result: SimulationResult | undefined
+    active++
+    if (mock) clock.mocks++
+    try {
+      // The child, parent and recorded call must not share mutable JSON.
+      const inputs = JSON.parse(payload)
+      let output: unknown
+      if (mock) {
+        output = await mock(inputs, info)
+      } else {
+        descendants ??= new AbortController()
+        result = await simulateRun(() => pipeline(...inputs), childId, simulation, depth + 1, descendants.signal)
+        if (result.status === "failed") throw result.error
+        output = result.output
+      }
+      const raw = encodeResult(output)
+      records[index] = { ...call, result, status: "passed", output: mock ? JSON.parse(raw) : output }
+      row.status = "passed"
+      resolve(JSON.parse(raw))
+    } catch (error) {
+      records[index] = { ...call, result, status: "failed", error }
+      // Cancellation stops orchestration outside catch and settled joins.
+      if (result?.trace.some(item => item.status === "interrupted")) {
+        // An unknown effect leaves its owner unresolved. A settled join
+        // cannot turn this into permission to run follow-up work.
+        row.status = "interrupted"
+        outcome ??= { status: "failed", error }
+      } else if (!clock.canceled && !descendants?.signal.aborted) {
+        row.status = "failed"
+        reject(childFailure(name, error, !!mock))
+      }
+    } finally {
+      if (mock) clock.mocks--
+      active--
+      clock.schedule(advance)
+    }
+  }
+
+  function stop() {
+    if (outcome) return
+    canceledAt = clock.canceled ? clock.cancelAt : clock.now
+    outcome = cancellation(canceledAt)
+    clock.schedule(advance)
+  }
+
   function advance() {
-    scheduled = false
+    if (clock.canceled) stop()
     // Validate the entire turn before invoking any mock. Configuration
     // errors must not reach orchestration as ordinary step failures.
-    if (outcome?.status === "passed" && queue.length) {
+    if (outcome?.status === "passed" && (queue.length || active)) {
       outcome = { status: "failed", error: new Error("pipeline returned with unjoined work") }
     }
     if (!outcome) {
+      const elapsedMs = clock.now - start
       let limits: Map<string, number> | undefined
       for (const request of queue) {
         const { row } = request
+        if ("pipeline" in request) {
+          if (depth >= 32) {
+            outcome = { status: "failed", error: new Error(`invocation ${row.id}: maximum child depth of 32 exceeded`) }
+            break
+          }
+          continue
+        }
         if (row.kind === "timer") {
           defer(request, Number(request.payload), "null")
           continue
@@ -382,13 +541,13 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
         if (row.kind === "signal") {
           const { key, timeoutMs } = JSON.parse(request.payload)
           const id = `${row.name}:${key}`
-          inbox ??= new Map()
-          const delivery = inbox.get(id)
-          if (delivery === null) {
+          waits ??= new Set()
+          if (waits.has(id)) {
             outcome = { status: "failed", error: new Error(`Duplicate signal wait for "${id}"`) }
             break
           }
-          inbox.set(id, null)
+          waits.add(id)
+          const delivery = simulation.signals?.get(id)
           if (delivery && delivery.at < elapsedMs + timeoutMs) {
             defer(request, Math.max(0, delivery.at - elapsedMs), delivery.output)
           } else {
@@ -404,7 +563,7 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
         // Substitutions are single-hop and never change the authored request.
         const spec = row.scheduling?.environment
         if (spec) {
-          environments ??= new Map()
+          environments ??= new Map(simulation.environments)
           let binding = environments.get(spec.name)
           if (!binding) {
             Object.freeze(spec)
@@ -449,51 +608,27 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
           }
         }
       }
-      if (!queue.length && !active && !timers.length) {
+      if (!queue.length && !active && !timers) {
         outcome = { status: "failed", error: new Error("pipeline stalled: pending promise with no ready steps") }
       }
     }
-    if (outcome?.status === "failed" || (outcome && !timers.length)) {
+    if (outcome && (outcome.status === "failed" || !timers || clock.canceled)) {
+      if (outcome.status === "failed") descendants?.abort()
       if (!active) done.resolve(outcome)
       return
     }
 
-    if (queue.length) {
-      for (const request of queue) if (request.row.kind === "step") dispatch(request)
-      queue.length = 0
-    } else if (timers.length) {
-      if (!ordered) {
-        // As in the engine, a due signal precedes a timer at the same instant.
-        timers.sort((a, b) => b.at - a.at ||
-          Number(a.request.row.kind === "signal") - Number(b.request.row.kind === "signal") ||
-          b.request.row.id - a.request.row.id)
-        ordered = true
-      }
-      // An earlier Promise.race winner keeps its result, but a losing
-      // branch must never fire a timer or retry beyond the cutoff.
-      if (timers[timers.length - 1].at >= cancelAt) {
-        if (active) return
-        if (!outcome) elapsedMs = cancelAt
-        done.resolve(outcome ?? cancellation(elapsedMs))
-        return
-      }
-      const { at, request, output } = timers.pop()!
-      elapsedMs = at
-      if (output !== undefined) {
-        request.row.status = "passed"
-        request.resolve(output)
-      } else {
-        dispatch(request)
-      }
-      scheduleTurn()
-      return
+    for (const request of queue) {
+      if ("pipeline" in request) void dispatchChild(request)
+      else if (request.row.kind === "step") dispatch(request)
     }
-    if (timers.length) scheduleTurn()
+    queue.length = 0
   }
 
-  if (!outcome) void context.run({ host, parent: 0 }, async () => {
+  parent?.addEventListener("abort", stop)
+  if (!clock.canceled) void context.run({ host, parent: 0 }, async () => {
     try {
-      const result = JSON.stringify((await root) ?? null)
+      const result = JSON.stringify((await root()) ?? null)
       if (result === undefined) throw new TypeError("Pipeline did not return JSON")
       outcome ??= { status: "passed", output: JSON.parse(result) as T }
     } catch (error) {
@@ -501,11 +636,13 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
     }
   })
   // Mock handlers run outside any surrounding simulation's context.
-  context.exit(scheduleTurn)
+  context.exit(() => clock.schedule(advance))
   const result = await done.promise
+  parent?.removeEventListener("abort", stop)
   closed = true
-  if (result.status === "failed" || timers.length) {
+  if (result.status === "failed" || timers) {
     for (const row of trace) if (row.status === "pending") row.status = "blocked"
   }
-  return { ...result, elapsedMs, trace, measurements, logs, calls: callsFor(history) }
+  const elapsedMs = (canceledAt ?? clock.now) - start
+  return { ...result, runId, elapsedMs, trace, measurements, logs, calls: callsFor(history, children) }
 }

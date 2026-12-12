@@ -1,6 +1,6 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { Maximize, Minus, Plus, Zap } from "lucide-solid"
-import { elapsed, label, scheduleKind, stepNote, stepStatus, stepTitle, time, Selection, Status, Step, StepIcon } from "./model"
+import { deadline, elapsed, label, scheduleKind, stepNote, stepStatus, stepTitle, time, Selection, Status, Step, StepIcon } from "./model"
 
 // IDs are in topological order. Assign each invocation to the first column
 // after its dependencies, then center the columns on a common axis.
@@ -52,7 +52,7 @@ function layout(nodes: Step[], vertical: boolean) {
   }
 }
 
-export function Graph(p: Selection) {
+export function Graph(p: Selection & { focus?: number }) {
   let canvas!: HTMLDivElement
   const [bounds, setBounds] = createSignal({ w: 0, h: 0 })
   const [pan, setPan] = createSignal({ x: 0, y: 0 })
@@ -61,6 +61,26 @@ export function Graph(p: Selection) {
   const dag = createMemo(() => layout(p.nodes, vertical()))
   const scale = () => zoom() ?? Math.max(.32, Math.min(1,
     (bounds().w - (vertical() ? 28 : 68)) / dag().width, (bounds().h - (vertical() ? 65 : 96)) / dag().height))
+  // An explicit jump (including a parent link) can land outside the fitted
+  // viewport on a wide graph. Leave manual pan and zoom alone afterwards.
+  createEffect(on([() => p.focus, dag, bounds], ([id, graph, { w, h }]) => {
+    if (!id || !w || !h) return
+    const card = graph.cards.find(c => c.node.id === id)
+    if (!card) return
+    const z = scale()
+    const x = (graph.width / 2 - card.x - graph.cardWidth / 2) * z
+    const y = (graph.height / 2 - card.y - graph.cardHeight / 2) * z
+    const clippedX = Math.abs(pan().x - x) > (w - graph.cardWidth * z) / 2
+    const clippedY = Math.abs(pan().y - y) > (h - graph.cardHeight * z) / 2 - 20
+    if (clippedX || clippedY) setPan({ x, y })
+  }))
+  function caption(node: Step) {
+    const at = deadline(node.deadline)
+    if (at && node.status === "waiting" && (node.kind === "step" || node.kind === "timer")) {
+      return `${node.kind === "timer" ? "Due" : scheduleKind(node.history?.at(-1) ?? node)} ${time(at)}`
+    }
+    return stepNote(node, p.run) ?? (node.startedAt ? elapsed(node, p.now) : label(node.kind === "step" ? node.status : node.kind))
+  }
   function fit() {
     setPan({ x: 0, y: 0 })
     setZoom(undefined)
@@ -110,9 +130,7 @@ export function Graph(p: Selection) {
               <strong>{node.name}</strong>
               <small>
                 <Show when={node.cache?.status === "hit"}><Zap />Cached · </Show>
-                {node.kind !== "signal" && node.status === "waiting" && node.deadline
-                  ? `${node.kind === "timer" ? "Due" : scheduleKind(node.history?.at(-1) ?? node)} ${time(node.deadline)}`
-                  : stepNote(node, p.run) ?? (node.startedAt ? elapsed(node, p.now) : label(node.kind === "step" ? node.status : node.kind))}
+                {caption(node)}
               </small>
             </div>
             <Status value={stepStatus(node, p.run)} />

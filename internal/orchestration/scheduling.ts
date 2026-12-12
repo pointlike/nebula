@@ -1,5 +1,5 @@
-import { hooks } from "../../sdk/runtime.ts"
-import { pipeline as compose, type Args, type Inputs, type Task } from "./sdk.ts"
+import { hooks, pipelines, registerPipeline } from "../../sdk/runtime.ts"
+import { input, lazy, pipeline as compose, request, type Args, type Inputs, type Settled, type Task } from "./sdk.ts"
 import { schema, validate, type Arguments, type Params, type Schema } from "./inputs.ts"
 import type { Environment } from "./environment.ts"
 
@@ -28,6 +28,13 @@ export type PipelineOptions<A extends unknown[] = []> = {
   }
 }
 type Untyped<A extends unknown[]> = PipelineOptions<A> & { inputs?: never }
+
+declare const parameters: unique symbol
+/** A callable pipeline declaration. Call it for a nested task or pass it to `child` for a separate run. */
+export type Pipeline<A extends unknown[], O> = {
+  readonly [parameters]: A
+  (...args: Inputs<A>): Task<O>
+}
 
 function positive(value: number, name: string) {
   if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`Invalid ${name}`)
@@ -78,11 +85,11 @@ export function configure<A extends unknown[]>(id: number, options: Scheduling<A
 export function pipeline<S extends Schema, O>(
   name: string, body: (params: Params<S>) => O | PromiseLike<O>,
   options: PipelineOptions<[Params<S>]> & { inputs: S },
-): (...args: Inputs<Arguments<S>>) => Task<O>
+): Pipeline<Arguments<S>, O>
 /** Define a callable pipeline. Each call creates a lazy task with the body's inferred arguments and result. */
-export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: Untyped<A>): (...args: Inputs<A>) => Task<O>
+export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: Untyped<A>): Pipeline<A, O>
 /** Define a pipeline with explicit input and output types. Default-export it to run it from the CLI. */
-export function pipeline<I, O = void>(name: string, body: (input: I) => O | PromiseLike<O>, options?: Untyped<Args<I>>): (...args: Inputs<Args<I>>) => Task<O>
+export function pipeline<I, O = void>(name: string, body: (input: I) => O | PromiseLike<O>, options?: Untyped<Args<I>>): Pipeline<Args<I>, O>
 export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: PipelineOptions<A> & { inputs?: Schema }) {
   if (typeof name !== "string" || !name.trim() || typeof body !== "function") throw new TypeError("Expected a pipeline name and body")
   const { title, description, priority, queue, concurrency } = options ?? {}
@@ -105,15 +112,31 @@ export function pipeline<A extends unknown[], O>(name: string, body: (...args: A
     }
     return body(...args)
   } : body)
+  registerPipeline?.(invoke, name)
   // Discovery reads only the default export, even in a module that defines
   // several pipelines. Keep executable options out of the descriptor.
   return Object.defineProperty(invoke, "__nebulaMetadata", {
     value: Object.freeze({ name, title, description, queue, priority, inputs }),
+  }) as Pipeline<A, O>
+}
+
+/** Lazily run a module-level pipeline from this bundle as a separate child run.
+ * Direct Task arguments resolve in the parent before the child starts.
+ * The resolved arguments and the child's result cross a JSON boundary. */
+export function child<A extends unknown[], O>(pipeline: Pipeline<A, O>, ...args: NoInfer<Inputs<A>>): Task<O> {
+  const declaration = pipelines.get(pipeline)
+  if (!declaration) throw new TypeError("child() requires a module-level pipeline")
+  const { name, target } = declaration
+  return lazy("child", name, args, async (id, values) => {
+    const value = await input(id, values)
+    const args = values.length > 1 ? value as unknown[] : values.length ? [value] : []
+    if (target === undefined) return hooks.__nebulaChild(id, pipeline, args) as Promise<O>
+    return request<O>(id, name, { target, args })
   })
 }
 
 /** Run up to `concurrency` operations at once and return results in input order.
- * Stops requesting new work on failure. Use `all` to collect failures across every branch. */
+ * Stops requesting new work on failure. Use `mapSettled` to continue after failures. */
 export async function map<I, O>(items: readonly I[], options: { concurrency: number }, fn: (item: I, index: number) => O | PromiseLike<O>): Promise<O[]> {
   const count = positive(options.concurrency, "map concurrency")
   const results: O[] = []
@@ -132,4 +155,16 @@ export async function map<I, O>(items: readonly I[], options: { concurrency: num
   }
   await Promise.all(Array.from({ length: Math.min(count, items.length) }, lane))
   return results
+}
+
+/** Run up to `concurrency` operations at once. Continue after failures and
+ * return each value or original error in input order. */
+export function mapSettled<I, O>(items: readonly I[], options: { concurrency: number }, fn: (item: I, index: number) => O | PromiseLike<O>): Promise<Settled<O>[]> {
+  return map<I, Settled<O>>(items, options, async (item, index) => {
+    try {
+      return { status: "passed", value: await fn(item, index) }
+    } catch (error) {
+      return { status: "failed", error }
+    }
+  })
 }

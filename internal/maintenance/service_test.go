@@ -186,3 +186,44 @@ func TestSweepMarksCatalogAndSignals(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSweepRespectsPrivateChildReferences(t *testing.T) {
+	ctx := t.Context()
+	h, db, path := historyDB(t)
+	s := Service{Path: path, Artifacts: t.TempDir(), Retention: Settings{Runs: "1d", UnusedArtifacts: "1d"}}
+	if err := RegisterStore(ctx, path, s.Artifacts, false); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	input, output := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	archive := func(hash string) string { return "sha256/" + hash + ".tar" }
+	sweep := func(runs, bytes int64) {
+		t.Helper()
+		n, err := s.Prune(ctx, true)
+		if err != nil || n.Runs != runs || len(n.Files) == 0 || n.Files[0].Reclaimable != bytes {
+			t.Fatalf("prune: %+v %v", n, err)
+		}
+	}
+	putObject(t, s.Artifacts, archive(input), "in", old)
+	dispatch := dispatchChildren("parent", `{"ref":"sha256:`+input+`"}`)
+	appendEvents(t, h, "parent", 0, engine.Event{Kind: engine.Started, At: 1}, dispatch)
+	sweep(0, 0) // The child has no journal yet.
+	c := dispatch.Children[0]
+	putObject(t, s.Artifacts, archive(output), "out", old)
+	appendEvents(t, h, c.ID, 0, engine.Event{Kind: engine.Started, At: 3, Input: c.Input},
+		childFinish(4, `["sha256:`+output+`"]`))
+	sweep(0, 0) // The output has no parent checkpoint yet.
+	deliverChildren(t, h, "parent", 2)
+	appendEvents(t, h, "parent", 3, engine.Event{Kind: engine.Finished, At: 11})
+	if err := Pin(ctx, db, "parent", true); err != nil {
+		t.Fatal(err)
+	}
+	sweep(0, 0)
+	if err := Pin(ctx, db, "parent", false); err != nil {
+		t.Fatal(err)
+	}
+	sweep(2, 0)
+	checkObjects(t, s.Artifacts, true, archive(input), archive(output))
+	sweep(0, 5)
+	checkObjects(t, s.Artifacts, false, archive(input), archive(output))
+}

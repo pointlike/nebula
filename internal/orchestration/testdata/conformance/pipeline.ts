@@ -1,4 +1,4 @@
-import { all, pipeline, sleep, step } from "@nebula/sdk"
+import { all, child, mapSettled, pipeline, settled, sleep, step } from "@nebula/sdk"
 import { run, signal } from "@nebula/sdk/events"
 
 // Each physical attempt fails until its number exceeds the second argument.
@@ -26,6 +26,10 @@ const midway = pipeline("midway", async () => {
   await sleep("1.001s")
   return work("awake", 0)
 })
+const identify = pipeline("identify", (value: string, index: number) => {
+  if (index < 0) throw Error("negative index")
+  return { id: run.id, value, index }
+})
 
 export default pipeline("conformance", async (scenario: string) => {
   switch (scenario) {
@@ -47,6 +51,16 @@ export default pipeline("conformance", async (scenario: string) => {
       catch (error) { return work(String(error), 0) }
     case "recovery":
       return publish("v3", 3)
+    case "children": {
+      const task = child(identify, source, 2)
+      const [a, b] = await all([task, task])
+      const [failed] = await settled([child(identify, "bad", -1)])
+      return { a, shared: a === b, rejected: failed.status === "failed" && String(failed.error) }
+    }
+    case "settled": {
+      const items = await mapSettled([1, 0, 0], { concurrency: 1 }, failures => work("item", failures))
+      return items.map(r => r.status === "passed" ? r.value : String(r.error))
+    }
     case "signals": {
       const receipt = finished({ key: run.id, timeout: "1h" })
       const [a, b] = await all([receipt, receipt])

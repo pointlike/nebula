@@ -21,11 +21,17 @@ CREATE TABLE IF NOT EXISTS run_objects (
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS run_exports (
 	run TEXT NOT NULL, digest TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(run,digest)
-) WITHOUT ROWID;`
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS object_runs ON run_objects(digest,run);
+CREATE INDEX IF NOT EXISTS export_runs ON run_exports(digest,run);`
 
 // GC roots may occur anywhere in user input. Download rights come only
 // from committed outputs of the built-in tree-producing handlers.
 func exports(e engine.Event) []artifact.Ref {
+	if e.Kind == engine.ChildCompleted {
+		// A child with a built-in's name is not that trusted handler.
+		return nil
+	}
 	var out []artifact.Ref
 	for _, r := range e.Results {
 		switch r.Handler {
@@ -60,12 +66,48 @@ func (s *SQLite) HasExport(ctx context.Context, id, digest string) bool {
 	return s.readers.QueryRowContext(ctx, `SELECT 1 FROM run_exports WHERE run=? AND digest=?`, id, digest).Scan(new(int)) == nil
 }
 
+// ChildArtifacts finds references in a returned value backed by an actual
+// export in that subtree. JSON alone proves neither provenance nor size.
+func (s *SQLite) ChildArtifacts(ctx context.Context, child string, output json.RawMessage) ([]artifact.Ref, error) {
+	var digests []string
+	artifact.Digests(output, func(d string) { digests = append(digests, d) })
+	if len(digests) == 0 {
+		return nil, nil
+	}
+	data, err := json.Marshal(digests)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.readers.QueryContext(ctx, `WITH RECURSIVE tree(id) AS (
+		SELECT ? UNION SELECT c.child FROM tree JOIN child_runs c ON c.parent=tree.id
+	)
+	SELECT DISTINCT e.digest,e.size FROM tree CROSS JOIN run_exports e ON e.run=tree.id
+	WHERE e.digest IN (SELECT value FROM json_each(?))`, child, string(data))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var refs []artifact.Ref
+	for rows.Next() {
+		ref := artifact.Ref{Kind: "tree"}
+		if err := rows.Scan(&ref.Digest, &ref.Size); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
+}
+
 // Extract references before taking the writer. Private inputs need no preview
 // to keep an artifact alive, even across a suspension before its first use.
 func objectRefs(e engine.Event) []string {
 	var refs []string
 	add := func(d string) { refs = append(refs, d) }
 	artifact.Digests(e.Input, add)
+	artifact.Digests(e.ChildOutput, add)
+	for _, c := range e.Children {
+		artifact.Digests(c.Input, add)
+	}
 	for _, a := range e.Attempts {
 		artifact.Digests(a.Input, add)
 	}

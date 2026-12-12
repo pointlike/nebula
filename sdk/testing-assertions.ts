@@ -1,8 +1,8 @@
 import { AssertionError } from "node:assert"
 import { inspect, isDeepStrictEqual } from "node:util"
-import type { Reference } from "./index.ts"
-import type { Invocation, SimulationResult } from "./testing.ts"
-import { nameOf, type Info, type Target } from "./testing-mocks.ts"
+import type { Pipeline, Reference } from "./index.ts"
+import type { Call, ChildRun, Invocation, SimulationResult } from "./testing.ts"
+import { nameOf, pipelineMetadata, type Info, type Target } from "./testing-mocks.ts"
 
 function describe({ id, name }: Info) {
   return `#${id} "${name}"`
@@ -31,7 +31,29 @@ export function assertCalls<A extends unknown[]>(
   result: SimulationResult, target: Reference<A, unknown> | string, expected: number | readonly Readonly<NoInfer<A>>[],
 ) {
   const name = nameOf(target)
-  const calls = result.calls(name)
+  checkCalls(result, name, result.calls(name), expected, assertCalls)
+}
+
+/** Check the count or resolved argument tuples of direct child runs in dispatch order. */
+export function assertChildRuns<A extends unknown[], O>(
+  result: SimulationResult, pipeline: Pipeline<A, O>, expected: number | readonly Readonly<NoInfer<A>>[],
+) {
+  checkCalls(result, pipelineMetadata(pipeline).name, result.calls(pipeline), expected, assertChildRuns)
+}
+
+type Recorded = Call<unknown, unknown, unknown[]> | ChildRun<unknown[], unknown>
+
+function details(call: Recorded) {
+  const label = "runId" in call ? `run ${call.runId}` : `attempt ${call.attempt}`
+  return `${label} at ${call.elapsedMs}ms`
+}
+
+function checkCalls(
+  result: SimulationResult, name: string, calls: readonly Recorded[],
+  expected: number | readonly (readonly unknown[])[], assertion: typeof assertCalls | typeof assertChildRuns,
+) {
+  const child = assertion === assertChildRuns
+  const noun = child ? "child run" : "call"
   const count = typeof expected === "number" ? expected : expected.length
   let message: string
   if (calls.length === count) {
@@ -39,23 +61,24 @@ export function assertCalls<A extends unknown[]>(
     const index = calls.findIndex((call, i) => !isDeepStrictEqual(call.args, expected[i]))
     if (index < 0) return
     const call = calls[index]
-    message = `Unexpected arguments for "${name}" call ${index + 1} (${describe(call)}, attempt ${call.attempt} at ${call.elapsedMs}ms, ${call.status}).` +
+    message = `Unexpected arguments for "${name}" ${noun} ${index + 1} (${describe(call)}, ${details(call)}, ${call.status}).` +
       `\nExpected: ${show(expected[index])}\nReceived: ${show(call.args)}`
   } else {
-    message = `Expected ${count} ${count === 1 ? "call" : "calls"} to "${name}", received ${calls.length}.`
+    message = `Expected ${count} ${noun}${count === 1 ? "" : "s"} to "${name}", received ${calls.length}.`
     if (calls.length) {
       message += "\nCalls: " + preview(calls, call =>
-        `${describe(call)} attempt ${call.attempt} at ${call.elapsedMs}ms (${call.status}) ${show(call.args)}` +
+        `${describe(call)} ${details(call)} (${call.status}) ${show(call.args)}` +
         (call.status === "failed" ? `: ${failure(call.error)}` : ""))
     } else {
-      const steps = result.trace.filter(row => row.kind === "step" && row.handler === name)
+      const steps = result.trace.filter(row => child
+        ? row.kind === "child" && row.name === name : row.kind === "step" && row.handler === name)
       message += "\nTrace: " + preview(steps.length ? steps : result.trace, row => `${describe(row)} (${row.status})`)
     }
   }
   if (result.status === "failed") message += `\nSimulation failed: ${failure(result.error)}`
   throw new AssertionError({
     message, actual: typeof expected === "number" ? calls.length : calls.map(call => call.args),
-    expected, operator: "deepStrictEqual", stackStartFn: assertCalls,
+    expected, operator: "deepStrictEqual", stackStartFn: assertion,
   })
 }
 

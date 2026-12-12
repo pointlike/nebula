@@ -116,6 +116,9 @@ func (s *execution) take(ctx context.Context, deadline int64) ([]Result, error) 
 	select {
 	case <-alarm:
 		return nil, nil
+	case <-s.run.ChildrenReady:
+		s.pollAt = 0
+		return nil, nil
 	case <-w.ctx.Done():
 		return nil, nil
 	case <-w.grants:

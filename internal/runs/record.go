@@ -48,6 +48,14 @@ type recorder struct {
 	entries  int
 }
 
+// A child has its own journal, progress IDs, cancellation and log buffer.
+// Only the underlying store can be shared with another execution.
+func (r *recorder) ChildStore() engine.History { return r.Store }
+
+func (r *recorder) RecordChild(ctx context.Context, run *engine.Run) (context.Context, func() error) {
+	return (Service{Store: r.Store}).Record(ctx, run)
+}
+
 func (r *recorder) Append(ctx context.Context, id string, version int, e engine.Event) error {
 	if err := r.Store.Append(ctx, id, version, e); err != nil {
 		return err

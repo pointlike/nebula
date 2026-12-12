@@ -34,10 +34,7 @@ func compileResume(ctx context.Context, filename, root string, run *engine.Run) 
 		return nil, err
 	}
 	// Pass on this checked journal prefix rather than loading it twice.
-	if run.Signals == nil {
-		run.Signals, _ = run.History.(engine.SignalReader)
-	}
-	run.History = wakeHistory{run.History, events}
+	usePrefix(run, events)
 	if len(events) == 0 || len(events[0].ResumeData) == 0 {
 		return compileFile(filename, root)
 	}

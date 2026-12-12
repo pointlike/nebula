@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"nebula/internal/history"
 	"nebula/internal/runs"
 )
 
@@ -59,6 +61,46 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 		}
 	})
 	mux.HandleFunc("GET /api/run", inspect(service))
+	mux.HandleFunc("GET /api/lineage", func(w http.ResponseWriter, r *http.Request) {
+		q, ok := pageQuery(w, r)
+		if !ok {
+			return
+		}
+		var after int
+		var err error
+		if v := r.URL.Query(); v.Has("after") {
+			after, err = strconv.Atoi(v.Get("after"))
+		}
+		if q.ID == "" || err != nil || after < 0 {
+			http.Error(w, "expected a run ID and a nonnegative invocation cursor", http.StatusBadRequest)
+			return
+		}
+		grant, ok := checkRun(w, r, q.ID)
+		if !ok {
+			return
+		}
+		store, ok := service.Store.(interface {
+			Lineage(context.Context, history.LineageQuery) (history.RunLink, error)
+		})
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		ctx := r.Context()
+		root, err := store.Lineage(ctx, history.LineageQuery{ID: q.ID, Scope: q.Scope,
+			After: after, Limit: q.Limit, Artifacts: grant == nil || grant.CanReadArtifacts})
+		if err == nil && q.Scope != nil {
+			// Artifact grants are independent of run visibility, on both ends.
+			root.Related = slices.DeleteFunc(root.Related, func(link history.RelatedRun) bool {
+				if !strings.HasPrefix(link.Kind, "artifact-") {
+					return false
+				}
+				target, err := access(ctx).Check(ctx, link.ID)
+				return err != nil || !target.CanReadArtifacts
+			})
+		}
+		respondRun(w, r, root.Lineage, err)
+	})
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		var after int64

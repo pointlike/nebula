@@ -55,6 +55,10 @@ export default n.pipeline("main", async (skip: boolean) => {
   void build.exec("test", {argv: ["test"]})
   const dropped = n.all([read(), read()])
   skip ? build.snapshot() : approval({key:"x", timeout:"1s"})
+  const check = n.pipeline("check", () => read())
+  n.child(check)
+  n.settled([n.child(check), read()])
+  await n.mapSettled([1], {concurrency: 1}, () => n.child(check))
   return skip ? read() : await read()
 })`
 	d := Analyze("tasks.ts", source)
@@ -65,7 +69,7 @@ export default n.pipeline("main", async (skip: boolean) => {
 		}
 		lines = append(lines, v.Line)
 	}
-	if !slices.Equal(lines, []int{7, 8, 9, 10, 11, 11}) {
+	if !slices.Equal(lines, []int{7, 8, 9, 10, 11, 11, 13, 14}) {
 		t.Errorf("diagnostics: %+v", d)
 	}
 }

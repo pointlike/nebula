@@ -16,6 +16,7 @@ import (
 type payloads struct {
 	checkpoint []byte
 	preview    []byte
+	children   []engine.Result // child delivery with the checkpoint hashes computed below
 }
 
 // Previews are optional and disposable. Preserve the exact bytes (including
@@ -36,6 +37,13 @@ func hash(b []byte) string {
 // delivery order, followed by any terminal error. Never mutate the live event.
 func split(e engine.Event) ([]byte, payloads, error) {
 	var values payloads
+	if e.Kind == engine.ChildCompleted {
+		if len(e.Results) == 0 || e.Failure != "" || e.FailureHash != "" || len(e.Attempts) != 0 {
+			return nil, payloads{}, fmt.Errorf("invalid child delivery")
+		}
+		// Child payloads are private, even with step previews enabled.
+		e.Private = true
+	}
 	if e.Kind == engine.Started && len(e.ResumeData) > 0 {
 		e.StartHash = hash(e.ResumeData)
 		values.checkpoint = e.ResumeData
@@ -78,10 +86,17 @@ func split(e engine.Event) ([]byte, payloads, error) {
 	e.Results = slices.Clone(e.Results)
 	for i := range e.Results {
 		r := &e.Results[i]
+		if e.Kind == engine.ChildCompleted && (r.Invocation <= 0 || r.Attempt != 0 || r.RetryAt != 0 || r.Error != "" && r.Output != nil) {
+			return nil, payloads{}, fmt.Errorf("invocation %d: invalid child result", r.Invocation)
+		}
 		b := []byte(r.Output)
 		if r.Error != "" {
 			b = []byte(r.Error)
-			r.Error = "step failed"
+			if e.Kind == engine.ChildCompleted {
+				r.Error = "child " + childStatus(*r)
+			} else {
+				r.Error = "step failed"
+			}
 		}
 		if len(b) == 0 {
 			return nil, payloads{}, fmt.Errorf("invocation %d: empty result checkpoint", r.Invocation)
@@ -94,6 +109,9 @@ func split(e engine.Event) ([]byte, payloads, error) {
 			}
 			preview.Results[i] = b
 		}
+	}
+	if e.Kind == engine.ChildCompleted {
+		values.children = e.Results
 	}
 	if e.Failure != "" && e.Kind != engine.Canceled {
 		b := []byte(e.Failure)

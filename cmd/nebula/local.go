@@ -14,6 +14,7 @@ import (
 
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
+	"nebula/internal/history"
 	"nebula/internal/local"
 	"nebula/internal/maintenance"
 )
@@ -30,6 +31,7 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 }
 
 type buildOptions struct {
+	journal          *history.SQLite
 	source           string
 	artifacts        string
 	allowExec        bool
@@ -107,6 +109,20 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 			return errors.New("expected a tree artifact")
 		}
 		return store.Verify(ctx, *ref)
+	}
+	if b.journal != nil {
+		run.VerifyChild = func(ctx context.Context, id string, output json.RawMessage) error {
+			refs, err := b.journal.ChildArtifacts(ctx, id, output)
+			if err != nil {
+				return err
+			}
+			for _, ref := range refs {
+				if err := store.Verify(ctx, ref); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 	}
 	return nil
 }

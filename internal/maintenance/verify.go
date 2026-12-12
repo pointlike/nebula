@@ -133,6 +133,13 @@ func checkInbox(ctx context.Context, tx *sql.Tx) error {
 // private checkpoint. history.Open would install missing schema and Load
 // would retain all private outputs on a separate connection/snapshot.
 func checkJournal(ctx context.Context, tx *sql.Tx, store string) error {
+	children, err := childIndex(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if children.byParent != nil {
+		defer children.byParent.Close()
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT e.run,e.seq,e.body,c.value,c.seq IS NOT NULL,w.seq FROM events e
 		LEFT JOIN checkpoints c USING(run,seq) LEFT JOIN wakeups w ON w.run=e.run
 		ORDER BY e.run,e.seq`)
@@ -156,7 +163,7 @@ func checkJournal(ctx context.Context, tx *sql.Tx, store string) error {
 		if (trace.Status == engine.Waiting) != wake.Valid || wake.Valid && wake.Int64 != int64(len(events)) {
 			return fmt.Errorf("run %q: journal and wakeup index disagree", run)
 		}
-		return nil
+		return children.check(ctx, run, &trace)
 	}
 	for rows.Next() {
 		var id string
@@ -186,12 +193,19 @@ func checkJournal(ctx context.Context, tx *sql.Tx, store string) error {
 		if err := checkCheckpoint(&e, value, handlers, store); err != nil {
 			return fmt.Errorf("run %q event %d: %w", run, seq, err)
 		}
+		children.record(&e)
 		events = append(events, e)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return finish()
+	if err := finish(); err != nil {
+		return err
+	}
+	if children.links != 0 || children.journals != 0 {
+		return errors.New("orphaned child run or request")
+	}
+	return nil
 }
 
 var errCheckpoint = errors.New("invalid or missing recovery checkpoint")
@@ -235,7 +249,7 @@ func checkCheckpoint(e *engine.Event, b []byte, handlers []string, store string)
 		if !json.Valid(result.Output) || result.Invocation <= 0 || int(result.Invocation) > len(handlers) {
 			return errCheckpoint
 		}
-		if store != "" {
+		if store != "" && e.Kind != engine.ChildCompleted {
 			if err := checkOutput(store, handlers[result.Invocation-1], result.Output); err != nil {
 				return err
 			}

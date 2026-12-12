@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strconv"
+	"sync/atomic"
 
 	"nebula/internal/scheduler"
 )
@@ -44,23 +46,29 @@ func (p proposal) release() {
 	p.lease.Release()
 }
 
-// Only SDK requests with scheduling metadata opt an otherwise standalone
-// execution into admission. Ordinary local steps use the FIFO fast path.
-func (s *execution) enableLocal() error {
-	if s.run.Scheduler != nil {
+type localAgent struct {
+	scheduler.Agent
+	next atomic.Uint64
+}
+
+// UseLocalScheduler lets a standalone tree share one placement and admission
+// budget. Copy the configured Run for each child. Standalone runs without
+// children or scheduling metadata still use the FIFO fast path.
+func (r *Run) UseLocalScheduler() error {
+	if r.Scheduler != nil {
 		return nil
 	}
-	local := s.run.grants()
+	local := r.grants()
 	local.ID, local.OS, local.Arch, local.Pool = "local", runtime.GOOS, runtime.GOARCH, "general"
 	local.Handlers = []string{"*"}
 	local.Capacity.CPUMillis = int64(runtime.GOMAXPROCS(0)) * 1000
-	local.MaxConcurrent = s.run.Parallelism
-	s.local = &local
-	s.run.Scheduler = scheduler.New(scheduler.Config{})
-	if err := s.run.Scheduler.Register(*s.local); err != nil {
+	local.MaxConcurrent = r.Parallelism
+	pool := scheduler.New(scheduler.Config{})
+	if err := pool.Register(local); err != nil {
 		return err
 	}
-	return s.run.Scheduler.Begin(s.run.ID, scheduler.Policy{})
+	r.Scheduler, r.local = pool, &localAgent{Agent: local}
+	return nil
 }
 
 // Replay reconstructs the original command bytes (not optional previews).
@@ -95,7 +103,7 @@ func (s *execution) recoverReady(commands []Command) ([]Command, error) {
 	if len(s.recovered) == 0 {
 		return commands, nil
 	}
-	if err := s.enableLocal(); err != nil {
+	if err := s.run.UseLocalScheduler(); err != nil {
 		return nil, err
 	}
 	batch := make([]Command, 0, len(s.positions)+len(commands))
@@ -121,7 +129,17 @@ func (s *execution) recoverReady(commands []Command) ([]Command, error) {
 func (s *execution) enqueue(commands []Command) error {
 	w := s.pool
 	if w.session == nil {
-		session, err := s.run.Scheduler.Open(w.ctx, s.run.ID, w.run.Parallelism)
+		id := s.run.ID
+		if local := s.run.local; local != nil {
+			if id == "" {
+				id = strconv.FormatUint(local.next.Add(1), 10)
+			}
+			if err := s.run.Scheduler.Begin(id, scheduler.Policy{}); err != nil {
+				return err
+			}
+			s.localID = id
+		}
+		session, err := s.run.Scheduler.Open(w.ctx, id, w.run.Parallelism)
 		if err != nil {
 			return err
 		}
@@ -148,7 +166,7 @@ func (s *execution) enqueue(commands []Command) error {
 				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
 			}
 		}
-		if s.local != nil && !s.local.Fits(req.Handler, req.Options) {
+		if s.run.local != nil && !s.run.local.Fits(req.Handler, req.Options) {
 			return fmt.Errorf("invocation %d: local agent cannot satisfy scheduling requirements or resources", cmd.ID)
 		}
 		if scope := s.run.active[n.Parent]; scope != nil && scope.busy == n.ID {

@@ -45,7 +45,7 @@ type conformanceCall struct {
 const conformanceDir = "testdata/conformance"
 
 func TestSimulatorConformance(t *testing.T) {
-	scenarios := []string{"native", "grouped", "failures", "retry", "exhausted", "recovery", "signals"}
+	scenarios := []string{"native", "grouped", "failures", "retry", "exhausted", "recovery", "signals", "children", "settled"}
 	simulated := simulateInNode(t, scenarios)
 	program, err := orchestration.CompileFS(os.DirFS(conformanceDir), "pipeline.ts")
 	if err != nil {
@@ -151,7 +151,7 @@ func runConformance(t *testing.T, program *orchestration.Program, scenario strin
 	got.Error = strings.TrimPrefix(trace.Error, "pipeline failed: ")
 	got.Status, got.ElapsedMs = trace.Status, time.Since(start).Milliseconds()
 	for _, n := range trace.Nodes {
-		if n.Handler == "" && n.Kind != "signal" {
+		if n.Handler == "" && n.Kind != "signal" && n.Kind != "child" {
 			n.Handler = n.Name
 		}
 		got.Trace = append(got.Trace, conformanceNode{n.Invocation, n.Status})

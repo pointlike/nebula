@@ -1,7 +1,7 @@
 // Sobek binds one resolver per VM. Node binds one per simulation.
 import { bindTasks, hooks } from "../../sdk/runtime.ts"
 
-export type Kind = "step" | "pipeline" | "join" | "timer" | "signal"
+export type Kind = "step" | "pipeline" | "child" | "join" | "timer" | "signal"
 export const schedule = Symbol("schedule")
 export const lazy = bindTasks(schedule, createResolver)
 const ready = Promise.resolve()
@@ -10,6 +10,8 @@ type Run<T> = (id: number, values: unknown[]) => Promise<T>
 /** A lazy invocation. Await, return or pass it to another task to demand it.
  * Reusing the same handle shares one invocation within a run. */
 export type Task<T> = PromiseLike<T> & { [schedule](parent: number): Pending<T> }
+/** One branch of a `settled` or `mapSettled` result. Narrow by `status` before reading the value or error. */
+export type Settled<T> = { status: "passed", value: T } | { status: "failed", error: unknown }
 export type Args<I> = [I] extends [void] ? [] : [input: I]
 export type Inputs<A extends unknown[]> = { [K in keyof A]: A[K] | Task<A[K]> }
 export type RecoveryOptions = {
@@ -40,7 +42,7 @@ export function createResolver() {
   }
 
   function lazy<T>(
-    kind: Kind, name: string, inputs: unknown[],
+    kind: Kind, name: string, inputs: readonly unknown[],
     run: Run<T>,
     handler = "",
   ): Task<T> {
@@ -149,5 +151,19 @@ export function all<T extends unknown[]>(tasks: { [K in keyof T]: Task<T[K]> }):
     hooks.__nebulaSettle(id, errors.length ? "failed" : "passed")
     if (errors.length) throw new AggregateError(errors, errors.join("; "))
     return results.map(r => r.status === "fulfilled" ? r.value : undefined) as T
+  })
+}
+
+type Outcomes<T extends readonly Task<unknown>[]> = { -readonly [K in keyof T]: Settled<Awaited<T[K]>> }
+
+/** Lazily demand every task in parallel. Wait for every branch and return
+ * its value or original error in input order, preserving tuple positions. */
+export function settled<const T extends readonly Task<unknown>[]>(tasks: T): Task<Outcomes<T>> {
+  return lazy("join", "settled", tasks, async (id, values) => {
+    const results = await Promise.allSettled(values)
+    hooks.__nebulaSettle(id, "passed")
+    return results.map(r => r.status === "fulfilled"
+      ? { status: "passed", value: r.value }
+      : { status: "failed", error: r.reason }) as Outcomes<T>
   })
 }

@@ -26,6 +26,9 @@ func Pin(ctx context.Context, db *sql.DB, id string, pin bool) error {
 	if tables.inbox {
 		query += ` OR EXISTS(SELECT 1 FROM submissions WHERE run=?1)`
 	}
+	if tables.children {
+		query += ` OR EXISTS(SELECT 1 FROM child_runs WHERE child=?1)`
+	}
 	var exists bool
 	if err := tx.QueryRowContext(ctx, query, id).Scan(&exists); err != nil {
 		return err
@@ -85,7 +88,7 @@ const collectReceipts = `
 // Both planning and commit use the same guards. Coordinator tables may be
 // absent, and the analytics worker creates its projection lazily.
 type historyTables struct {
-	inbox, leases, deliveries, stats bool
+	inbox, leases, deliveries, stats, children bool
 }
 
 func (t *historyTables) load(ctx context.Context, q interface {
@@ -95,8 +98,9 @@ func (t *historyTables) load(ctx context.Context, q interface {
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='submissions'),
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='leases'),
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='trigger_deliveries'),
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='execution_stats')`).
-		Scan(&t.inbox, &t.leases, &t.deliveries, &t.stats)
+		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='execution_stats'),
+		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='child_runs')`).
+		Scan(&t.inbox, &t.leases, &t.deliveries, &t.stats, &t.children)
 }
 
 func (t historyTables) eligible() string {
@@ -166,7 +170,7 @@ func planHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time) (err 
 	if _, err := db.ExecContext(ctx, historyScratch+`
 		CREATE TEMP TABLE prune_terminals(run TEXT PRIMARY KEY,seq INTEGER,ended INTEGER,project TEXT,pipeline TEXT) WITHOUT ROWID;
 		CREATE TEMP TABLE prune_receipts(token TEXT PRIMARY KEY) WITHOUT ROWID;
-		CREATE TEMP TABLE prune_plan(run TEXT PRIMARY KEY,whole INTEGER,logs INTEGER,previews INTEGER) WITHOUT ROWID;`); err != nil {
+		CREATE TEMP TABLE prune_plan(run TEXT PRIMARY KEY,whole INTEGER,logs INTEGER,previews INTEGER,root TEXT) WITHOUT ROWID;`); err != nil {
 		return err
 	}
 	var tables historyTables
@@ -181,8 +185,18 @@ func planHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time) (err 
 		return err
 	}
 
-	// Rank all terminals before excluding protected rows. Missing catalog
-	// identities share one partition. The sort can spill entirely to TEMP.
+	// Rank top-level runs before excluding protected rows. Child fan-out must
+	// not displace unrelated launches from keepLast.
+	var trees bool
+	if tables.children {
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM child_runs)`).Scan(&trees); err != nil {
+			return err
+		}
+	}
+	roots := ""
+	if trees {
+		roots = ` WHERE run NOT IN (SELECT child FROM child_runs)`
+	}
 	rank := "1"
 	if p.Runs > 0 && p.KeepLast > 0 {
 		rank = `row_number() OVER (PARTITION BY project,pipeline ORDER BY ended DESC,run DESC)`
@@ -193,13 +207,23 @@ func planHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time) (err 
 		}
 		return now.Add(-d).UnixMicro()
 	}
-	_, err = db.ExecContext(ctx, `WITH ranked AS (SELECT run,ended,`+rank+` AS n FROM prune_terminals),
+	_, err = db.ExecContext(ctx, `WITH ranked AS (SELECT run,ended,`+rank+` AS n FROM prune_terminals`+roots+`),
 		flags AS (SELECT run,ended,ended<?1 AND n>?2 AS whole FROM ranked)
-		INSERT INTO prune_plan SELECT run,whole,whole OR ended<?3,whole OR ended<?4
+		INSERT INTO prune_plan SELECT run,whole,whole OR ended<?3,whole OR ended<?4,NULL
 		FROM flags WHERE whole OR ended<?3 OR ended<?4`,
 		cutoff(p.Runs), p.KeepLast, cutoff(p.Logs), cutoff(p.Previews))
 	if err != nil {
 		return err
+	}
+	if trees {
+		if _, err := db.ExecContext(ctx, expandTrees, cutoff(p.Runs), cutoff(p.Logs), cutoff(p.Previews)); err != nil {
+			return err
+		}
+		if p.Logs > 0 || p.Previews > 0 {
+			if _, err := db.ExecContext(ctx, skipEmptyTrees); err != nil {
+				return err
+			}
+		}
 	}
 
 	// An indeterminate result can precede a later terminal event (e.g. a
@@ -210,10 +234,10 @@ func planHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time) (err 
 			OR EXISTS (SELECT 1 FROM json_each(CAST(e.body AS TEXT),'$.results')
 				WHERE json_extract(value,'$.failure.kind')='indeterminate')))`
 	filter := `DELETE FROM prune_plan AS p WHERE run>?1 AND run<=?2 AND NOT (
-		(whole OR logs AND EXISTS(SELECT 1 FROM logs WHERE run=p.run)
+		(root IS NOT NULL OR whole OR logs AND EXISTS(SELECT 1 FROM logs WHERE run=p.run)
 		 OR previews AND EXISTS(SELECT 1 FROM previews WHERE run=p.run))
 		AND ` + tables.eligible() + ` AND ` + safeOutcome + `)`
-	return historyPages(ctx, db, planPage, func(after, last string) error {
+	err = historyPages(ctx, db, planPage, func(after, last string) error {
 		if tables.leases {
 			if _, err := db.ExecContext(ctx, collectReceipts, after, last); err != nil {
 				return err
@@ -222,6 +246,11 @@ func planHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time) (err 
 		_, err := db.ExecContext(ctx, filter, after, last, now.UnixMicro())
 		return err
 	})
+	if err != nil || !trees {
+		return err
+	}
+	_, err = db.ExecContext(ctx, excludePartialTrees("prune_plan"))
+	return err
 }
 
 // PruneHistory reports committed row counts (including completed batches on
@@ -237,10 +266,21 @@ func PruneHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time, appl
 	}
 	defer db.ExecContext(context.WithoutCancel(ctx), historyScratch)
 	bounds := planPage
+	var trees bool
 	if apply {
 		bounds = writePage
 		if _, err := db.ExecContext(ctx, `CREATE TEMP TABLE prune_batch AS SELECT * FROM prune_plan LIMIT 0`); err != nil {
 			return total, err
+		}
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM prune_plan WHERE root IS NOT NULL)`).Scan(&trees); err != nil {
+			return total, err
+		}
+		if trees {
+			bounds = treeWritePage
+			if _, err := db.ExecContext(ctx, `CREATE INDEX prune_roots ON prune_plan(coalesce(root,run));
+				CREATE UNIQUE INDEX prune_members ON prune_batch(run)`); err != nil {
+				return total, err
+			}
 		}
 	}
 	err := historyPages(ctx, db, bounds, func(after, last string) error {
@@ -256,7 +296,7 @@ func PruneHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time, appl
 				case <-time.After(2 * time.Millisecond):
 				}
 			}
-			n, err = pruneBatch(ctx, db, after, last, now)
+			n, err = pruneBatch(ctx, db, after, last, now, trees)
 		} else {
 			err = db.QueryRowContext(ctx, `SELECT sum(whole),
 				coalesce(sum(CASE WHEN logs THEN (SELECT count(*) FROM logs WHERE run=p.run) END),0),
@@ -274,7 +314,7 @@ func PruneHistory(ctx context.Context, db *sql.DB, p Policy, now time.Time, appl
 	return total, err
 }
 
-func pruneBatch(ctx context.Context, db *sql.DB, after, last string, now time.Time) (Pruned, error) {
+func pruneBatch(ctx context.Context, db *sql.DB, after, last string, now time.Time, trees bool) (Pruned, error) {
 	var n Pruned
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -285,14 +325,25 @@ func pruneBatch(ctx context.Context, db *sql.DB, after, last string, now time.Ti
 	if err := tables.load(ctx, tx); err != nil {
 		return n, err
 	}
+	key := "p.run"
+	if trees {
+		key = "coalesce(p.root,p.run)"
+	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM prune_batch;
 		INSERT INTO prune_batch SELECT p.* FROM prune_plan p CROSS JOIN prune_terminals t ON t.run=p.run
-		WHERE p.run>?1 AND p.run<=?2 AND CASE WHEN t.seq=0 THEN
-			EXISTS(SELECT 1 FROM launch_failures WHERE run=p.run AND ended=t.ended)
+		WHERE `+key+`>?1 AND `+key+`<=?2 AND CASE t.seq
+			WHEN -1 THEN NOT EXISTS (SELECT 1 FROM events WHERE run=p.run)
+				AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run=p.run)
+			WHEN 0 THEN EXISTS(SELECT 1 FROM launch_failures WHERE run=p.run AND ended=t.ended)
 			ELSE t.seq=(SELECT max(seq) FROM events WHERE run=p.run) END
 		AND `+tables.eligible(), after, last, now.UnixMicro())
 	if err != nil {
 		return n, err
+	}
+	if trees {
+		if _, err := tx.ExecContext(ctx, excludePartialTrees("prune_batch")); err != nil {
+			return n, err
+		}
 	}
 	const whole = `SELECT run FROM prune_batch WHERE whole`
 	for _, step := range []struct {
@@ -312,6 +363,11 @@ func pruneBatch(ctx context.Context, db *sql.DB, after, last string, now time.Ti
 		}
 	}
 	if n.Runs > 0 {
+		if trees {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM child_runs WHERE parent IN (`+whole+`)`); err != nil {
+				return n, err
+			}
+		}
 		remove := []string{"activity", "signals", "run_endings", "pipeline_runs", "launch_failures", "checkpoints", "run_objects", "events"}
 		if tables.stats {
 			remove = append(remove, "execution_stats")

@@ -15,6 +15,19 @@ func (c *coordinator) executionIdentity(id string, p *access.Policy, a admission
 	if !a.fresh {
 		return c.ledger.Access.Run(c.ctx, id)
 	}
+	if a.parent != "" {
+		// Inherit the exact revision and principals. Never resolve a new
+		// service-account binding based on a user-supplied pipeline name.
+		who, err := c.ledger.Access.Run(c.ctx, a.parent)
+		if err != nil {
+			return access.Run{}, err
+		}
+		if !p.Executable(who) {
+			return access.Run{}, access.ErrDenied
+		}
+		who.Origin = "child:" + a.parent
+		return who, nil
+	}
 	actor := a.caller.Name
 	origin := "submission"
 	if a.launch != nil && a.launch.Delivery != nil {
@@ -149,5 +162,9 @@ func (h *authorizedHistory) Append(ctx context.Context, id string, version int, 
 			}
 		}
 	}
-	return h.History.Append(ctx, id, version, e)
+	err := h.History.Append(ctx, id, version, e)
+	if err == nil && len(e.Children) != 0 {
+		h.c.notifyWake()
+	}
+	return err
 }

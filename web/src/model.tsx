@@ -1,6 +1,6 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
-  Ban, Check, Circle, CircleHelp, Clock3, ClockAlert, Copy, Folder, GitMerge, LoaderCircle, Package, Radio,
+  Ban, Check, Circle, CircleHelp, Clock3, ClockAlert, Copy, Folder, GitFork, GitMerge, LoaderCircle, Package, Radio,
   SquareFunction, Terminal, Workflow, X,
 } from "lucide-solid"
 import { checkSession } from "./session"
@@ -34,6 +34,7 @@ export type Step = Times & {
   usage?: Usage
   failure?: Failure; deadline?: number; history?: Attempt[]; retry?: { attempts: number }
   signalKey?: string; signalStatus?: "received" | "timeout"
+  childId?: string
   cache?: { status: string; key?: string; reason?: string }
 }
 export type Values = { inputHash: string; outputHash?: string; input?: unknown; output?: unknown; size?: number }
@@ -46,6 +47,9 @@ export type Detail = Times & {
 export type Log = { id: number; attempt?: number; at: number; stream: string; text: string }
 export type Artifact = { kind: "tree"; digest: string; size: number }
 export type Selection = { run: Times; nodes: Step[]; selected?: number; select: (id: number) => void; now: number }
+
+export const runHref = (id: string, invocation?: number) =>
+  `#${encodeURIComponent(id)}` + (invocation ? `?invocation=${invocation}` : "")
 
 export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options)
@@ -130,6 +134,10 @@ export function UsageDisclosure(p: { usage: Usage; summary: string; open?: boole
 
 export const dateTime = (us: number) => new Date(us / 1000).toLocaleString()
 export const time = (us: number) => new Date(us / 1000).toLocaleTimeString("en-GB")
+// A child-only wait has no clock deadline. Its wake time can be a sentinel.
+const noDeadline = Date.UTC(9999, 0, 1) * 1000
+export const deadline = (us?: number) => us != null && us > 0 && us < noDeadline ? us : undefined
+
 export function label(status: string) {
   if (status === "ready" || status === "dispatched") return "Queued"
   if (status === "unknown") return "Outcome unknown"
@@ -153,19 +161,21 @@ export function scheduleKind(attempt: Attempt | Step) {
 export const recoveryCount = (n: number) => `${n} ${n === 1 ? "recovery" : "recoveries"}`
 
 export function stepNote(node: Step, run: Times) {
+  if (node.kind === "child") return `Child · ${label(node.status)}`
   if (node.kind === "signal") return `Signal · ${label(stepStatus(node, run))}`
   if (stepStatus(node, run) === "unknown" || node.failure?.kind === "indeterminate") return label("unknown")
   if (node.recoveries) return recoveryCount(node.recoveries)
 }
 
 export function stepTitle(node: Step, run: Times) {
+  if (node.kind === "child") return `${node.name} · Child run · ${label(node.status)}` + (node.childId ? `\n${node.childId}` : "")
   const note = stepNote(node, run)
   if (node.kind !== "signal") {
     const status = label(stepStatus(node, run))
     return `${node.name} · ${status}` + (note && note !== status ? ` · ${note}` : "")
   }
-  return `${node.name} · ${note}\nKey: ${node.signalKey ?? "—"}` +
-    (node.deadline ? `\nDeadline: ${dateTime(node.deadline)}` : "")
+  const at = deadline(node.deadline)
+  return `${node.name} · ${note}\nKey: ${node.signalKey ?? "—"}` + (at ? `\nDeadline: ${dateTime(at)}` : "")
 }
 
 export function Status(p: { value: string; badge?: boolean }) {
@@ -184,7 +194,7 @@ export function Status(p: { value: string; badge?: boolean }) {
 }
 
 export function stepType(node: Step) {
-  if (node.kind === "signal") return "signal"
+  if (node.kind === "signal" || node.kind === "child") return node.kind
   if (node.handler === "workspace.exec") return "exec"
   if (node.handler === "workspace.snapshot") return "snapshot"
   return node.handler || node.name
@@ -194,6 +204,7 @@ export function StepIcon(p: { node: Step }) {
   const target = () => stepType(p.node)
   return <span class="step-icon" data-type={target()}>
     <Switch fallback={<SquareFunction />}>
+      <Match when={p.node.kind === "child"}><GitFork /></Match>
       <Match when={p.node.kind === "signal"}><Radio /></Match>
       <Match when={p.node.kind === "timer"}><Clock3 /></Match>
       <Match when={p.node.kind === "join"}><GitMerge /></Match>

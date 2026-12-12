@@ -15,14 +15,15 @@ import (
 // Workers see just the ready physical attempts.
 type execution struct {
 	*journal
-	run          Run
-	pool         *workers
-	local        *scheduler.Agent
-	pending      map[ID]Command
-	recovered    []Command
-	positions    map[ID]int
-	retries      map[ID]Command // only opt-in commands, reconstructed by replay
-	signalPollAt int64
+	run       Run
+	pool      *workers
+	localID   string // scheduler session only; anonymous handlers stay anonymous
+	pending   map[ID]Command
+	recovered []Command
+	positions map[ID]int
+	retries   map[ID]Command // only opt-in commands, reconstructed by replay
+	children  []ChildRequest // original commands, reconstructed by replay
+	pollAt    int64
 }
 
 func (s *execution) dispatch(ctx context.Context, commands []Command, event *Event) ([]Command, error) {
@@ -30,15 +31,18 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 	// journal batch for every turn. Both paths use the same trace checks.
 	event.Kind = Dispatched
 	// Leave the common steps-only slice intact.
-	if waits := len(event.Timers) + len(event.Signals); waits != 0 {
+	if waits := event.waitCount(); waits != 0 {
 		steps := make([]Command, 0, len(commands)-waits)
 		for _, cmd := range commands {
-			kind := invocation(s.trace.Nodes, event.Invocations, cmd.ID).Kind
-			if kind != "timer" && kind != "signal" {
+			if !invocation(s.trace.Nodes, event.Invocations, cmd.ID).isWait() {
 				steps = append(steps, cmd)
 			}
 		}
 		commands = steps
+		if len(event.Children) != 0 {
+			s.children = append(s.children, event.Children...)
+			s.pollAt = 0
+		}
 	}
 	if s.replaying() {
 		if s.past[s.version].Kind == Ready {
@@ -48,7 +52,7 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 		if s.run.Scheduler == nil {
 			for _, cmd := range commands {
 				if cmd.Options != nil || len(s.recovered) != 0 {
-					if err := s.enableLocal(); err != nil {
+					if err := s.run.UseLocalScheduler(); err != nil {
 						return nil, err
 					}
 					break
@@ -81,15 +85,21 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 		}
 	}
 	if s.store == nil {
-		for _, timer := range event.Timers {
-			if err := s.trace.schedule(timer, event.At); err != nil {
-				return nil, err
-			}
+		if event.waitCount() != 0 {
+			return commands, s.trace.registerWaits(event)
 		}
 		return commands, nil
 	}
 	replay := s.replaying()
 	if err := s.commit(ctx, *event); err != nil {
+		if errors.Is(err, ErrCanceled) {
+			// Dispatch lost the cancellation fence. No attempt from
+			// this batch was authorized; drain only earlier dispatches.
+			if event.Kind == Dispatched {
+				s.trace.pending -= len(commands)
+			}
+			return nil, s.cancelClaim(ctx, err)
+		}
 		return nil, err
 	}
 	if replay {
@@ -179,7 +189,7 @@ func (s *execution) fire(ctx context.Context, timer Timer) ([]Command, []Result,
 		} else {
 			handler := s.trace.Nodes[cmd.ID-1].target()
 			if s.run.Scheduler == nil && (cmd.Options != nil || s.run.ContainerOnly && scheduler.SupportsEnvironment(handler)) {
-				if err := s.enableLocal(); err != nil {
+				if err := s.run.UseLocalScheduler(); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -217,6 +227,8 @@ func (s *execution) replay(ctx context.Context) ([]Result, error) {
 			err = s.commit(ctx, Event{Kind: Waiting, WakeAt: s.trace.deadline()})
 		case Signaled:
 			results, err = s.deliverSignal(ctx, s.past[s.version].Signal)
+		case ChildCompleted:
+			results, err = s.deliverChildren(ctx, s.past[s.version].Results)
 		case Fired:
 			if len(s.trace.timers) == 0 {
 				return nil, ErrDiverged
@@ -284,7 +296,7 @@ func (s *execution) await(ctx context.Context, commands []Command) ([]Result, er
 		// A receipt won the writer lock between polling and claiming.
 		// Only the choice of wake is stale, never resubmit physical work.
 		if errors.Is(err, ErrSignalChanged) {
-			s.signalPollAt = 0
+			s.pollAt = 0
 			continue
 		}
 		if err != nil || len(results) != 0 {
@@ -361,6 +373,18 @@ func (s *execution) submit(ctx context.Context, commands []Command) error {
 	return nil
 }
 
+// A read failure alone leaves the wait recoverable. If attempts are
+// outstanding, stop and journal their outcomes before releasing ownership.
+func (s *execution) checkPoll(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return s.cancel(ctx, s.pool.drain())
+	}
+	if err != nil && s.trace.pending != 0 {
+		return s.reject(ctx, err)
+	}
+	return err
+}
+
 func (s *execution) live(ctx context.Context, commands []Command) ([]Result, error) {
 	if s.run.Scheduler == nil && len(commands) == 1 && s.trace.pending == 1 && !s.trace.hasWaits() {
 		cmd := commands[0]
@@ -377,14 +401,15 @@ func (s *execution) live(ctx context.Context, commands []Command) ([]Result, err
 	}
 	deadline := s.trace.deadline()
 	alarm := deadline
+	poll := len(s.trace.signals) != 0 || s.trace.children != 0
 	// Select between the worker queue and the clock even for overdue
 	// timers: a stream of zero-delay sleeps must not starve completions.
 	if s.trace.pending != 0 {
-		if len(s.trace.signals) != 0 {
-			if s.signalPollAt == 0 {
-				s.signalPollAt = time.Now().UnixMicro()
+		if poll {
+			if s.pollAt == 0 {
+				s.pollAt = time.Now().UnixMicro()
 			}
-			alarm = min(deadline, s.signalPollAt)
+			alarm = min(deadline, s.pollAt)
 		}
 		results, err := s.take(ctx, alarm)
 		if err != nil && (s.trace.Status != "running" || !errors.Is(err, ctx.Err())) {
@@ -401,25 +426,49 @@ func (s *execution) live(ctx context.Context, commands []Command) ([]Result, err
 		}
 	}
 	now := time.Now()
-	if s.trace.pending != 0 && now.UnixMicro() < alarm {
+	if s.trace.pending != 0 && (!poll || s.pollAt != 0) && now.UnixMicro() < alarm {
 		return nil, nil
 	}
-	if len(s.trace.signals) != 0 {
-		results, err := s.pollSignal(ctx, now.UnixMicro())
-		if err != nil || len(results) != 0 {
-			return results, err
+	if poll {
+		s.pollAt = 0
+		if len(s.trace.signals) != 0 {
+			results, err := s.pollSignal(ctx, now.UnixMicro())
+			if err != nil || len(results) != 0 {
+				return results, err
+			}
+		}
+		if s.trace.children != 0 {
+			results, err := s.pollChildren(ctx)
+			if err != nil || len(results) != 0 {
+				return results, err
+			}
+		}
+		// Poll external stores while workers are in flight. An in-memory
+		// supervisor can notify us directly when a child returns.
+		switch {
+		case s.store != nil:
+			s.pollAt = now.Add(100 * time.Millisecond).UnixMicro()
+		case s.run.ChildrenReady != nil && len(s.trace.signals) == 0:
+			s.pollAt = deadline
+		default:
+			s.pollAt = now.Add(5 * time.Millisecond).UnixMicro()
 		}
 	}
-	if delay := time.UnixMicro(deadline).Sub(now); delay > 0 {
+	if delay := time.UnixMicro(deadline).Sub(now); delay > 0 || len(s.trace.timers) == 0 {
 		if s.trace.pending != 0 {
 			return nil, nil
 		}
 		if s.store != nil {
 			return nil, s.suspend(ctx, deadline)
 		}
+		if poll {
+			delay = min(delay, time.UnixMicro(s.pollAt).Sub(now))
+		}
 		alarm := time.NewTimer(delay)
 		select {
 		case <-alarm.C:
+		case <-s.run.ChildrenReady:
+			alarm.Stop()
 		case <-ctx.Done():
 			alarm.Stop()
 		}

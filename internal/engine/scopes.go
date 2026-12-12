@@ -86,6 +86,9 @@ func (s *execution) checkResume(settled []Settlement) error {
 	if len(s.trace.signals) != 0 && s.run.Signals == nil {
 		return errSignalReader
 	}
+	if s.trace.children != 0 && s.run.Children == nil {
+		return errChildRunner
+	}
 	nodes := s.trace.Nodes
 	closed := settledIDs(settled)
 	for i := range nodes {

@@ -17,6 +17,7 @@ export type Host = {
   retry: (id: number, policy: Retry) => void
   schedule: (id: number, options: string) => void
   request: (id: number, input: string, arity: number, recovery: RecoveryPolicy) => Promise<string>
+  child: (id: number, pipeline: Function, args: unknown[]) => Promise<unknown>
 }
 
 export const runtime: { current: () => Host | undefined } = {
@@ -41,6 +42,14 @@ export const hooks = {
     current().retry(id, { attempts, delayMs, maxDelayMs, exponential })
   },
   get __nebulaRequest() { return current().request },
+  get __nebulaChild() { return current().child },
+}
+
+// Only Sobek assigns wire ordinals. The simulator passes the callable
+// itself, without keeping test declarations alive between simulations.
+export const pipelines = new WeakMap<Function, { name: string, target?: number }>()
+export function registerPipeline(pipeline: Function, name: string) {
+  if (!runtime.current()) pipelines.set(pipeline, { name })
 }
 
 // Reusable pipeline arguments are copied per simulation. Declarations may
@@ -66,7 +75,7 @@ function copyArgument(value: object): unknown {
 // in each run. All consumers in that run get the same native SDK task.
 export function bindTasks(schedule: typeof key, _create: typeof createResolver): Host["resolve"] {
   return function lazy<T>(
-    kind: Kind, name: string, inputs: unknown[],
+    kind: Kind, name: string, inputs: readonly unknown[],
     execute: (id: number, values: unknown[]) => Promise<T>, handler?: string,
   ): Task<T> {
     const reusable = kind === "pipeline" && !runtime.current()

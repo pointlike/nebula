@@ -48,12 +48,23 @@ var eventsSource string
 
 const eventsModule = "@nebula/sdk/events"
 
+// Only child-enabled bundles supply the declaration table. Its one-based
+// positions are stable across VMs; callers look up targets by identity.
+const embeddedRuntime = `
+	export const hooks = globalThis
+	export const bindTasks = (_, create) => create()
+
+	export const pipelines = typeof __nebulaEntries === "undefined" ? undefined : new Map()
+	export const registerPipeline = pipelines && ((invoke, name) => {
+		if (__nebulaEntries) pipelines.set(invoke, { name, target: __nebulaEntries.push(invoke) })
+	})`
+
 // The public entry points share a single resolver, including its private
 // scheduling symbol. The Node adapter is replaced at the module boundary.
 var sdkModules = map[string]string{
 	"@nebula/sdk": `
-		export { all } from "./sdk.ts"
-		export { pipeline, map } from "./scheduling.ts"
+		export { all, settled } from "./sdk.ts"
+		export { pipeline, child, map, mapSettled } from "./scheduling.ts"
 		export { defineStep as step, sleep } from "./durable.ts"
 		export { input } from "./inputs.ts"
 		export { environment } from "./environment.ts"`,
@@ -69,7 +80,7 @@ var sdkModules = map[string]string{
 	"./durable.ts":         durableSource,
 	"./workspace.ts":       workspaceSource,
 	"./sdk.ts":             sdkSource,
-	"../../sdk/runtime.ts": `export const hooks = globalThis; export const bindTasks = (_, create) => create()`,
+	"../../sdk/runtime.ts": embeddedRuntime,
 }
 
 type moduleLoader struct {

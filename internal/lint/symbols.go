@@ -39,7 +39,7 @@ func (v symbol) member(key string) symbol {
 			return symbol{kind: stepFactory}
 		case "pipeline":
 			return symbol{kind: taskFactory}
-		case "sleep", "all":
+		case "sleep", "child", "all", "settled":
 			return symbol{kind: taskFunc}
 		}
 	case "@nebula/sdk/events":

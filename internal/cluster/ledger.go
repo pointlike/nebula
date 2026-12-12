@@ -200,6 +200,13 @@ func (l *Ledger) Submit(ctx context.Context, run, profile string, data []byte, p
 }
 
 func (l *Ledger) SubmitAs(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch, who access.Run) error {
+	if engine.IsChildID(run) {
+		return errors.New("child run IDs are reserved")
+	}
+	return l.submit(ctx, run, profile, data, priority, launch, who, "")
+}
+
+func (l *Ledger) submit(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch, who access.Run, parent string) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -215,7 +222,11 @@ func (l *Ledger) SubmitAs(ctx context.Context, run, profile string, data []byte,
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errors.New("run ID already exists")
 	}
-	if launch != nil {
+	if parent != "" {
+		if err := recordChild(ctx, tx, parent, run, profile, who); err != nil {
+			return err
+		}
+	} else if launch != nil {
 		if err := launch.Record(ctx, tx, run); err != nil {
 			return err
 		}
@@ -292,9 +303,13 @@ func (l *Ledger) Interrupted(ctx context.Context, profile, id string, version in
 func (l *Ledger) Saved(ctx context.Context, profile string) ([]Saved, error) {
 	// Sleepers stay in the inbox for crash recovery after a firing, but
 	// thousands of their pinned bundles need not be read on startup.
+	// A child may have been canceled or rejected before Started, just
+	// before the owner could remove its submission. Only cleanup is due.
 	rows, err := l.db.QueryContext(ctx, `SELECT run,payload,priority,
 		coalesce((SELECT json_extract(CAST(body AS TEXT),'$.kind') FROM events e
-			WHERE e.run=s.run ORDER BY seq DESC LIMIT 1),'')
+			WHERE e.run=s.run ORDER BY seq DESC LIMIT 1),
+			(SELECT CASE status WHEN 'canceled' THEN 'canceled' ELSE 'finished' END
+				FROM child_runs WHERE child=s.run AND ended<>0),'')
 		FROM submissions s WHERE profile=? AND NOT EXISTS
 		(SELECT 1 FROM wakeups w WHERE w.run=s.run) ORDER BY created,run`, profile)
 	if err != nil {

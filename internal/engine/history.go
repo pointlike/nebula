@@ -44,6 +44,10 @@ type Invocation struct {
 // Named operations may share a handler, for example two build variants.
 func (v Invocation) target() string { return cmp.Or(v.Handler, v.Name) }
 
+func (v *Invocation) isWait() bool {
+	return v.Kind == "timer" || v.Kind == "signal" || v.Kind == "child"
+}
+
 // An attempt identifies physical work, distinct from its logical invocation.
 type Attempt struct {
 	Options    *scheduler.Options `json:"options,omitempty"`
@@ -101,16 +105,18 @@ type Event struct {
 	Timers         []Timer           `json:"timers,omitempty"`
 	Signals        []SignalWait      `json:"signals,omitempty"`
 	Signal         *SignalResolution `json:"signal,omitempty"`
+	Children       []ChildRequest    `json:"children,omitempty"`
 	WakeAt         int64             `json:"wakeAt,omitempty"`
 	// Adapter data is private and is never part of the journal.
-	Input      json.RawMessage `json:"-"`
-	ResumeKey  string          `json:"-"`
-	ResumeData []byte          `json:"-"`
-	Private    bool            `json:"-"`
-	Attempts   []Attempt       `json:"attempts,omitempty"`
-	// Completed contains one ordered delivery, possibly extended by Joined
-	// receipts. Terminal events may contain undelivered outcomes collected
-	// while stopping the remaining workers.
+	Input       json.RawMessage `json:"-"`
+	ChildOutput json.RawMessage `json:"-"`
+	ResumeKey   string          `json:"-"`
+	ResumeData  []byte          `json:"-"`
+	Private     bool            `json:"-"`
+	Attempts    []Attempt       `json:"attempts,omitempty"`
+	// Completed and ChildCompleted carry ordered deliveries, possibly
+	// extended by Joined receipts. Terminal events may contain undelivered
+	// outcomes collected while stopping the remaining workers.
 	Results     []Result `json:"results,omitempty"`
 	OutputHash  string   `json:"outputHash,omitempty"`
 	FailureHash string   `json:"failureHash,omitempty"`
@@ -119,17 +125,18 @@ type Event struct {
 }
 
 const (
-	Started    = "started"
-	Ready      = "ready"
-	Authorized = "authorized"
-	Dispatched = "dispatched"
-	Advanced   = "advanced"
-	Completed  = "completed"
-	Waiting    = "waiting"
-	Fired      = "fired"
-	Signaled   = "signaled"
-	Finished   = "finished"
-	Canceled   = "canceled"
+	Started        = "started"
+	Ready          = "ready"
+	Authorized     = "authorized"
+	Dispatched     = "dispatched"
+	Advanced       = "advanced"
+	Completed      = "completed"
+	ChildCompleted = "child_completed"
+	Waiting        = "waiting"
+	Fired          = "fired"
+	Signaled       = "signaled"
+	Finished       = "finished"
+	Canceled       = "canceled"
 )
 
 // A replay consumes the existing prefix without writing it again. Only the
@@ -180,6 +187,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 		if want.Kind != event.Kind || want.Definition != event.Definition || want.Joined != event.Joined ||
 			want.Queued != event.Queued || !slices.Equal(want.Authorizations, event.Authorizations) ||
 			want.WakeAt != event.WakeAt || !slices.Equal(want.Timers, event.Timers) || !slices.Equal(want.Signals, event.Signals) ||
+			!slices.EqualFunc(want.Children, event.Children, sameChild) ||
 			want.OutputHash != event.OutputHash || want.Failure != event.Failure ||
 			!slices.EqualFunc(want.Attempts, event.Attempts, sameAttempt) || !slices.Equal(want.Settled, event.Settled) ||
 			!slices.EqualFunc(want.Observations, event.Observations, sameObservation) ||
@@ -190,7 +198,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 	} else if j.store != nil && event.At == 0 {
 		event.At = time.Now().UnixMicro()
 	}
-	claim := j.store != nil && !j.replaying() && (event.Kind == Fired || event.Kind == Signaled)
+	claim := j.store != nil && !j.replaying() && event.isWake()
 	if claim {
 		if err := j.trace.checkWake(event); err != nil {
 			return err
@@ -200,7 +208,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 	}
 	// A terminal failure may also contain successful, undelivered results
 	// from siblings drained by the scheduler. Verify those on replay too.
-	if j.replaying() && j.verify != nil {
+	if j.replaying() && j.verify != nil && event.Kind != ChildCompleted {
 		for _, result := range event.Results {
 			if result.Error != "" {
 				continue
@@ -220,9 +228,11 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 			defer stop()
 		}
 		event.Private = j.private
-		for i := range event.Results {
-			r := &event.Results[i]
-			r.Handler = j.trace.Nodes[r.Invocation-1].target()
+		if event.Kind != ChildCompleted {
+			for i := range event.Results {
+				r := &event.Results[i]
+				r.Handler = j.trace.Nodes[r.Invocation-1].target()
+			}
 		}
 		if err := j.store.Append(ctx, j.id, j.version, event); err != nil {
 			return fmt.Errorf("record %s for run %q: %w", event.Kind, j.id, err)
@@ -303,6 +313,7 @@ func (j *journal) finish(ctx context.Context, turn Turn, failure, cleanup error,
 		}
 	} else if j.store != nil {
 		event.OutputHash = digest(turn.Output)
+		event.ChildOutput = turn.Output
 	}
 	if err := j.commit(ctx, event); err != nil {
 		return nil, err

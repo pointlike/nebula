@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"time"
 
@@ -128,6 +129,7 @@ type Run struct {
 	Locality         func(handler string, input json.RawMessage) string
 	Reconcile        Reconcile
 	Scheduler        *scheduler.Scheduler
+	local            *localAgent
 	Offer            func(context.Context, Assignment) (Reservation, error)
 	CloseRemoteScope func(agent, run string, scope ID) error
 	ApplyPolicy      func(string) error
@@ -137,7 +139,14 @@ type Run struct {
 	Input            json.RawMessage // transient adapter input for the start commit
 	History          History
 	Signals          SignalReader // Defaults to History if it implements SignalReader.
-	Resume           bool
+	ChildDepth       int          // Root runs are at depth zero.
+	// Children starts or checks outstanding children without waiting for
+	// completion. Return the ready subset in delivery order, or none.
+	// The requests and their inputs are read-only.
+	// A child failure is a Result; an error means the check itself failed.
+	Children      func(ctx context.Context, pending []ChildRequest) ([]Result, error)
+	ChildrenReady <-chan struct{} // optional wake hint; Children owns delivery
+	Resume        bool
 	// ExpectedVersion pins an automatic wake to a specific waiting prefix.
 	ExpectedVersion int
 	// ResumeKey routes a suspension to a matching host. ResumeData holds
@@ -153,7 +162,11 @@ type Run struct {
 	Observe     func(Observation)
 	// Verify checks recorded results that reference external state before replay.
 	Verify func(context.Context, string, json.RawMessage) error
+	// VerifyChild checks returned references by child ID, never by handler name.
+	VerifyChild func(context.Context, string, json.RawMessage) error
 }
+
+var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func digest(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -183,6 +196,9 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 	defer func() {
 		if s.pool != nil {
 			s.pool.stop()
+		}
+		if s.localID != "" {
+			s.run.Scheduler.End(s.localID)
 		}
 	}()
 	var results []Result
@@ -288,26 +304,37 @@ func (s *execution) validate(ctx context.Context, turn *Turn, batch *Event) erro
 				environments = true
 			}
 		}
-		if step.Kind == "timer" || step.Kind == "signal" {
+		if step.isWait() {
 			if batch.At == 0 {
 				batch.At = s.timestamp()
 			}
-			if step.Kind == "timer" {
+			switch step.Kind {
+			case "timer":
 				var delay int64
 				if err := json.Unmarshal(cmd.Input, &delay); err != nil || delay < 0 || delay > maxDelayMs {
 					return fmt.Errorf("invalid sleep duration for invocation %d", cmd.ID)
 				}
 				batch.Timers = append(batch.Timers, Timer{cmd.ID, batch.At + 1000*delay})
-				continue
+			case "signal":
+				wait, err := r.signalWait(cmd, step.Name, batch.At)
+				if err != nil {
+					return fmt.Errorf("invocation %d: %w", cmd.ID, err)
+				}
+				if err := keys.add(wait, j.trace.bindings().signalKeys); err != nil {
+					return err
+				}
+				batch.Signals = append(batch.Signals, wait)
+			case "child":
+				if r.ChildDepth < 0 || r.ChildDepth >= MaxChildDepth {
+					return fmt.Errorf("invocation %d: maximum child depth of %d exceeded", cmd.ID, MaxChildDepth)
+				}
+				if cmd.Options != nil || cmd.Retry != nil || cmd.Recovery != "" {
+					return fmt.Errorf("invocation %d: child runs do not support step scheduling, retries or recovery", cmd.ID)
+				}
+				batch.Children = append(batch.Children, ChildRequest{
+					Invocation: cmd.ID, ID: ChildID(r.ID, cmd.ID), Name: step.Name, InputHash: digest(cmd.Input), Input: cmd.Input,
+				})
 			}
-			wait, err := r.signalWait(cmd, step.Name, batch.At)
-			if err != nil {
-				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
-			}
-			if err := keys.add(wait, j.trace.bindings().signalKeys); err != nil {
-				return err
-			}
-			batch.Signals = append(batch.Signals, wait)
 			continue
 		}
 		if replay {
@@ -347,6 +374,9 @@ func (s *execution) validate(ctx context.Context, turn *Turn, batch *Event) erro
 		if !replay && r.Signals == nil {
 			return errSignalReader
 		}
+	}
+	if len(batch.Children) != 0 && !replay && r.Children == nil {
+		return errChildRunner
 	}
 	if environments {
 		// Resolve only after validating the whole turn, including handlers.

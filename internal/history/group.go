@@ -10,15 +10,35 @@ import (
 )
 
 type appendRequest struct {
-	ctx     context.Context
-	id      string
-	version int
-	event   engine.Event
-	insert  string
-	body    []byte
-	refs    []string
-	exports []artifact.Ref
-	values  payloads
+	ctx            context.Context
+	id             string
+	version        int
+	event          engine.Event
+	insert         string
+	body           []byte
+	refs           []string
+	exports        []artifact.Ref
+	values         payloads
+	childStartHash string
+	cancel         *cancellation
+}
+
+func (s *SQLite) write(r *appendRequest) error {
+	if s.appends.TryLock() {
+		defer s.appends.Unlock()
+		return s.appendOne(r)
+	}
+	size := len(r.body) + len(r.values.checkpoint) + len(r.values.preview) + len(r.event.ChildOutput)
+	for _, c := range r.event.Children {
+		size += len(c.Input)
+	}
+	if r.event.Kind == engine.Waiting {
+		size += len(r.event.ResumeData)
+	}
+	if len(r.refs) > 0 {
+		size += len(r.refs) * (len(r.id) + len(r.refs[0]))
+	}
+	return s.appends.Join(r.ctx, *r, size, s.commitGroup)
 }
 
 func (s *SQLite) commitGroup(group []*groupcommit.Request[appendRequest]) error {

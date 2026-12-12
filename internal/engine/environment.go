@@ -24,7 +24,7 @@ func (s *execution) pinEnvironments(ctx context.Context, turn *Turn) error {
 	for i := range turn.Commands {
 		cmd := &turn.Commands[i]
 		step := invocation(s.trace.Nodes, turn.Invocations, cmd.ID)
-		if step.Kind == "timer" || step.Kind == "signal" {
+		if step.isWait() {
 			waits++ // Waits have no entries in the recorded attempt list.
 			continue
 		}

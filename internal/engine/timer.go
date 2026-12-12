@@ -55,7 +55,7 @@ type Timer struct {
 	Deadline   int64 `json:"deadline"` // Unix microseconds
 }
 
-// WaitingError is a successful suspension until a signal or the next deadline.
+// WaitingError is a successful suspension until a child, signal or deadline.
 type WaitingError struct {
 	WakeAt int64 `json:"wakeAt"`
 }
@@ -84,7 +84,7 @@ func (q *timers) Pop() any {
 	return item
 }
 
-func (t *Trace) hasWaits() bool { return len(t.timers) != 0 || len(t.signals) != 0 }
+func (t *Trace) hasWaits() bool { return len(t.timers) != 0 || len(t.signals) != 0 || t.children != 0 }
 
 func (n *Node) endWait(at int64) {
 	n.EndedAt, n.DurationUs = at, max(0, at-n.StartedAt)
@@ -96,6 +96,9 @@ func (t *Trace) deadline() int64 {
 	}
 	if len(t.timers) != 0 {
 		return t.timers[0].Deadline
+	}
+	if t.children != 0 {
+		return ChildWake
 	}
 	return 0
 }

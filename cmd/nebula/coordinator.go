@@ -39,6 +39,7 @@ type coordinator struct {
 	cfg       serverConfig
 	mu        sync.Mutex
 	live      map[string]*running
+	attached  map[string]chan reply // HTTP clients awaiting a root result across child-only suspensions
 	groups    map[string][]*running
 	admitting []*running // submissions whose root policy is still unknown
 	wg        sync.WaitGroup
@@ -47,6 +48,7 @@ type coordinator struct {
 
 type running struct {
 	who      access.Run
+	resume   bool
 	ID       string `json:"id"`
 	Queue    string `json:"queue"`
 	Priority string `json:"priority"`
@@ -67,9 +69,12 @@ type admission struct {
 	caller  access.Principal
 	link    string
 	fresh   bool
+	attach  bool
 	resume  bool
 	version int
 	launch  *catalog.Launch
+	parent  string
+	compile func() (*orchestration.Program, error)
 }
 
 var errCapacity = errors.New("active run admission limit reached")
@@ -85,6 +90,10 @@ func (c *coordinator) launch(id string, s orchestration.Snapshot, a admission) (
 func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admission) (<-chan reply, error) {
 	if id == "" || len(id) > 256 || s.Timeout <= 0 || s.Jobs < 0 || !json.Valid([]byte(s.Input)) {
 		return nil, errors.New("invalid submission")
+	}
+	if s.ChildDepth < 0 || s.ChildDepth > engine.MaxChildDepth || engine.IsChildID(id) != (s.ChildDepth > 0) ||
+		a.fresh && (a.parent != "") != (s.ChildDepth > 0) {
+		return nil, errors.New("child runs can only be started by their parent")
 	}
 	if c.ctx.Err() != nil {
 		return nil, c.ctx.Err()
@@ -107,7 +116,9 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	}
 	if a.fresh {
 		data, err := json.Marshal(s)
-		if err == nil {
+		if err == nil && a.parent != "" {
+			err = c.ledger.SubmitChild(c.ctx, a.parent, id, c.profile.ResumeKey, data, who)
+		} else if err == nil {
 			err = c.ledger.SubmitAs(c.ctx, id, c.profile.ResumeKey, data, s.Priority, a.launch, who)
 		}
 		if err != nil {
@@ -116,7 +127,7 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 		}
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, min(c.timeout, s.Timeout))
-	r := &running{ID: id, who: who, Queue: s.Queue, Priority: s.Priority, Status: "running", open: make(chan struct{}), cancel: cancel}
+	r := &running{ID: id, who: who, resume: a.resume, Queue: s.Queue, Priority: s.Priority, Status: "running", open: make(chan struct{}), cancel: cancel}
 	if len(a.link) == 55 {
 		r.link = a.link
 	}
@@ -126,15 +137,22 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	}
 	c.admitting = append(c.admitting, r)
 	c.live[id] = r
-	done := make(chan reply, 1)
+	var done chan reply
+	if a.attach {
+		done = make(chan reply, 1)
+		if c.attached == nil {
+			c.attached = make(map[string]chan reply)
+		}
+		c.attached[id] = done
+	}
 	c.wg.Go(func() {
 		defer cancel()
-		res := c.execute(ctx, r, s, a.resume, a.version)
+		res := c.execute(ctx, r, s, a)
 		if a.resume && a.version == 0 {
 			c.hub.EndRecovery(id)
 		}
 		res.err = c.finish(ctx, r, res.err)
-		done <- res
+		c.respond(id, res)
 	})
 	return done, nil
 }
@@ -235,6 +253,21 @@ func (c *coordinator) policy(ctx context.Context, r *running, raw string) error 
 		return nil
 	}
 	queue := c.groups[opts.Group]
+	// A continuation is not a newer submission. Replaying a group decision
+	// must neither reject this run nor supersede a newer member. A child
+	// can also reach the gate just before its own ancestor releases it.
+	if r.resume {
+		opts.Policy = "queue"
+	} else if len(queue) != 0 && engine.IsChildID(r.ID) && opts.Policy != "" && opts.Policy != "queue" {
+		ancestors, err := c.store.Ancestors(ctx, r.ID)
+		if err != nil {
+			c.mu.Unlock()
+			return err
+		}
+		if slices.ContainsFunc(queue, func(queued *running) bool { return slices.Contains(ancestors, queued.ID) }) {
+			opts.Policy = "queue"
+		}
+	}
 	switch opts.Policy {
 	case "", "queue":
 	case "reject":
@@ -276,6 +309,9 @@ func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
 	defer c.ledger.Catalog.Triggers.Wake()
 	c.admitted(r) // failed compilation, initialization or cancellation
 	c.scheduler.End(r.ID)
+	if len(c.live) == c.cfg.MaxRuns || engine.IsChildID(r.ID) {
+		c.notifyWake()
+	}
 	delete(c.live, r.ID)
 	if r.Group != "" {
 		q := c.groups[r.Group]
@@ -314,11 +350,11 @@ func (c *coordinator) finish(ctx context.Context, r *running, err error) error {
 	if err == nil {
 		return c.ledger.Forget(c.ctx, r.ID)
 	} else if errors.Is(err, engine.ErrCanceled) {
-		return errors.Join(err, c.ledger.Fail(c.ctx, r.ID, err))
+		return c.failLaunch(r.ID, err)
 	} else if c.ctx.Err() == nil {
 		events, e := c.store.InspectEvents(c.ctx, r.ID, false)
 		if e == nil && len(events) == 0 {
-			return errors.Join(err, c.ledger.Fail(c.ctx, r.ID, err))
+			return c.failLaunch(r.ID, err)
 		}
 		if e == nil && (events[len(events)-1].Kind == engine.Finished || events[len(events)-1].Kind == engine.Canceled) {
 			return errors.Join(err, c.ledger.Forget(c.ctx, r.ID))
@@ -369,7 +405,7 @@ func (c *coordinator) cancelPending(id string, cause error) error {
 	return errors.Join(engine.ErrCanceled, cause)
 }
 
-func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.Snapshot, resume bool, version int) reply {
+func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.Snapshot, a admission) reply {
 	if c.artifacts != "" {
 		release, err := maintenance.AcquireStore(c.artifacts)
 		if err != nil {
@@ -377,16 +413,20 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 		}
 		defer release()
 	}
-	start := time.Now()
-	p, err := s.Compile()
-	if c.obs != nil {
-		c.obs.CompileTime.Observe(time.Since(start))
+	compile := a.compile
+	if compile == nil {
+		compile = func() (*orchestration.Program, error) { return c.compile(s) }
 	}
+	p, err := compile()
 	if err != nil {
 		return reply{err: err}
 	}
 	run := c.profile
-	run.ID, run.Resume, run.ExpectedVersion = r.ID, resume, version
+	run.ID, run.Resume, run.ExpectedVersion = r.ID, a.resume, a.version
+	run.ChildDepth = s.ChildDepth
+	run.Children = func(ctx context.Context, _ []engine.ChildRequest) ([]engine.Result, error) {
+		return c.store.ChildResults(ctx, r.ID)
+	}
 	run.Parallelism, run.Private = s.Jobs, !s.Previews
 	run.Scheduler = c.scheduler
 	run.Offer = c.hub.Offer
@@ -412,7 +452,7 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 	}
 	run.ApplyPolicy = func(raw string) error { return c.policy(exec, r, raw) }
 	out, err := p.Execute(exec, json.RawMessage(s.Input), run)
-	if resume && h != nil {
+	if a.resume && h != nil {
 		h.finishReplay(time.Now(), err)
 	}
 	return reply{out, errors.Join(err, flush())}
@@ -528,7 +568,38 @@ func (c *coordinator) notifyWake() {
 }
 
 func (c *coordinator) watch() error {
+	// Batch siblings across short bursts of saturation, but give due timers
+	// and receipts an admission turn even under a continuous child backlog.
+	const batch = 64
+	budget := batch
 	for c.ctx.Err() == nil {
+		c.mu.Lock()
+		available := c.cfg.MaxRuns - len(c.live)
+		c.mu.Unlock()
+		if available <= 0 {
+			// finish signals when capacity opens. Leave due wakes in place.
+			select {
+			case <-c.ctx.Done():
+				return nil
+			case <-c.wake:
+				continue
+			}
+		}
+		var more bool
+		if budget > 0 {
+			launched, err := c.launchChildren(min(available, budget))
+			if err != nil {
+				return err
+			}
+			budget -= launched
+			if launched == available {
+				continue
+			}
+			more = launched > 0
+		} else {
+			more = true
+		}
+		budget = batch
 		w, err := c.store.NextWake(c.ctx, c.profile.ResumeKey)
 		if err != nil {
 			return err
@@ -540,6 +611,9 @@ func (c *coordinator) watch() error {
 			if err == nil {
 				_, err = c.launch(w.ID, s, admission{resume: true, version: w.Version})
 			}
+			if errors.Is(err, errCapacity) {
+				continue
+			}
 			// A resolution deletes this version. Delay stale candidates without
 			// blocking an unrelated run behind a slow worker.
 			if err == nil || errors.Is(err, engine.ErrConflict) {
@@ -548,6 +622,9 @@ func (c *coordinator) watch() error {
 			if err := c.store.Snooze(c.ctx, w, time.Now().Add(delay)); err != nil {
 				return err
 			}
+			continue
+		}
+		if more {
 			continue
 		}
 		if w.Ready != 0 {

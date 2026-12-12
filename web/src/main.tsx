@@ -1,13 +1,14 @@
-import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, lazy, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore, reconcile } from "solid-js/store"
 import { Tabs } from "@ark-ui/solid/tabs"
 import {
-  Boxes, CalendarDays, ChartNoAxesGantt, ChartSpline, CheckCheck, ChevronRight, Clock3, Database, ListFilter,
-  History, Moon, Network, PanelLeft, Radio, Search, SquareTerminal, Sun, X, Zap,
+  Boxes, CalendarDays, ChartNoAxesGantt, ChartSpline, CheckCheck, ChevronRight, Clock3, CornerLeftUp, Database, GitFork,
+  History, Link2, ListFilter, Moon, Network, PanelLeft, Radio, Search, SquareTerminal, Sun, X, Zap,
 } from "lucide-solid"
-import { CopyButton, dateTime, Detail, elapsed, label, Log, recoveryCount, request, Run, Status, Step, stepStatus, time } from "./model"
+import { CopyButton, dateTime, deadline, Detail, elapsed, label, Log, recoveryCount, request, Run, runHref, Status, Step, stepStatus, time } from "./model"
 import { Graph } from "./Graph"
+import { createLineage, Lineage } from "./Lineage"
 import { createPager, Pager, watchRuns, type Cursor } from "./history"
 import { Cluster } from "./Cluster"
 import { Pipelines } from "./Pipelines"
@@ -77,7 +78,7 @@ function Sidebar(p: { runs: Run[]; next?: Cursor; current?: string; db: string; 
       <For each={visible()} fallback={<p class="missing">{filtered() && !page.connected ? "Loading runs…" : p.runs.length ? "No matching runs" : "No runs yet"}</p>}>
         {(run, i) => <>
           <Show when={!i() || day(visible()[i() - 1]) !== day(run)}><h3>{day(run)}</h3></Show>
-          <a href={`#${encodeURIComponent(run.id)}`} aria-current={p.current === run.id ? "page" : undefined}
+          <a href={runHref(run.id)} aria-current={p.current === run.id ? "page" : undefined}
             onClick={() => { if (matchMedia("(max-width: 760px)").matches) p.close() }}>
             <Status value={run.status} />
             <div><strong>{run.name || run.id}</strong><span>{run.name ? run.id : label(run.status)}</span></div>
@@ -91,7 +92,7 @@ function Sidebar(p: { runs: Run[]; next?: Cursor; current?: string; db: string; 
   </aside>
 }
 
-function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; runner?: boolean; catalog?: Catalog; me?: Me }) {
+function RunView(p: { id: string; run: Run; invocation?: number; now: number; coordinator?: boolean; runner?: boolean; catalog?: Catalog; me?: Me }) {
   const [detail, setDetail] = createStore<Detail>({ status: "", invocations: [] })
   const limit = 200
   const [offset, setOffset] = createSignal(0)
@@ -104,10 +105,21 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
   const id = encodeURIComponent(p.id)
   const nodes = () => detail.invocations || []
   const graphNodes = createMemo(() => nodes().filter(n => n.kind !== "pipeline" || n.parent))
-  const timed = createMemo(() => nodes().filter(n => n.kind === "step" || n.kind === "timer" || n.kind === "signal"))
-  const waitingSignals = createMemo(() => timed().filter(n => n.kind === "signal" && n.status === "waiting"))
+  const timed = createMemo(() => nodes().filter(n => n.kind === "step" || n.kind === "timer" || n.kind === "signal" || n.kind === "child"))
   const count = () => detail.totals?.count ?? 0
   const paged = () => count() > limit
+  const lineage = createLineage(p.id)
+  // Discover parent and causal links once. Recheck on child waits and run
+  // transitions, including children outside the current invocation window.
+  const lineagePhase = createMemo(() => {
+    if (!detail.status) return
+    const registered = timed().some(n => n.kind === "child" && n.status !== "pending")
+    return registered || paged() ? detail.status : "initial"
+  })
+  createEffect(on([lineagePhase, () => p.me], ([phase, me]) => {
+    if (phase && (!p.coordinator || me)) void lineage.refresh()
+  }))
+  const showLineage = () => lineage.visible() || tab() === "Lineage"
   const canReadLogs = () => !p.coordinator || !!detail.canReadLogs
   const canReadPreviews = () => !p.coordinator || !!detail.canReadPreviews
   const canReadArtifacts = () => !p.coordinator || !!detail.canReadArtifacts
@@ -121,13 +133,19 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
     if (id) setOffset(Math.floor((id - 1) / limit) * limit)
     setSelected(id)
   }
+  function inspect(id: number) { setTab("Graph"); select(id) }
+  createEffect(() => {
+    if (p.invocation) inspect(p.invocation)
+    else page(0)
+  })
   const active = createMemo(() => {
     if (selected() !== undefined) return selected()
     const list = timed()
     const unknown = list.filter(n => stepStatus(n, detail) === "unknown")
     return (unknown.find(n => n.recovery !== "repeat" || n.recoveries || (n.agent && n.agent !== "local")) || unknown[0] ||
       list.find(n => n.status === "failed") || list.find(n => n.status === "running") ||
-      list.find(n => n.status === "waiting" && n.deadline === p.run.wakeAt) || waitingSignals()[0] ||
+      list.find(n => n.status === "waiting" && n.deadline === p.run.wakeAt) ||
+      list.find(n => n.status === "waiting" && (n.kind === "signal" || n.kind === "child")) ||
       list.find(n => n.recoveries) ||
       list.reduce<Step | undefined>((a, n) => !a || (a.durationUs || 0) < (n.durationUs || 0) ? n : a, undefined))?.id
   })
@@ -152,6 +170,7 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
     request<Detail>(`/api/run?id=${id}&limit=${limit}&offset=${offset()}`, { signal: controller.signal }).then(data => {
       if (!controller.signal.aborted) {
         setDetail(reconcile(data))
+        if (data.totals && (selected() ?? 0) > data.totals.count) page(0)
         setError("")
       }
     }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
@@ -220,23 +239,28 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
         </div>
       </Show>
       <div class="metrics">
+        <Show when={lineage.parent()}>{parent =>
+          <a class="link parent-run" href={runHref(parent().id, parent().invocation)} title={parent().id}>
+            <CornerLeftUp />Parent run <strong>{parent().name || parent().id}</strong>
+          </a>
+        }</Show>
         <Show when={detail.totals?.waiting}>{count =>
           <span><Radio />{count() === 1 ? "Waiting for signal" : `Waiting for ${count()} signals`}</span>
         }</Show>
-        <Show when={p.run.wakeAt}>{at =>
+        <Show when={deadline(p.run.wakeAt)}>{at =>
           <span><Clock3 />{at() <= p.now ? "Due since" : "Next deadline"} {dateTime(at())}</span>
         }</Show>
         <Show when={p.run.startedAt}>{at => <>
           <span><Clock3 />{elapsed(p.run, p.now)}</span>
           <span><CalendarDays />{new Date(at() / 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}, {time(at())}</span>
         </>}</Show>
-        <Show when={detail.totals && (detail.totals.steps || !timed().some(n => n.kind === "signal"))}>
+        <Show when={detail.totals?.steps}>
           <span><CheckCheck />{detail.totals?.passed} / {detail.totals?.steps} steps passed</span>
         </Show>
         <Show when={detail.totals?.cached}>{n => <span><Zap />{n()} cached</span>}</Show>
         <Show when={detail.totals?.recoveries}>{n => <span><History />{recoveryCount(n())} scheduled</span>}</Show>
         <Show when={paged() && detail.totals?.issue}>{issue =>
-          <button class="link" onClick={() => { setTab("Graph"); select(issue()) }}>Inspect issue #{issue()}</button>
+          <button class="link" onClick={() => inspect(issue())}>Inspect issue #{issue()}</button>
         }</Show>
         <Show when={!p.runner}><a class="link" href={analysisHref(p.id)}><ChartSpline />Run analysis</a></Show>
       </div>
@@ -252,6 +276,16 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
     <Tabs.Root class="workspace" value={tab()} onValueChange={e => setTab(e.value)} lazyMount>
       <Tabs.List>
         <Tabs.Trigger value="Graph"><Network />Graph</Tabs.Trigger>
+        <Show when={showLineage()}>
+          <Tabs.Trigger value="Lineage">
+            <Show when={lineage.relatedOnly()} fallback={<><GitFork />Lineage</>}><Link2 />Related runs</Show>
+            <Show when={lineage.total()}>{total =>
+              <small title="Completed child runs" aria-label={`${lineage.page.completed ?? 0} of ${total()} child runs complete`}>
+                {lineage.page.completed ?? 0} / {total()}
+              </small>
+            }</Show>
+          </Tabs.Trigger>
+        </Show>
         <Tabs.Trigger value="Timeline"><ChartNoAxesGantt />Timeline</Tabs.Trigger>
         <Show when={canReadLogs()}><Tabs.Trigger value="Logs"><SquareTerminal />Logs</Tabs.Trigger></Show>
         <Show when={canReadArtifacts()}>
@@ -273,8 +307,11 @@ function RunView(p: { id: string; run: Run; now: number; coordinator?: boolean; 
         </div>
       </Show>
       <Tabs.Content value="Graph">
-        <Graph nodes={graphNodes()} now={p.now} run={detail} selected={active()} select={select} />
+        <Graph nodes={graphNodes()} now={p.now} run={detail} selected={active()} focus={selected()} select={select} />
       </Tabs.Content>
+      <Show when={showLineage()}>
+        <Tabs.Content value="Lineage"><Lineage data={lineage} inspect={inspect} /></Tabs.Content>
+      </Show>
       <Tabs.Content value="Timeline">
         <Timeline nodes={timed()} now={p.now} run={detail} selected={active()} select={select} />
       </Tabs.Content>
@@ -313,7 +350,12 @@ function App(p: { me?: Me }) {
   const [hash, setHash] = createSignal(location.hash.slice(1))
   const watch = createMemo(() => {
     const route = hash()
-    if (route && !route.startsWith("@")) return route
+    if (route && !route.startsWith("@")) return route.split("?", 1)[0]
+  })
+  const invocation = createMemo(() => {
+    if (!watch() || !hash().includes("?")) return
+    const n = Number(new URLSearchParams(hash().split("?")[1]).get("invocation"))
+    if (Number.isSafeInteger(n) && n > 0) return n
   })
   const data = watchRuns(() => new URLSearchParams(watch() ? `watch=${watch()}` : ""), p.me ? checkSession : undefined)
   const [catalog, { refetch }] = createResource(() => data.coordinator && [data.catalog, p.me], () => request<Catalog>("/api/pipelines"))
@@ -330,8 +372,8 @@ function App(p: { me?: Me }) {
   const current = createMemo(() => {
     if (!atRuns()) return
     if (!hash() || hash() === "@runs") return data.runs[0]
-    return data.runs.find(r => encodeURIComponent(r.id) === hash()) ||
-      (data.selected && encodeURIComponent(data.selected.id) === hash() ? data.selected : undefined)
+    return data.runs.find(r => encodeURIComponent(r.id) === watch()) ||
+      (data.selected && encodeURIComponent(data.selected.id) === watch() ? data.selected : undefined)
   })
   createEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
@@ -413,10 +455,11 @@ function App(p: { me?: Me }) {
         </Match>
         <Match when={cluster()}><Cluster /></Match>
         <Match when={current()?.id} keyed>{id =>
-          <RunView id={id} run={current()!} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}
+          <RunView id={id} run={current()!} invocation={invocation()} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}
             catalog={catalog.error ? undefined : catalog()} />
         }</Match>
         <Match when={!hash() || hash() === "@runs"}><Empty db={data.database} coordinator={data.coordinator} /></Match>
+        <Match when={watch() && data.connected}><div class="blank">No history available for this run. <a class="link" href="#@runs">View all runs</a></div></Match>
       </Switch>
     </main>
   </>

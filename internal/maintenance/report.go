@@ -21,7 +21,7 @@ func databaseReport(ctx context.Context, db *sql.DB, path string, p Policy, now 
 
 	// Coordinator and analytics tables need not exist in a standalone journal.
 	present := make(map[string]bool)
-	for _, table := range []string{"run_pins", "submissions", "execution_stats", "system_samples",
+	for _, table := range []string{"run_pins", "submissions", "child_runs", "execution_stats", "system_samples",
 		"bundles", "trigger_programs", "trigger_configs", "trigger_deliveries", "source_events"} {
 		ok, err := hasTable(ctx, db, table)
 		if err != nil {
@@ -122,6 +122,9 @@ func reportPayloads(ctx context.Context, tx *sql.Tx, r *Report, p Policy, mapped
 	}
 	if present["submissions"] {
 		sources = append(sources, runPayload{history, "submissions", "payload", ""})
+	}
+	if present["child_runs"] {
+		sources = append(sources, runPayload{checkpoints, "child_runs", "", whole})
 	}
 	if present["execution_stats"] {
 		sources = append(sources, runPayload{telemetry, "execution_stats", "value", whole})
@@ -235,6 +238,11 @@ func (s runPayload) subtotal(mapped bool) string {
 		}
 	case "launch_failures":
 		runs = "count(*)"
+	case "child_runs":
+		// The parent owns one private payload until it consumes the outcome.
+		keys = "parent AS run"
+		size = "coalesce(octet_length(input),octet_length(output),octet_length(failure))"
+		reduce = " WHERE delivered=0"
 	}
 	source := "SELECT " + keys + "," + size + " AS size FROM " + s.table + reduce + limit
 	return `SELECT ` + strconv.Itoa(s.category) + `,` + scope + `,` + runs + `,sum(size),` + reclaim + `

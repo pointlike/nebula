@@ -83,7 +83,7 @@ func (a *Analysis) criticalPath(nodes []engine.Node, events []engine.Event, obse
 			if len(e.Attempts) == 0 {
 				settle(e.Timers[0].Invocation)
 			}
-		case engine.Completed, engine.Finished, engine.Canceled:
+		case engine.Completed, engine.ChildCompleted, engine.Finished, engine.Canceled:
 			for _, result := range e.Results {
 				if result.RetryAt == 0 {
 					settle(result.Invocation)

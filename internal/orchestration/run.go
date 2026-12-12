@@ -67,12 +67,30 @@ type wakeHistory struct {
 	events []engine.Event
 }
 
-func (h wakeHistory) Load(context.Context, string) ([]engine.Event, error) {
-	return h.events, nil
+func usePrefix(run *engine.Run, events []engine.Event) {
+	if run.Signals == nil {
+		run.Signals, _ = run.History.(engine.SignalReader)
+	}
+	if events == nil {
+		events = []engine.Event{} // a checked, empty prefix is still authoritative
+	}
+	run.History = &wakeHistory{run.History, events}
 }
 
-// One goroutine owns the VM. Workers never settle JS promises.
-func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine.Run, portableTimeout time.Duration) (json.RawMessage, error) {
+func (h *wakeHistory) Load(ctx context.Context, id string) ([]engine.Event, error) {
+	// Only the first replay may use this prefix. A child delivery or a
+	// timer can wake the same owner again, with a longer journal.
+	if h.events == nil {
+		return h.History.Load(ctx, id)
+	}
+	events := h.events
+	h.events = nil
+	return events, nil
+}
+
+// One goroutine owns the VM. Workers never settle JS promises. A suspension
+// unwinds this frame before the local supervisor waits for a child.
+func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engine.Run, portableTimeout time.Duration) (json.RawMessage, error) {
 	if (len(input) != 0 || run.ExpectedVersion != 0) && !json.Valid(input) {
 		return nil, errors.New("expected a JSON pipeline input")
 	}
@@ -82,11 +100,12 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		run.ResumeData = func() ([]byte, error) {
 			s := p.snapshot()
 			s.Input, s.Jobs, s.Timeout, s.Previews = string(input), run.Parallelism, portableTimeout, !run.Private
+			s.ChildDepth = run.ChildDepth
 			return json.Marshal(s)
 		}
 	}
 	fingerprint := func() string {
-		return fmt.Sprintf("sobek:%x:%x:%x", p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
+		return fmt.Sprintf("sobek:%d:%x:%x:%x", run.ChildDepth, p.digest, sha256.Sum256(input), sha256.Sum256([]byte(run.Definition)))
 	}
 	if run.ExpectedVersion != 0 {
 		if !run.Resume || run.History == nil {
@@ -103,10 +122,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		if events[0].Definition != run.Definition {
 			return nil, engine.ErrDiverged
 		}
-		if run.Signals == nil {
-			run.Signals, _ = run.History.(engine.SignalReader)
-		}
-		run.History = wakeHistory{run.History, events}
+		usePrefix(&run, events)
 	}
 	vm, unhandled, stop := newVM(ctx)
 	defer stop()
@@ -248,7 +264,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 	output, err := run.Execute(ctx, func(results []engine.Result) (engine.Turn, error) {
 		turn = engine.Turn{}
 		if root == nil {
-			value, err := start(sobek.Undefined(), vm.ToValue(string(input)))
+			value, err := start(sobek.Undefined(), vm.ToValue(string(input)), vm.ToValue(run.ChildDepth > 0))
 			if err != nil {
 				return engine.Turn{}, definitionError(describe, err)
 			}
@@ -304,5 +320,10 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		}
 		return turn, nil
 	})
+	if run.ChildDepth > 0 {
+		// The parent's catch block sees the same message as a durable
+		// delivery. Source-map diagnostics are for the outer caller only.
+		return output, err
+	}
 	return output, p.diagnose(err)
 }

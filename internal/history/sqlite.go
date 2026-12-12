@@ -23,8 +23,8 @@ type SQLite struct {
 	stats     statsCursor
 	analytics bool
 	appends   groupcommit.Writer[appendRequest]
-	// OnWaitingCanceled observes a committed terminal event written directly
-	// by RequestCancel, outside the engine's active execution recorder.
+	// OnWaitingCanceled observes a committed terminal event for an ownerless
+	// wait, including cancellations cascaded from an ancestor.
 	OnWaitingCanceled func(id string, started, ended int64, seq int)
 }
 
@@ -67,7 +67,7 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, journalSchema+signalSchema+objectSchema+`
+	_, err = db.ExecContext(ctx, journalSchema+signalSchema+childSchema+objectSchema+`
 	CREATE TABLE IF NOT EXISTS pipeline_runs (
 		run TEXT PRIMARY KEY, project TEXT NOT NULL, pipeline TEXT NOT NULL,
 		revision TEXT NOT NULL, parameters BLOB NOT NULL
@@ -130,6 +130,19 @@ func (s *SQLite) Close() error { return errors.Join(s.readers.Close(), s.db.Clos
 // In particular, a competing owner must win the version check before it
 // can remove a wake-up or dispatch a retry.
 func (s *SQLite) Append(ctx context.Context, id string, version int, event engine.Event) error {
+	// Validate and hash private payloads before taking the writer.
+	for _, c := range event.Children {
+		if (event.Kind != engine.Ready && event.Kind != engine.Dispatched) || !validChild(id, c) {
+			return fmt.Errorf("run %q: invalid child request for invocation %d", id, c.Invocation)
+		}
+	}
+	if event.Kind == engine.Finished && event.Failure == "" && engine.IsChildID(id) {
+		if !validChildPayload(event.ChildOutput, event.OutputHash) {
+			return fmt.Errorf("run %q: invalid child output", id)
+		}
+	} else {
+		event.ChildOutput = nil
+	}
 	body, values, err := split(event)
 	if err != nil {
 		return err
@@ -144,28 +157,42 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 			AND NOT EXISTS (SELECT 1 FROM retired_runs WHERE run = ?1)`
 	}
 	r := appendRequest{ctx: ctx, id: id, version: version, event: event, insert: insert, body: body, values: values}
+	if version == 0 && engine.IsChildID(id) {
+		if event.Kind != engine.Started {
+			return engine.ErrConflict
+		}
+		r.childStartHash = hash(event.Input)
+	}
 	r.refs = objectRefs(event)
 	if len(r.refs) > 0 {
 		r.exports = exports(event)
 	}
-	if s.appends.TryLock() {
-		defer s.appends.Unlock()
-		return s.appendOne(&r)
+	if event.Kind == engine.Canceled || event.Kind == engine.Finished && event.Failure != "" {
+		r.cancel = &cancellation{at: max(1, event.At)}
 	}
-	size := len(body) + len(values.checkpoint) + len(values.preview)
-	if event.Kind == engine.Waiting {
-		size += len(event.ResumeData)
+	err = s.write(&r)
+	if err == nil && r.cancel != nil {
+		// Only the submitting caller reports committed cancellations. This
+		// also keeps callbacks outside both the transaction and group lock.
+		r.cancel.notify(s)
 	}
-	if len(r.refs) > 0 {
-		size += len(r.refs) * (len(id) + len(r.refs[0]))
-	}
-	return s.appends.Join(ctx, r, size, s.commitGroup)
+	return err
+}
+
+// A standalone firing authorizes the retry or recovery itself. A child
+// can be canceled by a different owner before even its first dispatch.
+// The single-insert fast path must respect the same fence as group commits.
+func (r *appendRequest) checkCancel() bool {
+	e := &r.event
+	return e.Kind == engine.Waiting || e.Kind == engine.Authorized || len(e.Children) != 0 ||
+		e.Kind == engine.ChildCompleted || len(e.Attempts) != 0 &&
+		(e.Kind == engine.Fired && !e.Queued || e.Kind == engine.Dispatched && engine.IsChildID(r.id))
 }
 
 func (s *SQLite) appendOne(r *appendRequest) error {
 	event, values := r.event, r.values
-	index := len(event.Signals) != 0 || event.Kind == engine.Signaled || event.Kind == engine.Authorized ||
-		event.Kind == engine.Waiting || event.Kind == engine.Fired || event.Kind == engine.Canceled || event.Kind == engine.Finished
+	index := r.childStartHash != "" || r.checkCancel() || len(event.Signals) != 0 ||
+		event.Kind == engine.Signaled || event.Kind == engine.Fired || event.Kind == engine.Canceled || event.Kind == engine.Finished
 	if !index && values.checkpoint == nil && values.preview == nil && len(r.refs) == 0 {
 		return appended(s.db.ExecContext(r.ctx, r.insert, r.id, r.version, r.body))
 	}
@@ -184,7 +211,12 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 	id, version, event := r.id, r.version, r.event
 	insert, body, values := r.insert, r.body, r.values
 	var err error
-	if event.Kind == engine.Fired && len(event.Timers) == 1 {
+	if r.childStartHash != "" {
+		// A stale launcher must not resurrect a denied or canceled child.
+		insert += ` AND EXISTS (SELECT 1 FROM child_runs WHERE child=?1
+			AND ended=0 AND delivered=0 AND input_hash=?4)`
+		err = appended(tx.ExecContext(ctx, insert, id, version, body, r.childStartHash))
+	} else if event.Kind == engine.Fired && len(event.Timers) == 1 {
 		// A receipt may have committed since NextSignal without advancing
 		// the journal. Fence the timer against that same inclusive cutoff.
 		insert += ` AND NOT EXISTS (SELECT 1 FROM signals WHERE run=?1 AND closed=0 AND ready<=?4)`
@@ -206,6 +238,15 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
+	if r.checkCancel() {
+		var canceled bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity WHERE run=? AND cancel=1)`, id).Scan(&canceled); err != nil {
+			return err
+		}
+		if canceled {
+			return engine.ErrCanceled
+		}
+	}
 	if err := recordObjects(ctx, tx, id, r.refs); err != nil {
 		return err
 	}
@@ -224,6 +265,16 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
+	if len(event.Children) != 0 {
+		if err := registerChildren(ctx, tx, id, event.Children); err != nil {
+			return err
+		}
+	}
+	if len(values.children) != 0 {
+		if err := consumeChildren(ctx, tx, id, values.children); err != nil {
+			return err
+		}
+	}
 	if values.checkpoint != nil {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(run,seq,value) VALUES(?,?,?)`, id, version+1, values.checkpoint); err != nil {
 			return err
@@ -234,26 +285,17 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	// A standalone firing authorizes the retry or recovery itself.
-	// Scheduled attempts have a separate authorization fence.
-	authorizes := event.Kind == engine.Authorized || event.Kind == engine.Fired && !event.Queued && len(event.Attempts) != 0
-	if event.Kind == engine.Waiting || authorizes {
-		var canceled bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity WHERE run=? AND cancel=1)`, id).Scan(&canceled); err != nil {
-			return err
-		}
-		if canceled {
-			return engine.ErrCanceled
-		}
-	}
 	switch event.Kind {
 	case engine.Waiting:
-		// A receipt may have committed between the owner's last inbox
-		// check and suspension. Keep the replayable WakeAt unchanged.
+		// A signal or child result can commit between the owner's last
+		// poll and suspension. Keep the replayable WakeAt unchanged.
 		_, err = tx.ExecContext(ctx, `INSERT INTO wakeups(run,seq,ready,profile,metadata)
-			VALUES(?1,?2,coalesce((SELECT min(ready) FROM signals WHERE run=?1 AND closed=0 AND ready<?3),?3),?4,?5)`,
+			VALUES(?1,?2,min(
+				coalesce((SELECT min(ready) FROM signals WHERE run=?1 AND closed=0 AND ready<?3),?3),
+				coalesce((SELECT min(ended) FROM child_runs WHERE parent=?1 AND ended<>0 AND delivered=0 AND ended<?3),?3)
+			),?4,?5)`,
 			id, version+1, event.WakeAt, event.ResumeKey, event.ResumeData)
-	case engine.Fired, engine.Signaled, engine.Canceled:
+	case engine.Fired, engine.Signaled, engine.ChildCompleted, engine.Canceled:
 		var result sql.Result
 		result, err = tx.ExecContext(ctx, `DELETE FROM wakeups WHERE run=?`, id)
 		if err == nil && event.Kind != engine.Canceled {
@@ -267,24 +309,41 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if event.Kind == engine.Finished || event.Kind == engine.Canceled {
-		return recordEnd(ctx, tx, id, event)
+		if err := recordEnd(ctx, tx, id, event); err != nil {
+			return err
+		}
+		if r.cancel != nil {
+			return r.cancel.descendants(ctx, tx, id)
+		}
 	}
 	return nil
 }
 
 // Both engine termination and direct cancellation close any outstanding
-// waits and discard early payloads. Only catalog runs have a published identity.
+// signal waits. Only root catalog runs publish completion triggers.
 func recordEnd(ctx context.Context, tx *sql.Tx, id string, event engine.Event) error {
-	status := "passed"
-	if event.Kind == engine.Canceled {
-		status = "canceled"
-	} else if event.Failure != "" {
-		status = "failed"
+	const closeSignals = `UPDATE signals SET closed=1,data=NULL WHERE run=?1 AND closed=0;`
+	if engine.IsChildID(id) {
+		if _, err := tx.ExecContext(ctx, closeSignals, id); err != nil {
+			return err
+		}
+		_, err := finishChild(ctx, tx, id, event, false)
+		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE signals SET closed=1,data=NULL WHERE run=?1 AND closed=0;
+	_, err := tx.ExecContext(ctx, closeSignals+`
 		INSERT INTO run_endings(run,status,ended)
-		SELECT run,?2,?3 FROM pipeline_runs WHERE run=?1`, id, status, event.At)
+		SELECT run,?2,?3 FROM pipeline_runs WHERE run=?1`, id, terminalStatus(event), event.At)
 	return err
+}
+
+func terminalStatus(event engine.Event) string {
+	if event.Kind == engine.Canceled {
+		return engine.Canceled
+	}
+	if event.Failure != "" {
+		return "failed"
+	}
+	return "passed"
 }
 
 func appended(result sql.Result, err error) error {

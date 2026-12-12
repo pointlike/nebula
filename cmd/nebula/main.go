@@ -148,7 +148,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula check [--json] [--input JSON] [DIR|pipeline.ts]")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
-		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID")
+		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID [--tree [--after INVOCATION]]")
 		fmt.Fprintln(logs, "       nebula env list|check [flags] [file.ts] | env inspect NAME [file.ts]")
 		fmt.Fprintln(logs, "       nebula insights [--db PATH] [--since 24h] [--project NAME] [--pipeline NAME] [RUN]")
 		fmt.Fprintln(logs, "       nebula compare [--db PATH] BASELINE CANDIDATE")
@@ -174,6 +174,12 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	}
 	db := flags.String("db", "", "SQLite history file for named runs")
 	id := flags.String("id", "", "unique run ID within the history file")
+	var tree bool
+	var after int
+	if len(args) > 0 && args[0] == "inspect" {
+		flags.BoolVar(&tree, "tree", false, "show the owned run tree and related runs")
+		flags.IntVar(&after, "after", 0, "continue --tree after this child invocation at the selected run")
+	}
 	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: GOMAXPROCS, minimum 2)")
 	previews := flags.Bool("previews", false, "store small step inputs and outputs for the dashboard")
 	input := inputFlag(flags)
@@ -215,6 +221,9 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if *detach || *priority != "" || *queue != "" {
 		return errors.New("queue, priority and detach require --remote")
 	}
+	if !inspect && engine.IsChildID(*id) {
+		return errors.New("child run IDs are reserved; resume the owning parent instead")
+	}
 	execution := engine.Run{ID: *id, Resume: args[0] == "resume", Parallelism: *jobs, Private: !*previews}
 	var service runs.Service
 	if *db != "" || *id != "" || args[0] != "run" {
@@ -227,7 +236,14 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		}
 		defer store.Close()
 		service.Store = store
+		host.journal = store
 		if inspect {
+			if tree {
+				return inspectTree(ctx, store, *id, after, out)
+			}
+			if after != 0 {
+				return errors.New("--after requires --tree")
+			}
 			detail, err := service.Inspect(ctx, *id, true)
 			if err != nil {
 				return fmt.Errorf("run %q: %w", *id, err)

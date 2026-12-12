@@ -162,7 +162,7 @@ func (a *analysis) results(f *file.File, data []byte) ([]Diagnostic, []Requireme
 			report(c.node.Idx0(), Diagnostic{
 				Severity: "warning", Code: "NB1001",
 				Message: "Discarded lazy Task will never run",
-				Hint:    "Use await, return it, or pass it to another step, pipeline, or all().",
+				Hint:    "Use await, return it, or pass it to a step, pipeline, child(), all(), or settled().",
 			})
 		}
 		if fn.name != "" {

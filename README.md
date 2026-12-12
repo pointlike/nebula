@@ -7,6 +7,7 @@ and dispatches named steps. Only the steps have access to host I/O.
 **Status: early implementation.** Run builds on the host or in
 [pinned containers](#pin-a-toolchain),
 [publish and launch pipelines from a browser](#manage-pipelines-from-the-dashboard),
+[split a workflow into child runs](#when-to-use-child-runs),
 resume workflows across restarts, schedule work across agents,
 [compare run performance](#inspect-performance-and-telemetry) and
 [manage local storage](#manage-storage). See the
@@ -746,6 +747,88 @@ helpers under the current directory. Relative imports cannot traverse
 symlinks or `node_modules`. `--source` separately grants a directory to
 `snapshot()`. Node built-ins, `require()` and dynamic imports are unavailable.
 
+### When to use child runs
+
+Call `compile(source, target)` to keep the work in the current run. This is the
+cheapest way to reuse a workflow. Use `child(compile, source, target)` when each
+target needs its own history, logs, scheduling policy or recovery boundary.
+Both calls are lazy and return the same `Task` type. Sharing one handle shares
+one invocation; making two calls starts two children when demanded.
+
+The [matrix example](examples/matrix.ts) snapshots a directory once and
+compiles a freestanding C file for two architectures:
+
+```ts
+import { child, map, pipeline } from "@nebula/sdk"
+import { exec, snapshot, type Artifact } from "@nebula/sdk/build"
+
+const compile = pipeline("compile", (source: Artifact, target: string) =>
+  exec(`compile-${target}`, {
+    input: source,
+    argv: ["clang", `--target=${target}-linux-gnu`, "-ffreestanding",
+           "-c", "checksum.c", "-o", `${target}.o`],
+    outputs: [`${target}.o`],
+  }))
+
+export default pipeline("matrix", () => {
+  const source = snapshot()
+  return map(["x86_64", "aarch64"], { concurrency: 2 },
+    target => child(compile, source, target))
+})
+```
+
+Run the full example from the repository root with Clang and `readelf`:
+
+```sh
+nebula run --db builds.db --id release-42 --allow-exec \
+  --artifacts objects --source examples/matrix examples/matrix.ts
+nebula inspect --tree --db builds.db --id release-42
+```
+
+- Declare child targets at module scope in the same bundle. They can be
+  imported helpers, and need no catalog entry. Direct task arguments resolve
+  in the parent. Arguments and results cross a JSON boundary; pass immutable
+  artifact references rather than mutable workspaces or large file contents.
+- With a named parent, each child has a stable run ID, its own signal inbox
+  and a fresh VM. Send signals to the run that waits for them. For standalone
+  recovery, `resume` the root with the original input and grants. An unnamed
+  `run` manages the tree in memory. Standalone runs share `--jobs`, resource
+  limits and step concurrency groups across the tree. Waiting for a child
+  uses no worker slot, so a nested run works even with `--jobs 1`.
+- The coordinator applies each child's own queue, priority and run group.
+  Children use the parent's pinned code, execution identity and permissions.
+  A suspended parent releases its VM and admission slot. Canceling a parent
+  or letting it fail stops outstanding descendants. Child failure rejects
+  the task; catch it in the parent or collect outcomes below. Step retries
+  stay local to the child. Nesting is limited to 32 child levels.
+- Open **Lineage** in the dashboard to see progress and navigate back to
+  the invoking node. `inspect --tree` bounds expansion to eight levels,
+  100 siblings per page and 500 descendants. Use `--after NEXT` with the
+  returned cursor or inspect a subtree by ID. `GET /api/lineage?id=release-42`
+  returns one generation, with `after` and `limit` for pagination.
+  Trigger and artifact links are separate from ownership. A completion
+  trigger starts independent automation; child runs do not fire it.
+
+### Collect failures in parallel
+
+`all` waits for every branch and throws an `AggregateError` on failure.
+`map` bounds concurrency and stops taking new items on failure.
+`settled([a, b])` is a lazy join that preserves tuple types. `mapSettled`
+keeps taking items up to the concurrency limit even when earlier items
+fail. Both return outcomes in input order:
+
+```ts
+const outcomes = await mapSettled(targets, { concurrency: 4 },
+  target => child(compile, source, target))
+return outcomes.map((r, i) => r.status === "passed"
+  ? { target: targets[i], object: r.value }
+  : { target: targets[i], failure: String(r.error) })
+```
+
+Import `mapSettled` or `settled` from `@nebula/sdk`. The failed case carries
+`error: unknown`; convert it to a JSON value before returning it from a run.
+Canceling the owning run still stops the collection.
+
 ### Distribute a pipeline helper
 
 An ordinary npm package can expose a pure entry point using the `nebula`
@@ -1109,7 +1192,9 @@ and exposes normalized requests on `trace[i].scheduling`.
   gates entire active runs. `queue` serializes them, `reject` fails when busy,
   `latest` keeps the active run and newest waiter, and `cancel-previous` also
   asks the active run to stop. A suspended run releases the gate and reacquires
-  it on wake. Superseding a different pipeline's runs requires operator access
+  it in queue order on wake, without repeating a supersession decision.
+  A child joining a group held by an ancestor queues behind it.
+  Superseding a different pipeline's runs requires operator access
   to that pipeline. These policies are separate from step permits.
 
 ### Add an agent
@@ -1301,6 +1386,33 @@ assert.deepEqual(result.calls(read).map(c => c.elapsedMs),
 
 `result.calls(read)` lists physical attempts. They share one invocation ID
 and one entry in `result.trace`. See the [timer tests](sdk/durable.test.ts).
+
+### Test a parent and its children
+
+`simulate` runs the real child orchestration by default. Give it mocks for
+the leaf steps, or replace one child declaration to test the parent alone:
+
+```ts
+import { child, pipeline } from "@nebula/sdk"
+import { sha256 } from "@nebula/sdk/steps"
+import { assertCalls, assertChildRuns, mock, mockChild, simulate } from "@nebula/sdk/testing"
+
+const digest = pipeline("digest", (text: string) => sha256(text))
+const release = pipeline("release", () => child(digest, "v1"))
+
+const tree = await simulate(release(), { overrides: [mock(sha256, "abc")] })
+assertChildRuns(tree, digest, [["v1"]])
+assertCalls(tree.calls(digest)[0].result!, sha256, [["v1"]])
+
+const parent = await simulate(release(), { overrides: [mockChild(digest, "abc")] })
+assertChildRuns(parent, digest, 1)
+```
+
+`result.calls(pipeline)` lists direct children in dispatch order, with
+resolved arguments and run IDs. Only real children have a nested `.result`.
+Mocks match the pipeline declaration, so inline calls and other pipelines
+with the same name still run. Children share virtual time but keep separate
+traces, attempt histories and fixture sequences.
 
 ### Reuse mocks and check dependencies
 
@@ -1868,7 +1980,8 @@ duration of at least one second (`36h`, `15m`). `--older-than` overrides
 only `runs`. `prune` previews by default; `--apply` requires a duration.
 
 - Run, log and preview ages start at completion. `keepLast` saves the newest
-  terminal runs per project and pipeline, with one group for uncataloged runs.
+  terminal root runs per project and pipeline, with one group for uncataloged runs.
+  Retention treats each tree as a unit. Pinning any member protects the tree.
   Their logs and previews can still expire. **Pin** a run to keep all its data.
 - Active, waiting, recoverable and indeterminate runs are protected. A retained
   run keeps its private checkpoints for replay. A retired run loses its entire

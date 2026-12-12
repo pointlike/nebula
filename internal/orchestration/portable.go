@@ -19,13 +19,14 @@ type Snapshot struct {
 	Entry   string            `json:"entry"`
 	Sources map[string]string `json:"sources"`
 	// Digest pins the compiler's output, including the embedded SDK.
-	Digest   string        `json:"digest,omitempty"`
-	Input    string        `json:"input"`
-	Jobs     int           `json:"jobs"`
-	Timeout  time.Duration `json:"timeout"`
-	Previews bool          `json:"previews,omitempty"`
-	Queue    string        `json:"queue,omitempty"`
-	Priority string        `json:"priority,omitempty"`
+	Digest     string        `json:"digest,omitempty"`
+	Input      string        `json:"input"`
+	Jobs       int           `json:"jobs"`
+	Timeout    time.Duration `json:"timeout"`
+	Previews   bool          `json:"previews,omitempty"`
+	Queue      string        `json:"queue,omitempty"`
+	Priority   string        `json:"priority,omitempty"`
+	ChildDepth int           `json:"childDepth,omitempty"`
 }
 
 // Capture bundles only the static module closure; a submitter never grants
@@ -100,10 +101,18 @@ func ExecutePortableFile(ctx context.Context, filename, root string, input json.
 // Compile from memory only. Resolving a missing import must never fall back
 // to the service's filesystem, even if the database has been edited.
 func (s Snapshot) Compile() (*Program, error) {
-	if s.Digest == "" || s.Jobs < 0 || s.Timeout <= 0 || !json.Valid([]byte(s.Input)) {
+	if s.Digest == "" || s.Jobs < 0 || s.Timeout <= 0 || !json.Valid([]byte(s.Input)) ||
+		s.ChildDepth < 0 || s.ChildDepth > engine.MaxChildDepth {
 		return nil, errors.New("invalid wake-up metadata")
 	}
 	return s.compileDefinition()
+}
+
+// ResumePortable keeps subsequent suspensions (including newly demanded
+// descendants) self-contained, using the same bundle as this wake.
+func (p *Program) ResumePortable(ctx context.Context, s Snapshot, run engine.Run) (json.RawMessage, error) {
+	run.ChildDepth = s.ChildDepth
+	return p.execute(ctx, json.RawMessage(s.Input), run, s.Timeout)
 }
 
 func (s Snapshot) compileDefinition() (*Program, error) {

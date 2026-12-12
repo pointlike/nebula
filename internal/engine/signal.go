@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -45,7 +44,6 @@ var (
 	ErrSignalChanged = fmt.Errorf("%w: signal selection changed", ErrConflict)
 	errSignalReader  = errors.New("signal waits require a signal reader")
 	signalName       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
-	signalDigest     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 func ValidSignalName(name string) bool { return signalName.MatchString(name) }
@@ -133,7 +131,7 @@ func (t *Trace) checkSignal(e Event) error {
 	if r.ReceivedAt != 0 {
 		// Inspection sees only the digest. Live execution and replay require
 		// the original JSON as well, checked before delivery below.
-		if r.ReceivedAt < 0 || r.ReceivedAt >= n.Deadline || !signalDigest.MatchString(r.Digest) ||
+		if r.ReceivedAt < 0 || r.ReceivedAt >= n.Deadline || !digestPattern.MatchString(r.Digest) ||
 			(r.Data != nil && (!utf8.Valid(r.Data) || !json.Valid(r.Data) || digest(r.Data) != r.Digest)) {
 			return fmt.Errorf("invalid signal receipt for invocation %d", r.Invocation)
 		}
@@ -189,23 +187,15 @@ func (s *execution) pollSignal(ctx context.Context, now int64) ([]Result, error)
 		through = min(through, s.trace.timers[0].Deadline)
 	}
 	r, err := s.run.Signals.NextSignal(ctx, s.id, through)
-	if ctx.Err() != nil {
-		return nil, s.cancel(ctx, s.pool.drain())
-	}
-	if err != nil {
-		if s.trace.pending != 0 {
-			return nil, s.reject(ctx, err)
-		}
+	if err := s.checkPoll(ctx, err); err != nil {
 		return nil, err
 	}
 	if r.Invocation != 0 {
-		s.signalPollAt = 0
 		return s.deliverSignal(ctx, &r)
 	}
 	if s.trace.signals[0].Deadline <= through {
 		// A due wait cannot disappear unless another writer claimed it.
 		return nil, ErrConflict
 	}
-	s.signalPollAt = now + (100 * time.Millisecond).Microseconds()
 	return nil, nil
 }

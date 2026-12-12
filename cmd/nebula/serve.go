@@ -51,6 +51,7 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	// A portable bundle does not reopen a project directory. Never use
 	// the service's working directory as a project's cache namespace.
 	host.noCache = true
+	host.journal = store
 	var profile engine.Run
 	if err := host.configureRun(&profile, logs, ""); err != nil {
 		return err
@@ -127,7 +128,7 @@ func resumeDue(ctx context.Context, store *history.SQLite, wake history.Wake, ru
 	if wake.Version <= 0 {
 		return errors.New("invalid wake-up version")
 	}
-	release, err := store.Claim(wake.ID)
+	release, err := claimWake(ctx, store, wake.ID)
 	if err != nil {
 		return err
 	}
@@ -146,10 +147,31 @@ func resumeDue(ctx context.Context, store *history.SQLite, wake history.Wake, ru
 	run.ID, run.Resume, run.ExpectedVersion = wake.ID, true, wake.Version
 	run.Parallelism = min(snapshot.Jobs, max(2, runtime.GOMAXPROCS(0)))
 	run.Private = !snapshot.Previews
-	run.ResumeData = func() ([]byte, error) { return wake.Metadata, nil }
 	ctx, cancel := context.WithTimeout(ctx, min(snapshot.Timeout, timeout))
 	defer cancel()
 	ctx, flush := (runs.Service{Store: store}).Record(ctx, &run)
-	_, err = p.Execute(ctx, json.RawMessage(snapshot.Input), run)
+	_, err = p.ResumePortable(ctx, snapshot, run)
 	return errors.Join(err, flush())
+}
+
+// A manual resume owns the whole standalone tree. A child wake must exclude
+// that owner and sibling wakes as well as a competing owner of the child.
+func claimWake(ctx context.Context, store *history.SQLite, id string) (func(), error) {
+	if !engine.IsChildID(id) {
+		return store.Claim(id)
+	}
+	parents, err := store.Ancestors(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	releaseRoot, err := store.Claim(parents[len(parents)-1])
+	if err != nil {
+		return nil, err
+	}
+	release, err := store.Claim(id)
+	if err != nil {
+		releaseRoot()
+		return nil, err
+	}
+	return func() { release(); releaseRoot() }, nil
 }

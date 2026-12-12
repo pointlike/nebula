@@ -240,9 +240,9 @@ pipelines, explicit dependency edges and collect-mode joins.
   secrets, process execution and filesystems. Direct I/O in orchestration would
   make replay unsafe.
 
-Pipelines are callable too. A child pipeline produces a task like a step but
-opens its own orchestration scope. The parent owns the child until it settles;
-the run owns shared invocation results.
+Pipelines are callable too. A direct call opens a nested orchestration scope
+in the same run. Only `child(pipeline, ...args)` requests a separate run.
+Either way, the caller owns the work until it settles.
 
 ### Decision: lazy calls and native `await`
 
@@ -257,7 +257,7 @@ needs a recorded join.
 | Async helper returning a task | Resolve work and return the value | `Promise<T>` |
 | Callable pipeline with an async body | Defer a whole workflow, including its control flow | `Task<T>` |
 
-Use a child pipeline when a result must carry a guarantee. In this example,
+Use a nested pipeline when a result must carry a guarantee. In this example,
 `verifiedImage` returns an image after both checks succeed:
 
 ```ts
@@ -336,7 +336,8 @@ applies the same transitions during execution and `inspect`:
 | `waiting` | Earliest pending deadline in Unix microseconds | When only timers and external waits remain and the VM can exit |
 | `fired` | A timer's invocation and deadline, plus a new attempt for a retry | Before resolving a sleep or starting another attempt |
 | `signaled` | Invocation, receipt time and payload digest, or a timeout | Atomically with consuming a signal or closing its wait, before notifying the VM |
-| `advanced` | Graph changes without new commands, such as a child pipeline settling | While other attempts are outstanding, before the next delivery |
+| `child_completed` | Ordered child outcomes, checkpoint hashes and parent invocation IDs | Atomically with consuming the child results, before resolving parent tasks |
+| `advanced` | Graph changes without new commands, such as a nested pipeline settling | While other attempts are outstanding, before the next delivery |
 | `finished` | Remaining graph changes and final output hash or failure, including undelivered outcomes on failure | Before returning to the caller |
 | `canceled` | Cancellation or timeout, including available outcomes and commands that never started | After workers stop, or atomically when canceling a suspended run |
 
@@ -435,7 +436,59 @@ in memory and verifies the definition, input, grants and waiting version before
 starting the VM. Only command-line flags grant capabilities. Since there is no
 live project directory to scope the build cache, automatic wakes bypass it.
 Competing services can read the same row, but only one can commit the next
-`fired` or `signaled` event and remove the wake-up. A later suspension creates a new row.
+`fired`, `signaled` or `child_completed` event and remove the wake-up. A later suspension creates a new row.
+
+### Structured child runs (17)
+
+The [SDK](internal/orchestration/scheduling.ts) resolves direct task inputs
+before sending `{target, args}`. `target` is a one-based ordinal assigned
+while evaluating module-level pipeline declarations in the pinned bundle.
+Registration closes before orchestration starts. Two helpers can have the
+same display name. No name lookup, filesystem read or cross-project launch
+is involved. A child gets its own VM and the definition fingerprint includes
+depth, bundle, input and host grants. The root is at depth zero; the limit is 32.
+
+A [child invocation](internal/engine/child.go) is a wait, with no attempt
+or agent reservation. Its ID is `child-` plus lowercase hex SHA-256 of
+`nebula:child:v1`, parent run ID and decimal invocation ID separated by NUL
+bytes. This namespace is reserved. The [SQLite adapter](internal/history/children.go)
+owns three atomic transitions:
+
+1. `ready` or `dispatched` records the request and input hash, reserving
+   the child ID and private input in `child_runs`.
+2. The child's terminal commit replaces the input with a checked outcome
+   and advances the parent's wake. Suspension also checks ready outcomes
+   in its transaction, closing the race with an early completion.
+3. `child_completed` checks each outcome, checkpoints the ordered delivery
+   in the parent and clears redundant private data. Replay consumes this
+   checkpoint without launching a child. Artifact verification uses actual
+   subtree exports; a child named `exec` cannot confer download rights.
+
+The [coordinator](cmd/nebula/children.go) admits unowned requests from that
+index. A durable submission owns each admitted child through recovery.
+Siblings can share one verified compilation. Authorizations use the original
+actor, execution identity, catalog scope and revision under current policy.
+The child chooses its own run policy. Only root runs count toward catalog
+launch statistics and publish completion events. A parent waiting solely on
+children leaves a wake row with a far-future deadline and releases its VM,
+run gate and capacity. Completion, cancellation or another due wait drives
+the next continuation. Attached clients wait through child-only suspensions.
+
+The [standalone supervisor](internal/orchestration/children.go) drives the
+same protocol locally. Anonymous trees skip SQLite; named ones resume from
+the parent and use the same per-run ownership locks as ordinary execution.
+One local scheduler enforces `--jobs`, resource requests and step concurrency
+groups across the tree. Descending into a child needs no worker slot, even
+at `--jobs 1`. In-memory child completions wake the owner directly. While
+a sibling runs, the foreground owner checks for earlier deadlines and
+signals in sleeping branches. Bundles without `child` skip the supervisor
+and retain the ordinary FIFO path for unconstrained steps.
+
+Failures reject individual tasks. An uncaught parent failure or cancellation
+closes unstarted requests, terminates suspended descendants and signals live
+owners to stop. Retention and verification follow ownership edges as a tree.
+Trigger causality and matching artifact references never imply cancellation
+or retention ownership.
 
 Run `go test ./internal/engine -bench BenchmarkExecute -benchmem` to measure
 the scheduler with and without SQLite, using a preconstructed batch of 1 or 64
@@ -1409,7 +1462,7 @@ The [standalone replay test](cmd/nebula/packages_test.go) upgrades and removes
 the package, replays without repeating effects, then verifies rejection of
 changed local code and corrupted checkpoints.
 The [conformance suite](internal/orchestration/conformance_test.go) runs
-seven shared scenarios in Node and Sobek. It compares results, failures,
+nine shared scenarios in Node and Sobek. It compares results, failures,
 task edges, attempts, idempotency keys and virtual time with one FIFO worker
 to make dispatch order comparable.
 
@@ -1427,6 +1480,47 @@ source maps and package support. Compilation allocated about 58 KiB more
 before and 229 µs after. Allocated bytes for 100 sequential and 1,000
 parallel in-memory steps differed by less than 0.01%; timing varied too
 much to infer a change in throughput. The stripped binary grew by 192 KiB.
+
+**Milestone 17** adds [structured child runs](cmd/nebula/children_test.go)
+and [child simulation](sdk/testing-children.test.ts). Recovery tests reopen
+SQLite between dispatch, suspension, admission, child start, child finish
+and parent delivery. A canceled reservation cannot start after recovery.
+The [matrix example](examples/matrix.ts) built x86-64 and AArch64 objects
+from one snapshot. Both exported ELF headers, replay and the restored
+artifact store were checked. A separate three-level tree resumed from
+backup after a signal to the leaf and replayed the same result. Timing out
+a running leaf from the foreground CLI canceled all three levels durably.
+
+In a Linux loopback trial, a bounded map of 1,000 services (concurrency 64)
+sent one SHA-256 step per child to a separate labeled agent. Submission to
+final output took 14.8 s. All ordered digests matched, each child had one
+authorization, and all private request and outcome slots were cleared.
+The parent recorded 50 delivery batches. The SQLite file was 5.3 MiB
+before pruning. Pruning retired all 1,001 runs together and preserved
+1,000 remote receipt acknowledgements. `verify` passed before and after.
+Each child pays for its own VM and history; use inline calls for simple
+reuse. This trial measures orchestration of tiny tasks on one host.
+
+For anonymous local runs, direct notifications removed a 5 ms polling
+delay per sequential child. With `--jobs 1`, a CLI invocation awaiting 100
+no-op children in sequence took about 62 ms instead of 550 ms in two
+local checks. A virtual-clock test also checks that no timer needs to fire
+to deliver a child result alongside a blocked worker.
+
+Repeating the six-pair `BenchmarkOrchestration` comparison above on bundles
+without children gave these medians. Paired changes use the median of
+individual ratios; shared host load makes small timing differences noisy.
+
+| Ordinary workflow | Before | After | Paired change |
+| --- | ---: | ---: | ---: |
+| Compile | 4.59 ms | 4.85 ms | +5.65% |
+| Start a VM | 231.5 µs | 230.2 µs | −0.36% |
+| 100 sequential steps, in memory | 6.17 ms | 6.24 ms | +0.43% |
+| 1,000 parallel steps, in memory | 51.61 ms | 51.88 ms | −0.37% |
+
+Compilation allocated about 79 KiB more. VM startup added one allocation;
+execution allocation counts were unchanged. The stripped Linux amd64
+binary grew by 164 KiB.
 
 Optional production infrastructure such as PostgreSQL coordination and
 S3-compatible artifact storage can sit behind the same contracts later.
