@@ -171,6 +171,21 @@ list after 15 seconds without a heartbeat.
 
 ## Maintenance
 
+For [compatible remote agent upgrades](../README.md#roll-out-compatible-agents),
+keep the coordinator running. Use the same named credentials, private state
+directory, labels and capacity settings. Wait for the selected batch to
+reach `maintenance`, rotate the binaries externally and check
+`nebula upgrade status` before advancing. Check the original run ID after a disconnect.
+Preserve the receipt spool and epoch file even when an agent looks idle.
+
+To stop a rollout, `nebula upgrade abort`. An active batch stays isolated.
+If the previous binary is compatible, restore it externally, inspect each
+reconnected agent, then `nebula maintenance exit AGENT`. A compatible
+rollback report only compares known release contracts. It does not test
+your backups or reverse a migration. Keep the prior binary and its digest.
+
+For coordinator replacement, incompatible contracts or a full restore:
+
 1. **Quiesce.** Block new submissions and triggers, finish or cancel outstanding
    work (including waits), then `nebula drain builder`. Check `nebula cluster`
    for active attempts. Stop agents, then all coordinators including standbys;

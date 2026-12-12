@@ -15,7 +15,13 @@ new dependencies in the Nebula binary.
 GOMAXPROCS=4 go test -p 1 -run '^$' -bench . -benchmem -benchtime=1x \
   ./benchmarks ./internal/orchestration ./internal/engine ./internal/scheduler \
   ./internal/history ./internal/cluster ./internal/artifact ./internal/dashboard \
-  ./internal/simulation
+  ./internal/simulation ./internal/fleet
+
+# Snapshot 1,000 connected agents, plan an upgrade, then replay 20 jobs
+# with ten different batches of 100 agents removed.
+GOMAXPROCS=2 go test -p 1 -run '^$' -benchmem -benchtime=250ms \
+  -bench '^Benchmark(FleetThousandAgents|BuildPlan1000)$' \
+  ./internal/cluster ./internal/fleet
 
 # Independent compiler fixture.
 GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkKernelBuild$' \
@@ -159,6 +165,11 @@ NEBULA_BENCH_SCALE=large GOMAXPROCS=4 go test -p 1 -run '^$' -benchmem \
   -benchtime=1x -bench '^Benchmark(Fanout|CompetingRuns|HeterogeneousPlacement|DistributedLoopback|SQLiteConcurrentRuns|KernelBuild)$' \
   ./internal/scheduler ./internal/cluster ./internal/history ./benchmarks
 ```
+
+The [fleet trials](../ARCHITECTURE.md#milestone-20-fleet-operations) also
+measure end-to-end HTTP calls and operations with real agent processes.
+The Go inventory benchmark measures the snapshot alone, without JSON,
+HTTP or client decoding.
 
 Use `-count=5` for multiple samples and a duration like `-benchtime=1s`
 for short operations. `ns/op` and `B/op` are per **whole workload** unless

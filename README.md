@@ -1224,9 +1224,9 @@ and exposes normalized requests on `trace[i].scheduling`.
 
 ### Add an agent
 
-Upgrade the coordinator and agents together. Agent protocol **v5** sends
-command inputs only at authorized start and scopes artifact transfers to
-that assignment. Offers still carry the pinned execution environment.
+The coordinator and agents negotiate **v6** or **v5**. Both send command
+inputs only at authorized start and scope artifact transfers to that
+assignment. Offers still carry the pinned execution environment.
 
 For a two-process build on one machine, set the same `NEBULA_AGENT_TOKEN`
 in both terminals. Use a fresh private directory for each agent. This example
@@ -1317,6 +1317,102 @@ expired lease does not prove a command stopped. Opt in only if overlapping
 attempts are safe. Allow time for the 30-second agent lease in both execution
 timeouts. Lost live workspaces still require a new run.
 
+### Take an agent out of service
+
+Use **Cluster → Agents** or the CLI as a coordinator administrator. Set
+`NEBULA_SERVER` or pass `--server URL`. A scoped operator with agent
+management rights can also `drain` or `undrain` a single agent.
+
+```sh
+nebula agents --pool ci --label linux
+nebula agents --unhealthy
+nebula agent inspect builder
+nebula maintenance plan --pool ci --batch-size 2 --since 24h
+nebula maintenance enter builder --wait --timeout 20m
+# Once in maintenance, service the machine and reconnect with the same --dir.
+nebula agent inspect builder
+nebula maintenance exit builder
+```
+
+Inventory includes disconnected agents, the last advertised capacity,
+reserved and used resources, a scheduling configuration fingerprint and
+the last 12 connection or health events. Zero memory, disk or slot limits
+mean unmetered. Resource usage here means scheduler reservations.
+`--pool`, repeated `--label` and `--unhealthy` intersect. Bulk controls
+apply to all matching remote IDs, including offline ones. Name `local`
+explicitly to change the embedded executor.
+
+Choose the hold that fits the operation:
+
+| Control | Effect | Release |
+| --- | --- | --- |
+| `maintenance enter builder` | Stop new placements; let pinned workspace operations finish. | `maintenance exit builder` |
+| `drain builder` | Block all new placements, including workspace continuations. | `undrain builder` |
+| `quarantine builder` | Independently isolate a suspect machine from placement. | `unquarantine builder` |
+
+These controls survive restarts. They do not cancel active commands.
+Only **maintenance** means the agent is clear to stop. While draining,
+check active attempts, pinned workspaces, other holds and pending
+receipts. `--wait` reports changing blockers; a timeout leaves the hold
+in place. Releasing maintenance or quarantine requires a connected,
+healthy agent with its work reconciled. A hard hold on an existing
+workspace can prevent it from finishing. Clear that hold after resolving
+the issue, or cancel the affected run.
+
+Plans replay completed historical graphs on the current fleet, removing
+one batch for the whole window. Recent completions may take a few seconds
+to appear in analytics. Compare throughput, queue depth, P95
+and unfinished work. A stalled pipeline had arrivals and no completions
+in that window. Without history, check warnings about losing the last
+provider of a label, pool or handler. A maintenance plan is read-only;
+enter and exit one batch at a time.
+
+### Roll out compatible agents
+
+Use an explicit build version for each rollout. Obtain the manifest from
+the **target** binary. Nebula manages admission and verification; your
+deployment system installs the binary.
+
+```sh
+./next/nebula version --json > target.json
+nebula upgrade check --pool ci --manifest target.json
+nebula upgrade plan --pool ci --manifest target.json --batch-size 3 --since 24h
+nebula upgrade start --pool ci --manifest target.json --canary 1 --batch-size 3
+nebula upgrade status
+# Wait for maintenance, replace only the listed agents, then check status.
+nebula upgrade advance
+```
+
+`nebula upgrade plan --version V` can preview an unknown release, but starting it
+requires the manifest. Omit the target to bring agents to the coordinator
+build. `check` returns nonzero for blockers. The first batch defaults to
+one canary. `--min-available N` counts healthy agents accepting work in
+the selected group, including those already upgraded. By default the
+largest batch may be unavailable, with at least one survivor in a group
+of two or more. A single-agent selection may go fully offline.
+
+Repeat `status`, external installation and `advance` for each batch.
+`advance` verifies the build, protocol, health, scheduling fingerprint
+and pending work before releasing the batch. If capacity falls short
+between batches, restore it and advance from `ready`. For automation,
+pass `--revision N` from `upgrade status --json` to `advance` or `abort`.
+`upgrade abort` stops progression and retains existing holds; inspect
+the agents and explicitly exit maintenance when safe. See the
+[deployment runbook](deploy/README.md#maintenance) for rollback.
+
+### Check a live coordinator
+
+```sh
+nebula doctor --server https://ci.example.org --json
+```
+
+Checks include leadership, database reads, the most recent 32 runs,
+recovering attempts, agent availability, version skew, certificate
+expiry, scheduling pressure and artifact access. Artifact checks open
+the local directory and, for S3, verify the ownership marker. Warnings
+include suggested steps; errors also set a nonzero exit status. Use
+`nebula doctor` without `--server` for the offline database check.
+
 ### Stop and restart a coordinator
 
 On SIGTERM or Ctrl+C, a coordinator stops admitting runs and returns
@@ -1335,10 +1431,9 @@ use `nebula cancel RUN`.
 
 Restart with the same binary, database, artifact store, grants and
 `--no-local-exec` setting. Keep each agent's name and `--dir` for receipt
-recovery. For planned agent maintenance, let mutable workspaces finish,
-`nebula drain AGENT`, check `nebula cluster` for remaining attempts,
-then stop the agent. After it reconnects, `nebula undrain AGENT`.
-Drains and queue pauses survive coordinator restarts.
+recovery. For planned agent restarts, use
+[`nebula maintenance enter AGENT --wait`](#take-an-agent-out-of-service).
+Holds and queue pauses survive coordinator restarts.
 
 | Symptom | What to check |
 | --- | --- |

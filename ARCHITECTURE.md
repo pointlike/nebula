@@ -1006,7 +1006,7 @@ over that pipeline.
    lease ledger; expiry or a generation renewal cannot turn invalid evidence
    into permission to repeat.
 
-The [transport adapter](internal/cluster/protocol.go) uses protocol v5 JSON on
+The [transport adapter](internal/cluster/protocol.go) uses v5 or v6 JSON on
 an authenticated outbound WebSocket, with bounded best-effort logs and a
 priority control channel. Heartbeats are sent every five seconds when idle;
 the reconnect grace is 30 seconds. An offer contains placement metadata.
@@ -1020,6 +1020,71 @@ Receivers verify size and SHA-256 before atomic publication. The coordinator
 assigns pools and limits advertised handlers to its grants. Workers and
 publishers remain trusted within their execution domain. Neither Sobek nor
 a working directory is a sandbox.
+
+#### Fleet membership and maintenance
+
+The [handshake](internal/cluster/negotiation.go) advertises a build manifest
+in the v5 registration envelope. Both ends verify the highest common
+protocol. A peer without a manifest can speak only v5. Neither version
+changes the authorization, receipt or epoch rules. v6 adds a health
+sample to `ready` and heartbeats: state and spool directory write probes,
+pending receipt count and client certificate expiry. The probes run
+independently of the socket writer. Registration counts receipts during
+the replay scan; completion and acknowledgment update the count.
+
+The [hub](internal/cluster/fleet.go) persists effective registrations and
+the last twelve connection and health events. It uses a per-agent event
+timestamp to prevent a late disconnect write from replacing a newer
+registration. Normal heartbeats update memory only. Inventory combines
+these records with live scheduler reservations, pending assignments and
+recovery tokens. The embedded agent is derived from the coordinator. A
+stored record supplies neither live capacity nor authority to resume a
+workspace. Restart treats every remote agent as disconnected.
+
+The scheduler has two independent gates. Hard drain blocks every new
+placement, including a workspace continuation. Maintenance allows only
+operations holding a live pin on the same registration. An expired agent
+cannot transfer that pin to a replacement. Admission also checks holds
+when sending an offer, since a grant can predate an operator action.
+Existing attempts keep their cancellation, completion and recovery paths.
+The [hub combines](internal/cluster/fleet_action.go) manual drain,
+quarantine, connection health and recovery into the hard gate. It
+restores holds before accepting work and registers new capacity closed.
+Batch updates publish all effective gates in one scheduling pass.
+
+`maintenance` is a live observation. A disconnect, stale health sample,
+active reservation, pin, pending assignment, unresolved recovery or
+unverified receipt blocks it. After a completion, the hub waits for a
+subsequent spool report. Legacy v5 can confirm transport liveness but
+cannot report its spool or prove a build identity.
+
+#### Rolling upgrades and forecasts
+
+The [planner](internal/fleet/plan.go) sorts remote IDs, skips verified
+targets and counts those agents toward minimum availability. It compares
+wire ranges, storage and history epochs separately. A version string
+alone never establishes a new release contract. Installation and binary
+provenance belong to the deployment system.
+
+The [rollout](internal/cluster/rollout.go) freezes the selected IDs,
+scheduling fingerprints, build manifests, canary, batches and availability
+floor. The hub serializes operator writes. It stages the cursor and holds
+in one fenced transaction, then checks live preconditions under the peer
+lock before committing and publishing the gates. Releasing a verified
+batch and holding the next are separate commits. If capacity falls or the
+coordinator exits between them, the next batch remains `ready`. Recheck
+availability before entering it. A revision identifies one transition;
+a retry cannot advance twice. Abort stops progression and preserves holds.
+
+Maintenance plans and optional upgrade forecasts share the live simulation
+reader, single-study limit and 30-second budget. They capture at most
+100,000 runs and steps from completed projections, which can lag recent
+executions. Each pass uses today's accepting fleet and queue configuration.
+The [replay](internal/fleet/plan_projection.go) starts empty and removes a
+batch for the entire window. It reports stalled pipelines separately from
+duration percentiles. More than 256 batches, 250,000 items per pass or
+two million overall omit projections with a warning. A forecast never
+authorizes a change.
 
 #### Live adoption
 
@@ -1283,7 +1348,7 @@ the request alongside scheduling metadata, outside the handler's JSON input.
 4. **Place.** A run grant limits what can reach the queue, including after
    recovery. The scheduler separately checks worker capabilities, platform,
    labels, pool, capacity and affinity. Agents validate offers again before
-   accepting. Protocol v5 rejects peers that would ignore the environment
+   accepting. Both protocols reject peers that would ignore the environment
    field. Docker and Podman implement the same contract; the local CLI name
    and credentials do not enter the pin.
 5. **Execute.** The [container backend](internal/local/container.go) uses
@@ -1864,6 +1929,70 @@ Median allocations differed by at most one. A stripped native build with
 `-trimpath -buildvcs=false` grew from 29,696,263 to 30,712,071 bytes
 (+992 KiB). The static self-build produced a 30,580,896-byte Linux amd64
 CLI and a matching SDK tarball, both byte-identical to the bootstrap build.
+
+### Milestone 20: Fleet operations
+
+The [restart test](cmd/nebula/fleet_http_test.go) checks the canary hold
+through coordinator replacement, reconnect, scoped access, ordinary
+undrain, premature advance and abort. The [ledger tests](internal/cluster/rollout_test.go)
+exercise SQLite and PostgreSQL: lose availability during a transaction,
+change a manifest before release, withhold an acknowledgment, retry a
+stale revision, recover from an inter-batch pause and start a new rollout.
+The [lifecycle tests](internal/cluster/fleet_test.go) also cover adoption
+under quarantine and failed writes with no partial gate change.
+
+An independent loopback trial used ten one-slot agents. During maintenance
+of the only GPU-labelled agent, the other nine continued running work.
+The pinned workspace wrote each of its two markers once. Removing that
+agent in a one-hour replay reduced completions from 11 to 9, left two
+attempts unplaceable and identified `driver` as stalled. The label was a
+placement constraint; the trial needed no physical GPU. A second build
+advertised version `0.1.1`. The rollout restarted the coordinator during
+the canary, rejected premature advancement and completed batches of
+1, 3, 3 and 3 with a floor of seven. A post-upgrade digest matched.
+
+Both directions of v5 interoperability executed real work against
+`c99769b`. A synthetic v8 registration received an explicit rejection.
+Temporarily moving an empty receipt directory blocked admission and
+maintenance exit. Restoring it allowed a verified exit and a successful
+command. With mutual TLS, doctor warned about both two-day certificates
+even after the files were removed. Enrollment without a certificate failed.
+Chromium exercised inventory, quarantine, maintenance, bulk controls,
+the forecast, both batches of a live upgrade and doctor at 1440, 390
+and 320 pixels.
+
+On Linux amd64 with Go 1.27.4 and `GOMAXPROCS=2`, 1,000 authenticated
+synthetic v6 agents joined a SQLite coordinator on tmpfs in 0.35 s.
+They sent heartbeats but ran no commands. Nine loopback HTTP samples per
+operation included response transfer and Python JSON decoding. Inventory
+also returned the embedded executor. The upgrade plan used a single
+canary, batch size 25 and minimum availability 950.
+
+| Operation | Median | Observed range |
+| --- | ---: | ---: |
+| List inventory | 13.65 ms | 13.28–23.14 ms |
+| Drain 1,000 | 18.25 ms | 17.71–20.46 ms |
+| Undrain 1,000 | 19.06 ms | 17.79–19.63 ms |
+| Plan 41 batches without replay | 2.00 ms | 1.77–8.23 ms |
+
+The [native benchmarks](benchmarks/README.md) measured 0.63 ms for the
+snapshot alone and 0.94 ms for a 1,000-batch upgrade plan. A baseline and
+ten maintenance replays of 20 jobs on 1,000 agents took 10.02 ms total.
+These are bounded loopback and in-memory measurements.
+
+Six 500 ms pairs compared `c99769b` with the fleet build on separate
+cores, swapping assignments each pair, `GOMAXPROCS=1`. The median
+within-pair changes were +0.37% for 1,000 scheduler grants without
+permits, −0.27% for one loopback agent and +0.29% for ten. Individual
+pairs ranged from −10.78% to +7.53%. Median allocations differed by at
+most one. The stripped native binary with `-trimpath -buildvcs=false`
+grew from 31,318,279 to 31,629,575 bytes (+304 KiB).
+
+The full Go race suite with PostgreSQL 16, vet, module checks, 121
+TypeScript tests, the packed SDK consumer and the dashboard build passed.
+The [offline self-build](RELEASE.md) reproduced the 31,498,400-byte
+static Linux amd64 executable and 46,907-byte SDK tarball byte for byte.
+The starter ran with only the new binary on `PATH`.
 
 ### Milestones 24–25: Forecast and failure checks
 

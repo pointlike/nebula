@@ -50,17 +50,25 @@ the Git commit, toolchain versions and checksums with a build you deploy.
 
 ## Compatibility and recovery
 
-Before 1.0, use matching CLI, agent and SDK builds. Keep the binary with
+Before 1.0, use matching CLI and SDK builds. Keep the binary with
 its [backup](README.md#check-back-up-and-restore), including the artifacts.
 To recover an existing run, use that build and its original grants. A
 breaking development build requires a new database and republication from
 source. Never run two coordinators against a restored copy and the original
 with access to the same external effects.
 
-Milestone 19 uses **agent protocol v5** and changes the private attempt
-ledger, including in SQLite. Use fresh coordinator databases for this
-development build. The TypeScript SDK and standalone command line need no
-new services. For HA, keep one build across all replicas and agents. Follow
+`nebula version --json` describes the build, supported agent protocols
+and storage/history epochs. The release script checks the build label
+against `package.json`. For distinct experimental builds use, for example,
+`go build -ldflags '-X nebula/internal/release.version=0.1.1-rc.1' ./cmd/nebula`.
+Use an explicit output path with `-o` to keep multiple builds.
+
+Milestone 20 negotiates **protocol v6** with **v5** fallback. Compatible
+agents can roll independently. Legacy v5 agents report transport liveness
+only; check their local state and receipt spool before replacement. The
+manifest is a compatibility declaration. Verify binary checksums separately.
+An epoch change blocks a rolling upgrade. Keep one coordinator build across
+HA replicas: an older coordinator may ignore newer maintenance holds. Follow
 the [deployment runbook](deploy/README.md#maintenance) for quiescing,
 upgrades, credential rotation and a matched PostgreSQL, S3 and agent restore.
 Record the agent epoch files with receipts; an agent rejects older epochs.
@@ -70,7 +78,7 @@ major version, preserve documented calls and commands, announce protocol
 changes with their required upgrade order, and require a tested migration
 and restore procedure for storage changes. Release notes should state which
 versions can resume in-flight runs. Until that is established, finish or
-cancel outstanding work before upgrading.
+cancel outstanding work before replacing the coordinator.
 
 For release validation, use a clean checkout, rebuild the
 [dashboard](README.md#develop-the-dashboard) and check for generated
