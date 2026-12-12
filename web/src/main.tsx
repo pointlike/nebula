@@ -19,6 +19,7 @@ import { artifacts, Artifacts, Inspector, Logs, RunArtifacts, Timeline } from ".
 import "./style.css"
 
 const Cluster = lazy(() => import("./Cluster"))
+const Simulations = lazy(() => import("./Simulations"))
 const Storage = lazy(() => import("./Storage"))
 const Access = lazy(() => import("./Access"))
 const Login = lazy(() => import("./Login"))
@@ -366,8 +367,10 @@ function App(p: { me?: Me }) {
   const triggers = () => sources() || admin() && (hash() === "@triggers" || hash().startsWith("@triggers?"))
   const pipelines = () => data.coordinator && (!hash() || hash() === "@pipelines" || hash().startsWith("@pipelines/"))
   const insights = () => /^@insights(?:[/?]|$)/.test(hash())
+  const simulations = () => /^@simulations(?:\?|$)/.test(hash())
+  const canSimulate = () => !data.runner && (!data.coordinator || admin())
   const storage = () => hash() === "@storage"
-  const atRuns = () => !access() && !insights() && !storage() && !cluster() && !pipelines() && !triggers()
+  const atRuns = () => !access() && !insights() && !simulations() && !storage() && !cluster() && !pipelines() && !triggers()
   const [now, setNow] = createSignal(Date.now() * 1000)
   const current = createMemo(() => {
     if (!atRuns()) return
@@ -377,7 +380,7 @@ function App(p: { me?: Me }) {
   })
   createEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
-    document.title = `${access() ? "Access" : insights() ? "Insights" : storage() ? "Storage" : pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
+    document.title = `${access() ? "Access" : insights() ? "Insights" : simulations() ? "Simulations" : storage() ? "Storage" : pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
   })
   onMount(() => {
     const narrow = matchMedia("(max-width: 760px)")
@@ -410,6 +413,7 @@ function App(p: { me?: Me }) {
           <a href="#@runs" aria-current={atRuns() ? "page" : undefined}>Runs</a>
           <Show when={data.ready && !data.runner}>
             <a href="#@insights" aria-current={insights() ? "page" : undefined}>Insights</a>
+            <Show when={canSimulate()}><a href="#@simulations" aria-current={simulations() ? "page" : undefined}>Simulations</a></Show>
             <Show when={data.coordinator}>
               <a href="#@triggers" aria-current={triggers() ? "page" : undefined}>Triggers</a>
               <a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a>
@@ -437,6 +441,13 @@ function App(p: { me?: Me }) {
           <Show when={!data.runner} fallback={<div class="blank">Insights require administrator access. <a class="link" href="#@runs">View runs</a></div>}>
             <Suspense fallback={<div class="blank">Loading insights…</div>}>
               <Insights hash={hash()} runs={data.runs} coordinator={data.coordinator} />
+            </Suspense>
+          </Show>
+        </Match>
+        <Match when={simulations()}>
+          <Show when={canSimulate()} fallback={<div class="blank">Simulations require administrator access. <a class="link" href="#@runs">View runs</a></div>}>
+            <Suspense fallback={<div class="blank">Loading simulations…</div>}>
+              <Simulations hash={hash()} runs={data.runs} user={p.me?.name} />
             </Suspense>
           </Show>
         </Match>

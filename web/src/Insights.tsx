@@ -3,7 +3,7 @@ import { Activity, ArrowRight, ChartSpline, CircleAlert, History, Layers3 } from
 import { href, short, type Identity } from "./catalog"
 import { dateTime, duration, recoveryCount, request, size, Status, type Run } from "./model"
 import { analysisHref } from "./insightRoutes"
-import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary, Trend, type Work } from "./InsightUI"
+import { DataTable, HistoryFilters, Measures, number, periods, Report, runHref, type SignalStats, SignalSummary, Trend, type Work } from "./InsightUI"
 import { Comparison, RunAnalysis } from "./RunAnalysis"
 import "./insights.css"
 
@@ -29,10 +29,6 @@ type System = {
 }
 type Props = { hash: string; runs: Run[]; pipe?: Identity; coordinator?: boolean }
 
-const periods = [
-  ["1h", "Last hour", 1], ["24h", "Last 24 hours", 24], ["7d", "Last 7 days", 168],
-  ["30d", "Last 30 days", 720], ["90d", "Last 90 days", 2160], ["1y", "Last year", 8760],
-] as const
 const scope = (p: Identity) => [p.project,p.pipeline].filter(Boolean).join("/") || "Local runs"
 const rate = (s: Stats) => s.passed + s.failed ? `${+(100 * s.passed / (s.passed + s.failed)).toFixed(1)}%` : "—"
 const cores = (milli: number) => number(milli / 1000)
@@ -221,29 +217,8 @@ function Dashboard(p: Props & { system: boolean; query: URLSearchParams }) {
     return `/api/insights${p.system ? "/system" : ""}?${q}`
   }
   const tools = <>
-    <select aria-label="Time range" onChange={e => location.hash = link(e.currentTarget.value, project, pipeline)}>
-      <For each={periods}>{([key, name]) => <option value={key} selected={key === period[0]}>{name}</option>}</For>
-    </select>
-    <Show when={!p.system && !p.pipe}>{_visible => {
-      const filters = createMemo(() => {
-        const projects = new Set([project]), pipelines = new Set([pipeline])
-        for (const r of p.runs) {
-          if (r.project) projects.add(r.project)
-          if (!project || r.project === project) pipelines.add(r.pipeline || r.name)
-        }
-        return { projects: [...projects].filter(Boolean).sort(), pipelines: [...pipelines].filter(Boolean).sort() }
-      })
-      return <>
-        <label class="search"><input type="search" aria-label="Project" placeholder="All projects" value={project}
-          list="insight-projects" title="Choose a recent project or enter a project name"
-          onChange={e => location.hash = link(period[0], e.currentTarget.value, "")} /></label>
-        <datalist id="insight-projects"><For each={filters().projects}>{name => <option value={name} />}</For></datalist>
-        <label class="search"><input type="search" aria-label="Pipeline" placeholder="All pipelines" value={pipeline}
-          list="insight-pipelines" title="Choose a recent pipeline or enter a pipeline name"
-          onChange={e => location.hash = link(period[0], project, e.currentTarget.value)} /></label>
-        <datalist id="insight-pipelines"><For each={filters().pipelines}>{name => <option value={name} />}</For></datalist>
-      </>
-    }}</Show>
+    <HistoryFilters range={period[0]} project={project} pipeline={pipeline} link={link}
+      runs={!p.system && !p.pipe ? p.runs : undefined} />
     <Show when={p.pipe}><a class="link" href="#@insights">All insights <ArrowRight /></a></Show>
   </>
   return <Show when={p.system} fallback={

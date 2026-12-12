@@ -40,9 +40,9 @@ export const href = (p: Identity | Run) => `#@pipelines/${key(p)}`
 export const api = (p: Identity | Run) => `/api/pipelines/${key(p)}`
 export const title = (p: Pipeline) => p.metadata.title || p.metadata.name || p.pipeline
 export const short = (digest: string) => digest.slice(0, 10)
-export const post = <T>(url: string, value: unknown) => request<T>(url, {
+export const post = <T>(url: string, value: unknown, signal?: AbortSignal) => request<T>(url, {
   method: "POST", headers: { "Content-Type": "application/json", "X-Nebula-Action": "schedule" },
-  body: JSON.stringify(value),
+  body: JSON.stringify(value), signal,
 })
 export async function launch(p: Identity | Run, value: unknown) {
   const { id } = await post<{ id: string }>(api(p) + "/run", value)

@@ -1,11 +1,45 @@
 import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { Radio, RefreshCw } from "lucide-solid"
-import { dateTime, duration, request, time } from "./model"
+import { dateTime, duration, request, time, type Run } from "./model"
 
 export { runHref } from "./model"
 const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 })
 export const number = (n: number) => numbers.format(n)
 export const stamp = (at: number) => `${time(at)}.${String(Math.floor(at / 1000) % 1000).padStart(3, "0")}`
+
+export const periods = [
+  ["1h", "Last hour", 1], ["24h", "Last 24 hours", 24], ["7d", "Last 7 days", 168],
+  ["30d", "Last 30 days", 720], ["90d", "Last 90 days", 2160], ["1y", "Last year", 8760],
+] as const
+
+export function HistoryFilters(p: {
+  range: string; project: string; pipeline: string; runs?: Run[]
+  link: (range: string, project: string, pipeline: string) => string
+}) {
+  const filters = createMemo(() => {
+    const projects = new Set([p.project]), pipelines = new Set([p.pipeline])
+    for (const r of p.runs || []) {
+      if (r.project) projects.add(r.project)
+      if (!p.project || r.project === p.project) pipelines.add(r.pipeline || r.name)
+    }
+    return { projects: [...projects].filter(Boolean).sort(), pipelines: [...pipelines].filter(Boolean).sort() }
+  })
+  return <>
+    <select aria-label="Time range" onChange={e => location.hash = p.link(e.currentTarget.value, p.project, p.pipeline)}>
+      <For each={periods}>{([key, name]) => <option value={key} selected={key === p.range}>{name}</option>}</For>
+    </select>
+    <Show when={p.runs}>
+      <label class="search"><input type="search" aria-label="Project" placeholder="All projects" value={p.project}
+        list="insight-projects" title="Choose a recent project or enter a project name"
+        onChange={e => location.hash = p.link(p.range, e.currentTarget.value, "")} /></label>
+      <datalist id="insight-projects"><For each={filters().projects}>{name => <option value={name} />}</For></datalist>
+      <label class="search"><input type="search" aria-label="Pipeline" placeholder="All pipelines" value={p.pipeline}
+        list="insight-pipelines" title="Choose a recent pipeline or enter a pipeline name"
+        onChange={e => location.hash = p.link(p.range, p.project, e.currentTarget.value)} /></label>
+      <datalist id="insight-pipelines"><For each={filters().pipelines}>{name => <option value={name} />}</For></datalist>
+    </Show>
+  </>
+}
 
 // Each report belongs to one hash route. Only the live system view polls.
 export function Report<T>(p: {
