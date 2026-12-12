@@ -208,6 +208,7 @@ type Metrics struct {
 	WorkloadRecoveryUs int64   `json:"workloadRecoveryUs,omitempty"`
 	RecoveryUs         int64   `json:"recoveryUs,omitempty"` // time from first fault to baseline queue after last fault
 	Unrecovered        bool    `json:"unrecovered,omitempty"`
+	GrowingQueue       bool    `json:"growingQueue,omitempty"`
 }
 type Result struct {
 	Metrics
@@ -271,6 +272,7 @@ type Report struct {
 	Comparisons  []Comparison  `json:"comparisons,omitempty"`
 	Distribution *Distribution `json:"distribution,omitempty"`
 	Violations   []string      `json:"violations,omitempty"`
+	Findings     []string      `json:"findings,omitempty"`
 	Warnings     []string      `json:"warnings,omitempty"`
 }
 type Deviation struct {
@@ -280,8 +282,9 @@ type Deviation struct {
 	ErrorPct  *float64 `json:"errorPct,omitempty"`
 }
 type Comparison struct {
-	Kind   string `json:"kind"` // sweep, step, pool, removal
-	Target string `json:"target"`
+	Kind    string   `json:"kind"` // sweep, step, pool, removal
+	Target  string   `json:"target"`
+	Stalled []string `json:"stalled,omitempty"`
 	Metrics
 }
 type Distribution struct {
