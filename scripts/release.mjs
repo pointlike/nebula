@@ -47,6 +47,8 @@ function smoke(dir, release, env) {
   const project = join(dir, "starter")
   // Neither Node nor a previous install of Nebula is needed to run a starter.
   const bare = { ...env, PATH: release }
+  const manifest = JSON.parse(run(dir, [cli, "version", "--json"], bare, "pipe"))
+  assert.equal(manifest.version, version, "CLI and SDK versions differ")
   run(dir, [cli, "init", "starter"], bare)
   run(project, [cli, "check"], bare)
   const result = run(project, [cli, "run", "build.ts"], bare, "pipe")

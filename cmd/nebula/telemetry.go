@@ -42,6 +42,7 @@ type observation struct {
 	*telemetry.Metrics
 	scheduler                            *scheduler.Scheduler
 	simulation                           *simulationRecorder
+	studies                              *studyWindow
 	traces                               *otlp.Exporter
 	propagate                            bool
 	app                                  *telemetry.Application

@@ -275,6 +275,10 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	c.accessRoutes(restricted, false)
 	mux.HandleFunc("GET /api/cluster", c.snapshot)
 	mux.HandleFunc("GET /api/doctor", c.doctor)
+	mux.HandleFunc("GET /api/fleet", c.fleetView)
+	mux.HandleFunc("POST /api/fleet", c.fleetAction)
+	mux.HandleFunc("POST /api/fleet/plan", c.fleetPlan)
+	mux.HandleFunc("POST /api/fleet/rollout", c.rollout)
 	restricted.HandleFunc("GET /api/cluster", c.explain)
 	mux.HandleFunc("POST /api/submit", c.submission)
 	for _, m := range []*http.ServeMux{mux, restricted} {

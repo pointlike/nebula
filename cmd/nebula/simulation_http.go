@@ -25,10 +25,19 @@ func captureWindow(ctx context.Context, db *history.Store, q insights.Query, lim
 	return simulation.Capture(ctx, db, q, fleet, limit)
 }
 
+// Forecasts and dashboard studies share the analytics reader and budget.
+type studyWindow struct {
+	db   *history.Store
+	busy chan struct{}
+}
+
 // Limit the cost of interactive studies independently of the offline CLI.
 // The endpoint accepts only scenario data; TypeScript runs locally.
 func simulationHandler(db *history.Store, obs *observation) http.Handler {
 	busy := make(chan struct{}, 1)
+	if obs != nil {
+		obs.studies = &studyWindow{db, busy}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var s simulation.Scenario
 		switch r.Method {

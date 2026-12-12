@@ -131,8 +131,13 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		case "pipelines", "launch":
 			return launchCommand(ctx, args, out, logs)
 		case "agent":
+			if len(args) > 1 && args[1] == "inspect" {
+				return fleetCommand(ctx, args, out, logs)
+			}
 			return agentCommand(ctx, args[1:], logs)
-		case "cluster", "priority", "drain", "undrain", "pause", "unpause", "explain", "cancel", "preempt":
+		case "version", "agents", "maintenance", "upgrade", "quarantine", "unquarantine", "drain", "undrain":
+			return fleetCommand(ctx, args, out, logs)
+		case "cluster", "priority", "pause", "unpause", "explain", "cancel", "preempt":
 			return control(ctx, args, out, logs)
 		}
 	}
@@ -168,7 +173,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula publish [DIR] | publish --project NAME pipeline.ts")
 		fmt.Fprintln(logs, "       nebula pipelines | launch [flags] PROJECT/PIPELINE")
 		fmt.Fprintln(logs, "       nebula agent --connect URL [--name NAME] [--allow-exec]")
+		fmt.Fprintln(logs, "       nebula agents [--pool POOL] [--label LABEL] [--unhealthy] | agent inspect ID")
+		fmt.Fprintln(logs, "       nebula maintenance enter|exit ID [--wait] | maintenance plan [--pool POOL] [--batch-size N]")
 		fmt.Fprintln(logs, "       nebula quarantine|unquarantine|drain|undrain ID | --pool POOL")
+		fmt.Fprintln(logs, "       nebula version [--json] | upgrade check|plan|start|status|advance|abort [flags]")
 		fmt.Fprintln(logs, "       nebula cluster | explain RUN | priority RUN LEVEL | drain AGENT | pause QUEUE")
 		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT] [--artifacts DIR] [--config FILE]")
 		fmt.Fprintln(logs, "       nebula export --artifacts DIR DIGEST DEST")
