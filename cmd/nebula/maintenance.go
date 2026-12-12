@@ -11,8 +11,10 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"nebula/internal/artifact"
 	"nebula/internal/dashboard"
 	"nebula/internal/maintenance"
+	"nebula/internal/postgres"
 )
 
 func readConfig(path string, cfg *serverConfig) error {
@@ -41,8 +43,14 @@ func maintenanceCommand(ctx context.Context, args []string, out, logs io.Writer)
 	f := flag.NewFlagSet(op, flag.ContinueOnError)
 	f.SetOutput(logs)
 	var s maintenance.Service
-	var configPath, age string
-	var apply, asJSON bool
+	var configPath, age, s3Config string
+	var apply, asJSON, shared bool
+	if op == "storage" || op == "verify" || op == "prune" {
+		f.StringVar(&s3Config, "s3-config", "", "include authoritative S3 objects with --postgres")
+	}
+	if op != "compact" && op != "backup" && op != "restore" {
+		f.BoolVar(&shared, "postgres", false, "operate offline on NEBULA_POSTGRES_URL")
+	}
 	f.StringVar(&s.Path, "db", "runs.db", "SQLite history file")
 	if op != "pin" && op != "unpin" && op != "compact" {
 		f.StringVar(&s.Artifacts, "artifacts", "", "include the artifact store at DIR")
@@ -61,6 +69,59 @@ func maintenanceCommand(ctx context.Context, args []string, out, logs io.Writer)
 	if s.Path == "" {
 		return errors.New("--db requires a path")
 	}
+	if s3Config != "" {
+		if !shared {
+			return errors.New("offline --s3-config requires --postgres")
+		}
+		cfg, err := loadS3(s3Config)
+		if err != nil {
+			return err
+		}
+		dir, err := os.MkdirTemp("", "nebula-verify-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		s.Remote, err = artifact.OpenS3(dir, *cfg)
+		if err != nil {
+			return err
+		}
+	}
+	if shared {
+		dsn := os.Getenv("NEBULA_POSTGRES_URL")
+		if dsn == "" || hasFlag(f, "db") || s.Artifacts != "" {
+			return errors.New("--postgres requires NEBULA_POSTGRES_URL without --db or --artifacts")
+		}
+		db, err := postgres.Open(ctx, dsn, "maintenance")
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		start := time.Now()
+		lease, err := db.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		if lease == nil {
+			return errors.New("stop all coordinators before offline PostgreSQL maintenance")
+		}
+		s.Path = lease.Path
+		t := leaderTerm{lease: lease}
+		t.fresh(start)
+		return t.withLease(ctx, logs, func(ctx context.Context) error {
+			return maintain(ctx, op, s, f, configPath, age, apply, asJSON, out)
+		})
+	}
+	return maintain(ctx, op, s, f, configPath, age, apply, asJSON, out)
+}
+
+func hasFlag(f *flag.FlagSet, name string) bool {
+	found := false
+	f.Visit(func(opt *flag.Flag) { found = found || opt.Name == name })
+	return found
+}
+
+func maintain(ctx context.Context, op string, s maintenance.Service, f *flag.FlagSet, configPath, age string, apply, asJSON bool, out io.Writer) error {
 	switch op {
 	case "pin", "unpin":
 		if f.NArg() != 1 || f.Arg(0) == "" {
@@ -91,6 +152,11 @@ func maintenanceCommand(ctx context.Context, args []string, out, logs io.Writer)
 	case "doctor", "verify":
 		if err := maintenance.Check(ctx, s.Path, s.Artifacts, op == "verify"); err != nil {
 			return err
+		}
+		if s.Remote != nil {
+			if err := s.VerifyRemote(ctx); err != nil {
+				return err
+			}
 		}
 		fmt.Fprintln(out, op+": OK")
 		return nil

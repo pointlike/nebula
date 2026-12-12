@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"runtime"
 	"time"
 
+	"nebula/internal/artifact"
 	"nebula/internal/engine"
 	"nebula/internal/history"
 	"nebula/internal/maintenance"
 	"nebula/internal/orchestration"
+	"nebula/internal/project"
 	"nebula/internal/runs"
 )
 
@@ -39,32 +42,95 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	if options.telemetry.propagate && options.telemetry.endpoint == "" {
 		return errors.New("--trace-context requires --otlp")
 	}
-	store, err := history.Open(ctx, *path)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
 	logs = &lockedWriter{out: logs}
 	if options.telemetry.jsonLogs {
 		logs = diagnosticWriter{slog.New(slog.NewJSONHandler(logs, nil))}
 	}
+	if len(options.projects) > 0 && options.listen == "" {
+		options.listen = "127.0.0.1:7331"
+	}
+	if err := options.validate(); err != nil {
+		return err
+	}
+	if options.s3Config != "" {
+		if host.artifacts == "" || options.listen == "" {
+			return errors.New("--s3-config requires --listen and a private --artifacts cache")
+		}
+		var err error
+		host.remote, err = loadS3(options.s3Config)
+		if err != nil {
+			return err
+		}
+	}
+	if options.postgres {
+		if hasFlag(flags, "db") || options.listen == "" || !project.ValidID(options.replica) || os.Getenv("NEBULA_TOKEN") == "" {
+			return errors.New("--postgres requires --listen, --replica NAME and NEBULA_TOKEN; omit --db")
+		}
+		if !options.noLocal || host.file != "" || host.source != "" || len(options.projects) != 0 {
+			return errors.New("--postgres requires --no-local-exec and portable submissions without --file, --source or --project")
+		}
+		cfg, err := config(options.configuration)
+		if err != nil {
+			return err
+		}
+		if cfg.Agents == nil {
+			return errors.New("--postgres requires named agent credentials in --config (use agents: {} for no agents)")
+		}
+		if cfg.Retention.UnusedArtifacts != "" {
+			return errors.New("shared storage does not support local unusedArtifacts retention")
+		}
+		return serveReplicas(ctx, options, host, *timeout, logs)
+	}
+	if options.replica != "" {
+		return errors.New("--replica requires --postgres")
+	}
+	return serveStore(ctx, options, *path, host, *timeout, logs)
+}
+
+func serveStore(ctx context.Context, options serverOptions, path string, host grants, timeout time.Duration, logs io.Writer) error {
+	store, err := history.Open(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
 	// A portable bundle does not reopen a project directory. Never use
 	// the service's working directory as a project's cache namespace.
 	host.noCache = true
 	host.journal = store
+	if host.remote != nil {
+		host.objects, err = artifact.OpenS3(host.artifacts, *host.remote)
+		if err != nil {
+			return err
+		}
+	}
 	var profile engine.Run
 	if err := host.configureRun(&profile, logs, ""); err != nil {
 		return err
 	}
-	if err := maintenance.RegisterStore(ctx, *path, host.artifacts, false); err != nil {
+	owner := path
+	if options.postgres || host.remote != nil {
+		owner = "" // Shared objects must never be collected by SQLite maintenance.
+	}
+	if err := maintenance.RegisterStore(ctx, owner, host.artifacts, false); err != nil {
 		return err
 	}
-	fmt.Fprintf(logs, "Watching %s for waiting runs\n", *path)
-	if len(options.projects) > 0 && options.listen == "" {
-		options.listen = "127.0.0.1:7331"
+	if options.postgres || host.remote != nil {
+		bind, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if options.postgres {
+			err = maintenance.RegisterArchive(bind, path, host.artifacts, host.objects)
+		} else {
+			err = maintenance.RegisterRemote(bind, path, host.objects)
+		}
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
+	if !options.postgres {
+		fmt.Fprintf(logs, "Watching %s for waiting runs\n", path)
 	}
 	if options.listen != "" {
-		return coordinate(ctx, options, store, *path, host, profile, *timeout, logs)
+		return coordinate(ctx, options, store, path, host, profile, timeout, logs)
 	}
 	if options.telemetry.metrics || options.telemetry.endpoint != "" {
 		return errors.New("metrics and OTLP export require --listen or --project")
@@ -73,7 +139,7 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	if err := readConfig(options.configuration, &cfg); err != nil {
 		return err
 	}
-	stopRetention := startRetention(ctx, maintenance.Service{Path: *path, Artifacts: host.artifacts, Retention: cfg.Retention}, logs)
+	stopRetention := startRetention(ctx, maintenance.Service{Path: path, Artifacts: host.artifacts, Retention: cfg.Retention}, logs)
 	defer stopRetention()
 	for ctx.Err() == nil {
 		wake, err := store.NextWake(ctx, profile.ResumeKey)
@@ -85,7 +151,7 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 		}
 		if wake.Metadata != nil {
 			err := maintenance.WithStoreLock(host.artifacts, false, func() error {
-				return resumeDue(ctx, store, wake, profile, *timeout)
+				return resumeDue(ctx, store, wake, profile, timeout)
 			})
 			if ctx.Err() != nil {
 				return nil

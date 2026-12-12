@@ -28,6 +28,14 @@ func (s Snapshot) Visit(fn func(name, help, kind string, labels map[string]strin
 	gauge := func(name, help string, value float64) {
 		fn(name, help, "gauge", nil, value)
 	}
+	if i := s.Infrastructure; i != nil {
+		gauge("nebula_coordinator_epoch", "Current PostgreSQL leadership epoch (zero for SQLite).", float64(i.Term))
+		gauge("nebula_coordinator_renewal_seconds", "Latency of the last successful leadership renewal.", float64(i.DatabaseMicros)/1e6)
+		gauge("nebula_recovering_attempts", "Remote authorizations awaiting reconciliation.", float64(i.Recovering))
+		counter("nebula_archive_upload_bytes_total", "Archive bytes uploaded.", i.Transfers.Uploaded)
+		counter("nebula_archive_download_bytes_total", "Archive bytes downloaded.", i.Transfers.Downloaded)
+		counter("nebula_archive_failures_total", "Failed archive requests.", i.Transfers.Failures)
+	}
 	le := make(map[string]string, 1)
 	histogram := func(name, help string, h HistogramSnapshot) {
 		bucket := name + "_bucket"

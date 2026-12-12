@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"nebula/internal/access"
-	"nebula/internal/artifact"
 	"nebula/internal/dashboard"
 	"nebula/internal/maintenance"
 	"nebula/internal/oidclogin"
@@ -389,12 +388,7 @@ func (c *coordinator) runArtifact(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	store, err := artifact.Open(c.artifacts)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	f, err := store.Archive(digest)
+	f, err := c.objects.ArchiveContext(r.Context(), digest)
 	if err != nil {
 		http.NotFound(w, r)
 		return

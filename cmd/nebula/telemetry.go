@@ -40,16 +40,26 @@ func (o *telemetryOptions) flags(f *flag.FlagSet) {
 
 type observation struct {
 	*telemetry.Metrics
-	scheduler *scheduler.Scheduler
-	traces    *otlp.Exporter
-	propagate bool
-	app       *telemetry.Application
-	completed chan string
-	oldest    atomic.Int64
-	log       *slog.Logger
+	scheduler                            *scheduler.Scheduler
+	traces                               *otlp.Exporter
+	propagate                            bool
+	app                                  *telemetry.Application
+	completed                            chan string
+	oldest                               atomic.Int64
+	log                                  *slog.Logger
+	remote                               bool
+	uploaded, downloaded, transferErrors atomic.Uint64
+	infrastructure                       func() telemetry.Infrastructure
 }
 
-func (o *observation) snapshot() telemetry.Snapshot { return o.Snapshot(o.scheduler) }
+func (o *observation) snapshot() telemetry.Snapshot {
+	s := o.Snapshot(o.scheduler)
+	if o.infrastructure != nil {
+		i := o.infrastructure()
+		s.Infrastructure = &i
+	}
+	return s
+}
 
 func (o *observation) completedRun(id string) {
 	select {
@@ -215,6 +225,12 @@ func (o *observation) http(next http.Handler) http.Handler {
 		if body != nil {
 			o.Storage.ArtifactTime.Observe(elapsed)
 			o.Storage.ArtifactBytes.Add(body.bytes + response.bytes)
+			if response.status >= 400 {
+				o.transferErrors.Add(1)
+			} else {
+				o.uploaded.Add(body.bytes)
+				o.downloaded.Add(response.bytes)
+			}
 		}
 		if strings.HasPrefix(r.URL.Path, "/v1/sources/") {
 			o.Sources.IngestionTime.Observe(elapsed)

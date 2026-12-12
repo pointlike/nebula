@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"nebula/internal/access"
+	"nebula/internal/artifact"
 	"nebula/internal/catalog"
 	"nebula/internal/cluster"
 	"nebula/internal/engine"
@@ -27,6 +28,8 @@ import (
 type coordinator struct {
 	managed   bool
 	artifacts string
+	objects   *artifact.Store
+	term      *leaderTerm
 	obs       *observation
 	ctx       context.Context
 	store     *history.SQLite
@@ -119,7 +122,7 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	if c.ctx.Err() != nil {
 		return nil, c.ctx.Err()
 	}
-	if c.drained != nil {
+	if c.drained != nil || c.term != nil && !c.term.valid() {
 		return nil, engine.ErrShutdown
 	}
 	if c.live[id] != nil {

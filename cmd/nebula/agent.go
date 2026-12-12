@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"maps"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,6 +139,8 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 	f := flag.NewFlagSet("agent", flag.ContinueOnError)
 	f.SetOutput(logs)
 	addr := f.String("connect", "", "coordinator URL")
+	cert := f.String("tls-cert", "", "client certificate for the coordinator")
+	keyFile := f.String("tls-key", "", "client private key")
 	defaultName, _ := os.Hostname()
 	name := f.String("name", defaultName, "unique agent identity")
 	dir := f.String("dir", ".nebula-agent", "private agent state and object directory")
@@ -181,6 +185,21 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 		return err
 	}
 	a := cluster.Agent{Server: endpoint, Key: key, Dir: abs, Info: info, Steps: run.Steps, Workspace: run.Scopes["workspace"], Store: store, Logs: &lockedWriter{out: logs}}
+	if *cert != "" || *keyFile != "" {
+		if *cert == "" || *keyFile == "" || !strings.HasPrefix(endpoint, "https://") {
+			return errors.New("agent mTLS requires HTTPS and both --tls-cert and --tls-key")
+		}
+		pair, err := tls.LoadX509KeyPair(*cert, *keyFile)
+		if err != nil {
+			return err
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+		defer transport.CloseIdleConnections()
+		a.Client = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+	}
 	governor, err := local.NewGovernor(cap.cgroup, info.Capacity.CPUMillis)
 	if err != nil {
 		return err

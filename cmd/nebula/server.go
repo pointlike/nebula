@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -35,6 +37,10 @@ type serverOptions struct {
 	telemetry                        telemetryOptions
 	noLocal                          bool
 	grace                            time.Duration
+	postgres                         bool
+	replica, s3Config, agentCA       string
+	tls                              *tls.Config
+	term                             *leaderTerm
 }
 
 func (s *serverOptions) flags(f *flag.FlagSet) {
@@ -54,15 +60,52 @@ func (s *serverOptions) flags(f *flag.FlagSet) {
 	f.StringVar(&s.configuration, "config", "", "JSON scheduler and retention configuration")
 	f.StringVar(&s.cert, "tls-cert", "", "TLS certificate for remote connections")
 	f.StringVar(&s.key, "tls-key", "", "TLS key")
+	f.StringVar(&s.agentCA, "agent-ca", "", "CA bundle for required agent client certificates")
+	f.BoolVar(&s.postgres, "postgres", false, "participate in leader election using NEBULA_POSTGRES_URL")
+	f.StringVar(&s.replica, "replica", "", "unique coordinator name for --postgres")
+	f.StringVar(&s.s3Config, "s3-config", "", "JSON object storage settings; use --artifacts as local cache")
 	f.BoolVar(&s.noLocal, "no-local-exec", false, "reserve process execution for connected agents")
 	s.capacity.flags(f)
 	s.telemetry.flags(f)
 }
 
-func coordinate(parent context.Context, options serverOptions, store *history.SQLite, path string, host grants, profile engine.Run, timeout time.Duration, logs io.Writer) error {
-	if options.grace < 0 {
+func (s *serverOptions) validate() error {
+	if s.grace < 0 {
 		return errors.New("--shutdown-grace must be non-negative")
 	}
+	if s.listen == "" && s.agentCA == "" {
+		return nil
+	}
+	admin, runner := os.Getenv("NEBULA_TOKEN"), os.Getenv("NEBULA_RUN_TOKEN")
+	if runner != "" && (admin == "" || admin == runner) {
+		return errors.New("NEBULA_RUN_TOKEN requires a distinct NEBULA_TOKEN")
+	}
+	if !cluster.Loopback(s.listen) && (admin == "" || s.cert == "" || s.key == "") {
+		return errors.New("remote coordinator requires NEBULA_TOKEN, --tls-cert and --tls-key")
+	}
+	if (s.cert == "") != (s.key == "") {
+		return errors.New("provide both TLS certificate and key")
+	}
+	if s.agentCA != "" {
+		if s.listen == "" || s.cert == "" {
+			return errors.New("--agent-ca requires --listen and server TLS")
+		}
+		pem, err := os.ReadFile(s.agentCA)
+		if err != nil {
+			return err
+		}
+		cas := x509.NewCertPool()
+		if !cas.AppendCertsFromPEM(pem) {
+			return errors.New("no certificates in --agent-ca")
+		}
+		// Browser and CLI traffic shares this listener. Only agent paths
+		// require a verified client chain in addition to the bearer token.
+		s.tls = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: cas}
+	}
+	return nil
+}
+
+func coordinate(parent context.Context, options serverOptions, store *history.SQLite, path string, host grants, profile engine.Run, timeout time.Duration, logs io.Writer) error {
 	release, err := store.Claim("")
 	if err != nil {
 		return err
@@ -74,14 +117,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	}
 	admin := os.Getenv("NEBULA_TOKEN")
 	runner := os.Getenv("NEBULA_RUN_TOKEN")
-	if runner != "" && (admin == "" || admin == runner) {
-		return errors.New("NEBULA_RUN_TOKEN requires a distinct NEBULA_TOKEN")
-	}
-	if !cluster.Loopback(options.listen) && (admin == "" || options.cert == "" || options.key == "") {
-		return errors.New("remote coordinator requires NEBULA_TOKEN, --tls-cert and --tls-key")
-	}
-	if (options.cert == "") != (options.key == "") {
-		return errors.New("provide both TLS certificate and key")
+	if options.postgres && cfg.Agents == nil {
+		return errors.New("PostgreSQL replicas require named agent credentials")
 	}
 	embedded, err := options.capacity.agent("local", cfg.LocalPool, profile)
 	if err != nil {
@@ -100,11 +137,14 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	if err := sch.Register(embedded); err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", options.listen)
-	if err != nil {
-		return err
+	var listener net.Listener
+	if options.term == nil {
+		listener, err = net.Listen("tcp", options.listen)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
 	}
-	defer listener.Close()
 	ledger, err := cluster.OpenLedger(parent, path)
 	if err != nil {
 		return err
@@ -130,6 +170,9 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	stopStartup := context.AfterFunc(parent, func() { cancel(engine.ErrShutdown) })
 	defer stopStartup()
 	hub := cluster.NewHub(sch, ledger, store)
+	if options.term != nil {
+		hub.Epoch, hub.Authority = options.term.lease.Epoch, options.term.valid
+	}
 	ctx = hub.WithLocalUsage(ctx)
 	hub.Verify = profile.Verify
 	profile.Locality = cluster.InputDigest
@@ -142,9 +185,15 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	}
 	profile.Definition = domain + profile.Definition
 	profile.ResumeKey = domain + profile.ResumeKey
-	c := &coordinator{managed: admin != "", ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout, artifacts: host.artifacts,
+	c := &coordinator{managed: admin != "", ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout, artifacts: host.artifacts, term: options.term, objects: host.objects,
 		live: map[string]*running{}, groups: map[string][]*running{}, wake: make(chan struct{}, 1)}
-	c.obs = &observation{Metrics: telemetry.New(), scheduler: sch}
+	if host.artifacts != "" && c.objects == nil {
+		c.objects, err = artifact.Open(host.artifacts)
+		if err != nil {
+			return err
+		}
+	}
+	c.obs = &observation{Metrics: telemetry.New(), scheduler: sch, remote: host.remote != nil, infrastructure: c.counters}
 	if w, ok := logs.(diagnosticWriter); ok {
 		c.obs.log = w.Logger
 	}
@@ -176,7 +225,11 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	storageAPI(api, storage)
 	defer func() { cancel(engine.ErrShutdown); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
 	catalog := newCatalogAPI(c, options.projects)
-	mux := catalog.routes(path, true, api)
+	displayDB := path
+	if options.postgres {
+		displayDB = "PostgreSQL"
+	}
+	mux := catalog.routes(displayDB, true, api)
 	if err := c.obs.routes(c, mux, options.telemetry); err != nil {
 		return err
 	}
@@ -185,7 +238,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	hooks.HandleFunc("POST /hooks/{id}", c.hook)
 	c.sourceRoutes(mux, hooks)
 	// Instance-wide endpoints opt in to the scoped API, never the reverse.
-	restricted := catalog.routes(path, false, api)
+	restricted := catalog.routes(displayDB, false, api)
 	login, err := c.loginRoutes()
 	if err != nil {
 		return err
@@ -201,12 +254,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		m.HandleFunc("POST /api/control", c.control)
 	}
 	agents := http.NewServeMux()
-	if host.artifacts != "" {
-		objects, err := artifact.Open(host.artifacts)
-		if err != nil {
-			return err
-		}
-		archives := hub.Archives(objects)
+	if c.objects != nil {
+		archives := hub.Archives(c.objects)
 		agents.HandleFunc("/api/artifacts/{digest}", func(w http.ResponseWriter, r *http.Request) {
 			release, err := maintenance.AcquireStore(host.artifacts)
 			if err != nil {
@@ -227,6 +276,10 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 			key = ""
 		}
 		if r.URL.Path == "/api/agent" || strings.HasPrefix(r.URL.Path, "/api/artifacts/") {
+			if options.agentCA != "" && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
+				http.Error(w, "agent certificate required", http.StatusUnauthorized)
+				return
+			}
 			name := r.Header.Get("X-Nebula-Agent")
 			g := agentGrant{Pool: "general", TokenEnv: "NEBULA_AGENT_TOKEN"}
 			if cfg.Agents != nil {
@@ -283,7 +336,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 		}
 		c.serveAs(w, r, u, target)
 	})
-	server := http.Server{Handler: c.obs.http(router), ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := http.Server{Handler: c.obs.http(router), TLSConfig: options.tls, ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
 	if err := c.recover(); err != nil {
 		if parent.Err() != nil {
 			return nil
@@ -303,6 +356,11 @@ func coordinate(parent context.Context, options serverOptions, store *history.SQ
 	c.wg.Go(c.deliveries)
 	result := make(chan error, 2)
 	c.wg.Go(func() { result <- c.watch() })
+	if options.term != nil {
+		err := options.term.serve(parent, c, server.Handler, result, options.grace)
+		cancel(engine.ErrShutdown)
+		return err
+	}
 	go func() {
 		if options.cert != "" {
 			result <- server.ServeTLS(listener, options.cert, options.key)
@@ -375,9 +433,10 @@ func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
 	snap := c.scheduler.Inspect(runID, limit)
 	result := struct {
 		scheduler.Snapshot
-		Runs  []running           `json:"runs"`
-		Usage []cluster.LiveUsage `json:"usage,omitempty"`
-	}{snap, live, c.hub.LiveUsage(runID)}
+		Runs           []running           `json:"runs"`
+		Usage          []cluster.LiveUsage `json:"usage,omitempty"`
+		Infrastructure infrastructure      `json:"infrastructure"`
+	}{snap, live, c.hub.LiveUsage(runID), c.infrastructure(r.Context())}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
 }

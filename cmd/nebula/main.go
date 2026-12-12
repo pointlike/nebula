@@ -153,7 +153,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula env list|check [flags] [file.ts] | env inspect NAME [file.ts]")
 		fmt.Fprintln(logs, "       nebula insights [--db PATH] [--since 24h] [--project NAME] [--pipeline NAME] [RUN]")
 		fmt.Fprintln(logs, "       nebula compare [--db PATH] BASELINE CANDIDATE")
-		fmt.Fprintln(logs, "       nebula serve [--project DIR] [--listen HOST:PORT] [--db PATH] [grants]")
+		fmt.Fprintln(logs, "       nebula serve [--project DIR] [--listen HOST:PORT] [--db PATH | --postgres --replica NAME --no-local-exec] [grants]")
 		fmt.Fprintln(logs, "       nebula login [URL] [--user NAME] | logout [URL] | whoami")
 		fmt.Fprintln(logs, "       nebula user | service-account | team | token <command> [flags]")
 		fmt.Fprintln(logs, "       nebula grant | revoke SUBJECT ROLE SCOPE")

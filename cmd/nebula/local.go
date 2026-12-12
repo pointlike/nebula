@@ -32,6 +32,8 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 
 type buildOptions struct {
 	journal          *history.SQLite
+	remote           *artifact.S3Config
+	objects          *artifact.Store
 	source           string
 	artifacts        string
 	allowExec        bool
@@ -65,9 +67,12 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 			return errors.New("place --artifacts outside --source")
 		}
 	}
-	store, err := artifact.Open(dir)
-	if err != nil {
-		return err
+	store := b.objects
+	if store == nil {
+		store, err = artifact.Open(dir)
+		if err != nil {
+			return err
+		}
 	}
 	if b.source != "" {
 		run.Steps["snapshot"] = engine.Step(func(ctx context.Context, _ any) (artifact.Ref, error) {
@@ -85,6 +90,11 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 		}
 		run.Steps["exec"] = runner.Handler(project, b.noCache)
 		run.Scopes = map[string]func() *engine.Scope{"workspace": runner.Workspace}
+	}
+	if b.remote != nil {
+		// Different replicas can have different cache paths and credentials.
+		// Only the authoritative namespace is part of the execution grant.
+		dir = store.Namespace()
 	}
 	run.Definition += fmt.Sprintf("\x00local-v1\x00%s\x00%s\x00%t", dir, b.source, b.allowExec)
 	if containers || len(b.hostOverrides) != 0 {

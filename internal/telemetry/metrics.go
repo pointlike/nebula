@@ -53,6 +53,7 @@ func New() *Metrics { return &Metrics{} }
 // Snapshot contains only aggregate, JSON-safe values. The groups are sampled
 // independently: an export never stalls a writer waiting for another group.
 type Snapshot struct {
+	Infrastructure   *Infrastructure   `json:"infrastructure,omitempty"`
 	Application      []Series          `json:"-"`
 	Runs             RunStats          `json:"runs"`
 	Steps            StepStats         `json:"steps"`
@@ -70,6 +71,17 @@ type Snapshot struct {
 	Dropped          uint64            `json:"dropped"`
 	Scheduler        scheduler.Stats   `json:"scheduler"`
 	Runtime          RuntimeStats      `json:"runtime"`
+}
+
+type Infrastructure struct {
+	Term           int64 `json:"term"`
+	DatabaseMicros int64 `json:"databaseMicros"`
+	Recovering     int   `json:"recovering"`
+	Transfers      struct {
+		Uploaded   uint64 `json:"uploaded"`
+		Downloaded uint64 `json:"downloaded"`
+		Failures   uint64 `json:"failures"`
+	} `json:"transfers"`
 }
 
 type RunStats struct {
