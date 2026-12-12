@@ -20,7 +20,7 @@ type Wake struct {
 // payloads just to decide how long the service may sleep.
 func (s *SQLite) NextWake(ctx context.Context, profile string) (Wake, error) {
 	var wake Wake
-	err := s.db.QueryRowContext(ctx, `SELECT run,seq,ready,CASE WHEN ready<=? THEN metadata END
+	err := s.readDB().QueryRowContext(ctx, `SELECT run,seq,ready,CASE WHEN ready<=? THEN metadata END
 		FROM wakeups WHERE profile=? AND metadata IS NOT NULL ORDER BY ready LIMIT 1`, time.Now().UnixMicro(), profile).
 		Scan(&wake.ID, &wake.Version, &wake.Ready, &wake.Metadata)
 	if errors.Is(err, sql.ErrNoRows) {

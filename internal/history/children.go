@@ -19,7 +19,7 @@ const childSchema = `
 CREATE TABLE IF NOT EXISTS child_runs (
 	parent TEXT NOT NULL, invocation INTEGER NOT NULL, child TEXT NOT NULL UNIQUE,
 	name TEXT NOT NULL, input BLOB, input_hash TEXT NOT NULL,
-	output BLOB, failure TEXT, result_hash TEXT, status TEXT NOT NULL DEFAULT '',
+	output BLOB, failure BLOB, result_hash TEXT, status TEXT NOT NULL DEFAULT '',
 	ended INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY(parent,invocation)
 );
@@ -35,11 +35,15 @@ func validChildPayload(data []byte, digest string) bool {
 	return utf8.Valid(data) && json.Valid(data) && hash(data) == digest
 }
 
-func registerChildren(ctx context.Context, tx *sql.Tx, parent string, children []engine.ChildRequest) error {
+func (s *SQLite) registerChildren(ctx context.Context, tx *sql.Tx, parent string, children []engine.ChildRequest) error {
 	// A coordinator may own an ID before its first journal entry. Standalone
 	// histories don't have the coordinator's inbox.
 	var inbox bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='submissions')`).Scan(&inbox); err != nil {
+	check := `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='submissions')`
+	if s.pg {
+		check = `SELECT to_regclass('submissions') IS NOT NULL`
+	}
+	if err := tx.QueryRowContext(ctx, check).Scan(&inbox); err != nil {
 		return err
 	}
 	query := `INSERT INTO child_runs(parent,invocation,child,name,input,input_hash)
@@ -97,11 +101,11 @@ func (s *SQLite) PendingChildren(ctx context.Context, parent string) ([]engine.C
 // or zero for the owner, without loading any signal or program payloads.
 func (s *SQLite) DueBranches(ctx context.Context, parent string, through int64) ([]engine.ID, error) {
 	rows, err := s.readers.QueryContext(ctx, `WITH RECURSIVE tree(run,branch) AS (
-		SELECT ?1,0 UNION
+		SELECT CAST(?1 AS TEXT),CAST(0 AS BIGINT) UNION
 		SELECT c.child,CASE WHEN t.branch=0 THEN c.invocation ELSE t.branch END
 		FROM tree t JOIN child_runs c ON c.parent=t.run WHERE c.ended=0
 	)
-	SELECT DISTINCT t.branch FROM tree t CROSS JOIN wakeups w ON w.run=t.run WHERE w.ready<=?2`, parent, through)
+	SELECT DISTINCT t.branch FROM tree t CROSS JOIN wakeups w WHERE w.run=t.run AND w.ready<=?2`, parent, through)
 	if err != nil {
 		return nil, err
 	}
@@ -145,11 +149,14 @@ func finishChild(ctx context.Context, tx *sql.Tx, id string, e engine.Event, pre
 	if e.Kind == engine.Canceled {
 		failure = cmp.Or(failure, context.Canceled.Error())
 	}
+	var diagnostic []byte
 	if failure != "" {
-		digest = hash([]byte(failure))
+		diagnostic = []byte(failure)
+		digest = hash(diagnostic)
 	}
 	query := `UPDATE child_runs SET ended=?2,input=NULL,result_hash=?3,status=?6,
-		output=CASE WHEN delivered=0 THEN ?4 END, failure=CASE WHEN delivered=0 THEN nullif(?5,'') END
+		output=CASE WHEN delivered=0 THEN ?4 ELSE output END,
+		failure=CASE WHEN delivered=0 THEN ?5 ELSE failure END
 		WHERE child=?1 AND ended=0`
 	if prestart {
 		query += ` AND NOT EXISTS (SELECT 1 FROM events WHERE run=?1)`
@@ -158,7 +165,7 @@ func finishChild(ctx context.Context, tx *sql.Tx, id string, e engine.Event, pre
 	var closed bool
 	ended := max(1, e.At)
 	err := tx.QueryRowContext(ctx, query+` RETURNING parent,delivered`,
-		id, ended, digest, []byte(e.ChildOutput), failure, terminalStatus(e)).Scan(&parent, &closed)
+		id, ended, digest, []byte(e.ChildOutput), diagnostic, terminalStatus(e)).Scan(&parent, &closed)
 	if errors.Is(err, sql.ErrNoRows) {
 		if prestart {
 			return false, nil

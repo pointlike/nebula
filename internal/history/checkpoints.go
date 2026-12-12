@@ -32,7 +32,7 @@ func hash(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// One SQLite row per delivery, even for wide fan-outs. Each result already
+// One row per delivery, even for wide fan-outs. Each result already
 // records its exact size, so the checkpoint is just the original bytes in
 // delivery order, followed by any terminal error. Never mutate the live event.
 func split(e engine.Event) ([]byte, payloads, error) {
@@ -141,7 +141,7 @@ func split(e engine.Event) ([]byte, payloads, error) {
 // Read the journal and checkpoints from one snapshot. Concurrent retirement
 // must not look like checkpoint corruption to a replay or late receipt.
 func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

@@ -9,7 +9,11 @@ import (
 )
 
 func TestWaitsActiveSignalWindow(t *testing.T) {
-	db := statsDB(t, filepath.Join(t.TempDir(), "runs.db"))
+	testWaitsActiveSignalWindow(t, filepath.Join(t.TempDir(), "runs.db"))
+}
+
+func testWaitsActiveSignalWindow(t *testing.T, path string) {
+	db := statsDB(t, path)
 	const id = "release/42"
 	var signals []engine.SignalWait
 	for i := 1; i <= 10; i++ {
@@ -25,9 +29,14 @@ func TestWaitsActiveSignalWindow(t *testing.T) {
 	// A receipt on the last invocation moves it ahead of all timeouts.
 	signalAt(t, db, Signal{id, "check", "other", "unused", []byte("null")}, 101, nil)
 	signalAt(t, db, Signal{id, "check", "10", "arrived", []byte("true")}, 101, nil)
-	states, err := db.Waits(t.Context(), map[string]string{id: engine.Waiting})
+	record(t, db, "active", engine.Event{Kind: engine.Started, At: 1},
+		engine.Event{Kind: engine.Authorized, Authorizations: []engine.Authorization{{Invocation: 3, Number: 2, Agent: "worker"}}})
+	states, err := db.Waits(t.Context(), map[string]string{id: engine.Waiting, "active": "interrupted"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if d := states["active"].Indeterminate; d == nil || *d != (Dispatch{Invocation: 3, Attempt: 2, Agent: "worker"}) {
+		t.Fatalf("missing dispatch: %+v", d)
 	}
 	w := states[id]
 	if w.WakeAt != 102 || !w.MoreSignals || len(w.Signals) != 8 || w.Signals[0].ReceivedAt != 101 ||

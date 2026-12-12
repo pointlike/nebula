@@ -71,8 +71,12 @@ func TestCheckpointsAreAtomicAndIndependentOfPreviews(t *testing.T) {
 }
 
 func TestMixedDeliveryKeepsErrorsOutOfTheJournal(t *testing.T) {
+	testMixedDeliveryKeepsErrorsOutOfTheJournal(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testMixedDeliveryKeepsErrorsOutOfTheJournal(t *testing.T, path string) {
 	ctx := t.Context()
-	store, err := Open(ctx, filepath.Join(t.TempDir(), "history.db"))
+	store, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}

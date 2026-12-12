@@ -13,6 +13,13 @@ import (
 // processes claim only their own ID. Readers and signal writers need no lock.
 // The OS releases ownership on process death, even if a sidecar remains.
 func (s *SQLite) Claim(id string) (release func(), err error) {
+	if s.pg {
+		// The coordinator already owns the fenced PostgreSQL lease.
+		if id != "" {
+			return nil, fmt.Errorf("PostgreSQL history requires a coordinator; cannot claim standalone run %q", id)
+		}
+		return func() {}, nil
+	}
 	path, err := filepath.EvalSymlinks(s.path)
 	if err != nil {
 		return nil, err

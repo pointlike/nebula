@@ -14,8 +14,12 @@ import (
 )
 
 func TestLineageWindow(t *testing.T) {
+	testLineageWindow(t, filepath.Join(t.TempDir(), "runs.db"))
+}
+
+func testLineageWindow(t *testing.T, path string) {
 	ctx := t.Context()
-	db := statsDB(t, filepath.Join(t.TempDir(), "runs.db"))
+	db := statsDB(t, path)
 	input, output := []byte(`"private input"`), []byte(`"private output"`)
 	start := engine.Event{Kind: engine.Started, At: 10, Input: input}
 	var children []engine.ChildRequest
@@ -87,12 +91,19 @@ func TestLineageWindow(t *testing.T) {
 }
 
 func TestLineageArtifactReferences(t *testing.T) {
-	db := statsDB(t, filepath.Join(t.TempDir(), "runs.db"))
+	testLineageArtifactReferences(t, filepath.Join(t.TempDir(), "runs.db"))
+}
+
+func testLineageArtifactReferences(t *testing.T, path string) {
+	db := statsDB(t, path)
 	digest := "sha256:" + strings.Repeat("a", 64)
 	ref := json.RawMessage(`{"kind":"tree","size":42,"digest":"` + digest + `"}`)
 	for _, id := range []string{"build", "rebuild"} {
 		record(t, db, id, engine.Event{Kind: engine.Started, At: 1},
 			engine.Event{Kind: engine.Completed, At: 2, Results: []engine.Result{{Handler: "snapshot", Output: ref}}})
+	}
+	if refs, err := db.ChildArtifacts(t.Context(), "build", ref); err != nil || len(refs) != 1 || refs[0].Digest != digest {
+		t.Fatalf("subtree exports: %+v %v", refs, err)
 	}
 	record(t, db, "deploy", engine.Event{Kind: engine.Started, At: 3, Input: ref, Private: true})
 	for _, test := range []struct {
@@ -113,5 +124,32 @@ func TestLineageArtifactReferences(t *testing.T) {
 		if err != nil || strings.Contains(string(data), digest) || root.Total != 0 || !slices.Equal(root.Related, test.want) {
 			t.Fatalf("%s: %s, %v", test.id, data, err)
 		}
+	}
+
+	// Only committed completion edges in the visible scope may be followed.
+	ctx := t.Context()
+	if _, err := db.db.ExecContext(ctx, `
+		CREATE TABLE trigger_deliveries(run TEXT, dedupe TEXT, status TEXT);
+		INSERT INTO trigger_deliveries VALUES ('deploy','run:build','submitted'), ('deploy','run:rebuild','submitted');
+		INSERT INTO pipeline_runs VALUES ('build','p','ci','old',''), ('rebuild','other','ci','rev',''), ('deploy','p','cd','new','');
+		INSERT INTO run_access VALUES ('build','alice','manual','alice')`); err != nil {
+		t.Fatal(err)
+	}
+	q := LineageQuery{ID: "deploy", Limit: 1, Scope: &runs.Scope{Projects: []string{"p"}}}
+	if root, err := db.Lineage(ctx, q); err != nil || !slices.Equal(root.Related, []RelatedRun{{"build", "triggered-by"}}) {
+		t.Fatalf("scoped trigger: %+v %v", root, err)
+	}
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO retired_runs VALUES ('build')`); err != nil {
+		t.Fatal(err)
+	}
+	var grants int
+	if err := db.db.QueryRowContext(ctx, `SELECT count(*) FROM run_access WHERE run='build'`).Scan(&grants); err != nil || grants != 0 || db.HasExport(ctx, "build", digest) {
+		t.Fatalf("retirement left access or exports: %d %v", grants, err)
+	}
+	if root, err := db.Lineage(ctx, q); err != nil || len(root.Related) != 0 {
+		t.Fatalf("retired trigger: %+v %v", root, err)
+	}
+	if err := db.AppendLogs(ctx, "build", []runs.Log{{Text: "late"}}); !errors.Is(err, engine.ErrConflict) {
+		t.Fatalf("late logs: %v", err)
 	}
 }

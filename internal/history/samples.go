@@ -2,9 +2,11 @@ package history
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"nebula/internal/insights"
+	"nebula/internal/postgres"
 )
 
 // One coordinator owns sampling. Each row accumulates gauges directly from
@@ -19,12 +21,17 @@ var resolutions = [...]struct{ width, keep time.Duration }{
 }
 
 func (s *SQLite) InitSamples(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS system_samples(
+	schema := `CREATE TABLE IF NOT EXISTS system_samples(
 		width INTEGER NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL,
 		ready REAL, running REAL, agents REAL, heap REAL, goroutines REAL,
 		pending REAL, bytes REAL, cpu REAL, reserved_cpu REAL, memory REAL, reserved_memory REAL,
 		PRIMARY KEY(width,at)
-	) WITHOUT ROWID`)
+	) WITHOUT ROWID`
+	if s.pg {
+		// PostgreSQL REAL is only 32 bits. NUMERIC also rounds half up like SQLite.
+		schema = postgres.DDL(strings.ReplaceAll(schema, "REAL", "NUMERIC"))
+	}
+	_, err := s.db.ExecContext(ctx, schema)
 	return err
 }
 
@@ -36,13 +43,13 @@ func (s *SQLite) Sample(ctx context.Context, p insights.Sample) error {
 	defer tx.Rollback()
 	for _, tier := range resolutions {
 		width := tier.width.Microseconds()
-		_, err := tx.ExecContext(ctx, `INSERT INTO system_samples VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(width,at) DO UPDATE SET n=n+1,
-			ready=ready+excluded.ready,running=running+excluded.running,agents=agents+excluded.agents,
-			heap=heap+excluded.heap,goroutines=goroutines+excluded.goroutines,
-			pending=pending+excluded.pending,bytes=bytes+excluded.bytes,
-			cpu=cpu+excluded.cpu,reserved_cpu=reserved_cpu+excluded.reserved_cpu,
-			memory=memory+excluded.memory,reserved_memory=reserved_memory+excluded.reserved_memory`,
+		_, err := tx.ExecContext(ctx, `INSERT INTO system_samples AS sample VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(width,at) DO UPDATE SET n=sample.n+1,
+			ready=sample.ready+excluded.ready,running=sample.running+excluded.running,agents=sample.agents+excluded.agents,
+			heap=sample.heap+excluded.heap,goroutines=sample.goroutines+excluded.goroutines,
+			pending=sample.pending+excluded.pending,bytes=sample.bytes+excluded.bytes,
+			cpu=sample.cpu+excluded.cpu,reserved_cpu=sample.reserved_cpu+excluded.reserved_cpu,
+			memory=sample.memory+excluded.memory,reserved_memory=sample.reserved_memory+excluded.reserved_memory`,
 			width, p.At/width*width, p.Ready, p.Running, p.Agents, p.HeapBytes, p.Goroutines,
 			p.PendingEvents, p.PendingBytes, p.CPUMilli, p.ReservedCPUMilli, p.MemoryBytes, p.ReservedMemory)
 		if err != nil {
@@ -68,13 +75,13 @@ func (s *SQLite) Samples(ctx context.Context, from, to int64) ([]insights.Sample
 	}
 	width := tier.width.Microseconds()
 	step := max(1, (to-from+240*width-1)/(240*width)) * width
-	rows, err := s.db.QueryContext(ctx, `SELECT min(at),
-		cast(round(sum(ready)/sum(n)) AS INTEGER),cast(round(sum(running)/sum(n)) AS INTEGER),
-		cast(round(sum(agents)/sum(n)) AS INTEGER),cast(round(sum(heap)/sum(n)) AS INTEGER),
-		cast(round(sum(goroutines)/sum(n)) AS INTEGER),cast(round(sum(pending)/sum(n)) AS INTEGER),
-		cast(round(sum(bytes)/sum(n)) AS INTEGER),cast(round(sum(cpu)/sum(n)) AS INTEGER),
-		cast(round(sum(reserved_cpu)/sum(n)) AS INTEGER),cast(round(sum(memory)/sum(n)) AS INTEGER),
-		cast(round(sum(reserved_memory)/sum(n)) AS INTEGER)
+	rows, err := s.readDB().QueryContext(ctx, `SELECT min(at),
+		cast(round(sum(ready)/sum(n)) AS BIGINT),cast(round(sum(running)/sum(n)) AS BIGINT),
+		cast(round(sum(agents)/sum(n)) AS BIGINT),cast(round(sum(heap)/sum(n)) AS BIGINT),
+		cast(round(sum(goroutines)/sum(n)) AS BIGINT),cast(round(sum(pending)/sum(n)) AS BIGINT),
+		cast(round(sum(bytes)/sum(n)) AS BIGINT),cast(round(sum(cpu)/sum(n)) AS BIGINT),
+		cast(round(sum(reserved_cpu)/sum(n)) AS BIGINT),cast(round(sum(memory)/sum(n)) AS BIGINT),
+		cast(round(sum(reserved_memory)/sum(n)) AS BIGINT)
 		FROM system_samples WHERE width=? AND at>=? AND at<? GROUP BY at/? ORDER BY 1`,
 		width, from/width*width, to, step)
 	if err != nil {
@@ -97,7 +104,7 @@ func (s *SQLite) Samples(ctx context.Context, from, to int64) ([]insights.Sample
 // Backlog reads durable counters even after a coordinator restart. Never
 // enumerate event payloads, subscription configurations or pending runs.
 func (s *SQLite) Backlog(ctx context.Context) (pending, bytes, oldest, waiting int64, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT coalesce(sum(pending),0),coalesce(sum(pending_bytes),0),
+	err = s.readDB().QueryRowContext(ctx, `SELECT coalesce(sum(pending),0),coalesce(sum(pending_bytes),0),
 		coalesce((SELECT min(received) FROM trigger_deliveries WHERE status='pending'),0),
 		(SELECT count(*) FROM wakeups) FROM event_sources`).Scan(&pending, &bytes, &oldest, &waiting)
 	return

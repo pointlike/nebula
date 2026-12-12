@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"nebula/internal/insights"
+	"nebula/internal/postgres"
 	"nebula/internal/runs"
 )
 
@@ -25,9 +26,19 @@ CREATE INDEX IF NOT EXISTS execution_project ON execution_stats(project, started
 CREATE INDEX IF NOT EXISTS execution_pipeline ON execution_stats(pipeline, started, run);
 CREATE INDEX IF NOT EXISTS execution_scope ON execution_stats(project, pipeline, started, run);`
 
+func (s *SQLite) initStats(ctx context.Context) error {
+	schema := statsSchema
+	if s.pg {
+		// Break time ties in the same byte order as Page.
+		schema = postgres.DDL(strings.Replace(schema, "run TEXT", `run TEXT COLLATE "C"`, 1))
+	}
+	_, err := s.db.ExecContext(ctx, schema)
+	return err
+}
+
 func (s *SQLite) RunIdentity(ctx context.Context, id string) (insights.Identity, error) {
 	var v insights.Identity
-	err := s.db.QueryRowContext(ctx, `SELECT project,pipeline,revision FROM pipeline_runs WHERE run=?`, id).
+	err := s.readDB().QueryRowContext(ctx, `SELECT project,pipeline,revision FROM pipeline_runs WHERE run=?`, id).
 		Scan(&v.Project, &v.Pipeline, &v.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, nil // Standalone run.
@@ -36,10 +47,10 @@ func (s *SQLite) RunIdentity(ctx context.Context, id string) (insights.Identity,
 }
 
 // ScanStats streams one compact projection per matching run, newest first.
-// Include just the requested predicates so SQLite can seek into the matching
+// Include just the requested predicates to seek into the matching
 // time index without sorting or reading unrelated windows.
 func (s *SQLite) ScanStats(ctx context.Context, q insights.Query, visit func(insights.Projection)) error {
-	if _, err := s.db.ExecContext(ctx, statsSchema); err != nil {
+	if err := s.initStats(ctx); err != nil {
 		return err
 	}
 	query := `SELECT value FROM execution_stats WHERE started>=? AND started<?`
@@ -52,7 +63,7 @@ func (s *SQLite) ScanStats(ctx context.Context, q insights.Query, visit func(ins
 		query += ` AND pipeline=?`
 		args = append(args, q.Pipeline)
 	}
-	rows, err := s.db.QueryContext(ctx, query+` ORDER BY started DESC,run DESC`, args...)
+	rows, err := s.readDB().QueryContext(ctx, query+` ORDER BY started DESC,run DESC`, args...)
 	if err != nil {
 		return err
 	}
@@ -86,22 +97,27 @@ type statsCursor struct {
 	caughtUp bool
 }
 
-// Both source tables are WITHOUT ROWID. A timestamp watermark would miss
-// late completions and clock changes. Page the run keys instead.
+// A timestamp watermark would miss late completions and clock changes.
+// Page the run keys instead.
 // Even when all keys are projected, one poll visits at most
 // this many keys and touches no event bodies for already indexed runs.
 const statsPage = 1024
 
 func (s *SQLite) candidates(ctx context.Context, after string, limit int) (ids []string, next string, err error) {
-	rows, err := s.db.QueryContext(ctx, `
+	from := `events e INDEXED BY starts`
+	terminalSQL := `CASE WHEN json_valid(CAST(body AS TEXT))
+		THEN coalesce(json_extract(CAST(body AS TEXT),'$.kind'),'') IN ('finished','canceled')
+		ELSE 1 END`
+	if s.pg {
+		from = `events e`
+		terminalSQL = `coalesce(history_event(body)->>'kind' IN ('finished','canceled'),TRUE)`
+	}
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT e.run, CASE
-			WHEN EXISTS (SELECT 1 FROM execution_stats s WHERE s.run=e.run) THEN 0
-			ELSE (SELECT CASE WHEN json_valid(CAST(body AS TEXT))
-				THEN coalesce(json_extract(CAST(body AS TEXT),'$.kind'),'') IN ('finished','canceled')
-				ELSE 1 END
-				FROM events WHERE run=e.run ORDER BY seq DESC LIMIT 1)
+			WHEN EXISTS (SELECT 1 FROM execution_stats s WHERE s.run=e.run) THEN FALSE
+			ELSE (SELECT `+terminalSQL+` FROM events WHERE run=e.run ORDER BY seq DESC LIMIT 1)
 			END
-		FROM events e INDEXED BY starts WHERE e.seq=1 AND e.run>?1
+		FROM `+from+` WHERE e.seq=1 AND e.run>?1
 		UNION ALL
 		SELECT f.run, NOT EXISTS (SELECT 1 FROM execution_stats s WHERE s.run=f.run)
 		FROM launch_failures f WHERE f.run>?1
@@ -145,7 +161,7 @@ func (s *SQLite) ProjectStats(ctx context.Context, limit int) (bool, error) {
 		if err != nil || c.caughtUp && revision == c.revision {
 			return false, err
 		}
-		if _, err := s.db.ExecContext(ctx, statsSchema); err != nil {
+		if err := s.initStats(ctx); err != nil {
 			return false, err
 		}
 	}
@@ -170,7 +186,7 @@ func (s *SQLite) ProjectStats(ctx context.Context, limit int) (bool, error) {
 // completed runs without waiting for the sweep to reach their IDs. The sweep
 // still handles missed hints, startup recovery and other writers.
 func (s *SQLite) ProjectCompleted(ctx context.Context, ids []string) error {
-	if _, err := s.db.ExecContext(ctx, statsSchema); err != nil {
+	if err := s.initStats(ctx); err != nil {
 		return err
 	}
 	invalid, err := s.projectBatch(ctx, ids)
@@ -207,9 +223,13 @@ func (s *SQLite) projectBatch(ctx context.Context, ids []string) (invalid, failu
 	if len(args) == 0 {
 		return invalid, nil
 	}
-	// One atomic statement per bounded batch keeps the SQLite writer free
+	// One atomic statement per bounded batch keeps the writer free
 	// between batches. Only placeholders, never values, enter the SQL text.
-	const row = `(?,?,?,?,?)`
+	row := `(?,?,?,?,?)`
+	if s.pg {
+		// A standalone VALUES expression otherwise infers untyped inputs as text.
+		row = `(?,CAST(? AS BIGINT),?,?,CAST(? AS BYTEA))`
+	}
 	values := row + strings.Repeat(","+row, len(args)/5-1)
 	// A run retired while Project decoded its events must not reappear.
 	_, err := s.db.ExecContext(ctx, `WITH batch(run,started,project,pipeline,value) AS (VALUES `+values+`)

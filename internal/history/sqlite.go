@@ -1,4 +1,4 @@
-// Package history stores the engine's append-only event stream in SQLite.
+// Package history stores the engine's append-only event stream in SQLite or PostgreSQL.
 package history
 
 import (
@@ -14,12 +14,14 @@ import (
 
 	"nebula/internal/engine"
 	"nebula/internal/groupcommit"
+	"nebula/internal/postgres"
 )
 
 type SQLite struct {
 	db        *sql.DB
 	readers   *sql.DB
 	path      string
+	pg        bool
 	stats     statsCursor
 	analytics bool
 	appends   groupcommit.Writer[appendRequest]
@@ -43,31 +45,7 @@ CREATE TABLE IF NOT EXISTS wakeups (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS next_wake ON wakeups(profile,ready) WHERE metadata IS NOT NULL;`
 
-// OpenAnalytics dedicates one connection to projections and samples. It
-// observes journal commits from other connections, never its own writes.
-func OpenAnalytics(ctx context.Context, path string) (*SQLite, error) {
-	s, err := Open(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	s.analytics = true
-	return s, nil
-}
-
-func Open(ctx context.Context, path string) (*SQLite, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	file := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
-	// SendSignal must own the writer before it samples the receipt time
-	// and reads the current journal prefix. Read-only snapshots stay deferred.
-	db, err := sql.Open("sqlite", file.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_txlock=immediate")
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, journalSchema+signalSchema+childSchema+objectSchema+`
+const runSchema = `
 	CREATE TABLE IF NOT EXISTS pipeline_runs (
 		run TEXT PRIMARY KEY, project TEXT NOT NULL, pipeline TEXT NOT NULL,
 		revision TEXT NOT NULL, parameters BLOB NOT NULL
@@ -84,11 +62,6 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 	CREATE TABLE IF NOT EXISTS run_access (
 		run TEXT PRIMARY KEY, actor TEXT NOT NULL, origin TEXT NOT NULL, run_as TEXT NOT NULL
 	) WITHOUT ROWID;
-	CREATE TRIGGER IF NOT EXISTS retire_access AFTER INSERT ON retired_runs
-	BEGIN
-		DELETE FROM run_access WHERE run=NEW.run;
-		DELETE FROM run_exports WHERE run=NEW.run;
-	END;
 	CREATE TABLE IF NOT EXISTS checkpoints (
 		run TEXT NOT NULL, seq INTEGER NOT NULL, value BLOB NOT NULL,
 		PRIMARY KEY(run,seq)
@@ -100,11 +73,55 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 	CREATE TABLE IF NOT EXISTS activity (
 		run TEXT PRIMARY KEY, at INTEGER NOT NULL, progress BLOB NOT NULL,
 		cancel INTEGER NOT NULL DEFAULT 0
-	) WITHOUT ROWID;
+	) WITHOUT ROWID;`
+
+const sqliteSchema = journalSchema + signalSchema + childSchema + objectSchema + runSchema + `
+	CREATE TRIGGER IF NOT EXISTS retire_access AFTER INSERT ON retired_runs
+	BEGIN
+		DELETE FROM run_access WHERE run=NEW.run;
+		DELETE FROM run_exports WHERE run=NEW.run;
+	END;
+	INSERT OR IGNORE INTO storage_identity(singleton,id) VALUES(1, lower(hex(randomblob(16))));
 	CREATE TABLE IF NOT EXISTS logs (
 		seq INTEGER PRIMARY KEY, run TEXT NOT NULL, body BLOB NOT NULL
 	);
-	CREATE INDEX IF NOT EXISTS run_logs ON logs(run, seq)`+pageSchema)
+	CREATE INDEX IF NOT EXISTS run_logs ON logs(run, seq);
+	CREATE VIEW IF NOT EXISTS event_headers AS
+		SELECT run, seq, json_extract(CAST(body AS TEXT),'$.kind') AS kind,
+			json_extract(CAST(body AS TEXT),'$.at') AS event_at,
+			json_extract(CAST(body AS TEXT),'$.invocations[0].name') AS root_name,
+			json_type(CAST(body AS TEXT),'$.failure') IS NOT NULL AS failed,
+			json_extract(CAST(body AS TEXT),'$.wakeAt') AS wake_at
+		FROM events;` + pageSchema
+
+// OpenAnalytics creates a dedicated adapter for projections and samples.
+// Its revision observes journal commits and ignores its own analytics writes.
+func OpenAnalytics(ctx context.Context, path string) (*SQLite, error) {
+	s, err := Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	s.analytics = true
+	return s, nil
+}
+
+func Open(ctx context.Context, path string) (*SQLite, error) {
+	if postgres.IsPath(path) {
+		return openPostgres(ctx, path)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	file := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	// SendSignal must own the writer before it samples the receipt time
+	// and reads the current journal prefix. Read-only snapshots stay deferred.
+	db, err := sql.Open("sqlite", file.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_txlock=immediate")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.ExecContext(ctx, sqliteSchema)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -122,6 +139,16 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		db: db, readers: readers, path: abs,
 		appends: groupcommit.New[appendRequest](64),
 	}, nil
+}
+
+// SQLite can reuse the writer for point reads and dedicated analytics,
+// avoiding another connection for standalone execution. A SELECT on the
+// PostgreSQL writer would acquire the cluster-wide write fence.
+func (s *SQLite) readDB() *sql.DB {
+	if s.pg {
+		return s.readers
+	}
+	return s.db
 }
 
 func (s *SQLite) Close() error { return errors.Join(s.readers.Close(), s.db.Close()) }
@@ -148,7 +175,7 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 		return err
 	}
 	insert := `INSERT INTO events(run, seq, body)
-		SELECT ?1, ?2 + 1, ?3
+		SELECT ?1, CAST(?2 AS BIGINT) + 1, ?3
 		WHERE ?2 = (SELECT COALESCE(MAX(seq), 0) FROM events WHERE run = ?1)`
 	if version == 0 {
 		// Retirement and deletion commit together. Once the journal is
@@ -168,13 +195,13 @@ func (s *SQLite) Append(ctx context.Context, id string, version int, event engin
 		r.exports = exports(event)
 	}
 	if event.Kind == engine.Canceled || event.Kind == engine.Finished && event.Failure != "" {
-		r.cancel = &cancellation{at: max(1, event.At)}
+		r.cancel = &cancellation{store: s, at: max(1, event.At)}
 	}
 	err = s.write(&r)
 	if err == nil && r.cancel != nil {
 		// Only the submitting caller reports committed cancellations. This
 		// also keeps callbacks outside both the transaction and group lock.
-		r.cancel.notify(s)
+		r.cancel.notify()
 	}
 	return err
 }
@@ -201,13 +228,13 @@ func (s *SQLite) appendOne(r *appendRequest) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := r.apply(r.ctx, tx); err != nil {
+	if err := s.apply(r.ctx, tx, r); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
+func (s *SQLite) apply(ctx context.Context, tx *sql.Tx, r *appendRequest) error {
 	id, version, event := r.id, r.version, r.event
 	insert, body, values := r.insert, r.body, r.values
 	var err error
@@ -266,7 +293,7 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	if len(event.Children) != 0 {
-		if err := registerChildren(ctx, tx, id, event.Children); err != nil {
+		if err := s.registerChildren(ctx, tx, id, event.Children); err != nil {
 			return err
 		}
 	}
@@ -289,8 +316,12 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 	case engine.Waiting:
 		// A signal or child result can commit between the owner's last
 		// poll and suspension. Keep the replayable WakeAt unchanged.
+		minimum := "min"
+		if s.pg {
+			minimum = "least"
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO wakeups(run,seq,ready,profile,metadata)
-			VALUES(?1,?2,min(
+			VALUES(?1,?2,`+minimum+`(
 				coalesce((SELECT min(ready) FROM signals WHERE run=?1 AND closed=0 AND ready<?3),?3),
 				coalesce((SELECT min(ended) FROM child_runs WHERE parent=?1 AND ended<>0 AND delivered=0 AND ended<?3),?3)
 			),?4,?5)`,
@@ -309,7 +340,7 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if event.Kind == engine.Finished || event.Kind == engine.Canceled {
-		if err := recordEnd(ctx, tx, id, event); err != nil {
+		if err := s.recordEnd(ctx, tx, id, event); err != nil {
 			return err
 		}
 		if r.cancel != nil {
@@ -321,8 +352,8 @@ func (r *appendRequest) apply(ctx context.Context, tx *sql.Tx) error {
 
 // Both engine termination and direct cancellation close any outstanding
 // signal waits. Only root catalog runs publish completion triggers.
-func recordEnd(ctx context.Context, tx *sql.Tx, id string, event engine.Event) error {
-	const closeSignals = `UPDATE signals SET closed=1,data=NULL WHERE run=?1 AND closed=0;`
+func (s *SQLite) recordEnd(ctx context.Context, tx *sql.Tx, id string, event engine.Event) error {
+	const closeSignals = `UPDATE signals SET closed=1,data=NULL WHERE run=?1 AND closed=0`
 	if engine.IsChildID(id) {
 		if _, err := tx.ExecContext(ctx, closeSignals, id); err != nil {
 			return err
@@ -330,9 +361,13 @@ func recordEnd(ctx context.Context, tx *sql.Tx, id string, event engine.Event) e
 		_, err := finishChild(ctx, tx, id, event, false)
 		return err
 	}
-	_, err := tx.ExecContext(ctx, closeSignals+`
-		INSERT INTO run_endings(run,status,ended)
-		SELECT run,?2,?3 FROM pipeline_runs WHERE run=?1`, id, terminalStatus(event), event.At)
+	const ending = `INSERT INTO run_endings(run,status,ended)
+		SELECT run,?2,?3 FROM pipeline_runs WHERE run=?1`
+	query := closeSignals + ";" + ending
+	if s.pg {
+		query = "WITH closed AS (" + closeSignals + ") " + ending
+	}
+	_, err := tx.ExecContext(ctx, query, id, terminalStatus(event), event.At)
 	return err
 }
 

@@ -15,7 +15,6 @@ const objectSchema = `
 CREATE TABLE IF NOT EXISTS storage_identity (
 	singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, object_epoch INTEGER NOT NULL DEFAULT 0
 );
-INSERT OR IGNORE INTO storage_identity(singleton,id) VALUES(1, lower(hex(randomblob(16))));
 CREATE TABLE IF NOT EXISTS run_objects (
 	run TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(run,digest)
 ) WITHOUT ROWID;
@@ -78,11 +77,15 @@ func (s *SQLite) ChildArtifacts(ctx context.Context, child string, output json.R
 	if err != nil {
 		return nil, err
 	}
+	digestsSQL := `SELECT value FROM json_each(?)`
+	if s.pg {
+		digestsSQL = `SELECT json_array_elements_text(CAST(? AS json))`
+	}
 	rows, err := s.readers.QueryContext(ctx, `WITH RECURSIVE tree(id) AS (
-		SELECT ? UNION SELECT c.child FROM tree JOIN child_runs c ON c.parent=tree.id
+		SELECT CAST(? AS TEXT) UNION SELECT c.child FROM tree JOIN child_runs c ON c.parent=tree.id
 	)
-	SELECT DISTINCT e.digest,e.size FROM tree CROSS JOIN run_exports e ON e.run=tree.id
-	WHERE e.digest IN (SELECT value FROM json_each(?))`, child, string(data))
+	SELECT DISTINCT e.digest,e.size FROM tree CROSS JOIN run_exports e
+	WHERE e.run=tree.id AND e.digest IN (`+digestsSQL+`)`, child, string(data))
 	if err != nil {
 		return nil, err
 	}

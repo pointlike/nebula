@@ -13,6 +13,7 @@ import (
 // One cancellation tree shares a timestamp and an encoded terminal event.
 // Only ownerless waits need an observation outside the engine.
 type cancellation struct {
+	store *SQLite
 	at    int64
 	body  []byte
 	waits []waitingCancellation
@@ -24,10 +25,10 @@ type waitingCancellation struct {
 	seq     int
 }
 
-func (c *cancellation) notify(s *SQLite) {
-	if s.OnWaitingCanceled != nil {
+func (c *cancellation) notify() {
+	if c.store.OnWaitingCanceled != nil {
 		for _, w := range c.waits {
-			s.OnWaitingCanceled(w.id, w.started, c.at, w.seq)
+			c.store.OnWaitingCanceled(w.id, w.started, c.at, w.seq)
 		}
 	}
 }
@@ -48,17 +49,16 @@ func (c *cancellation) waiting(ctx context.Context, tx *sql.Tx, id string) (bool
 	}
 	w := waitingCancellation{id: id}
 	err := tx.QueryRowContext(ctx, `INSERT INTO events(run,seq,body)
-		SELECT run,seq+1,?2 FROM events WHERE run=?1 AND seq=(SELECT max(seq) FROM events WHERE run=?1)
-		AND json_extract(CAST(body AS TEXT),'$.kind')='waiting'
-		RETURNING seq,(SELECT json_extract(CAST(body AS TEXT),'$.at')
-			FROM events WHERE run=?1 AND seq=1)`, id, c.body).Scan(&w.seq, &w.started)
+		SELECT run,seq+1,?2 FROM event_headers WHERE run=?1 AND seq=(SELECT max(seq) FROM events WHERE run=?1)
+		AND kind='waiting'
+		RETURNING seq,(SELECT event_at FROM event_headers WHERE run=?1 AND seq=1)`, id, c.body).Scan(&w.seq, &w.started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if err := recordEnd(ctx, tx, id, c.event()); err != nil {
+	if err := c.store.recordEnd(ctx, tx, id, c.event()); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM wakeups WHERE run=?`, id); err != nil {
@@ -74,14 +74,14 @@ func (s *SQLite) RequestCancel(ctx context.Context, id string, cutoff int64) (bo
 		return false, err
 	}
 	defer tx.Rollback()
-	c := cancellation{at: time.Now().UnixMicro()}
+	c := cancellation{store: s, at: time.Now().UnixMicro()}
 	waiting, err := c.waiting(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
 	if !waiting {
 		result, err := tx.ExecContext(ctx, `UPDATE activity SET cancel=1 WHERE run=?1 AND at>=?2
-			AND (SELECT json_extract(CAST(body AS TEXT), '$.kind') FROM events
+			AND (SELECT kind FROM event_headers
 				WHERE run=?1 ORDER BY seq DESC LIMIT 1) NOT IN ('finished','canceled')`, id, cutoff)
 		if err != nil {
 			return false, err
@@ -108,7 +108,7 @@ func (s *SQLite) RequestCancel(ctx context.Context, id string, cutoff int64) (bo
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	c.notify(s)
+	c.notify()
 	return true, nil
 }
 

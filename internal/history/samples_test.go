@@ -10,8 +10,11 @@ import (
 )
 
 func TestAnalyticsWritesDoNotInvalidateRunList(t *testing.T) {
+	testAnalyticsWritesDoNotInvalidateRunList(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testAnalyticsWritesDoNotInvalidateRunList(t *testing.T, path string) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "history.db")
 	writer := statsDB(t, path)
 	observer, err := OpenAnalytics(ctx, path)
 	if err != nil {
@@ -44,8 +47,11 @@ func TestAnalyticsWritesDoNotInvalidateRunList(t *testing.T) {
 }
 
 func TestSystemSampleRollup(t *testing.T) {
+	testSystemSampleRollup(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testSystemSampleRollup(t *testing.T, path string) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "history.db")
 	s, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)

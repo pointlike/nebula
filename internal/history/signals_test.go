@@ -123,8 +123,12 @@ func TestSignalEarlyReceiptRestartAndPrivateReplay(t *testing.T) {
 }
 
 func TestSignalResolutionOrderingAndFences(t *testing.T) {
+	testSignalResolutionOrderingAndFences(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testSignalResolutionOrderingAndFences(t *testing.T, path string) {
 	ctx := t.Context()
-	db := statsDB(t, filepath.Join(t.TempDir(), "history.db"))
+	db := statsDB(t, path)
 	record(t, db, "run", engine.Event{Kind: engine.Started, At: 1},
 		engine.Event{Kind: engine.Dispatched, At: 10, Signals: []engine.SignalWait{
 			{Invocation: 2, Name: "n", Key: "two", Deadline: 100},
@@ -179,8 +183,12 @@ func TestSignalResolutionOrderingAndFences(t *testing.T) {
 }
 
 func TestSignalCommitsBetweenPollAndSuspension(t *testing.T) {
+	testSignalCommitsBetweenPollAndSuspension(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testSignalCommitsBetweenPollAndSuspension(t *testing.T, path string) {
 	ctx := t.Context()
-	db := statsDB(t, filepath.Join(t.TempDir(), "history.db"))
+	db := statsDB(t, path)
 	timer := engine.Timer{Invocation: 1, Deadline: 50}
 	m := Signal{"run", "n", "key", "first", []byte(`true`)}
 	record(t, db, m.Run, engine.Event{Kind: engine.Started, At: 1},
@@ -211,8 +219,11 @@ func TestSignalCommitsBetweenPollAndSuspension(t *testing.T) {
 }
 
 func TestSignalWakeAndConcurrentRetry(t *testing.T) {
+	testSignalWakeAndConcurrentRetry(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testSignalWakeAndConcurrentRetry(t *testing.T, path string) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "history.db")
 	a, b := statsDB(t, path), statsDB(t, path)
 	now := time.Now()
 	deadline := now.Add(time.Hour).UnixMicro()

@@ -72,8 +72,8 @@ type RelatedRun struct {
 
 // Apply visibility before both counts and cursor selection. In particular,
 // a completion trigger can lead to a different pipeline from the selected run.
-func lineageFilter(scope *runs.Scope) (func(string) string, []any) {
-	filter, args := scopeSQL(scope)
+func (s *SQLite) lineageFilter(scope *runs.Scope) (func(string) string, []any) {
+	filter, args := s.scopeSQL(scope)
 	return func(id string) string {
 		if scope == nil {
 			return ""
@@ -92,7 +92,7 @@ func lineageFilter(scope *runs.Scope) (func(string) string, []any) {
 	}, args
 }
 
-// Lineage reads one generation in one WAL snapshot. Only the bounded page
+// Lineage reads one generation in one snapshot. Only the bounded page
 // needs journal lookups. A child can be durable before its first event, and
 // completion does not depend on the parent having consumed its result.
 func (s *SQLite) Lineage(ctx context.Context, q LineageQuery) (RunLink, error) {
@@ -104,17 +104,21 @@ func (s *SQLite) Lineage(ctx context.Context, q LineageQuery) (RunLink, error) {
 		return RunLink{}, err
 	}
 	defer tx.Rollback()
-	visible, args := lineageFilter(q.Scope)
+	visible, args := s.lineageFilter(q.Scope)
 	args = append(args, sql.Named("id", q.ID))
 	var page Lineage
 	var triggers bool
 	// Count pending requests via child_pending. Neither count needs to walk
 	// the input/output-bearing table in an unscoped history.
+	check := `EXISTS (SELECT 1 FROM sqlite_schema WHERE name='trigger_deliveries')`
+	if s.pg {
+		check = `to_regclass('trigger_deliveries') IS NOT NULL`
+	}
 	var pending int
 	err = tx.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM child_runs WHERE parent=:id`+visible("child")+`),
 		(SELECT count(*) FROM child_runs WHERE parent=:id AND ended=0`+visible("child")+`),
-		EXISTS (SELECT 1 FROM sqlite_schema WHERE name='trigger_deliveries')`, args...).Scan(&page.Total, &pending, &triggers)
+		`+check, args...).Scan(&page.Total, &pending, &triggers)
 	if err != nil {
 		return RunLink{}, err
 	}
@@ -128,29 +132,29 @@ func (s *SQLite) Lineage(ctx context.Context, q LineageQuery) (RunLink, error) {
 			WHERE parent=:id AND invocation>:after`+visible("child")+`
 			ORDER BY invocation LIMIT :limit
 		), links(role,id,invocation) AS (
-			SELECT 'self',:id,0 WHERE 1`+visible(":id")+`
+			SELECT 'self',:id,0 WHERE TRUE`+visible(":id")+`
 			UNION ALL SELECT 'parent',parent,invocation FROM child_runs WHERE child=:id`+visible("parent")+`
 			UNION ALL SELECT 'child',child,invocation FROM children
 		)
 		SELECT l.role,l.id,l.invocation,
-			coalesce(c.name,(SELECT json_extract(CAST(body AS TEXT),'$.invocations[0].name')
-				FROM events WHERE run=l.id AND seq=2),(SELECT pipeline FROM pipeline_runs WHERE run=l.id),''),
-			coalesce(nullif(c.status,''), CASE json_extract(CAST(last.body AS TEXT),'$.kind')
+			coalesce(c.name,(SELECT root_name FROM event_headers WHERE run=l.id AND seq=2),
+				(SELECT pipeline FROM pipeline_runs WHERE run=l.id),''),
+			coalesce(nullif(c.status,''), CASE last.kind
 				WHEN 'canceled' THEN 'canceled'
-				WHEN 'finished' THEN CASE WHEN json_type(CAST(last.body AS TEXT),'$.failure') IS NOT NULL THEN 'failed' ELSE 'passed' END
+				WHEN 'finished' THEN CASE WHEN last.failed THEN 'failed' ELSE 'passed' END
 				WHEN 'waiting' THEN 'waiting'
 				ELSE CASE
 					WHEN f.run IS NOT NULL THEN 'failed'
 					WHEN last.run IS NULL THEN 'pending'
-					WHEN max(coalesce(a.at,0),json_extract(CAST(first.body AS TEXT),'$.at'))<:cutoff THEN 'interrupted'
+					WHEN coalesce(a.at,0)<:cutoff AND first.event_at<:cutoff THEN 'interrupted'
 					ELSE 'running' END
 			END),
 			l.role='child' AND EXISTS (SELECT 1 FROM child_runs WHERE parent=l.id`+visible("child")+`)
 		FROM links l
 		LEFT JOIN child_runs c ON c.child=l.id
 		LEFT JOIN launch_failures f ON f.run=l.id
-		LEFT JOIN events first ON first.run=l.id AND first.seq=1
-		LEFT JOIN events last ON last.run=l.id AND last.seq=(SELECT max(seq) FROM events WHERE run=l.id)
+		LEFT JOIN event_headers first ON first.run=l.id AND first.seq=1
+		LEFT JOIN event_headers last ON last.run=l.id AND last.seq=(SELECT max(seq) FROM events WHERE run=l.id)
 		LEFT JOIN activity a ON a.run=l.id
 		WHERE first.run IS NOT NULL OR f.run IS NOT NULL OR c.child IS NOT NULL
 		ORDER BY l.invocation`, append(args, sql.Named("after", q.After), sql.Named("limit", q.Limit+1),
@@ -185,7 +189,7 @@ func (s *SQLite) Lineage(ctx context.Context, q LineageQuery) (RunLink, error) {
 	if root.ID == "" {
 		return RunLink{}, runs.ErrNotFound
 	}
-	page.Related, err = relatedRuns(ctx, tx, triggers, q.Artifacts, visible("edge.id"), args)
+	page.Related, err = s.relatedRuns(ctx, tx, triggers, q.Artifacts, visible("edge.id"), args)
 	if err != nil {
 		return RunLink{}, err
 	}

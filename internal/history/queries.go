@@ -15,13 +15,15 @@ import (
 	"nebula/internal/runs"
 )
 
-// One writer connection per adapter makes data_version a cheap change signal
-// for external commits. A normal writer must include its own cancellations
-// too. Analytics writes must not wake idle dashboards or restart sweeps.
+// SQLite's single writer connection observes external commits through
+// data_version. PostgreSQL publishes a transactional change marker. Analytics
+// writes must not wake idle dashboards or restart sweeps.
 func (s *SQLite) Revision(ctx context.Context) (int64, error) {
 	var version int64
 	query := `SELECT data_version + total_changes() FROM pragma_data_version`
-	if s.analytics {
+	if s.pg {
+		query = `SELECT version FROM history_revision`
+	} else if s.analytics {
 		query = `PRAGMA data_version`
 	}
 	err := s.db.QueryRowContext(ctx, query).Scan(&version)
@@ -32,7 +34,7 @@ func (s *SQLite) Revision(ctx context.Context) (int64, error) {
 const started = `CASE WHEN json_valid(CAST(body AS TEXT))
 	THEN json_extract(CAST(body AS TEXT),'$.at') END`
 
-const pageSchema = `;
+const pageSchema = `
 CREATE INDEX IF NOT EXISTS run_time ON events(` + started + `,run) WHERE seq=1;
 CREATE INDEX IF NOT EXISTS launch_time ON launch_failures(accepted,run);
 CREATE INDEX IF NOT EXISTS pipeline_scope ON pipeline_runs(project,pipeline);`
@@ -50,12 +52,12 @@ func init() {
 // Uncorrelated IN sets are built once per scan with two parameters even for
 // large ACLs. Keep both arms so project-only grants also walk the time index
 // instead of sorting every run in the granted projects.
-func scopeSQL(scope *runs.Scope) (string, []any) {
+func (s *SQLite) scopeSQL(scope *runs.Scope) (string, []any) {
 	if scope == nil {
 		return "", nil
 	}
 	if len(scope.Projects) == 0 && len(scope.Pipelines) == 0 {
-		return ` AND 0`, nil
+		return ` AND FALSE`, nil
 	}
 	const catalog = ` AND project<>'' AND pipeline<>''`
 	if scope.AllCatalog() {
@@ -63,15 +65,25 @@ func scopeSQL(scope *runs.Scope) (string, []any) {
 	}
 	projects, _ := json.Marshal(scope.Projects)
 	pipelines, _ := json.Marshal(scope.Pipelines)
-	return catalog + ` AND (project IN (SELECT value FROM json_each(:projects))
-		OR project||'/'||pipeline IN (SELECT value FROM json_each(:pipelines)))`,
-		[]any{sql.Named("projects", string(projects)), sql.Named("pipelines", string(pipelines))}
+	grants := ` AND (project IN (SELECT value FROM json_each(:projects))
+		OR project||'/'||pipeline IN (SELECT value FROM json_each(:pipelines)))`
+	if s.pg {
+		// A nil Go slice encodes as JSON null, not an array.
+		grants = ` AND (project IN (SELECT json_array_elements_text(CAST(nullif(:projects,'null') AS json)))
+			OR project||'/'||pipeline IN (SELECT json_array_elements_text(CAST(nullif(:pipelines,'null') AS json))))`
+	}
+	return catalog + grants, []any{sql.Named("projects", string(projects)), sql.Named("pipelines", string(pipelines))}
 }
 
 // Scope both journal starts and launch failures before merging ordered keys.
-func pageSQL(q runs.PageQuery) (string, []any) {
-	filter, args := scopeSQL(q.Scope)
-	starts := `SELECT run, ` + started + ` AS started, NULL AS ended FROM events`
+func (s *SQLite) pageSQL(q runs.PageQuery) (string, []any) {
+	filter, args := s.scopeSQL(q.Scope)
+	key, at := "run", started
+	if s.pg {
+		// Match the byte order used by Go cursors, independent of the cluster's locale.
+		key, at = `run COLLATE "C"`, postgresStarted
+	}
+	starts := `SELECT run, ` + at + ` AS started, CAST(NULL AS BIGINT) AS ended FROM events`
 	if q.Scope != nil || q.Project != "" || q.Pipeline != "" {
 		starts += ` JOIN pipeline_runs USING(run)`
 	}
@@ -88,48 +100,57 @@ func pageSQL(q runs.PageQuery) (string, []any) {
 		args = append(args, sql.Named("id", q.ID))
 	}
 	starts += ` WHERE seq=1` + filter
-	failures := `SELECT run,accepted,ended FROM launch_failures JOIN pipeline_runs USING(run) WHERE 1` + filter
+	failures := `SELECT run,accepted AS started,ended FROM launch_failures JOIN pipeline_runs USING(run) WHERE TRUE` + filter
 	if c := q.Before; c != nil {
-		// SQLite can't seek a tuple beginning with an expression. Split it
-		// into two seeks. IN (SELECT ...) keeps the tied range in index
-		// order; equality makes SQLite sort every remaining tie.
-		starts += ` AND started IN (SELECT :at) AND run<:before
-			UNION ALL ` + starts + ` AND started<:at`
-		failures += ` AND (accepted,run)<(:at,:before)`
+		if s.pg {
+			starts += ` AND (` + at + `,` + key + `)<(:at,:before)`
+		} else {
+			// SQLite can't seek a tuple beginning with an expression. Split it
+			// into two seeks. IN (SELECT ...) keeps the tied range in index
+			// order; equality makes SQLite sort every remaining tie.
+			starts += ` AND started IN (SELECT :at) AND run<:before
+				UNION ALL ` + starts + ` AND started<:at`
+		}
+		failures += ` AND (accepted,` + key + `)<(:at,:before)`
 		args = append(args, sql.Named("at", c.StartedAt), sql.Named("before", c.ID))
 	}
 
 	// Usually limit keys before looking up the root, last event, activity
 	// or logs. Search and status need some of these, so limit matches instead.
-	where, args := summarySQL(q, args)
-	keys, matches := `:limit`, ``
+	where, args := s.summarySQL(q, args)
+	keys, matches := ` LIMIT :limit`, ``
 	if where != "" {
-		keys, matches = `-1`, ` LIMIT :limit`
-		where = ` WHERE 1` + where
+		keys, matches = ``, ` LIMIT :limit`
+		where = ` WHERE TRUE` + where
 	}
-	return `WITH first AS (` + starts + ` UNION ALL ` + failures + `
-			ORDER BY started DESC,run DESC LIMIT ` + keys + `)
+	order := ` ORDER BY started DESC,` + key + ` DESC`
+	merged := starts + ` UNION ALL ` + failures
+	if s.pg {
+		// Seek each time index before merging. Only ordering and cursors
+		// use C collation; joins must still match each table's primary key.
+		merged = `SELECT * FROM ((` + starts + order + keys + `) UNION ALL (` + failures + order + keys + `)) merged`
+	}
+	return `WITH first AS (` + merged + order + keys + `), summaries AS (
 		SELECT first.run,
-			CASE WHEN first.ended IS NOT NULL THEN p.pipeline ELSE
-				coalesce(json_extract(CAST(root.body AS TEXT), '$.invocations[0].name'), '') END AS name,
-			first.started, coalesce(last.seq,0),
-			CASE WHEN first.ended IS NOT NULL THEN 'finished' ELSE json_extract(CAST(last.body AS TEXT), '$.kind') END AS kind,
-			coalesce(first.ended,json_extract(CAST(last.body AS TEXT), '$.at')),
-			first.ended IS NOT NULL OR json_type(CAST(last.body AS TEXT), '$.failure') IS NOT NULL AS failed,
-			coalesce(a.at, 0), coalesce(a.cancel, 0),
-			coalesce(json_extract(CAST(last.body AS TEXT), '$.wakeAt'), 0),
-			coalesce((SELECT max(seq) FROM logs WHERE run = first.run AND first.ended IS NULL), 0),
-			coalesce(p.project,''), coalesce(p.pipeline,''), coalesce(p.revision,'')
+			CASE WHEN first.ended IS NOT NULL THEN p.pipeline ELSE coalesce(root.root_name, '') END AS name,
+			first.started, coalesce(last.seq,0) AS version,
+			CASE WHEN first.ended IS NOT NULL THEN 'finished' ELSE last.kind END AS kind,
+			coalesce(first.ended,last.event_at) AS event_at,
+			first.ended IS NOT NULL OR last.failed AS failed,
+			coalesce(a.at, 0) AS heartbeat, coalesce(a.cancel, 0) AS cancel,
+			coalesce(last.wake_at, 0) AS wake_at,
+			coalesce((SELECT max(seq) FROM logs WHERE run = first.run AND first.ended IS NULL), 0) AS log_cursor,
+			coalesce(p.project,'') AS project, coalesce(p.pipeline,'') AS pipeline, coalesce(p.revision,'') AS revision
 		FROM first
-		LEFT JOIN events root ON root.run = first.run AND root.seq = 2
-		LEFT JOIN events last ON last.run = first.run AND last.seq =
+		LEFT JOIN event_headers root ON root.run = first.run AND root.seq = 2
+		LEFT JOIN event_headers last ON last.run = first.run AND last.seq =
 			(SELECT max(seq) FROM events WHERE run = first.run)
 		LEFT JOIN activity a ON a.run = first.run
-		LEFT JOIN pipeline_runs p ON p.run = first.run` + where + `
-		ORDER BY first.started DESC,first.run DESC` + matches, args
+		LEFT JOIN pipeline_runs p ON p.run = first.run)
+		SELECT * FROM summaries` + where + order + matches, args
 }
 
-func summarySQL(q runs.PageQuery, args []any) (string, []any) {
+func (s *SQLite) summarySQL(q runs.PageQuery, args []any) (string, []any) {
 	limit := -1
 	if q.Limit > 0 {
 		limit = q.Limit + 1
@@ -147,7 +168,7 @@ func summarySQL(q runs.PageQuery, args []any) (string, []any) {
 	case "running", "interrupted":
 		where = ` AND kind NOT IN ('finished','canceled','waiting')`
 		if q.Status == "running" {
-			where += ` AND max(first.started,coalesce(a.at,0))>=:cutoff`
+			where += ` AND (started>=:cutoff OR heartbeat>=:cutoff)`
 			args = append(args, sql.Named("cutoff", runs.InterruptionCutoff()))
 		} else {
 			// Collect also needs live rows to schedule RefreshAt, even when
@@ -155,12 +176,14 @@ func summarySQL(q runs.PageQuery, args []any) (string, []any) {
 			limit = -1
 		}
 	default:
-		where = ` AND 0`
+		where = ` AND FALSE`
 	}
 	if search := strings.ToLower(strings.TrimSpace(q.Search)); search != "" {
-		where += ` AND instr(nebula_lower(first.run||' '||name||' '||
-			coalesce(p.project,'')||'/'||coalesce(p.pipeline,'')),:search)>0`
+		where += ` AND instr(nebula_lower(run||' '||name||' '||project||'/'||pipeline),:search)>0`
 		args = append(args, sql.Named("search", search))
+	}
+	if s.pg && limit < 0 {
+		return where, append(args, sql.Named("limit", nil))
 	}
 	return where, append(args, sql.Named("limit", limit))
 }
@@ -184,11 +207,18 @@ func (s *SQLite) Page(ctx context.Context, q runs.PageQuery) (runs.Page, error) 
 }
 
 func (s *SQLite) scanRuns(ctx context.Context, q runs.PageQuery, visit func(runs.Summary) bool) error {
-	query, args := pageSQL(q)
+	if s.pg && (strings.TrimSpace(q.Search) != "" || q.Status == "interrupted") {
+		return s.scanFiltered(ctx, q, visit)
+	}
+	query, args := s.pageSQL(q)
 	rows, err := s.readers.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
+	return scanSummaries(rows, visit)
+}
+
+func scanSummaries(rows *sql.Rows, visit func(runs.Summary) bool) error {
 	defer rows.Close()
 	var run runs.Summary
 	var kind string
@@ -226,7 +256,7 @@ func (s *SQLite) scanRuns(ctx context.Context, q runs.PageQuery, visit func(runs
 // inspection without manufacturing any replayable journal decisions.
 func (s *SQLite) LaunchFailure(ctx context.Context, id string) (runs.Detail, error) {
 	var d runs.Detail
-	err := s.db.QueryRowContext(ctx, `SELECT accepted,ended,message FROM launch_failures WHERE run=?`, id).
+	err := s.readDB().QueryRowContext(ctx, `SELECT accepted,ended,message FROM launch_failures WHERE run=?`, id).
 		Scan(&d.StartedAt, &d.EndedAt, &d.Error)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, runs.ErrNotFound
@@ -255,7 +285,7 @@ func (s *SQLite) Heartbeat(ctx context.Context, id string, progress []runs.Progr
 func (s *SQLite) Activity(ctx context.Context, id string) (runs.Activity, error) {
 	var a runs.Activity
 	var body []byte
-	err := s.db.QueryRowContext(ctx, `SELECT at, progress FROM activity WHERE run = ?`, id).Scan(&a.At, &body)
+	err := s.readDB().QueryRowContext(ctx, `SELECT at, progress FROM activity WHERE run = ?`, id).Scan(&a.At, &body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, nil
 	}
@@ -267,7 +297,7 @@ func (s *SQLite) Activity(ctx context.Context, id string) (runs.Activity, error)
 
 func (s *SQLite) CancelRequested(ctx context.Context, id string) (bool, error) {
 	var cancel bool
-	err := s.db.QueryRowContext(ctx, `SELECT cancel FROM activity WHERE run = ?`, id).Scan(&cancel)
+	err := s.readDB().QueryRowContext(ctx, `SELECT cancel FROM activity WHERE run = ?`, id).Scan(&cancel)
 	return cancel, err
 }
 

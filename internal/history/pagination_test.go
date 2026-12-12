@@ -38,12 +38,15 @@ func TestHistoryScanDoesNotHoldWriter(t *testing.T) {
 }
 
 func TestRunPages(t *testing.T) {
+	testRunPages(t, filepath.Join(t.TempDir(), "runs.db"))
+}
+
+func testRunPages(t *testing.T, path string) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "runs.db")
 	writer := statsDB(t, path)
 	if _, err := writer.db.ExecContext(ctx, `
 		INSERT INTO pipeline_runs VALUES
-			('d','p','ci','old',X''), ('c','p','ci','new',X''), ('a','other','ci','v1',X'');
+			('d','p','ci','old',''), ('c','p','ci','new',''), ('a','other','ci','v1','');
 		INSERT INTO launch_failures VALUES ('c',20,42,'private'), ('a',10,11,'private'),
 			('orphan',100,110,'private')`); err != nil {
 		t.Fatal(err)
@@ -68,6 +71,9 @@ func TestRunPages(t *testing.T) {
 	if err := writer.AppendLogs(ctx, "e", []runs.Log{{Text: "hello"}}); err != nil {
 		t.Fatal(err)
 	}
+	if logs, err := db.Logs(ctx, "e", 0); err != nil || logs.Cursor != 1 || len(logs.Logs) != 1 || logs.Logs[0].Text != "hello" {
+		t.Fatalf("log page: %+v %v", logs, err)
+	}
 	if ok, err := writer.RequestCancel(ctx, "e", 0); err != nil || !ok {
 		t.Fatalf("cancel running: %t %v", ok, err)
 	}
@@ -90,6 +96,9 @@ func TestRunPages(t *testing.T) {
 			{ID: "aged"}: "aged", {ID: "absent"}: "", {Search: " déPloY "}: "d",
 			{Search: "P/CI", Status: "failed"}: "d,c", {Status: "failed"}: "d,c,a",
 			{Status: "interrupted"}: "aged", {Status: "running"}: "e",
+			{Scope: &runs.Scope{}}:                            "",
+			{Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}: "d,c",
+			{Scope: &runs.Scope{Projects: []string{"other"}}}: "a",
 		} {
 			q.Limit = 2
 			var ids []string
@@ -135,7 +144,7 @@ func TestRunPagePlan(t *testing.T) {
 		{Limit: 1, ID: "b"}:                      {"SEARCH events USING PRIMARY KEY", "SEARCH launch_failures USING PRIMARY KEY"},
 		{Limit: 1, Project: "p", Pipeline: "ci"}: {"pipeline_scope"},
 	} {
-		query, args := pageSQL(q)
+		query, args := db.pageSQL(q)
 		rows, err := db.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 		if err != nil {
 			t.Fatal(err)

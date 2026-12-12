@@ -47,11 +47,14 @@ func catchUp(t testing.TB, db *SQLite) {
 }
 
 func TestExecutionStatsBackfillAndRestart(t *testing.T) {
+	testExecutionStatsBackfillAndRestart(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testExecutionStatsBackfillAndRestart(t *testing.T, path string) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "history.db")
 	writer := statsDB(t, path)
 	if _, err := writer.db.ExecContext(ctx, `
-		INSERT INTO pipeline_runs VALUES('build','p','ci','rev',X'00'),('rejected','p','ci','new',X'00');
+		INSERT INTO pipeline_runs VALUES('build','p','ci','rev',''),('rejected','p','ci','new','');
 		INSERT INTO launch_failures VALUES('rejected',200,250,'private')`); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +164,7 @@ func TestExecutionStatsBackfillAndRestart(t *testing.T) {
 		t.Fatalf("unexpected projection %s: %v", data, err)
 	}
 	// Historical reads use just the projection, not the event journal.
-	if _, err := db.db.ExecContext(ctx, `DROP TABLE events`); err != nil {
+	if _, err := db.db.ExecContext(ctx, `DROP VIEW event_headers; DROP TABLE events`); err != nil {
 		t.Fatal(err)
 	}
 	got, err := service.Overview(ctx, q)
@@ -235,8 +238,12 @@ func TestLateCompletionBehindScanCursor(t *testing.T) {
 }
 
 func TestBadHistoryDoesNotStarveOtherRuns(t *testing.T) {
+	testBadHistoryDoesNotStarveOtherRuns(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testBadHistoryDoesNotStarveOtherRuns(t *testing.T, path string) {
 	ctx := t.Context()
-	db := statsDB(t, filepath.Join(t.TempDir(), "history.db"))
+	db := statsDB(t, path)
 	if _, err := db.db.ExecContext(ctx, `INSERT INTO events VALUES('bad',1,'{')`); err != nil {
 		t.Fatal(err)
 	}

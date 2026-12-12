@@ -16,13 +16,17 @@ import (
 
 // Either half of a slot can arrive first. An early receipt has no deadline
 // (hence no ready time); a closed slot retains only metadata for retries.
-const signalSchema = `
+const signalColumns = `
 CREATE TABLE IF NOT EXISTS signals (
 	run TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL,
 	invocation INTEGER, registered INTEGER, deadline INTEGER,
 	id TEXT, received INTEGER, digest TEXT, bytes INTEGER NOT NULL DEFAULT 0, data BLOB,
-	closed INTEGER NOT NULL DEFAULT 0,
-	ready INTEGER AS (CASE WHEN received<deadline THEN max(registered,received) ELSE deadline END),
+	closed INTEGER NOT NULL DEFAULT 0,`
+
+const signalSchema = signalColumns + `
+	ready INTEGER AS (CASE WHEN received<deadline THEN max(registered,received) ELSE deadline END)` + signalIndexes
+
+const signalIndexes = `,
 	PRIMARY KEY(run,name,key)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS signal_ids ON signals(run,id) WHERE id IS NOT NULL;
@@ -74,7 +78,7 @@ func (s *SQLite) SendSignal(ctx context.Context, m Signal) (bool, error) {
 }
 
 // EnqueueSignal joins the source receipt's transaction. The caller must take
-// the SQLite writer before sampling now (Unix microseconds).
+// the writer before sampling now (Unix microseconds).
 func EnqueueSignal(ctx context.Context, tx *sql.Tx, m Signal, now int64) (bool, error) {
 	if err := ValidateSignal(m); err != nil {
 		return false, err
@@ -103,11 +107,11 @@ func enqueueSignal(ctx context.Context, tx *sql.Tx, m Signal, digest string, now
 
 	var closed bool
 	err = tx.QueryRowContext(ctx, `SELECT
-		(SELECT json_extract(CAST(body AS TEXT),'$.kind') IN ('finished','canceled')
-		 FROM events WHERE run=?1 ORDER BY seq DESC LIMIT 1)
+		(SELECT kind IN ('finished','canceled')
+		 FROM event_headers WHERE run=?1 ORDER BY seq DESC LIMIT 1)
 		OR EXISTS(SELECT 1 FROM signals WHERE run=?1 AND name=?2 AND key=?3
 		 AND (closed=1 OR id IS NOT NULL OR deadline<=?4))
-		FROM events WHERE run=?1 AND seq=1 AND json_extract(CAST(body AS TEXT),'$.kind')='started'`,
+		FROM event_headers WHERE run=?1 AND seq=1 AND kind='started'`,
 		m.Run, m.Name, m.Key, now).Scan(&closed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, runs.ErrNotFound
@@ -156,7 +160,7 @@ func registerSignals(ctx context.Context, tx *sql.Tx, run string, e engine.Event
 		res, err := tx.ExecContext(ctx, `INSERT INTO signals(run,name,key,invocation,registered,deadline)
 			VALUES(?,?,?,?,?,?) ON CONFLICT(run,name,key) DO UPDATE SET
 			invocation=excluded.invocation,registered=excluded.registered,deadline=excluded.deadline
-			WHERE invocation IS NULL AND closed=0`, run, w.Name, w.Key, w.Invocation, e.At, w.Deadline)
+			WHERE signals.invocation IS NULL AND signals.closed=0`, run, w.Name, w.Key, w.Invocation, e.At, w.Deadline)
 		if err != nil {
 			return err
 		}
@@ -176,7 +180,7 @@ const firstSignal = ` FROM signals WHERE run=?1 AND closed=0 AND ready<=?2 ORDER
 func (s *SQLite) NextSignal(ctx context.Context, run string, through int64) (engine.SignalResolution, error) {
 	var r engine.SignalResolution
 	var deadline int64
-	err := s.db.QueryRowContext(ctx, `SELECT invocation,deadline,coalesce(received,0),coalesce(digest,''),data`+firstSignal,
+	err := s.readDB().QueryRowContext(ctx, `SELECT invocation,deadline,coalesce(received,0),coalesce(digest,''),data`+firstSignal,
 		run, through).Scan(&r.Invocation, &deadline, &r.ReceivedAt, &r.Digest, (*[]byte)(&r.Data))
 	if errors.Is(err, sql.ErrNoRows) {
 		return engine.SignalResolution{}, nil

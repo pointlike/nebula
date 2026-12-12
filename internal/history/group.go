@@ -60,7 +60,7 @@ func (s *SQLite) commitGroup(group []*groupcommit.Request[appendRequest]) error 
 		if _, err := tx.Exec(`SAVEPOINT event`); err != nil {
 			return err
 		}
-		r.Err = r.Value.apply(ctx, tx)
+		r.Err = s.apply(ctx, tx, &r.Value)
 		if r.Err == nil {
 			r.Err = r.Value.ctx.Err()
 		}

@@ -9,12 +9,16 @@ import (
 )
 
 func TestCatalogStatsAcrossPages(t *testing.T) {
+	testCatalogStatsAcrossPages(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testCatalogStatsAcrossPages(t *testing.T, path string) {
 	ctx := t.Context()
-	db := statsDB(t, filepath.Join(t.TempDir(), "history.db"))
+	db := statsDB(t, path)
 	if _, err := db.db.ExecContext(ctx, `
 		INSERT INTO pipeline_runs VALUES
-			('pass','p','ci','old',X''), ('fail','p','ci','new',X''), ('cancel','p','ci','new',X''),
-			('queued','p','ci','new',X''), ('other','else','ci','new',X'')`); err != nil {
+			('pass','p','ci','old',''), ('fail','p','ci','new',''), ('cancel','p','ci','new',''),
+			('queued','p','ci','new',''), ('other','else','ci','new','')`); err != nil {
 		t.Fatal(err)
 	}
 	start := engine.Event{Kind: engine.Started, At: 10}
@@ -24,7 +28,7 @@ func TestCatalogStatsAcrossPages(t *testing.T) {
 	record(t, db, "other", start, engine.Event{Kind: engine.Finished, At: 12})
 	for i := range 50 {
 		id := fmt.Sprintf("recent-%d", i)
-		if _, err := db.db.ExecContext(ctx, `INSERT INTO pipeline_runs VALUES(?,'p','ci','new',X'')`, id); err != nil {
+		if _, err := db.db.ExecContext(ctx, `INSERT INTO pipeline_runs VALUES(?,'p','ci','new','')`, id); err != nil {
 			t.Fatal(err)
 		}
 		record(t, db, id, engine.Event{Kind: engine.Started, At: 40})

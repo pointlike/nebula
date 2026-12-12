@@ -15,10 +15,14 @@ type CatalogStats struct {
 // submissions that haven't started or failed yet, just as Page does.
 func (s *SQLite) CatalogStats(ctx context.Context, project, pipeline string) (CatalogStats, error) {
 	var stats CatalogStats
+	at := started
+	if s.pg {
+		at = postgresStarted
+	}
 	err := s.readers.QueryRowContext(ctx, `
 		WITH scope AS (
 			SELECT CASE WHEN f.run IS NOT NULL THEN 'failed' ELSE e.status END AS status,
-				coalesce(f.ended,e.ended) - coalesce(f.accepted,`+started+`) AS duration
+				coalesce(f.ended,e.ended) - coalesce(f.accepted,`+at+`) AS duration
 			FROM pipeline_runs p
 			LEFT JOIN events ON events.run=p.run AND events.seq=1
 			LEFT JOIN launch_failures f ON f.run=p.run
@@ -31,7 +35,7 @@ func (s *SQLite) CatalogStats(ctx context.Context, project, pipeline string) (Ca
 		)
 		SELECT count(*), count(*) FILTER (WHERE status='passed'),
 			count(*) FILTER (WHERE status IN ('passed','failed')), count(*) FILTER (WHERE status IS NULL),
-			(SELECT CAST(round(avg(duration)) AS INTEGER) FROM ranked WHERE i BETWEEN (n+1)/2 AND (n+2)/2)
+			(SELECT CAST(round(avg(duration)) AS BIGINT) FROM ranked WHERE i BETWEEN (n+1)/2 AND (n+2)/2)
 		FROM scope`, project, pipeline).Scan(&stats.Total, &stats.Passed, &stats.Decided, &stats.Pending, &stats.MedianUs)
 	return stats, err
 }
