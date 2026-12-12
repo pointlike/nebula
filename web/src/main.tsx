@@ -10,7 +10,6 @@ import { CopyButton, dateTime, deadline, Detail, elapsed, label, Log, recoveryCo
 import { Graph } from "./Graph"
 import { createLineage, Lineage } from "./Lineage"
 import { createPager, Pager, watchRuns, type Cursor } from "./history"
-import { Cluster } from "./Cluster"
 import { Pipelines } from "./Pipelines"
 import { analysisHref, Insights } from "./insightRoutes"
 import { RunActions } from "./Launch"
@@ -19,6 +18,7 @@ import { checkSession, createSession, type Me } from "./session"
 import { artifacts, Artifacts, Inspector, Logs, RunArtifacts, Timeline } from "./Views"
 import "./style.css"
 
+const Cluster = lazy(() => import("./Cluster"))
 const Storage = lazy(() => import("./Storage"))
 const Access = lazy(() => import("./Access"))
 const Login = lazy(() => import("./Login"))
@@ -453,7 +453,9 @@ function App(p: { me?: Me }) {
             }</Show>
           </ErrorBoundary>
         </Match>
-        <Match when={cluster()}><Cluster /></Match>
+        <Match when={cluster()}>
+          <Suspense fallback={<div class="blank">Loading cluster…</div>}><Cluster /></Suspense>
+        </Match>
         <Match when={current()?.id} keyed>{id =>
           <RunView id={id} run={current()!} invocation={invocation()} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}
             catalog={catalog.error ? undefined : catalog()} />

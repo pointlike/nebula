@@ -123,6 +123,7 @@ footer span, header code, h1, .node strong, .step-title strong, .track + span, .
 header { padding: 0 var(--pad); gap: 10px; font-size: 13px; font-weight: 500; color: var(--secondary) }
 .topnav { display: flex; gap: 16px; overflow-x: auto; flex: none; max-width: 100% }
 .topnav a { padding-block: 10px }
+header a[aria-current="page"] { color: var(--accent) }
 header > svg { width: 14px; color: var(--line) }
 header code { color: var(--text) }
 header code + .icon { margin-left: -6px }
@@ -179,7 +180,7 @@ h1 { font-size: 29px; font-weight: 670; letter-spacing: -1.05px; line-height: 1.
 .usage-details dt, .environment dt { margin: 0 }
 .usage-details dd { font-size: 12px; color: var(--text) }
 .inspector [data-part=content] > .usage-details { margin: 14px var(--pad) 0; padding: 12px; background: var(--side); border-radius: 8px }
-.attempts .usage-details, .cluster .usage-details { margin-top: 8px }
+.attempts .usage-details { margin-top: 8px }
 .spin { animation: spin 1s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }
 [data-part="list"] { display: flex; align-items: stretch; gap: 28px }
@@ -430,25 +431,6 @@ dd .icon { height: 16px }
   .topnav:has(a[href="#@cluster"]) a { padding-block: 8px }
 }
 
-.cluster { padding: 26px var(--pad) 48px; background: var(--side); flex: 1 }
-.cluster h2 { display: flex; align-items: center; gap: 9px; font-size: 15px; margin: 28px 0 12px }
-.cluster h2 svg, .cluster a, header a[aria-current="page"] { color: var(--accent) }
-.cluster > .scroll { border: 1px solid var(--edge); border-radius: 12px; background: var(--paper) }
-.cluster table { text-align: left; width: 100%; border-collapse: collapse; font-size: 13px }
-.cluster th { color: var(--secondary); font-size: 12px; font-weight: 550 }
-.cluster th, .cluster td { padding: 12px 16px; white-space: nowrap }
-.cluster td { border-top: 1px solid var(--edge) }
-.cluster td:last-child, .cluster th:last-child { text-align: right }
-.cluster button, .cluster select { border: 1px solid var(--edge); border-radius: 7px; height: 30px; padding: 0 10px; background: var(--paper) }
-.cluster p { font-size: 12px; color: var(--mute); margin-top: 4px }
-.cluster .agent-capabilities { color: var(--secondary) }
-.cluster progress { display: block; width: 93px; height: 6px; margin-top: 5px; accent-color: var(--accent) }
-.cluster summary { cursor: pointer; color: var(--secondary) }
-.cluster td details { font-size: 12px; margin-top: 4px }
-.cluster .usage-details { display: grid; grid-template-columns: 1fr; gap: 5px }
-.cluster .usage-details > div { justify-content: space-between }
-.cluster button:hover { color: var(--accent); background: var(--tint) }
-.cluster td button { margin-left: 8px }
 .state.ready, .state.preempted { color: var(--accent) }
 
 .catalog.login { padding: 24px }

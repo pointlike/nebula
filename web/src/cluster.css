@@ -1,0 +1,56 @@
+.cluster { container-type: inline-size; padding: 26px var(--pad) 48px; background: var(--side); flex: 1 }
+.cluster h2 { display: flex; align-items: center; gap: 9px; font-size: 15px; margin: 28px 0 12px }
+.cluster h2 svg, .cluster a { color: var(--accent) }
+.cluster > .scroll { border: 1px solid var(--edge); border-radius: 12px; background: var(--paper) }
+.cluster table { text-align: left; width: 100%; border-collapse: collapse; font-size: 13px }
+.cluster th { color: var(--secondary); font-size: 12px; font-weight: 550 }
+.cluster th, .cluster td { padding: 12px 16px; white-space: nowrap }
+.cluster td { border-top: 1px solid var(--edge) }
+.cluster td:last-child, .cluster th:last-child { text-align: right }
+.cluster button, .cluster select { border: 1px solid var(--edge); border-radius: 7px; height: 30px; padding: 0 10px; background: var(--paper) }
+.cluster p { font-size: 12px; color: var(--mute); margin-top: 4px }
+.cluster .agent-capabilities { color: var(--secondary) }
+.cluster progress { display: block; width: 93px; height: 6px; margin-top: 5px; accent-color: var(--accent) }
+.cluster summary { cursor: pointer; color: var(--secondary) }
+.cluster td details { font-size: 12px; margin-top: 4px }
+.cluster .usage-details { display: grid; grid-template-columns: 1fr; gap: 5px; margin-top: 8px }
+.cluster .usage-details > div { justify-content: space-between }
+.cluster button:hover { color: var(--accent); background: var(--tint) }
+.cluster td button { margin-left: 8px }
+
+.infra-panel { border: 1px solid var(--edge); border-radius: 12px; background: var(--paper); overflow: clip; overflow-wrap: anywhere }
+.infra-panel dl, .infra-records { display: grid; gap: 1px; background: var(--edge); padding: 0 }
+.infra-panel dl { grid-template-columns: minmax(0,1fr) minmax(0,.85fr) minmax(0,1.35fr) }
+.infra-panel dl > div { background: var(--paper); padding: 14px 16px }
+.infra-panel dt { font-weight: 500; color: var(--secondary) }
+.infra-panel dd { gap: 4px 10px }
+.infra-panel dd strong { font-size: 17px; font-weight: 630; letter-spacing: -.3px }
+.infra-panel dd + dd { margin-top: 5px; color: var(--secondary); font-weight: 450; font-size: 12px }
+.infra-panel .epoch { color: var(--accent); background: var(--tint) }
+.infra-panel .healthy { color: var(--green-ink); background: var(--green-bg) }
+.infra-panel .attention { color: var(--accent); font-weight: 600 }
+.infra-panel .problem { color: color-mix(in srgb, var(--red) 80%, var(--text)) }
+.infra-panel small.problem { background: var(--red-bg) }
+.infra-records { grid-template-columns: repeat(2, minmax(0,1fr)); border-top: 1px solid var(--edge) }
+.infra-records details { background: var(--paper); font-size: 13px }
+.infra-records summary { padding: 12px 16px; font-weight: 550; color: var(--text) }
+.infra-records summary:hover, .infra-records details[open] summary { color: var(--accent); background: var(--canvas) }
+.infra-records summary small { margin-left: 4px }
+.infra-records ul { margin: 0; padding: 0 16px; list-style: none }
+.infra-records li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 10px 0 }
+.infra-records li + li { border-top: 1px solid var(--edge) }
+.infra-records li span { font-size: 12px; color: var(--secondary) }
+
+@container (max-width: 740px) {
+  .infra-panel dl { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .infra-panel dl > div:nth-child(3n) { grid-column: 1/-1 }
+  .infra-panel dl > div, .infra-records summary { padding: 12px }
+  .cluster th, .cluster td { padding: 10px 12px }
+}
+@container (max-width: 480px) {
+  .infra-panel dl, .infra-records { grid-template-columns: minmax(0,1fr) }
+  .infra-panel dl > div { display: grid; grid-template-columns: 31% minmax(0,1fr); column-gap: 12px; align-items: baseline }
+  .infra-panel dt { margin: 0 }
+  .infra-panel dd { grid-column: 2 }
+  .infra-panel dd strong { font-size: 15px }
+}

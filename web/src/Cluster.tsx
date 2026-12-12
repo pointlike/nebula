@@ -1,15 +1,16 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createMemo, createSignal, For, Index, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
-import { Cpu, Layers3, ListOrdered, Workflow } from "lucide-solid"
-import { duration, label, measured, request, type Resources, size, time, type Usage, UsageDisclosure } from "./model"
+import { Cpu, Layers3, ListOrdered, Network, Workflow } from "lucide-solid"
+import { dateTime, duration, label, measured, request, type Resources, size, time, type Usage, UsageDisclosure } from "./model"
 import { priorities } from "./catalog"
+import "./cluster.css"
 
 type Agent = {
   id: string; pool: string; os: string; arch: string; draining?: boolean; labels?: string[]
   container?: boolean; network?: boolean; containerOnly?: boolean
   capacity: Resources; used: Resources; reserved: Resources; running: number
 }
-type Queue = { name: string; weight: number; paused?: boolean; activeRuns: number; waiting: number }
+type Queue = { name: string; weight: number; paused?: boolean; activeRuns: number; running: number; waiting: number }
 type Live = { id: string; queue: string; priority: string; status: string; group?: string }
 type Work = {
   run: string; invocation: number; attempt: number; handler: string; state: string
@@ -18,15 +19,120 @@ type Work = {
   options: { resources: Resources; preferredCPUMillis?: number; concurrency?: { group?: string } }
 }
 type Sample = { run: string; invocation: number; attempt: number; agent: string; at: number; usage: Usage }
-type State = { agents: Agent[]; queues: Queue[]; runs: Live[]; waiting: Work[]; active: Work[]; total?: number; usage?: Sample[] }
+type Infrastructure = {
+  database: "postgres" | "sqlite"; databaseMicros: number; storage: "s3" | "local" | "none"
+  leader: string; epoch: number; expires?: number; recovering: number
+  replicas?: { id: string; lastSeen: number }[]
+  history?: { leader: string; epoch: number; at: number }[]
+  transfers: { uploaded: number; downloaded: number; failures: number }
+}
+type State = {
+  agents: Agent[]; queues: Queue[]; runs: Live[]; waiting: Work[]; active: Work[]; total?: number; usage?: Sample[]
+  infrastructure?: Infrastructure
+}
 const attemptKey = (w: Work | Sample) => JSON.stringify([w.run, w.invocation, w.attempt, w.agent])
 const cores = (r?: Resources) => (r?.cpuMillis || 0) / 1000
 const gib = (n: number) => +(n / 2 ** 30).toFixed(2)
 const link = (id: string) => `#${encodeURIComponent(id)}`
 
-export function Cluster() {
+function Records(p: { title: string; count: number; children: JSX.Element }) {
+  const [open, setOpen] = createSignal(false)
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>{p.title} <small>{p.count}</small></summary>
+    <Show when={open()}><ul>{p.children}</ul></Show>
+  </details>
+}
+
+function InfrastructurePanel(p: { data: Infrastructure; agents: Agent[]; queues: Queue[] }) {
+  const draining = createMemo(() => p.agents.reduce((n, a) => a.draining ? n + 1 : n, 0))
+  // Queue totals cover all attempts, even when the waiting list is truncated.
+  const backlog = createMemo(() => {
+    let largest: Queue | undefined
+    for (const q of p.queues) if (q.waiting > (largest?.waiting ?? 0)) largest = q
+    return largest
+  })
+  const traffic = () => p.data.storage !== "none" && p.data.transfers
+  return <section aria-labelledby="infra-title">
+    <h2 id="infra-title"><Network aria-hidden="true" /> Infrastructure</h2>
+    <div class="infra-panel">
+      <dl>
+        <div>
+          <dt>Leader</dt>
+          <dd role="status">
+            <strong classList={{ problem: !p.data.leader }}>{p.data.leader || (p.data.epoch ? "No leader" : "Unavailable")}</strong>
+            <Show when={p.data.epoch}><small class="epoch">Epoch {p.data.epoch}</small></Show>
+          </dd>
+          <Show when={p.data.expires}>{at => <dd>Lease expiry {dateTime(at())}</dd>}</Show>
+        </div>
+        <div>
+          <dt>Database</dt>
+          <dd><strong>{p.data.database === "postgres" ? "PostgreSQL" : "SQLite"}</strong></dd>
+          <Show when={p.data.database === "postgres"}>
+            <dd>Renewal latency {duration(p.data.databaseMicros)}</dd>
+          </Show>
+        </div>
+        <div>
+          <dt>Archive{traffic() && (p.data.database === "postgres" ? " · since leadership" : " · since startup")}</dt>
+          <dd>
+            <strong>{{ s3: "S3", local: "Local", none: "Not configured" }[p.data.storage]}</strong>
+            <Show when={traffic()}>{t =>
+              <small role="status" classList={{ problem: t().failures > 0, healthy: t().failures === 0 }}>
+                {t().failures} transfer {t().failures === 1 ? "failure" : "failures"}
+              </small>
+            }</Show>
+          </dd>
+          <Show when={traffic()}>{t =>
+            <dd><span>{size(t().uploaded)} uploaded</span><span>{size(t().downloaded)} downloaded</span></dd>
+          }</Show>
+        </div>
+        <div>
+          <dt>Agent health</dt>
+          <dd role="status" classList={{ problem: draining() === p.agents.length }}>
+            <Show when={p.agents.length} fallback="No agents registered">
+              {p.agents.length - draining()} accepting · {draining()} draining
+            </Show>
+          </dd>
+        </div>
+        <div>
+          <dt>Recovery</dt>
+          <dd role="status" classList={{ attention: p.data.recovering > 0 }}>
+            {p.data.recovering} {p.data.recovering === 1 ? "attempt" : "attempts"} recovering
+          </dd>
+        </div>
+        <div>
+          <dt>Queue pressure{backlog() && " · largest backlog"}</dt>
+          <dd>
+            <Show when={backlog()} fallback={p.queues.length ? "No waiting attempts" : "No queues"}>
+              {q => <><span>{q().name}: {q().waiting} waiting · {q().running || 0} running</span>
+                <Show when={q().paused}><small>Paused</small></Show></>}
+            </Show>
+          </dd>
+        </div>
+      </dl>
+      <Show when={p.data.database === "postgres" || p.data.replicas?.length || p.data.history?.length}>
+        <div class="infra-records">
+          <Records title="Replicas" count={p.data.replicas?.length ?? 0}>
+            <For each={p.data.replicas} fallback={<li>No replicas reported</li>}>{r => <li>
+              <strong>{r.id} <Show when={r.id === p.data.leader}><small class="epoch">Leader</small></Show></strong>
+              <span>Last seen {r.lastSeen ? dateTime(r.lastSeen) : "—"}</span>
+            </li>}</For>
+          </Records>
+          <Records title="Failover history" count={p.data.history?.length ?? 0}>
+            <Index each={p.data.history} fallback={<li>No leadership history reported</li>}>{entry => <li>
+              <strong>Epoch {entry().epoch} · {entry().leader}</strong>
+              <span>{entry().at ? dateTime(entry().at) : "—"}</span>
+            </li>}</Index>
+          </Records>
+        </div>
+      </Show>
+    </div>
+  </section>
+}
+
+export default function Cluster() {
   const [data, set] = createStore<State>({ agents: [], queues: [], runs: [], waiting: [], active: [] })
   const [error, fail] = createSignal("")
+  const [refreshError, setRefreshError] = createSignal("")
   const [now, setNow] = createSignal(Date.now() * 1000)
   const samples = createMemo(() => new Map(data.usage?.map(s => [attemptKey(s),s])))
   let pending: AbortController | undefined
@@ -38,8 +144,9 @@ export function Cluster() {
       if (!c.signal.aborted) {
         set(reconcile(current))
         setNow(Date.now() * 1000)
+        setRefreshError("")
       }
-    } catch (e) { if (!c.signal.aborted) fail((e as Error).message) }
+    } catch (e) { if (!c.signal.aborted) setRefreshError((e as Error).message) }
   }
   onMount(() => {
     void refresh()
@@ -64,12 +171,17 @@ export function Cluster() {
       <span>{data.total ?? 0} queued</span>
       <a href="#@insights/system">System metrics</a>
     </div>
-    <Show when={error()}><div class="error">{error()}</div></Show>
+    <Show when={error()}><div class="error" role="alert">{error()}</div></Show>
+    <Show when={refreshError()}><div class="error" role="status">Cluster data may be stale. {refreshError()}</div></Show>
+    <Show when={data.infrastructure?.database && data.infrastructure}>{infra =>
+      <InfrastructurePanel data={infra()} agents={data.agents} queues={data.queues} />
+    }</Show>
     <h2><Cpu /> Agents <small>Allocated / capacity</small></h2>
     <div class="scroll"><table>
       <thead><tr><th>Agent</th><th>Pool</th><th>CPU</th><th>Memory (GiB)</th><th>Disk (GiB)</th><th>Tasks</th><th>Admission</th></tr></thead>
       <tbody><For each={data.agents}>{a => <tr>
-        <td><strong>{a.id}</strong><p>{[a.os, a.arch, ...a.labels || []].filter(Boolean).join(" · ")}</p>
+        <td><strong>{a.id}</strong> <Show when={a.draining}><small>Draining</small></Show>
+          <p>{[a.os, a.arch, ...a.labels || []].filter(Boolean).join(" · ")}</p>
           <Show when={a.container || a.containerOnly}>
             <p class="agent-capabilities">{a.containerOnly ? "Container only" : "Container"} · {a.network ? "Bridge network" : "No bridge"}</p>
           </Show>
@@ -81,15 +193,18 @@ export function Cluster() {
         <td>{gib(a.used?.memory || 0)} / {a.capacity?.memory ? gib(a.capacity.memory) : "∞"}</td>
         <td>{gib(a.used.disk)} / {a.capacity.disk ? gib(a.capacity.disk) : "∞"}</td>
         <td>{a.running}</td>
-        <td><button onClick={() => control(a.draining ? "undrain" : "drain", a.id)}>{a.draining ? "Resume" : "Drain"}</button></td>
+        <td><button aria-label={`${a.draining ? "Resume" : "Drain"} agent ${a.id}`}
+          onClick={() => control(a.draining ? "undrain" : "drain", a.id)}>{a.draining ? "Resume" : "Drain"}</button></td>
       </tr>}</For></tbody>
     </table></div>
     <h2><Layers3 /> Queues</h2>
     <div class="scroll"><table>
-      <thead><tr><th>Queue</th><th>Weight</th><th>Active runs</th><th>Waiting</th><th>Admission</th></tr></thead>
+      <thead><tr><th>Queue</th><th>Weight</th><th>Active runs</th><th>Running</th><th>Waiting</th><th>Admission</th></tr></thead>
       <tbody><For each={data.queues}>{q => <tr>
-        <td><strong>{q.name}</strong></td><td>{q.weight}</td><td>{q.activeRuns || 0}</td><td>{q.waiting || 0}</td>
-        <td><button onClick={() => control(q.paused ? "unpause" : "pause", q.name)}>{q.paused ? "Resume" : "Pause"}</button></td>
+        <td><strong>{q.name}</strong> <Show when={q.paused}><small>Paused</small></Show></td>
+        <td>{q.weight}</td><td>{q.activeRuns || 0}</td><td>{q.running || 0}</td><td>{q.waiting || 0}</td>
+        <td><button aria-label={`${q.paused ? "Resume" : "Pause"} queue ${q.name}`}
+          onClick={() => control(q.paused ? "unpause" : "pause", q.name)}>{q.paused ? "Resume" : "Pause"}</button></td>
       </tr>}</For></tbody>
     </table></div>
     <h2><Workflow /> Active runs</h2>
