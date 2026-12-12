@@ -11,7 +11,7 @@ import (
 
 // Ancestors walks from a child to its owning root in one snapshot, without
 // reading journal entries, siblings, progress counters or related runs.
-func (s *SQLite) Ancestors(ctx context.Context, child string) ([]string, error) {
+func (s *Store) Ancestors(ctx context.Context, child string) ([]string, error) {
 	rows, err := s.readers.QueryContext(ctx, `WITH RECURSIVE chain(id,depth) AS (
 		SELECT parent,1 FROM child_runs WHERE child=?
 		UNION ALL SELECT c.parent,depth+1 FROM chain JOIN child_runs c ON c.child=chain.id WHERE depth<?
@@ -72,7 +72,7 @@ type RelatedRun struct {
 
 // Apply visibility before both counts and cursor selection. In particular,
 // a completion trigger can lead to a different pipeline from the selected run.
-func (s *SQLite) lineageFilter(scope *runs.Scope) (func(string) string, []any) {
+func (s *Store) lineageFilter(scope *runs.Scope) (func(string) string, []any) {
 	filter, args := s.scopeSQL(scope)
 	return func(id string) string {
 		if scope == nil {
@@ -95,7 +95,7 @@ func (s *SQLite) lineageFilter(scope *runs.Scope) (func(string) string, []any) {
 // Lineage reads one generation in one snapshot. Only the bounded page
 // needs journal lookups. A child can be durable before its first event, and
 // completion does not depend on the parent having consumed its result.
-func (s *SQLite) Lineage(ctx context.Context, q LineageQuery) (RunLink, error) {
+func (s *Store) Lineage(ctx context.Context, q LineageQuery) (RunLink, error) {
 	if q.Limit < 1 || q.Limit > 200 || q.After < 0 {
 		return RunLink{}, errors.New("invalid lineage window")
 	}

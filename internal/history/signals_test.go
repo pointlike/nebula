@@ -13,7 +13,7 @@ import (
 	"nebula/internal/runs"
 )
 
-func signalAt(t *testing.T, db *SQLite, m Signal, now int64, want error) {
+func signalAt(t *testing.T, db *Store, m Signal, now int64, want error) {
 	t.Helper()
 	tx, err := db.db.BeginTx(t.Context(), nil)
 	if err != nil {
@@ -28,7 +28,7 @@ func signalAt(t *testing.T, db *SQLite, m Signal, now int64, want error) {
 	}
 }
 
-func nextSignal(t *testing.T, db *SQLite, run string, through int64, want engine.ID) engine.SignalResolution {
+func nextSignal(t *testing.T, db *Store, run string, through int64, want engine.ID) engine.SignalResolution {
 	t.Helper()
 	r, err := db.NextSignal(t.Context(), run, through)
 	if err != nil || r.Invocation != want {
@@ -251,7 +251,7 @@ func testSignalWakeAndConcurrentRetry(t *testing.T, path string) {
 		t.Fatalf("premature wake: %+v, %v", w, err)
 	}
 	dups := make(chan bool, 2)
-	for _, db := range []*SQLite{a, b} {
+	for _, db := range []*Store{a, b} {
 		go func() {
 			dup, err := db.SendSignal(ctx, m)
 			if err != nil {

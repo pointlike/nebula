@@ -15,7 +15,7 @@ import (
 	"nebula/internal/orchestration"
 )
 
-func signalStore(t *testing.T) *history.SQLite {
+func signalStore(t *testing.T) *history.Store {
 	t.Helper()
 	store, err := history.Open(t.Context(), filepath.Join(t.TempDir(), "history.db"))
 	if err != nil {

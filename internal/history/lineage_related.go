@@ -8,7 +8,7 @@ import (
 
 // Only an accepted completion delivery proves causality. Webhooks, filtered
 // events and manual replays have no such edge, even with identical payloads.
-func (s *SQLite) completionEdges() string {
+func (s *Store) completionEdges() string {
 	prefix := `dedupe GLOB 'run:*'`
 	if s.pg {
 		prefix = `dedupe LIKE 'run:%'`
@@ -36,7 +36,7 @@ const artifactEdges = `
 	CROSS JOIN run_objects ref
 	WHERE ref.digest=producer.digest AND NOT EXISTS (SELECT 1 FROM run_exports WHERE run=ref.run AND digest=ref.digest)`
 
-func (s *SQLite) relatedRuns(ctx context.Context, tx *sql.Tx, triggers, artifacts bool, visible string, args []any) ([]RelatedRun, error) {
+func (s *Store) relatedRuns(ctx context.Context, tx *sql.Tx, triggers, artifacts bool, visible string, args []any) ([]RelatedRun, error) {
 	var sources []string
 	if triggers {
 		sources = append(sources, s.completionEdges())

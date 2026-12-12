@@ -18,7 +18,7 @@ type Wake struct {
 
 // NextWake uses an indexed deadline lookup. Avoid loading large resume
 // payloads just to decide how long the service may sleep.
-func (s *SQLite) NextWake(ctx context.Context, profile string) (Wake, error) {
+func (s *Store) NextWake(ctx context.Context, profile string) (Wake, error) {
 	var wake Wake
 	err := s.readDB().QueryRowContext(ctx, `SELECT run,seq,ready,CASE WHEN ready<=? THEN metadata END
 		FROM wakeups WHERE profile=? AND metadata IS NOT NULL ORDER BY ready LIMIT 1`, time.Now().UnixMicro(), profile).
@@ -31,7 +31,7 @@ func (s *SQLite) NextWake(ctx context.Context, profile string) (Wake, error) {
 
 // Snooze updates only the service's next check, never the recorded timer.
 // A signal may have advanced the same waiting version since NextWake.
-func (s *SQLite) Snooze(ctx context.Context, wake Wake, until time.Time) error {
+func (s *Store) Snooze(ctx context.Context, wake Wake, until time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE wakeups SET ready=? WHERE run=? AND seq=? AND ready=?`,
 		until.UnixMicro(), wake.ID, wake.Version, wake.Ready)
 	return err

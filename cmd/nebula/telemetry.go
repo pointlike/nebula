@@ -113,7 +113,7 @@ func (o *observation) routes(c *coordinator, mux *http.ServeMux, opts telemetryO
 	return nil
 }
 
-func (o *observation) sample(ctx context.Context, db *history.SQLite) {
+func (o *observation) sample(ctx context.Context, db *history.Store) {
 	events, bytes, oldest, waiting, err := db.Backlog(ctx)
 	if err != nil {
 		o.Dropped.Add(1)

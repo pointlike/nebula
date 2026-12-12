@@ -12,7 +12,7 @@ import (
 func TestConcurrentWritersClaimDispatchOnce(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "runs.db")
-	open := func() *history.SQLite {
+	open := func() *history.Store {
 		db, err := history.Open(ctx, path)
 		if err != nil {
 			t.Fatal(err)
@@ -26,7 +26,7 @@ func TestConcurrentWritersClaimDispatchOnce(t *testing.T) {
 	}
 	start := make(chan struct{})
 	outcomes := make(chan error, 2)
-	for _, writer := range []*history.SQLite{a, b} {
+	for _, writer := range []*history.Store{a, b} {
 		go func() {
 			<-start
 			outcomes <- writer.Append(ctx, "run", 1, engine.Event{Kind: engine.Dispatched})

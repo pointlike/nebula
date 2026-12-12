@@ -54,7 +54,7 @@ var errJournalCut = errors.New("injected journal interruption")
 // Lose a write or its acknowledgment exactly once. Count physical results
 // rather than completion batches so batching cannot move the selected cut.
 type cutHistory struct {
-	*history.SQLite
+	*history.Store
 	kind  string
 	nth   int
 	after bool
@@ -72,7 +72,7 @@ func (h *cutHistory) Append(ctx context.Context, id string, version int, e engin
 	if cut && !h.after {
 		return errJournalCut
 	}
-	if err := h.SQLite.Append(ctx, id, version, e); err != nil {
+	if err := h.Store.Append(ctx, id, version, e); err != nil {
 		return err
 	}
 	h.writes++
@@ -190,7 +190,7 @@ func runSeededRecovery(t *testing.T, p *orchestration.Program, path string, r *r
 			t.Fatal(err)
 		}
 		defer db.Close()
-		h.SQLite = db
+		h.Store = db
 		// Check every successful checkpoint, even on a refused replay.
 		prior := h.outputs
 		var verified []string

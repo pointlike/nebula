@@ -32,7 +32,7 @@ const (
 // A standalone pipeline with a cheap Go step and an optional external signal.
 // The engine writes real dispatches, previews and private checkpoints. The
 // resume adapter needs only the definition, rather than a full source bundle.
-func buildRun(db *SQLite) engine.Run {
+func buildRun(db *Store) engine.Run {
 	return engine.Run{
 		History: db, Definition: "build-v1",
 		Steps: engine.Registry{"build": engine.Step(func(_ context.Context, revision string) (string, error) {
@@ -71,7 +71,7 @@ func buildWorkflow(wait bool) engine.Advance {
 
 // Logical main database pages, including committed pages still in the WAL.
 // This excludes journal file overhead and does not measure physical I/O.
-func databaseBytes(b *testing.B, db *SQLite) int64 {
+func databaseBytes(b *testing.B, db *Store) int64 {
 	b.Helper()
 	var size int64
 	if err := db.db.QueryRowContext(b.Context(), `SELECT page_count * page_size FROM pragma_page_count, pragma_page_size`).Scan(&size); err != nil {
@@ -139,7 +139,7 @@ func BenchmarkSQLiteConcurrentRuns(b *testing.B) {
 // timestamps, payloads and (for waits) a future deadline. Only run IDs vary.
 // The SQL copies the engine's exact rows in bounded transactions so neither
 // the temporary ID set nor an uncheckpointed transaction grows with scale.
-func seedHistory(b *testing.B, n int, suspended bool) (*SQLite, int64) {
+func seedHistory(b *testing.B, n int, suspended bool) (*Store, int64) {
 	b.Helper()
 	db := statsDB(b, filepath.Join(b.TempDir(), "runs.db"))
 	run := buildRun(db)
@@ -170,7 +170,7 @@ func seedHistory(b *testing.B, n int, suspended bool) (*SQLite, int64) {
 	return db, deadline
 }
 
-func copyRuns(b *testing.B, db *SQLite, first, end int) {
+func copyRuns(b *testing.B, db *Store, first, end int) {
 	b.Helper()
 	ctx := b.Context()
 	tx, err := db.db.BeginTx(ctx, nil)

@@ -19,7 +19,7 @@ type treeNode struct {
 
 // Bound both very wide fan-outs and deep chains. A next cursor continues
 // siblings; an unexpanded hasChildren link can itself be inspected by ID.
-func inspectTree(ctx context.Context, store *history.SQLite, id string, after int, out io.Writer) error {
+func inspectTree(ctx context.Context, store *history.Store, id string, after int, out io.Writer) error {
 	const maxDepth, pageSize = 8, 100
 	remaining := 500
 	var expand func(*treeNode, int, int) error

@@ -174,7 +174,7 @@ func testPostgresCompetingAppends(t *testing.T, path string) {
 	gate := make(chan struct{})
 	results := make(chan error, 16)
 	for i := range cap(results) {
-		db := []*SQLite{a, b}[i%2]
+		db := []*Store{a, b}[i%2]
 		go func() {
 			<-gate
 			if i%4 == 0 {

@@ -26,7 +26,7 @@ CREATE INDEX IF NOT EXISTS execution_project ON execution_stats(project, started
 CREATE INDEX IF NOT EXISTS execution_pipeline ON execution_stats(pipeline, started, run);
 CREATE INDEX IF NOT EXISTS execution_scope ON execution_stats(project, pipeline, started, run);`
 
-func (s *SQLite) initStats(ctx context.Context) error {
+func (s *Store) initStats(ctx context.Context) error {
 	schema := statsSchema
 	if s.pg {
 		// Break time ties in the same byte order as Page.
@@ -36,7 +36,7 @@ func (s *SQLite) initStats(ctx context.Context) error {
 	return err
 }
 
-func (s *SQLite) RunIdentity(ctx context.Context, id string) (insights.Identity, error) {
+func (s *Store) RunIdentity(ctx context.Context, id string) (insights.Identity, error) {
 	var v insights.Identity
 	err := s.readDB().QueryRowContext(ctx, `SELECT project,pipeline,revision FROM pipeline_runs WHERE run=?`, id).
 		Scan(&v.Project, &v.Pipeline, &v.Revision)
@@ -49,7 +49,7 @@ func (s *SQLite) RunIdentity(ctx context.Context, id string) (insights.Identity,
 // ScanStats streams one compact projection per matching run, newest first.
 // Include just the requested predicates to seek into the matching
 // time index without sorting or reading unrelated windows.
-func (s *SQLite) ScanStats(ctx context.Context, q insights.Query, visit func(insights.Projection)) error {
+func (s *Store) ScanStats(ctx context.Context, q insights.Query, visit func(insights.Projection)) error {
 	if err := s.initStats(ctx); err != nil {
 		return err
 	}
@@ -103,7 +103,7 @@ type statsCursor struct {
 // this many keys and touches no event bodies for already indexed runs.
 const statsPage = 1024
 
-func (s *SQLite) candidates(ctx context.Context, after string, limit int) (ids []string, next string, err error) {
+func (s *Store) candidates(ctx context.Context, after string, limit int) (ids []string, next string, err error) {
 	from := `events e INDEXED BY starts`
 	terminalSQL := `CASE WHEN json_valid(CAST(body AS TEXT))
 		THEN coalesce(json_extract(CAST(body AS TEXT),'$.kind'),'') IN ('finished','canceled')
@@ -147,7 +147,7 @@ func (s *SQLite) candidates(ctx context.Context, after string, limit int) (ids [
 // ProjectStats catches up on first use and after restart, then checks for
 // changes (including other processes) and advances a bounded sweep per poll.
 // A true result asks the caller to schedule another batch promptly.
-func (s *SQLite) ProjectStats(ctx context.Context, limit int) (bool, error) {
+func (s *Store) ProjectStats(ctx context.Context, limit int) (bool, error) {
 	if limit < 1 {
 		return false, errors.New("statistics batch limit must be positive")
 	}
@@ -185,7 +185,7 @@ func (s *SQLite) ProjectStats(ctx context.Context, limit int) (bool, error) {
 // ProjectCompleted lets a running coordinator index a batch of recently
 // completed runs without waiting for the sweep to reach their IDs. The sweep
 // still handles missed hints, startup recovery and other writers.
-func (s *SQLite) ProjectCompleted(ctx context.Context, ids []string) error {
+func (s *Store) ProjectCompleted(ctx context.Context, ids []string) error {
 	if err := s.initStats(ctx); err != nil {
 		return err
 	}
@@ -193,7 +193,7 @@ func (s *SQLite) ProjectCompleted(ctx context.Context, ids []string) error {
 	return errors.Join(invalid, err)
 }
 
-func (s *SQLite) projectBatch(ctx context.Context, ids []string) (invalid, failure error) {
+func (s *Store) projectBatch(ctx context.Context, ids []string) (invalid, failure error) {
 	// Decode, validate and aggregate before taking the writer. One broken
 	// run must not starve other runs in the batch.
 	service := insights.Service{Store: s}

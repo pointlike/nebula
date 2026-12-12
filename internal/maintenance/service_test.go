@@ -23,7 +23,7 @@ func TestSweepRespectsJournalOwnershipAndReaders(t *testing.T) {
 	ctx := t.Context()
 	s := Service{Path: filepath.Join(dir, "run.db"), Artifacts: filepath.Join(dir, "build"),
 		Retention: Settings{UnusedArtifacts: "1d"}}
-	open := func(path string) *history.SQLite {
+	open := func(path string) *history.Store {
 		t.Helper()
 		h, err := history.Open(ctx, path)
 		if err != nil {

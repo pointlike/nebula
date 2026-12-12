@@ -73,7 +73,7 @@ func publishSignals(t *testing.T, c *catalog.Store, name string) map[string]trig
 	return sources
 }
 
-func startSignalRun(t *testing.T, db *history.SQLite, ledger *cluster.Ledger, run, project, pipeline string) {
+func startSignalRun(t *testing.T, db *history.Store, ledger *cluster.Ledger, run, project, pipeline string) {
 	t.Helper()
 	ctx := t.Context()
 	if project != "" {

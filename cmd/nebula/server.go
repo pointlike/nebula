@@ -105,7 +105,7 @@ func (s *serverOptions) validate() error {
 	return nil
 }
 
-func coordinate(parent context.Context, options serverOptions, store *history.SQLite, path string, host grants, profile engine.Run, timeout time.Duration, logs io.Writer) error {
+func coordinate(parent context.Context, options serverOptions, store *history.Store, path string, host grants, profile engine.Run, timeout time.Duration, logs io.Writer) error {
 	release, err := store.Claim("")
 	if err != nil {
 		return err

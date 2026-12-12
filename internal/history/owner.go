@@ -12,7 +12,7 @@ import (
 // not been committed yet. One coordinator owns all its submissions; standalone
 // processes claim only their own ID. Readers and signal writers need no lock.
 // The OS releases ownership on process death, even if a sidecar remains.
-func (s *SQLite) Claim(id string) (release func(), err error) {
+func (s *Store) Claim(id string) (release func(), err error) {
 	if s.pg {
 		// The coordinator already owns the fenced PostgreSQL lease.
 		if id != "" {

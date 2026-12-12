@@ -13,7 +13,7 @@ type CatalogStats struct {
 // Catalog totals include unfinished runs and rejected launches, but only
 // passes and failures contribute to the success rate and median. Exclude
 // submissions that haven't started or failed yet, just as Page does.
-func (s *SQLite) CatalogStats(ctx context.Context, project, pipeline string) (CatalogStats, error) {
+func (s *Store) CatalogStats(ctx context.Context, project, pipeline string) (CatalogStats, error) {
 	var stats CatalogStats
 	at := started
 	if s.pg {

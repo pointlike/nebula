@@ -18,7 +18,7 @@ import (
 // SQLite's single writer connection observes external commits through
 // data_version. PostgreSQL publishes a transactional change marker. Analytics
 // writes must not wake idle dashboards or restart sweeps.
-func (s *SQLite) Revision(ctx context.Context) (int64, error) {
+func (s *Store) Revision(ctx context.Context) (int64, error) {
 	var version int64
 	query := `SELECT data_version + total_changes() FROM pragma_data_version`
 	if s.pg {
@@ -52,7 +52,7 @@ func init() {
 // Uncorrelated IN sets are built once per scan with two parameters even for
 // large ACLs. Keep both arms so project-only grants also walk the time index
 // instead of sorting every run in the granted projects.
-func (s *SQLite) scopeSQL(scope *runs.Scope) (string, []any) {
+func (s *Store) scopeSQL(scope *runs.Scope) (string, []any) {
 	if scope == nil {
 		return "", nil
 	}
@@ -76,7 +76,7 @@ func (s *SQLite) scopeSQL(scope *runs.Scope) (string, []any) {
 }
 
 // Scope both journal starts and launch failures before merging ordered keys.
-func (s *SQLite) pageSQL(q runs.PageQuery) (string, []any) {
+func (s *Store) pageSQL(q runs.PageQuery) (string, []any) {
 	filter, args := s.scopeSQL(q.Scope)
 	key, at := "run", started
 	if s.pg {
@@ -150,7 +150,7 @@ func (s *SQLite) pageSQL(q runs.PageQuery) (string, []any) {
 		SELECT * FROM summaries` + where + order + matches, args
 }
 
-func (s *SQLite) summarySQL(q runs.PageQuery, args []any) (string, []any) {
+func (s *Store) summarySQL(q runs.PageQuery, args []any) (string, []any) {
 	limit := -1
 	if q.Limit > 0 {
 		limit = q.Limit + 1
@@ -188,7 +188,7 @@ func (s *SQLite) summarySQL(q runs.PageQuery, args []any) (string, []any) {
 	return where, append(args, sql.Named("limit", limit))
 }
 
-func (s *SQLite) List(ctx context.Context) ([]runs.Summary, error) {
+func (s *Store) List(ctx context.Context) ([]runs.Summary, error) {
 	list := []runs.Summary{}
 	err := s.scanRuns(ctx, runs.PageQuery{}, func(run runs.Summary) bool {
 		list = append(list, run)
@@ -200,13 +200,13 @@ func (s *SQLite) List(ctx context.Context) ([]runs.Summary, error) {
 	return list, nil
 }
 
-func (s *SQLite) Page(ctx context.Context, q runs.PageQuery) (runs.Page, error) {
+func (s *Store) Page(ctx context.Context, q runs.PageQuery) (runs.Page, error) {
 	return q.Collect(func(visit func(runs.Summary) bool) error {
 		return s.scanRuns(ctx, q, visit)
 	})
 }
 
-func (s *SQLite) scanRuns(ctx context.Context, q runs.PageQuery, visit func(runs.Summary) bool) error {
+func (s *Store) scanRuns(ctx context.Context, q runs.PageQuery, visit func(runs.Summary) bool) error {
 	if s.pg && (strings.TrimSpace(q.Search) != "" || q.Status == "interrupted") {
 		return s.scanFiltered(ctx, q, visit)
 	}
@@ -254,7 +254,7 @@ func scanSummaries(rows *sql.Rows, visit func(runs.Summary) bool) error {
 
 // A rejected launch never entered the engine. Expose its status for
 // inspection without manufacturing any replayable journal decisions.
-func (s *SQLite) LaunchFailure(ctx context.Context, id string) (runs.Detail, error) {
+func (s *Store) LaunchFailure(ctx context.Context, id string) (runs.Detail, error) {
 	var d runs.Detail
 	err := s.readDB().QueryRowContext(ctx, `SELECT accepted,ended,message FROM launch_failures WHERE run=?`, id).
 		Scan(&d.StartedAt, &d.EndedAt, &d.Error)
@@ -266,7 +266,7 @@ func (s *SQLite) LaunchFailure(ctx context.Context, id string) (runs.Detail, err
 	return d, err
 }
 
-func (s *SQLite) Heartbeat(ctx context.Context, id string, progress []runs.Progress) (bool, error) {
+func (s *Store) Heartbeat(ctx context.Context, id string, progress []runs.Progress) (bool, error) {
 	body, err := json.Marshal(progress)
 	if err != nil {
 		return false, err
@@ -282,7 +282,7 @@ func (s *SQLite) Heartbeat(ctx context.Context, id string, progress []runs.Progr
 	return cancel, err
 }
 
-func (s *SQLite) Activity(ctx context.Context, id string) (runs.Activity, error) {
+func (s *Store) Activity(ctx context.Context, id string) (runs.Activity, error) {
 	var a runs.Activity
 	var body []byte
 	err := s.readDB().QueryRowContext(ctx, `SELECT at, progress FROM activity WHERE run = ?`, id).Scan(&a.At, &body)
@@ -295,13 +295,13 @@ func (s *SQLite) Activity(ctx context.Context, id string) (runs.Activity, error)
 	return a, err
 }
 
-func (s *SQLite) CancelRequested(ctx context.Context, id string) (bool, error) {
+func (s *Store) CancelRequested(ctx context.Context, id string) (bool, error) {
 	var cancel bool
 	err := s.readDB().QueryRowContext(ctx, `SELECT cancel FROM activity WHERE run = ?`, id).Scan(&cancel)
 	return cancel, err
 }
 
-func (s *SQLite) AppendLogs(ctx context.Context, id string, logs []runs.Log) error {
+func (s *Store) AppendLogs(ctx context.Context, id string, logs []runs.Log) error {
 	body, err := json.Marshal(logs)
 	if err != nil {
 		return err
@@ -310,7 +310,7 @@ func (s *SQLite) AppendLogs(ctx context.Context, id string, logs []runs.Log) err
 		SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?1)`, id, body))
 }
 
-func (s *SQLite) Logs(ctx context.Context, id string, after int64) (runs.LogPage, error) {
+func (s *Store) Logs(ctx context.Context, id string, after int64) (runs.LogPage, error) {
 	page := runs.LogPage{Cursor: after, Logs: []runs.Log{}}
 	rows, err := s.readers.QueryContext(ctx, `SELECT seq, body FROM logs WHERE run=? AND seq>? ORDER BY seq`, id, after)
 	if err != nil {

@@ -197,7 +197,7 @@ func (k kernelTree) nebula(b *testing.B) {
 	k.report(b, times)
 }
 
-func (times kernelTimes) record(b *testing.B, db *history.SQLite, id string) {
+func (times kernelTimes) record(b *testing.B, db *history.Store, id string) {
 	events, err := db.InspectEvents(b.Context(), id, false)
 	if err != nil {
 		b.Fatal(err)

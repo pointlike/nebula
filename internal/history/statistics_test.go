@@ -14,7 +14,7 @@ import (
 	"nebula/internal/runs"
 )
 
-func statsDB(t testing.TB, path string) *SQLite {
+func statsDB(t testing.TB, path string) *Store {
 	t.Helper()
 	db, err := Open(t.Context(), path)
 	if err != nil {
@@ -24,7 +24,7 @@ func statsDB(t testing.TB, path string) *SQLite {
 	return db
 }
 
-func record(t testing.TB, db *SQLite, run string, events ...engine.Event) {
+func record(t testing.TB, db *Store, run string, events ...engine.Event) {
 	t.Helper()
 	for version, event := range events {
 		if err := db.Append(t.Context(), run, version, event); err != nil {
@@ -33,7 +33,7 @@ func record(t testing.TB, db *SQLite, run string, events ...engine.Event) {
 	}
 }
 
-func catchUp(t testing.TB, db *SQLite) {
+func catchUp(t testing.TB, db *Store) {
 	t.Helper()
 	for {
 		more, err := db.ProjectStats(t.Context(), 2)
@@ -181,7 +181,7 @@ func TestConcurrentProjectorsAndBrokenIndex(t *testing.T) {
 		record(t, a, fmt.Sprint(i), engine.Event{Kind: engine.Started, At: 100}, engine.Event{Kind: engine.Finished, At: 110})
 	}
 	done := make(chan error, 2)
-	for _, db := range []*SQLite{a, b} {
+	for _, db := range []*Store{a, b} {
 		go func() {
 			for {
 				more, err := db.ProjectStats(ctx, 1)

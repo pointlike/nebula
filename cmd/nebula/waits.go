@@ -16,7 +16,7 @@ type runWaits struct {
 
 // Batch the nodes on this page, including leaves, but never follow parent,
 // related-run or continuation links to get diagnostics.
-func inspectWaits(ctx context.Context, store *history.SQLite, root *treeNode) error {
+func inspectWaits(ctx context.Context, store *history.Store, root *treeNode) error {
 	statuses := make(map[string]string)
 	var nodes []*treeNode
 	var visit func(*treeNode)

@@ -24,7 +24,7 @@ func BenchmarkDashboard(b *testing.B) {
 	if os.Getenv("NEBULA_BENCH_SCALE") == "large" {
 		n = 100_000
 	}
-	open := func(b *testing.B) (*history.SQLite, http.Handler) {
+	open := func(b *testing.B) (*history.Store, http.Handler) {
 		path := filepath.Join(b.TempDir(), "runs.db")
 		db, err := history.Open(b.Context(), path)
 		if err != nil {
@@ -76,7 +76,7 @@ func BenchmarkDashboard(b *testing.B) {
 	})
 }
 
-func seedTrace(b testing.TB, db *history.SQLite, n int) {
+func seedTrace(b testing.TB, db *history.Store, n int) {
 	run := engine.Run{
 		History: db, ID: "build", Definition: "bench", Parallelism: 4,
 		Steps: engine.Registry{"compile": func(_ context.Context, in json.RawMessage) (engine.Result, error) {

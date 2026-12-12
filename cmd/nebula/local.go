@@ -31,7 +31,7 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 }
 
 type buildOptions struct {
-	journal          *history.SQLite
+	journal          *history.Store
 	remote           *artifact.S3Config
 	objects          *artifact.Store
 	source           string

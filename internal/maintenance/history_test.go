@@ -18,12 +18,12 @@ import (
 	"nebula/internal/trigger"
 )
 
-func historyDB(t testing.TB) (*history.SQLite, *sql.DB, string) {
+func historyDB(t testing.TB) (*history.Store, *sql.DB, string) {
 	t.Helper()
 	return historyAt(t, filepath.Join(t.TempDir(), "history.db"))
 }
 
-func historyAt(t testing.TB, path string) (*history.SQLite, *sql.DB, string) {
+func historyAt(t testing.TB, path string) (*history.Store, *sql.DB, string) {
 	t.Helper()
 	h, err := history.Open(t.Context(), path)
 	if err != nil {

@@ -186,7 +186,7 @@ func (h *benchmarkHistory) Append(_ context.Context, _ string, version int, even
 	return nil
 }
 
-func benchmarkSQLite(b *testing.B) *history.SQLite {
+func benchmarkSQLite(b *testing.B) *history.Store {
 	db, err := history.Open(b.Context(), filepath.Join(b.TempDir(), "history.db"))
 	if err != nil {
 		b.Fatal(err)

@@ -34,7 +34,7 @@ func scheduled(t *testing.T, db engine.History, agent string) engine.Run {
 	}
 }
 
-func journal(t *testing.T) *history.SQLite {
+func journal(t *testing.T) *history.Store {
 	t.Helper()
 	db, err := history.Open(t.Context(), filepath.Join(t.TempDir(), "history.db"))
 	if err != nil {

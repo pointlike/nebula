@@ -44,7 +44,7 @@ func exports(e engine.Event) []artifact.Ref {
 	return out
 }
 
-func (s *SQLite) Exports(ctx context.Context, id, after string) ([]artifact.Ref, error) {
+func (s *Store) Exports(ctx context.Context, id, after string) ([]artifact.Ref, error) {
 	rows, err := s.readers.QueryContext(ctx, "SELECT digest,size FROM run_exports WHERE run=? AND digest>? ORDER BY digest LIMIT 100", id, after)
 	if err != nil {
 		return nil, err
@@ -61,13 +61,13 @@ func (s *SQLite) Exports(ctx context.Context, id, after string) ([]artifact.Ref,
 	return out, rows.Err()
 }
 
-func (s *SQLite) HasExport(ctx context.Context, id, digest string) bool {
+func (s *Store) HasExport(ctx context.Context, id, digest string) bool {
 	return s.readers.QueryRowContext(ctx, `SELECT 1 FROM run_exports WHERE run=? AND digest=?`, id, digest).Scan(new(int)) == nil
 }
 
 // ChildArtifacts finds references in a returned value backed by an actual
 // export in that subtree. JSON alone proves neither provenance nor size.
-func (s *SQLite) ChildArtifacts(ctx context.Context, child string, output json.RawMessage) ([]artifact.Ref, error) {
+func (s *Store) ChildArtifacts(ctx context.Context, child string, output json.RawMessage) ([]artifact.Ref, error) {
 	var digests []string
 	artifact.Digests(output, func(d string) { digests = append(digests, d) })
 	if len(digests) == 0 {

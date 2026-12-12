@@ -33,7 +33,7 @@ type WaitState struct {
 // sleep, retry or signal deadline. wakeups.ready can move in either direction
 // on receipt, child completion or service backoff. Only registered, open
 // signals have a ready time; seek them in delivery order via signal_active.
-func (s *SQLite) Waits(ctx context.Context, statuses map[string]string) (map[string]WaitState, error) {
+func (s *Store) Waits(ctx context.Context, statuses map[string]string) (map[string]WaitState, error) {
 	if len(statuses) == 0 {
 		return nil, nil
 	}

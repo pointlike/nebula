@@ -121,7 +121,7 @@ func TestSignalWakeOwnership(t *testing.T) {
 	if err := os.Remove(entry); err != nil {
 		t.Fatal(err)
 	}
-	open := func() *history.SQLite {
+	open := func() *history.Store {
 		s, err := history.Open(ctx, path)
 		if err != nil {
 			t.Fatal(err)
@@ -139,7 +139,7 @@ func TestSignalWakeOwnership(t *testing.T) {
 		if err != nil || w.ID != id || len(w.Metadata) == 0 {
 			t.Fatalf("missing wake for %q: %+v, %v", id, w, err)
 		}
-		resume := func(s *history.SQLite) error {
+		resume := func(s *history.Store) error {
 			r := engine.Run{Definition: "cli-v1:", Steps: registry("", io.Discard)}
 			return resumeDue(ctx, s, w, r, 10*time.Second)
 		}

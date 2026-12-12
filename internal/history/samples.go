@@ -20,7 +20,7 @@ var resolutions = [...]struct{ width, keep time.Duration }{
 	{24 * time.Hour, 365 * 24 * time.Hour},
 }
 
-func (s *SQLite) InitSamples(ctx context.Context) error {
+func (s *Store) InitSamples(ctx context.Context) error {
 	schema := `CREATE TABLE IF NOT EXISTS system_samples(
 		width INTEGER NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL,
 		ready REAL, running REAL, agents REAL, heap REAL, goroutines REAL,
@@ -35,7 +35,7 @@ func (s *SQLite) InitSamples(ctx context.Context) error {
 	return err
 }
 
-func (s *SQLite) Sample(ctx context.Context, p insights.Sample) error {
+func (s *Store) Sample(ctx context.Context, p insights.Sample) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -65,7 +65,7 @@ func (s *SQLite) Sample(ctx context.Context, p insights.Sample) error {
 
 // Samples chooses one resolution for the whole window and coalesces points
 // for plotting. A partially overlapping first bucket includes older samples.
-func (s *SQLite) Samples(ctx context.Context, from, to int64) ([]insights.Sample, error) {
+func (s *Store) Samples(ctx context.Context, from, to int64) ([]insights.Sample, error) {
 	tier := resolutions[len(resolutions)-1]
 	for _, r := range resolutions {
 		if time.Since(time.UnixMicro(from)) <= r.keep {
@@ -103,7 +103,7 @@ func (s *SQLite) Samples(ctx context.Context, from, to int64) ([]insights.Sample
 
 // Backlog reads durable counters even after a coordinator restart. Never
 // enumerate event payloads, subscription configurations or pending runs.
-func (s *SQLite) Backlog(ctx context.Context) (pending, bytes, oldest, waiting int64, err error) {
+func (s *Store) Backlog(ctx context.Context) (pending, bytes, oldest, waiting int64, err error) {
 	err = s.readDB().QueryRowContext(ctx, `SELECT coalesce(sum(pending),0),coalesce(sum(pending_bytes),0),
 		coalesce((SELECT min(received) FROM trigger_deliveries WHERE status='pending'),0),
 		(SELECT count(*) FROM wakeups) FROM event_sources`).Scan(&pending, &bytes, &oldest, &waiting)

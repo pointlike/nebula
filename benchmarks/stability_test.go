@@ -163,7 +163,7 @@ func (s *stabilitySoak) cycle(t *testing.T, root string) {
 		}),
 	}
 
-	s.withDB(t, ctx, dir, func(db *history.SQLite) {
+	s.withDB(t, ctx, dir, func(db *history.Store) {
 		run.History = db
 		var wg sync.WaitGroup
 		var errs [3]error
@@ -195,7 +195,7 @@ func (s *stabilitySoak) cycle(t *testing.T, root string) {
 
 	// Pace writes and let both timers become due with the database closed.
 	time.Sleep(250 * time.Millisecond)
-	s.withDB(t, ctx, dir, func(db *history.SQLite) {
+	s.withDB(t, ctx, dir, func(db *history.Store) {
 		run.History, run.Resume = db, true
 		for _, n := range []int{10, 20} {
 			run.ID = strconv.Itoa(n)
@@ -248,7 +248,7 @@ func (s *stabilitySoak) cycle(t *testing.T, root string) {
 	}
 }
 
-func (s *stabilitySoak) withDB(t *testing.T, ctx context.Context, dir string, work func(*history.SQLite)) {
+func (s *stabilitySoak) withDB(t *testing.T, ctx context.Context, dir string, work func(*history.Store)) {
 	path := filepath.Join(dir, "runs.db")
 	db, err := history.Open(ctx, path)
 	if err != nil {

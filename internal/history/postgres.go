@@ -10,7 +10,7 @@ import (
 	"nebula/internal/runs"
 )
 
-func openPostgres(ctx context.Context, path string) (*SQLite, error) {
+func openPostgres(ctx context.Context, path string) (*Store, error) {
 	db, err := postgres.DB(path, false)
 	if err != nil {
 		return nil, err
@@ -24,7 +24,7 @@ func openPostgres(ctx context.Context, path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{
+	return &Store{
 		db: db, readers: readers, path: path, pg: true,
 		appends: groupcommit.New[appendRequest](64),
 	}, nil
@@ -100,7 +100,7 @@ CREATE OR REPLACE TRIGGER history_changed AFTER INSERT OR UPDATE OR DELETE ON ` 
 // heartbeat expiry even for rows excluded by an interrupted-status filter.
 // Fetch bounded keyset pages in one snapshot: closing lib/pq rows early
 // would still drain the entire history before returning the connection.
-func (s *SQLite) scanFiltered(ctx context.Context, q runs.PageQuery, visit func(runs.Summary) bool) error {
+func (s *Store) scanFiltered(ctx context.Context, q runs.PageQuery, visit func(runs.Summary) bool) error {
 	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err

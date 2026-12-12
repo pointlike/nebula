@@ -35,7 +35,7 @@ func validChildPayload(data []byte, digest string) bool {
 	return utf8.Valid(data) && json.Valid(data) && hash(data) == digest
 }
 
-func (s *SQLite) registerChildren(ctx context.Context, tx *sql.Tx, parent string, children []engine.ChildRequest) error {
+func (s *Store) registerChildren(ctx context.Context, tx *sql.Tx, parent string, children []engine.ChildRequest) error {
 	// A coordinator may own an ID before its first journal entry. Standalone
 	// histories don't have the coordinator's inbox.
 	var inbox bool
@@ -74,7 +74,7 @@ func (s *SQLite) registerChildren(ctx context.Context, tx *sql.Tx, parent string
 
 // PendingChildren recovers the exact dispatch inputs, including for a launch
 // interrupted before its first event. A closed wait cannot launch more work.
-func (s *SQLite) PendingChildren(ctx context.Context, parent string) ([]engine.ChildRequest, error) {
+func (s *Store) PendingChildren(ctx context.Context, parent string) ([]engine.ChildRequest, error) {
 	rows, err := s.readers.QueryContext(ctx, `SELECT invocation,child,name,input_hash,input FROM child_runs
 		WHERE parent=? AND ended=0 AND delivered=0 ORDER BY invocation`, parent)
 	if err != nil {
@@ -99,7 +99,7 @@ func (s *SQLite) PendingChildren(ctx context.Context, parent string) ([]engine.C
 // can advance a suspended grandchild's wake while the tree's ownership lock
 // excludes the background service. Return the direct branches to resume,
 // or zero for the owner, without loading any signal or program payloads.
-func (s *SQLite) DueBranches(ctx context.Context, parent string, through int64) ([]engine.ID, error) {
+func (s *Store) DueBranches(ctx context.Context, parent string, through int64) ([]engine.ID, error) {
 	rows, err := s.readers.QueryContext(ctx, `WITH RECURSIVE tree(run,branch) AS (
 		SELECT CAST(?1 AS TEXT),CAST(0 AS BIGINT) UNION
 		SELECT c.child,CASE WHEN t.branch=0 THEN c.invocation ELSE t.branch END
@@ -123,7 +123,7 @@ func (s *SQLite) DueBranches(ctx context.Context, parent string, through int64) 
 
 // FailChild settles a rejected launch. A concurrent start, prior rejection,
 // or cancellation wins without replacing its outcome.
-func (s *SQLite) FailChild(ctx context.Context, id string, cause error) error {
+func (s *Store) FailChild(ctx context.Context, id string, cause error) error {
 	if cause == nil {
 		return errors.New("missing child launch failure")
 	}
@@ -180,7 +180,7 @@ func finishChild(ctx context.Context, tx *sql.Tx, id string, e engine.Event, pre
 
 // ChildResults nominates a delivery. Only the parent's compare-and-append
 // consumes it. Limit bytes per batch without splitting an individual result.
-func (s *SQLite) ChildResults(ctx context.Context, parent string) ([]engine.Result, error) {
+func (s *Store) ChildResults(ctx context.Context, parent string) ([]engine.Result, error) {
 	rows, err := s.readers.QueryContext(ctx, `SELECT invocation,child,output,coalesce(failure,''),result_hash,status
 		FROM child_runs WHERE parent=? AND ended<>0 AND delivered=0 ORDER BY ended,invocation`, parent)
 	if err != nil {

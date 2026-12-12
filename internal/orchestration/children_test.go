@@ -261,7 +261,7 @@ func TestLocalChildrenShareHandlerCapacity(t *testing.T) {
 }
 
 type interruptChild struct {
-	*history.SQLite
+	*history.Store
 	at string
 }
 
@@ -269,7 +269,7 @@ func (s interruptChild) Append(ctx context.Context, id string, version int, e en
 	if e.Kind == s.at && (engine.IsChildID(id) || e.Kind == engine.ChildCompleted) {
 		return errors.New("interrupted write")
 	}
-	return s.SQLite.Append(ctx, id, version, e)
+	return s.Store.Append(ctx, id, version, e)
 }
 
 func TestLocalChildRecovery(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 )
 
 // Hold the writer while queuing a known group, in order, without timers.
-func queueAppend(ctx context.Context, db *SQLite, id string, version int, e engine.Event) <-chan error {
+func queueAppend(ctx context.Context, db *Store, id string, version int, e engine.Event) <-chan error {
 	done := make(chan error, 1)
 	go func() { done <- db.Append(ctx, id, version, e) }()
 	synctest.Wait()

@@ -14,7 +14,7 @@ import (
 	"nebula/internal/history"
 )
 
-func appendEvents(t *testing.T, h *history.SQLite, id string, version int, events ...engine.Event) {
+func appendEvents(t *testing.T, h *history.Store, id string, version int, events ...engine.Event) {
 	t.Helper()
 	for i, e := range events {
 		if err := h.Append(t.Context(), id, version+i, e); err != nil {
@@ -42,7 +42,7 @@ func childFinish(at int64, output string) engine.Event {
 		OutputHash: fmt.Sprintf("%x", sha256.Sum256([]byte(output)))}
 }
 
-func deliverChildren(t *testing.T, h *history.SQLite, parent string, version int) {
+func deliverChildren(t *testing.T, h *history.Store, parent string, version int) {
 	t.Helper()
 	results, err := h.ChildResults(t.Context(), parent)
 	if err != nil {

@@ -140,7 +140,7 @@ func split(e engine.Event) ([]byte, payloads, error) {
 // Recovery reads private checkpoints; dashboard inspection never does.
 // Read the journal and checkpoints from one snapshot. Concurrent retirement
 // must not look like checkpoint corruption to a replay or late receipt.
-func (s *SQLite) Load(ctx context.Context, id string) ([]engine.Event, error) {
+func (s *Store) Load(ctx context.Context, id string) ([]engine.Event, error) {
 	tx, err := s.readDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -221,7 +221,7 @@ func RestoreCheckpoint(e *engine.Event, b []byte) bool {
 	return true
 }
 
-func (s *SQLite) InspectEvents(ctx context.Context, id string, includePreviews bool) ([]engine.Event, error) {
+func (s *Store) InspectEvents(ctx context.Context, id string, includePreviews bool) ([]engine.Event, error) {
 	if !includePreviews {
 		return readEvents(ctx, s.readers, id)
 	}
@@ -231,7 +231,7 @@ func (s *SQLite) InspectEvents(ctx context.Context, id string, includePreviews b
 // A preview row belongs to one dispatch or delivery, not necessarily a
 // contiguous group of invocations. Skip unrelated batches without decoding
 // their payloads. Keep the terminal error available on every page.
-func (s *SQLite) InspectWindowEvents(ctx context.Context, id string, offset, limit int) ([]engine.Event, error) {
+func (s *Store) InspectWindowEvents(ctx context.Context, id string, offset, limit int) ([]engine.Event, error) {
 	events, err := readEvents(ctx, s.readers, id)
 	if err != nil {
 		return events, err

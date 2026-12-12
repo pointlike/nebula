@@ -317,14 +317,14 @@ func TestChildArtifactReplay(t *testing.T) {
 }
 
 type cutHistory struct {
-	*history.SQLite
+	*history.Store
 	after string
 }
 
 var errCut = errors.New("stop after durable commit")
 
 func (s cutHistory) Append(ctx context.Context, id string, version int, e engine.Event) error {
-	if err := s.SQLite.Append(ctx, id, version, e); err != nil {
+	if err := s.Store.Append(ctx, id, version, e); err != nil {
 		return err
 	}
 	if e.Kind == s.after {

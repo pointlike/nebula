@@ -19,7 +19,7 @@ import (
 	"nebula/internal/scheduler"
 )
 
-func scopedDB(t *testing.T) *history.SQLite {
+func scopedDB(t *testing.T) *history.Store {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "history.db")
 	db, err := history.Open(t.Context(), path)
@@ -52,7 +52,7 @@ func scopedDB(t *testing.T) *history.SQLite {
 	return db
 }
 
-func appendEvents(t *testing.T, db *history.SQLite, id string, events ...engine.Event) {
+func appendEvents(t *testing.T, db *history.Store, id string, events ...engine.Event) {
 	t.Helper()
 	for i, event := range events {
 		if err := db.Append(t.Context(), id, i, event); err != nil {
@@ -174,7 +174,7 @@ func TestScopedRunStream(t *testing.T) {
 }
 
 type guardedStore struct {
-	*history.SQLite
+	*history.Store
 	t             *testing.T
 	allowPreviews bool
 }
@@ -183,19 +183,19 @@ func (s *guardedStore) InspectEvents(ctx context.Context, id string, previews bo
 	if previews && !s.allowPreviews {
 		s.t.Fatal("loaded unauthorized previews")
 	}
-	return s.SQLite.InspectEvents(ctx, id, previews)
+	return s.Store.InspectEvents(ctx, id, previews)
 }
 
 func (s *guardedStore) InspectWindowEvents(ctx context.Context, id string, offset, limit int) ([]engine.Event, error) {
 	if !s.allowPreviews {
 		s.t.Fatal("loaded unauthorized window previews")
 	}
-	return s.SQLite.InspectWindowEvents(ctx, id, offset, limit)
+	return s.Store.InspectWindowEvents(ctx, id, offset, limit)
 }
 
 func TestRunResourceAccess(t *testing.T) {
 	db := scopedDB(t)
-	store := &guardedStore{SQLite: db, t: t}
+	store := &guardedStore{Store: db, t: t}
 	h := dashboard.CoordinatorHandler(runs.Service{Store: store}, "private.db", func() uint64 { return 1 }, true, nil)
 	digest := "sha256:" + strings.Repeat("a", 64)
 	ref := json.RawMessage(`{"kind":"tree","size":42,"digest":"` + digest + `","note":"private-field"}`)

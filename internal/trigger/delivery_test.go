@@ -18,11 +18,11 @@ import (
 	"nebula/internal/trigger"
 )
 
-func fixture(t testing.TB) (*history.SQLite, *cluster.Ledger, project.Project) {
+func fixture(t testing.TB) (*history.Store, *cluster.Ledger, project.Project) {
 	return fixtureAt(t, filepath.Join(t.TempDir(), "history.db"))
 }
 
-func fixtureAt(t testing.TB, path string) (*history.SQLite, *cluster.Ledger, project.Project) {
+func fixtureAt(t testing.TB, path string) (*history.Store, *cluster.Ledger, project.Project) {
 	t.Helper()
 	ctx := t.Context()
 	db, err := history.Open(ctx, path)

@@ -60,7 +60,7 @@ func ValidateSignal(m Signal) error {
 	return nil
 }
 
-func (s *SQLite) SendSignal(ctx context.Context, m Signal) (bool, error) {
+func (s *Store) SendSignal(ctx context.Context, m Signal) (bool, error) {
 	if err := ValidateSignal(m); err != nil {
 		return false, err
 	}
@@ -177,7 +177,7 @@ const firstSignal = ` FROM signals WHERE run=?1 AND closed=0 AND ready<=?2 ORDER
 
 // NextSignal only nominates a candidate. Receipt time, not the current
 // owner's clock, decides whether the message made the deadline.
-func (s *SQLite) NextSignal(ctx context.Context, run string, through int64) (engine.SignalResolution, error) {
+func (s *Store) NextSignal(ctx context.Context, run string, through int64) (engine.SignalResolution, error) {
 	var r engine.SignalResolution
 	var deadline int64
 	err := s.readDB().QueryRowContext(ctx, `SELECT invocation,deadline,coalesce(received,0),coalesce(digest,''),data`+firstSignal,

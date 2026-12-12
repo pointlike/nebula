@@ -17,7 +17,8 @@ import (
 	"nebula/internal/postgres"
 )
 
-type SQLite struct {
+// Store keeps a single journal writer and opens read connections on demand.
+type Store struct {
 	db        *sql.DB
 	readers   *sql.DB
 	path      string
@@ -96,7 +97,7 @@ const sqliteSchema = journalSchema + signalSchema + childSchema + objectSchema +
 
 // OpenAnalytics creates a dedicated adapter for projections and samples.
 // Its revision observes journal commits and ignores its own analytics writes.
-func OpenAnalytics(ctx context.Context, path string) (*SQLite, error) {
+func OpenAnalytics(ctx context.Context, path string) (*Store, error) {
 	s, err := Open(ctx, path)
 	if err != nil {
 		return nil, err
@@ -105,7 +106,7 @@ func OpenAnalytics(ctx context.Context, path string) (*SQLite, error) {
 	return s, nil
 }
 
-func Open(ctx context.Context, path string) (*SQLite, error) {
+func Open(ctx context.Context, path string) (*Store, error) {
 	if postgres.IsPath(path) {
 		return openPostgres(ctx, path)
 	}
@@ -135,7 +136,7 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 		return nil, err
 	}
 	readers.SetMaxOpenConns(2)
-	return &SQLite{
+	return &Store{
 		db: db, readers: readers, path: abs,
 		appends: groupcommit.New[appendRequest](64),
 	}, nil
@@ -144,19 +145,19 @@ func Open(ctx context.Context, path string) (*SQLite, error) {
 // SQLite can reuse the writer for point reads and dedicated analytics,
 // avoiding another connection for standalone execution. A SELECT on the
 // PostgreSQL writer would acquire the cluster-wide write fence.
-func (s *SQLite) readDB() *sql.DB {
+func (s *Store) readDB() *sql.DB {
 	if s.pg {
 		return s.readers
 	}
 	return s.db
 }
 
-func (s *SQLite) Close() error { return errors.Join(s.readers.Close(), s.db.Close()) }
+func (s *Store) Close() error { return errors.Join(s.readers.Close(), s.db.Close()) }
 
 // The event, recovery values and deadline index have one commit point.
 // In particular, a competing owner must win the version check before it
 // can remove a wake-up or dispatch a retry.
-func (s *SQLite) Append(ctx context.Context, id string, version int, event engine.Event) error {
+func (s *Store) Append(ctx context.Context, id string, version int, event engine.Event) error {
 	// Validate and hash private payloads before taking the writer.
 	for _, c := range event.Children {
 		if (event.Kind != engine.Ready && event.Kind != engine.Dispatched) || !validChild(id, c) {
@@ -216,7 +217,7 @@ func (r *appendRequest) checkCancel() bool {
 		(e.Kind == engine.Fired && !e.Queued || e.Kind == engine.Dispatched && engine.IsChildID(r.id))
 }
 
-func (s *SQLite) appendOne(r *appendRequest) error {
+func (s *Store) appendOne(r *appendRequest) error {
 	event, values := r.event, r.values
 	index := r.childStartHash != "" || r.checkCancel() || len(event.Signals) != 0 ||
 		event.Kind == engine.Signaled || event.Kind == engine.Fired || event.Kind == engine.Canceled || event.Kind == engine.Finished
@@ -234,7 +235,7 @@ func (s *SQLite) appendOne(r *appendRequest) error {
 	return tx.Commit()
 }
 
-func (s *SQLite) apply(ctx context.Context, tx *sql.Tx, r *appendRequest) error {
+func (s *Store) apply(ctx context.Context, tx *sql.Tx, r *appendRequest) error {
 	id, version, event := r.id, r.version, r.event
 	insert, body, values := r.insert, r.body, r.values
 	var err error
@@ -352,7 +353,7 @@ func (s *SQLite) apply(ctx context.Context, tx *sql.Tx, r *appendRequest) error 
 
 // Both engine termination and direct cancellation close any outstanding
 // signal waits. Only root catalog runs publish completion triggers.
-func (s *SQLite) recordEnd(ctx context.Context, tx *sql.Tx, id string, event engine.Event) error {
+func (s *Store) recordEnd(ctx context.Context, tx *sql.Tx, id string, event engine.Event) error {
 	const closeSignals = `UPDATE signals SET closed=1,data=NULL WHERE run=?1 AND closed=0`
 	if engine.IsChildID(id) {
 		if _, err := tx.ExecContext(ctx, closeSignals, id); err != nil {

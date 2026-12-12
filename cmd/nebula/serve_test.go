@@ -34,7 +34,7 @@ func TestWaitingRunOwnershipAndCancellation(t *testing.T) {
 	if err := os.WriteFile(helper, []byte(`export const text="wake: "`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	open := func() *history.SQLite {
+	open := func() *history.Store {
 		store, err := history.Open(ctx, path)
 		if err != nil {
 			t.Fatal(err)
@@ -82,7 +82,7 @@ func TestWaitingRunOwnershipAndCancellation(t *testing.T) {
 	// Two servers read the same due version. Exactly one appends the
 	// firing and starts the effect, even if it completes before the other starts.
 	results := make(chan error, 2)
-	for _, store := range []*history.SQLite{a, b} {
+	for _, store := range []*history.Store{a, b} {
 		go func() {
 			run := engine.Run{Definition: "cli-v1:", Steps: registry("", io.Discard)}
 			results <- resumeDue(ctx, store, wake, run, 30*time.Second)

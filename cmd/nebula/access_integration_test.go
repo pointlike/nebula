@@ -23,7 +23,7 @@ import (
 	"nebula/internal/trigger"
 )
 
-func waitForRun(t *testing.T, store *history.SQLite, id, status string) runs.Detail {
+func waitForRun(t *testing.T, store *history.Store, id, status string) runs.Detail {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
 	for {

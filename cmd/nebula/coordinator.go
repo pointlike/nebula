@@ -32,7 +32,7 @@ type coordinator struct {
 	term      *leaderTerm
 	obs       *observation
 	ctx       context.Context
-	store     *history.SQLite
+	store     *history.Store
 	ledger    *cluster.Ledger
 	profile   engine.Run
 	hub       *cluster.Hub

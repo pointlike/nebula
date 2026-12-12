@@ -13,7 +13,7 @@ import (
 // One cancellation tree shares a timestamp and an encoded terminal event.
 // Only ownerless waits need an observation outside the engine.
 type cancellation struct {
-	store *SQLite
+	store *Store
 	at    int64
 	body  []byte
 	waits []waitingCancellation
@@ -68,7 +68,7 @@ func (c *cancellation) waiting(ctx context.Context, tx *sql.Tx, id string) (bool
 	return true, nil
 }
 
-func (s *SQLite) RequestCancel(ctx context.Context, id string, cutoff int64) (bool, error) {
+func (s *Store) RequestCancel(ctx context.Context, id string, cutoff int64) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err

@@ -20,7 +20,7 @@ import (
 	"nebula/internal/trigger"
 )
 
-func lineageDB(t *testing.T, seed string) (*history.SQLite, string) {
+func lineageDB(t *testing.T, seed string) (*history.Store, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "runs.db")
 	store, err := history.Open(t.Context(), path)

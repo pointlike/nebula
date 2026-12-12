@@ -190,7 +190,7 @@ func serveStore(ctx context.Context, options serverOptions, path string, host gr
 	return nil
 }
 
-func resumeDue(ctx context.Context, store *history.SQLite, wake history.Wake, run engine.Run, timeout time.Duration) error {
+func resumeDue(ctx context.Context, store *history.Store, wake history.Wake, run engine.Run, timeout time.Duration) error {
 	if wake.Version <= 0 {
 		return errors.New("invalid wake-up version")
 	}
@@ -222,7 +222,7 @@ func resumeDue(ctx context.Context, store *history.SQLite, wake history.Wake, ru
 
 // A manual resume owns the whole standalone tree. A child wake must exclude
 // that owner and sibling wakes as well as a competing owner of the child.
-func claimWake(ctx context.Context, store *history.SQLite, id string) (func(), error) {
+func claimWake(ctx context.Context, store *history.Store, id string) (func(), error) {
 	if !engine.IsChildID(id) {
 		return store.Claim(id)
 	}

@@ -23,7 +23,7 @@ type appendRequest struct {
 	cancel         *cancellation
 }
 
-func (s *SQLite) write(r *appendRequest) error {
+func (s *Store) write(r *appendRequest) error {
 	if s.appends.TryLock() {
 		defer s.appends.Unlock()
 		return s.appendOne(r)
@@ -41,7 +41,7 @@ func (s *SQLite) write(r *appendRequest) error {
 	return s.appends.Join(r.ctx, *r, size, s.commitGroup)
 }
 
-func (s *SQLite) commitGroup(group []*groupcommit.Request[appendRequest]) error {
+func (s *Store) commitGroup(group []*groupcommit.Request[appendRequest]) error {
 	if len(group) == 1 {
 		return s.appendOne(&group[0].Value)
 	}
