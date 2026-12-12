@@ -66,3 +66,53 @@ export function defineStep<A extends unknown[], O>(name: string, options?: StepO
     return request<O>(id, name, value, values.length, recovery)
   })
 }
+
+type Decoder<T> = (value: unknown) => Exclude<T, PromiseLike<unknown>>
+export type ExtensionOptions<I, O> = StepOptions<[input: NoInfer<I>]> & {
+  /** Validate and normalize the resolved argument before scheduling and dispatch. */
+  input: Decoder<I>
+  /** Decode the handler's successful JSON response. Throwing rejects the task without retrying. */
+  output: Decoder<O>
+}
+
+function decode<T>(decoder: Decoder<T>, raw: unknown): T {
+  const value = decoder(raw)
+  if (typeof (value as { then?: unknown } | null)?.then === "function") {
+    if (value instanceof Promise) void value.catch(() => {})
+    throw new TypeError("Expected a synchronous extension decoder")
+  }
+  return value
+}
+
+export function extension<I, O>(name: string, options: ExtensionOptions<I, O>) {
+  // Match validHandler in internal/extension, including reserved namespaces.
+  if (typeof name !== "string" || name.length > 128 || /^(workspace|nebula)\./i.test(name) ||
+      !/^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/.test(name)) {
+    throw new TypeError("Expected a namespaced extension handler, e.g. acme.deploy")
+  }
+  if (typeof options?.input !== "function" || typeof options.output !== "function") {
+    throw new TypeError("Expected extension input and output decoders")
+  }
+  const { input: decodeInput, output: decodeOutput } = options
+  if (options.environment !== undefined) throw new TypeError("Only exec and workspace accept an environment")
+  const recovery = recoveryPolicy(options.recovery)
+  const policy = options.retry && retryPolicy(options.retry)
+
+  async function run(id: number, values: unknown[]) {
+    const raw = await input(id, values)
+    let value: I
+    try {
+      if (values.length !== 1) throw new TypeError(`${name}: expected one JSON argument`)
+      value = decode(decodeInput, raw)
+    } catch (error) {
+      hooks.__nebulaSettle(id, "failed")
+      throw error
+    }
+    configure(id, options, [value])
+    if (policy) hooks.__nebulaRetry(id, policy.attempts, policy.delayMs, policy.maxDelayMs, policy.exponential)
+    // The host has already committed the effect. Reject only the shared
+    // task on a bad response; settling the invocation again is invalid.
+    return decode(decodeOutput, await request(id, name, value, 1, recovery))
+  }
+  return (...args: Inputs<[input: I]>) => lazy<O>("step", name, args, run)
+}

@@ -1,8 +1,10 @@
-import { defineStep as define, type StepOptions } from "../internal/orchestration/durable.ts"
+import {
+  defineStep as define, extension as defineExtension, type ExtensionOptions, type StepOptions,
+} from "../internal/orchestration/durable.ts"
 import type { Args, Inputs, Task } from "../internal/orchestration/sdk.ts"
 import { handler } from "./runtime.ts"
 
-export { sleep, type Duration, type StepOptions } from "../internal/orchestration/durable.ts"
+export { sleep, type Duration, type ExtensionOptions, type StepOptions } from "../internal/orchestration/durable.ts"
 export { all, settled, type Settled, type Task } from "../internal/orchestration/sdk.ts"
 export { input } from "../internal/orchestration/inputs.ts"
 export { environment, type Environment, type EnvironmentOptions, type EnvironmentSpec } from "../internal/orchestration/environment.ts"
@@ -37,4 +39,10 @@ export function step<I>(name: [I] extends [Signature] ? never : string, options?
 export function step<I, O>(name: string, options?: StepOptions<Args<I>>): Step<Args<I>, O>
 export function step(name: string, options?: StepOptions<never[]>) {
   return Object.assign(define(name, options), { [handler]: name })
+}
+
+/** Reference a namespaced handler such as `acme.deploy` with one JSON argument.
+ * Both decoders run synchronously on demand. The operator supplies the handler. */
+export function extension<const I, const O>(name: string, options: ExtensionOptions<I, O>): Step<[input: I], O> {
+  return Object.assign(defineExtension(name, options), { [handler]: name })
 }

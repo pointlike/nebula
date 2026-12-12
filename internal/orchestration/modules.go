@@ -65,7 +65,7 @@ var sdkModules = map[string]string{
 	"@nebula/sdk": `
 		export { all, settled } from "./sdk.ts"
 		export { pipeline, child, map, mapSettled } from "./scheduling.ts"
-		export { defineStep as step, sleep } from "./durable.ts"
+		export { defineStep as step, extension, sleep } from "./durable.ts"
 		export { input } from "./inputs.ts"
 		export { environment } from "./environment.ts"`,
 	"@nebula/sdk/build":    buildSource,

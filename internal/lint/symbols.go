@@ -35,7 +35,7 @@ func (v symbol) member(key string) symbol {
 	switch v.name {
 	case "@nebula/sdk":
 		switch key {
-		case "step":
+		case "step", "extension":
 			return symbol{kind: stepFactory}
 		case "pipeline":
 			return symbol{kind: taskFactory}
