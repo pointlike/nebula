@@ -17,6 +17,28 @@ func check(t *testing.T, err error) {
 	}
 }
 
+func TestInventoryTracksChangeTime(t *testing.T) {
+	now := int64(10)
+	s := scheduler.New(scheduler.Config{Now: func() time.Time { return time.UnixMicro(now) }})
+	first, _, _ := s.Inventory(0)
+	now = 20
+	check(t, s.Register(scheduler.Agent{ID: "builder", MaxConcurrent: 2}))
+	now = 30 // a recording worker reads later than the registration
+	at, agents, _ := s.Inventory(first)
+	if at != 20 || len(agents) != 1 || agents[0].ID != "builder" {
+		t.Fatalf("registration at %d: %+v", at, agents)
+	}
+	check(t, s.Drain("builder", false))
+	if next, _, _ := s.Inventory(at); next != 0 {
+		t.Fatal("unchanged inventory was recopied")
+	}
+	s.Remove("builder")
+	check(t, s.Pause("default", true))
+	if next, live, paused := s.Inventory(at); next <= at || len(live) != 0 || !slices.Equal(paused, []string{"default"}) {
+		t.Fatalf("coalesced state: %d %v %v", next, live, paused)
+	}
+}
+
 func open(t *testing.T, s *scheduler.Scheduler, run string, policy scheduler.Policy) *scheduler.Session {
 	t.Helper()
 	check(t, s.Begin(run, policy))

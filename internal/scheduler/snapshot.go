@@ -66,9 +66,37 @@ func (s *Scheduler) Agents() []AgentState {
 	return s.agentStates()
 }
 
+// Inventory starts tracking fleet changes on the first read. Later reads
+// return a zero timestamp if nothing changed. An analytics worker can thus
+// coalesce changes without copying an idle fleet, walking pending work, or
+// recording a connection at the later time of the next flush.
+func (s *Scheduler) Inventory(after int64) (at int64, agents []AgentState, paused []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inventoryAt == 0 {
+		s.inventoryAt = max(1, s.now().UnixMicro())
+	}
+	if s.inventoryAt <= after {
+		return 0, nil, nil
+	}
+	for name, q := range s.queues {
+		if q.paused {
+			paused = append(paused, name)
+		}
+	}
+	slices.Sort(paused)
+	return s.inventoryAt, s.agentStates(), paused
+}
+
+func (s *Scheduler) inventoryChanged() {
+	if s.inventoryAt != 0 {
+		s.inventoryAt = max(s.inventoryAt+1, s.now().UnixMicro())
+	}
+}
+
 func (s *Scheduler) agentStates() []AgentState {
 	states := make([]AgentState, 0, len(s.agents))
-	for _, a := range s.agents {
+	for _, a := range s.fleet {
 		states = append(states, AgentState{a.Agent.clone(), a.used, a.active, a.draining})
 	}
 	return states

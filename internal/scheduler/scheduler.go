@@ -13,6 +13,7 @@ import (
 // happen under one mutex. No user code or I/O runs with the mutex held.
 type Scheduler struct {
 	clock              func() time.Time
+	driver             *Driver
 	preemptForCritical bool
 	mu                 sync.Mutex
 	queues             map[string]*queue
@@ -20,6 +21,7 @@ type Scheduler struct {
 	others             heads
 	agents             map[string]*runner
 	fleet              []*runner // ordered by ID
+	inventoryAt        int64     // last topology change, only while recording
 	groups             map[string]*group
 	active             map[*Lease]struct{}
 	maxReady, waiting  int
@@ -107,6 +109,7 @@ func (s *Scheduler) RegisterDrained(agent Agent, drained bool) error {
 	s.agents[agent.ID] = a
 	i, _ := slices.BinarySearchFunc(s.fleet, a.ID, func(r *runner, id string) int { return cmp.Compare(r.ID, id) })
 	s.fleet = slices.Insert(s.fleet, i, a)
+	s.inventoryChanged()
 	s.schedule()
 	return nil
 }
@@ -123,6 +126,7 @@ func (s *Scheduler) Remove(id string) {
 	delete(s.agents, id)
 	i := slices.Index(s.fleet, a)
 	s.fleet = slices.Delete(s.fleet, i, i+1)
+	s.inventoryChanged()
 	for _, r := range s.runs {
 		if r.session == nil {
 			continue
@@ -144,7 +148,10 @@ func (s *Scheduler) Drain(id string, drain bool) error {
 	if a == nil {
 		return fmt.Errorf("unknown agent %q", id)
 	}
-	a.draining = drain
+	if a.draining != drain {
+		a.draining = drain
+		s.inventoryChanged()
+	}
 	s.schedule()
 	return nil
 }
@@ -156,7 +163,10 @@ func (s *Scheduler) Pause(name string, paused bool) error {
 	if q == nil {
 		return fmt.Errorf("unknown queue %q", name)
 	}
-	q.paused = paused
+	if q.paused != paused {
+		q.paused = paused
+		s.inventoryChanged()
+	}
 	s.schedule()
 	return nil
 }

@@ -160,6 +160,9 @@ func (s *Scheduler) pick(now int64) candidate {
 }
 
 func (s *Scheduler) schedule() {
+	if s.driver != nil {
+		return
+	}
 	s.blocked = BlockedStats{}
 	if s.waiting == 0 {
 		return
@@ -172,6 +175,10 @@ func (s *Scheduler) schedule() {
 	if s.clock != nil {
 		now = s.clock().UnixMicro()
 	}
+	s.scheduleLocked(now)
+}
+
+func (s *Scheduler) scheduleLocked(now int64) {
 	for s.waiting > 0 {
 		// Avoid scanning a wide backlog every time a fleet fills up.
 		var available, space bool
@@ -241,6 +248,10 @@ func (s *Scheduler) reserve(w candidate, now int64) {
 	}
 	l := &Lease{Agent: a.ID, Invocation: t.Invocation, ticket: t, runner: a, since: now, resources: t.need(), state: "offered"}
 	s.active[l] = struct{}{}
+	if s.driver != nil {
+		s.driver.grants = append(s.driver.grants, l)
+		return
+	}
 	c.reserved = append(c.reserved, l)
 	c.signal()
 }

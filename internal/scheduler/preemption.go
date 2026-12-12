@@ -38,6 +38,9 @@ func (l *Lease) Running(ctx context.Context) (context.Context, context.CancelFun
 }
 
 func (l *Lease) interrupt() {
+	if d := l.ticket.owner.s.driver; d != nil {
+		d.interrupted = l
+	}
 	l.state = "stopping"
 	l.cancel(ErrPreempted)
 	l.cancel = nil
