@@ -236,6 +236,12 @@ func TestFleetProcess(t *testing.T) {
 // Use the same CLI on either side of a hard stop, including its on-disk state.
 func fleetProcess(t *testing.T, ctx context.Context, args ...string) (func(), func(string) string) {
 	t.Helper()
+	_, stop, log := fleetChild(t, ctx, args...)
+	return stop, log
+}
+
+func fleetChild(t *testing.T, ctx context.Context, args ...string) (*os.Process, func(), func(string) string) {
+	t.Helper()
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestFleetProcess$", "--"}, args...)...)
 	cmd.Env = append(os.Environ(), "NEBULA_TEST_FLEET=cli")
 	cmd.Stderr = os.Stderr
@@ -251,7 +257,7 @@ func fleetProcess(t *testing.T, ctx context.Context, args ...string) (func(), fu
 	})
 	t.Cleanup(stop)
 	lines := bufio.NewScanner(out)
-	return stop, func(prefix string) string {
+	return cmd.Process, stop, func(prefix string) string {
 		t.Helper()
 		for lines.Scan() {
 			if s, ok := strings.CutPrefix(lines.Text(), prefix); ok {
