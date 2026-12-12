@@ -11,11 +11,12 @@ const (
 	draining   = "matching agent draining"
 )
 
-// A disk hold outlives a worker slot. Only the increase over an existing
-// reservation is charged when the next operation in the scope is admitted.
+// One hold per mutable workspace, even when disk is unmetered or the
+// workspace requests zero bytes. Only growth is charged on later operations.
 type diskHold struct {
-	s     *Scheduler
-	bytes int64
+	owner    *Session
+	bytes    int64
+	released bool
 }
 
 func (t *ticket) need() Resources {
@@ -25,27 +26,42 @@ func (t *ticket) need() Resources {
 	}
 	return need
 }
+
+// Pin transfers the disk reservation to the workspace until scope cleanup.
+// The engine pins each authorized operation, reusing the first operation's hold.
 func (l *Lease) Pin() Affinity {
 	s := l.ticket.owner.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	a := l.ticket.Affinity
+	a := &l.ticket.Affinity
 	a.runner = l.runner
+	if _, active := s.active[l]; !active || s.agents[l.Agent] != l.runner {
+		return *a
+	}
 	if a.held == nil {
-		a.held = &diskHold{s: s}
+		a.held = &diskHold{owner: l.ticket.owner}
+		l.runner.pins++
+	} else if a.held.released {
+		return *a
 	}
 	a.held.bytes += l.resources.Disk
 	l.runner.heldDisk += l.resources.Disk
 	l.resources.Disk = 0
-	return a
+	return *a
 }
+
 func (a Affinity) Release() {
 	if a.held == nil {
 		return
 	}
-	s := a.held.s
+	s := a.held.owner.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if a.held.released {
+		return
+	}
+	a.held.released = true
+	a.runner.pins--
 	a.runner.used.Disk -= a.held.bytes
 	a.runner.heldDisk -= a.held.bytes
 	a.held.bytes = 0
@@ -104,7 +120,7 @@ func (a *runner) static(t *ticket) string {
 	if reason := a.mismatch(t.Handler, &t.Options); reason != "" {
 		return reason
 	}
-	if a.draining {
+	if a.hardDrain || a.maintenance && (t.Affinity.held == nil || t.Affinity.held.released) {
 		return draining
 	}
 	if !a.Capacity.fits(Resources{}, t.Options.Resources) {

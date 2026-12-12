@@ -35,13 +35,18 @@ type Scheduler struct {
 
 type runner struct {
 	Agent
-	used     Resources
-	active   int
-	draining bool
-	heldDisk int64
-	recent   map[string]struct{}
-	order    []string
+	used        Resources
+	active      int
+	hardDrain   bool
+	maintenance bool
+	pins        int
+	pinWaiters  int // queued operations with a workspace hold
+	heldDisk    int64
+	recent      map[string]struct{}
+	order       []string
 }
+
+func (a *runner) draining() bool { return a.hardDrain || a.maintenance }
 
 type queue struct {
 	Queue
@@ -105,7 +110,7 @@ func (s *Scheduler) RegisterDrained(agent Agent, drained bool) error {
 	if s.agents[agent.ID] != nil {
 		return fmt.Errorf("agent %q already registered", agent.ID)
 	}
-	a := &runner{Agent: agent.clone(), draining: drained}
+	a := &runner{Agent: agent.clone(), hardDrain: drained}
 	s.agents[agent.ID] = a
 	i, _ := slices.BinarySearchFunc(s.fleet, a.ID, func(r *runner, id string) int { return cmp.Compare(r.ID, id) })
 	s.fleet = slices.Insert(s.fleet, i, a)
@@ -141,6 +146,7 @@ func (s *Scheduler) Remove(id string) {
 	s.schedule()
 }
 
+// Drain blocks all placements, including continuations of pinned workspaces.
 func (s *Scheduler) Drain(id string, drain bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -148,11 +154,28 @@ func (s *Scheduler) Drain(id string, drain bool) error {
 	if a == nil {
 		return fmt.Errorf("unknown agent %q", id)
 	}
-	if a.draining != drain {
-		a.draining = drain
+	if a.hardDrain != drain {
+		a.hardDrain = drain
 		s.inventoryChanged()
 	}
 	s.schedule()
+	return nil
+}
+
+// Maintenance stops new placements on this registration while letting
+// existing workspaces finish. It never overrides a hard drain.
+func (s *Scheduler) Maintenance(id string, on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.agents[id]
+	if a == nil {
+		return fmt.Errorf("unknown agent %q", id)
+	}
+	if a.maintenance != on {
+		a.maintenance = on
+		s.inventoryChanged()
+		s.schedule()
+	}
 	return nil
 }
 

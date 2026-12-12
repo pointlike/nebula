@@ -15,9 +15,11 @@ type Snapshot struct {
 
 type AgentState struct {
 	Agent
-	Used     Resources `json:"used"`
-	Running  int       `json:"running"`
-	Draining bool      `json:"draining"`
+	Used        Resources `json:"used"`
+	Running     int       `json:"running"`
+	Draining    bool      `json:"draining"`
+	Maintenance bool      `json:"maintenance,omitempty"`
+	Pins        int       `json:"pins,omitempty"`
 }
 
 type QueueState struct {
@@ -97,7 +99,10 @@ func (s *Scheduler) inventoryChanged() {
 func (s *Scheduler) agentStates() []AgentState {
 	states := make([]AgentState, 0, len(s.agents))
 	for _, a := range s.fleet {
-		states = append(states, AgentState{a.Agent.clone(), a.used, a.active, a.draining})
+		states = append(states, AgentState{
+			Agent: a.Agent.clone(), Used: a.used, Running: a.active,
+			Draining: a.draining(), Maintenance: a.maintenance, Pins: a.pins,
+		})
 	}
 	return states
 }

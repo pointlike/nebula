@@ -180,10 +180,11 @@ func (s *Scheduler) schedule() {
 
 func (s *Scheduler) scheduleLocked(now int64) {
 	for s.waiting > 0 {
-		// Avoid scanning a wide backlog every time a fleet fills up.
+		// An idle workspace between operations doesn't make a maintenance
+		// agent available. Avoid scanning the backlog until a pin is queued.
 		var available, space bool
 		for _, a := range s.fleet {
-			if a.draining {
+			if a.hardDrain || a.maintenance && (a.pins == 0 || a.pinWaiters == 0) {
 				continue
 			}
 			available = true

@@ -76,7 +76,7 @@ func (s *Scheduler) Stats() Stats {
 		}
 	}
 	for _, a := range s.agents {
-		if a.draining {
+		if a.draining() {
 			stats.DrainingAgents++
 		}
 		stats.Capacity.add(a.Capacity, 1)

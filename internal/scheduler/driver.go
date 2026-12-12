@@ -79,13 +79,13 @@ func (d *Driver) ConfigureFleet(config Config, agents []Agent, drained, paused [
 		if a == nil {
 			a = &runner{}
 		}
-		a.Agent, a.draining = agent.clone(), false
+		a.Agent, a.hardDrain = agent.clone(), false
 		next[a.ID] = a
 		d.fleet = append(d.fleet, a)
 	}
 	for _, id := range drained {
 		if a := next[id]; a != nil {
-			a.draining = true
+			a.hardDrain = true
 		}
 	}
 	d.agents = next

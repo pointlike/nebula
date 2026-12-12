@@ -38,6 +38,9 @@ func (h *readyBatches) Pop() any {
 }
 
 func (s *Scheduler) dequeue(t *ticket) {
+	if t.Affinity.held != nil {
+		t.Affinity.runner.pinWaiters--
+	}
 	b := t.readyBatch
 	b.remaining--
 	if b.remaining == 0 {

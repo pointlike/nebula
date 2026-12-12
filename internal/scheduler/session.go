@@ -164,6 +164,15 @@ func (c *Session) Submit(requests []Request) error {
 	c.ready = slices.Grow(c.ready, len(requests))
 	var batch *readyBatch
 	for _, req := range requests {
+		if h := req.Affinity.held; h != nil {
+			// A copied affinity outside its workspace's lifetime or session
+			// still names the registration, but cannot spend the hold.
+			if h.released || h.owner != c {
+				req.Affinity.held = nil
+			} else {
+				req.Affinity.runner.pinWaiters++
+			}
+		}
 		if p := req.Options.Concurrency; p.Group != "" {
 			if s.groups[p.Group] == nil {
 				s.groups[p.Group] = &group{limit: p.Limit}
