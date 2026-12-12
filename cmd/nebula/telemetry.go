@@ -41,6 +41,7 @@ func (o *telemetryOptions) flags(f *flag.FlagSet) {
 type observation struct {
 	*telemetry.Metrics
 	scheduler                            *scheduler.Scheduler
+	simulation                           *simulationRecorder
 	traces                               *otlp.Exporter
 	propagate                            bool
 	app                                  *telemetry.Application

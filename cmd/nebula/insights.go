@@ -73,6 +73,9 @@ func startInsights(parent context.Context, path string, logs io.Writer, obs *obs
 	db, err := history.OpenAnalytics(parent, path)
 	if err != nil {
 		fmt.Fprintln(logs, "insights unavailable:", err)
+		if obs != nil {
+			obs.simulation = nil
+		}
 		return nil, func() {}
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -81,14 +84,27 @@ func startInsights(parent context.Context, path string, logs io.Writer, obs *obs
 	}
 	if obs != nil {
 		obs.completed = make(chan string, 1024)
+		if obs.simulation != nil {
+			if err := db.InitSimulation(ctx); err != nil {
+				fmt.Fprintln(logs, "simulation recording unavailable:", err)
+				obs.Dropped.Add(1)
+				obs.simulation = nil
+			}
+		}
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		next := time.NewTimer(0)
 		defer next.Stop()
-		var sample <-chan time.Time
+		var sample, record <-chan time.Time
 		if obs != nil {
+			if obs.simulation != nil {
+				flush := time.NewTicker(250 * time.Millisecond)
+				defer flush.Stop()
+				record = flush.C
+				obs.simulation.flush(db)
+			}
 			tick := time.NewTicker(5 * time.Second)
 			defer tick.Stop()
 			sample = tick.C
@@ -131,6 +147,8 @@ func startInsights(parent context.Context, path string, logs io.Writer, obs *obs
 				}
 			case <-sample:
 				obs.sample(ctx, db)
+			case <-record:
+				obs.simulation.flush(db)
 			}
 		}
 	}()
@@ -147,6 +165,9 @@ func startInsights(parent context.Context, path string, logs io.Writer, obs *obs
 	return api, func() {
 		cancel()
 		<-done
+		if obs != nil && obs.simulation != nil {
+			obs.simulation.flush(db)
+		}
 		db.Close()
 	}
 }

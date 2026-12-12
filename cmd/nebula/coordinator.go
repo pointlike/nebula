@@ -52,17 +52,18 @@ type coordinator struct {
 }
 
 type running struct {
-	who      access.Run
-	resume   bool
-	ID       string `json:"id"`
-	Queue    string `json:"queue"`
-	Priority string `json:"priority"`
-	Group    string `json:"group,omitempty"`
-	Status   string `json:"status"`
-	cancel   context.CancelFunc
-	open     chan struct{}
-	turn     chan struct{}
-	link     string
+	who        access.Run
+	simulation *history.SimulationAdmission
+	resume     bool
+	ID         string `json:"id"`
+	Queue      string `json:"queue"`
+	Priority   string `json:"priority"`
+	Group      string `json:"group,omitempty"`
+	Status     string `json:"status"`
+	cancel     context.CancelFunc
+	open       chan struct{}
+	turn       chan struct{}
+	link       string
 }
 
 type reply struct {
@@ -129,6 +130,10 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 		return nil, engine.ErrConflict
 	}
 	if len(c.live) >= c.cfg.MaxRuns || len(c.restarts) != 0 && !a.startup {
+		// Internal wakeups, children and trigger deliveries stay queued.
+		if c.obs != nil && c.obs.simulation != nil && a.fresh && a.parent == "" && (a.launch == nil || a.launch.Delivery == nil) {
+			c.obs.simulation.reject()
+		}
 		return nil, errCapacity
 	}
 	p, release := c.ledger.Access.Fence()
@@ -138,7 +143,8 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 		return nil, err
 	}
 	policy := scheduler.Policy{Queue: s.Queue, Priority: s.Priority}
-	if err := c.scheduler.BeginScoped(id, policy, c.agentScope(p, who)); err != nil {
+	scope := c.agentScope(p, who)
+	if err := c.scheduler.BeginScoped(id, policy, scope); err != nil {
 		return nil, err
 	}
 	if a.fresh {
@@ -155,6 +161,9 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, min(c.timeout, s.Timeout))
 	r := &running{ID: id, who: who, resume: a.resume, Queue: s.Queue, Priority: s.Priority, Status: "running", open: make(chan struct{}), cancel: cancel}
+	if c.obs != nil && c.obs.simulation != nil && a.fresh {
+		r.simulation = c.obs.simulation.admit(id, policy, s.Jobs, scope)
+	}
 	if len(a.link) == 55 {
 		r.link = a.link
 	}
@@ -270,9 +279,15 @@ func (c *coordinator) policy(ctx context.Context, r *running, raw string) error 
 	}
 	// The root's policy runs before the first ready request. A nested
 	// pipeline cannot change scheduling policy for an existing run.
-	if err := c.scheduler.Configure(r.ID, scheduler.Policy{Queue: r.Queue, Priority: r.Priority}); err != nil {
+	policy := scheduler.Policy{Queue: r.Queue, Priority: r.Priority}
+	if err := c.scheduler.Configure(r.ID, policy); err != nil {
 		c.mu.Unlock()
 		return err
+	}
+	if r.simulation != nil {
+		r.simulation.Policy = policy
+		c.obs.simulation.offer(*r.simulation)
+		r.simulation = nil
 	}
 	if opts.Group == "" {
 		c.mu.Unlock()
@@ -343,6 +358,9 @@ func (c *coordinator) finish(ctx context.Context, r *running, result reply) erro
 
 func (c *coordinator) finishLocked(ctx context.Context, r *running, err error) error {
 	defer c.ledger.Catalog.Triggers.Wake()
+	if r.simulation != nil { // launch failed before root defaults were available
+		c.obs.simulation.offer(*r.simulation)
+	}
 	c.admitted(r) // failed compilation, initialization or cancellation
 	c.scheduler.End(r.ID)
 	if len(c.live) == c.cfg.MaxRuns || engine.IsChildID(r.ID) {
@@ -545,9 +563,6 @@ func (c *coordinator) change(ctx context.Context, op change) error {
 }
 
 func (c *coordinator) recover() error {
-	if err := c.hub.RestoreHolds(c.ctx); err != nil {
-		return err
-	}
 	saved, err := c.ledger.Saved(c.ctx, c.profile.ResumeKey)
 	if err != nil {
 		return err

@@ -36,6 +36,7 @@ type serverOptions struct {
 	capacity                         capacityFlags
 	telemetry                        telemetryOptions
 	noLocal                          bool
+	recordSimulation                 bool
 	grace                            time.Duration
 	postgres                         bool
 	replica, s3Config, agentCA       string
@@ -65,11 +66,15 @@ func (s *serverOptions) flags(f *flag.FlagSet) {
 	f.StringVar(&s.replica, "replica", "", "unique coordinator name for --postgres")
 	f.StringVar(&s.s3Config, "s3-config", "", "JSON object storage settings; use --artifacts as local cache")
 	f.BoolVar(&s.noLocal, "no-local-exec", false, "reserve process execution for connected agents")
+	f.BoolVar(&s.recordSimulation, "record-simulation", false, "record fleet changes and run admission metadata for historical simulations")
 	s.capacity.flags(f)
 	s.telemetry.flags(f)
 }
 
 func (s *serverOptions) validate() error {
+	if s.recordSimulation && s.listen == "" {
+		return errors.New("--record-simulation requires --listen or --project")
+	}
 	if s.grace < 0 {
 		return errors.New("--shutdown-grace must be non-negative")
 	}
@@ -133,7 +138,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 			return err
 		}
 	}
-	sch := scheduler.New(scheduler.Config{Queues: cfg.Queues, MaxReady: cfg.MaxReady, PreemptForCritical: cfg.PreemptForCritical})
+	policy := scheduler.Config{Queues: cfg.Queues, MaxReady: cfg.MaxReady, PreemptForCritical: cfg.PreemptForCritical}
+	sch := scheduler.New(policy)
 	if err := sch.Register(embedded); err != nil {
 		return err
 	}
@@ -218,6 +224,16 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	ledger.OnLaunchFailure = func(id string) {
 		c.obs.Runs.LaunchFailures.Add(1)
 		c.obs.completedRun(id)
+	}
+	// Restore holds before sampling the initial fleet or publishing work.
+	if err := hub.RestoreHolds(ctx); err != nil {
+		if parent.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	if options.recordSimulation {
+		c.obs.simulation = newSimulationRecorder(c.obs, policy)
 	}
 	api, closeInsights := startInsights(ctx, path, logs, c.obs)
 	defer closeInsights()
