@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"nebula/internal/engine"
+	"nebula/internal/fleet"
 	"nebula/internal/local"
 	"nebula/internal/scheduler"
 )
@@ -27,9 +29,12 @@ type Hub struct {
 	// Set together before serving. The epoch is immutable for this hub.
 	Epoch     int64
 	Authority func() bool
+	started   int64
+	actions   sync.RWMutex // serialize operator writes and consistent rollout views
 	mu        sync.Mutex
 	peers     map[string]*peer
-	drained   map[string]bool
+	holds     map[string]agentHolds
+	records   map[string]*fleet.Agent
 	owners    map[scopeKey]*peer
 	missing   map[string]*missing
 	local     sampler
@@ -40,6 +45,8 @@ type peer struct {
 	generation   string
 	registered   bool
 	ready        bool
+	unchecked    bool // receipt arrived since the last spool report
+	reason       string
 	adopted      int
 	draining     []string
 	disconnected *time.Timer
@@ -53,6 +60,7 @@ type offer struct {
 	archives archiveGrant
 	started  bool
 	stopping bool
+	received bool
 	faulted  bool
 	verified bool
 	log      func(string, string)
@@ -61,22 +69,15 @@ type offer struct {
 }
 
 func NewHub(s *scheduler.Scheduler, ledger *Ledger, h engine.History) *Hub {
-	return &Hub{Scheduler: s, Ledger: ledger, History: h, peers: map[string]*peer{}, drained: map[string]bool{}, owners: map[scopeKey]*peer{}, missing: map[string]*missing{}}
+	return &Hub{
+		Scheduler: s, Ledger: ledger, History: h, started: time.Now().UnixMicro(),
+		peers: map[string]*peer{}, holds: map[string]agentHolds{}, records: map[string]*fleet.Agent{},
+		owners: map[scopeKey]*peer{}, missing: map[string]*missing{},
+	}
 }
 
 func (h *Hub) current() bool {
 	return h.Epoch == 0 || h.Authority != nil && h.Authority()
-}
-
-func (h *Hub) Drain(id string, drain bool) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	p := h.peers[id]
-	if err := h.Scheduler.Drain(id, drain || p != nil && (!p.ready || p.adopted > 0)); err != nil {
-		return err
-	}
-	h.drained[id] = drain
-	return nil
 }
 
 func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, allowed []string) {
@@ -92,22 +93,36 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	defer l.stop()
 	hello, err := l.read()
 	if err != nil || hello.Type != "register" || hello.Agent == nil || !validToken(hello.Session) ||
-		hello.Version != protocol ||
 		hello.Epoch < 0 || hello.Epoch > h.Epoch || !h.current() {
 		return
 	}
 	a := *hello.Agent
-	if a.ID == "" || a.ID == "local" || r.Header.Get(agentHeader) != a.ID {
+	if a.ID == "" || a.ID == "local" || r.Header.Get(agentHeader) != a.ID || !boundedAgent(a) {
+		return
+	}
+	welcome, err := negotiateAgent(hello)
+	if err != nil {
+		// The asynchronous control queue would race the deferred close.
+		ctx, cancel := context.WithTimeout(l.ctx, heartbeat)
+		defer cancel()
+		welcome.Epoch = h.Epoch
+		wsjson.Write(ctx, ws, welcome)
 		return
 	}
 	a.Pool = pool
 	a.Handlers = slices.DeleteFunc(a.Handlers, func(name string) bool { return !slices.Contains(allowed, name) })
-	if len(a.Handlers) == 0 {
+	if len(a.Handlers) == 0 || a.Normalize() != nil {
 		return
 	}
 	h.mu.Lock()
 	p := h.peers[a.ID]
+	if p != nil && p.session != hello.Session && h.replaceable(p) {
+		p.disconnected.Stop()
+		h.removePeer(p)
+		p = nil
+	}
 	resume := p != nil && p.registered
+	old := h.records[a.ID]
 	if p == nil {
 		p = &peer{generation: token(), id: a.ID, session: hello.Session, expired: make(chan struct{}), pending: make(map[string]*offer)}
 		h.peers[a.ID] = p
@@ -116,6 +131,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		return
 	}
 	p.conn = l
+	p.reason = "connection closed"
 	p.draining = hello.Tokens
 	if p.disconnected != nil {
 		p.disconnected.Stop()
@@ -123,7 +139,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	}
 	h.mu.Unlock()
 	defer h.detach(p, l)
-	welcome := frame{Type: "welcome", Version: hello.Version, Resume: resume, Pool: a.Pool}
+	welcome.Resume, welcome.Pool = resume, a.Pool
 	if h.Epoch > 0 && !resume && len(hello.Tokens) != 0 {
 		welcome.Tokens, err = h.adopt(l.ctx, p, a.Handlers, hello.Tokens)
 		if err != nil {
@@ -138,15 +154,25 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	if err != nil || ready.Type != "ready" || ready.Epoch != h.Epoch || !h.current() {
 		return
 	}
+	if resume {
+		// The resumed leases still refer to the original registration.
+		a = old.Agent
+	}
+	record, err := h.registration(l.ctx, old, a, hello.Build, welcome.Version, ready.Health)
+	if err != nil || !h.current() {
+		return
+	}
 	h.mu.Lock()
-	p.draining = nil
 	if !resume {
-		if err := h.Scheduler.RegisterDrained(a, h.drained[a.ID] || p.adopted > 0); err != nil {
+		if err := h.Scheduler.RegisterDrained(record.Agent, true); err != nil {
 			h.mu.Unlock()
 			return
 		}
 		p.registered = true
 	}
+	h.records[p.id] = record
+	p.unchecked = false
+	p.draining = nil
 	// A cancellation can race the first adoption handshake as well as a
 	// same-session reconnect. The agent replays receipts before probing.
 	if resume || p.adopted > 0 {
@@ -179,7 +205,8 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		}
 	}
 	p.ready = true
-	h.Scheduler.Drain(a.ID, h.drained[a.ID] || p.adopted > 0)
+	// Install maintenance atomically with removing the registration gate.
+	h.applyGate(a.ID)
 	h.mu.Unlock()
 	for {
 		m, err := l.read()
@@ -194,6 +221,8 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 			} else {
 				if invalidFrame(err) {
 					h.noteFault(p)
+				} else if errors.Is(err, context.DeadlineExceeded) {
+					p.reason = "heartbeat timeout"
 				}
 				return
 			}
@@ -201,11 +230,16 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		if time.Since(renewed) >= heartbeat {
 			if err := h.renew(l.ctx, p); err != nil {
 				h.noteFault(p)
+				p.reason = "lease renewal failed"
 				return
 			}
 			renewed = time.Now()
 		}
 		if m.Type == "heartbeat" {
+			if err := h.reportHealth(l.ctx, p, m.Health); err != nil {
+				p.reason = "health update failed"
+				return
+			}
 			if len(m.Reports) != 0 {
 				h.recordUsage(p, m.Reports)
 			}
@@ -217,6 +251,15 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		}
 		h.mu.Lock()
 		o := p.pending[m.Token]
+		if m.Type == "completed" {
+			p.unchecked = true
+		}
+		if o == nil && (m.Type == "completed" || m.Type == "lost") {
+			if i := slices.Index(p.draining, m.Token); i >= 0 {
+				p.draining = slices.Delete(p.draining, i, i+1)
+				h.applyGate(p.id)
+			}
+		}
 		if h.receiveMissing(p, m, o) {
 			h.mu.Unlock()
 			continue
@@ -234,6 +277,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 				}
 			case "lost", "completed":
 				if o.started {
+					o.received = true
 					o.archives = archiveGrant{}
 					o.live = nil
 					select {
@@ -258,6 +302,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 func (h *Hub) noteFault(p *peer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	p.reason = "protocol error"
 	for _, o := range p.pending {
 		if o.started {
 			o.faulted = true
@@ -272,24 +317,43 @@ func (h *Hub) noteFault(p *peer) {
 
 func (h *Hub) detach(p *peer, l *link) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if p.conn != l {
+		h.mu.Unlock()
 		return
 	}
 	p.conn = nil
 	p.ready = false
 	h.Scheduler.Drain(p.id, true)
+	var offline fleet.Agent
+	if a := h.records[p.id]; a != nil && a.Connected {
+		a.Connected, a.Healthy, a.Problem = false, false, p.reason
+		addEvent(a, "disconnected", p.reason)
+		offline = *a
+	}
 	var timer *time.Timer
 	timer = time.AfterFunc(lease, func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.peers[p.id] == p && p.conn == nil && p.disconnected == timer {
-			delete(h.peers, p.id)
-			h.Scheduler.Remove(p.id)
-			close(p.expired)
+			h.removePeer(p)
 		}
 	})
 	p.disconnected = timer
+	h.mu.Unlock()
+	if offline.ID != "" && h.current() {
+		// Stop the writer before waiting for storage. A lost transport
+		// has usually already canceled the request.
+		l.stop()
+		ctx, cancel := context.WithTimeout(context.Background(), heartbeat)
+		defer cancel()
+		h.Ledger.saveAgent(ctx, offline)
+	}
+}
+
+func (h *Hub) removePeer(p *peer) {
+	delete(h.peers, p.id)
+	h.Scheduler.Remove(p.id)
+	close(p.expired)
 }
 
 func (h *Hub) request(ctx context.Context, p *peer, m frame) (*offer, error) {
@@ -297,6 +361,10 @@ func (h *Hub) request(ctx context.Context, p *peer, m frame) (*offer, error) {
 	h.mu.Lock()
 	l := p.conn
 	o.link = l
+	if m.Type == "offer" && h.blocked(p, m) {
+		h.mu.Unlock()
+		return nil, engine.ErrOfferLost
+	}
 	if l == nil || p.adopted > 0 || h.Epoch > 0 && !p.ready || !l.send(m) {
 		if h.peers[p.id] == p {
 			h.Scheduler.Drain(p.id, true)
@@ -377,6 +445,11 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		delete(p.pending, id)
+		if o.stopping && !o.received && h.peers[p.id] == p {
+			// Timing out a cancellation is not proof the agent is idle.
+			p.draining = append(p.draining, id)
+			h.applyGate(p.id)
+		}
 		if !o.started && p.conn != nil {
 			p.conn.send(frame{Type: "cancel", Token: id})
 		}

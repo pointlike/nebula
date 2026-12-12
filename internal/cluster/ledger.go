@@ -59,6 +59,8 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
  CREATE TABLE IF NOT EXISTS retired_receipts(token TEXT PRIMARY KEY,agent TEXT NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS renewals(generation TEXT PRIMARY KEY,expires INTEGER NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS holds(kind TEXT NOT NULL,name TEXT NOT NULL, PRIMARY KEY(kind,name)) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS fleet_agents(name TEXT PRIMARY KEY,changed INTEGER NOT NULL,info BLOB NOT NULL) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS fleet_rollout(id INTEGER PRIMARY KEY CHECK(id=1),data BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS submissions(
   run TEXT PRIMARY KEY, profile TEXT NOT NULL, payload BLOB NOT NULL, priority TEXT NOT NULL,
   created INTEGER NOT NULL
@@ -459,6 +461,9 @@ func (l *Ledger) Hold(ctx context.Context, kind, id string, active bool) error {
 
 // Load holds before accepting agents or publishing any ready work.
 func (h *Hub) RestoreHolds(ctx context.Context) error {
+	if err := h.restoreFleet(ctx); err != nil {
+		return err
+	}
 	rows, err := h.Ledger.db.QueryContext(ctx, "SELECT kind,name FROM holds")
 	if err != nil {
 		return err
@@ -472,12 +477,12 @@ func (h *Hub) RestoreHolds(ctx context.Context) error {
 		if kind == "queue" {
 			// Stale configuration entries may name a removed queue.
 			h.Scheduler.Pause(id, true)
-		} else if kind == "agent" {
-			h.drained[id] = true
-			if id == "local" {
-				h.Scheduler.Drain(id, true)
-			}
+		} else if kind == "agent" || kind == "maintenance" || kind == "quarantine" {
+			h.setHold(id, kind, true)
 		}
+	}
+	if _, ok := h.holds["local"]; ok {
+		h.applyGate("local")
 	}
 	return rows.Err()
 }

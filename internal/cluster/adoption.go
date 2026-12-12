@@ -195,7 +195,7 @@ func (h *Hub) releaseAdoption(p *peer, id string) {
 	delete(p.pending, id)
 	p.adopted--
 	if p.adopted == 0 && p.ready {
-		h.Scheduler.Drain(p.id, h.drained[p.id])
+		h.applyGate(p.id)
 	}
 }
 

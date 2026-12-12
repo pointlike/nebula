@@ -199,7 +199,7 @@ func TestLiveAdoption(t *testing.T) {
 			if !next.PermitOwners()["job"] || next.Scheduler.Stats().DrainingAgents != 1 {
 				t.Fatal("lost permit or advertised occupied capacity")
 			}
-			if err := next.Drain(n.Agent, false); err != nil || next.Scheduler.Stats().DrainingAgents != 1 {
+			if err := next.FleetAction(ctx, "undrain", []string{n.Agent}); err != nil || next.Scheduler.Stats().DrainingAgents != 1 {
 				t.Fatal("operator resume overrode adoption drain", err)
 			}
 			next.mu.Lock()

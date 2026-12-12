@@ -529,13 +529,7 @@ func (c *coordinator) change(ctx context.Context, op change) error {
 		r.Priority = op.Value
 		return c.ledger.Priority(ctx, op.ID, op.Value)
 	case "drain", "undrain":
-		drain := op.Action == "drain"
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if err := c.hub.Drain(op.ID, drain); err != nil {
-			return err
-		}
-		return c.ledger.Hold(ctx, "agent", op.ID, drain)
+		return c.hub.FleetAction(ctx, op.Action, []string{op.ID})
 	case "pause", "unpause":
 		pause := op.Action == "pause"
 		c.mu.Lock()
