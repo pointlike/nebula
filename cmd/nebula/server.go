@@ -91,6 +91,14 @@ func (s *serverOptions) validate() error {
 	if (s.cert == "") != (s.key == "") {
 		return errors.New("provide both TLS certificate and key")
 	}
+	if s.cert != "" {
+		pair, err := tls.LoadX509KeyPair(s.cert, s.key)
+		if err != nil {
+			return err
+		}
+		// Serve and diagnose the same certificate, even after file rotation.
+		s.tls = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+	}
 	if s.agentCA != "" {
 		if s.listen == "" || s.cert == "" {
 			return errors.New("--agent-ca requires --listen and server TLS")
@@ -105,7 +113,7 @@ func (s *serverOptions) validate() error {
 		}
 		// Browser and CLI traffic shares this listener. Only agent paths
 		// require a verified client chain in addition to the bearer token.
-		s.tls = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: cas}
+		s.tls.ClientAuth, s.tls.ClientCAs = tls.VerifyClientCertIfGiven, cas
 	}
 	return nil
 }
@@ -193,6 +201,9 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	profile.ResumeKey = domain + profile.ResumeKey
 	c := &coordinator{managed: admin != "", ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout, artifacts: host.artifacts, term: options.term, objects: host.objects,
 		live: map[string]*running{}, groups: map[string][]*running{}, wake: make(chan struct{}, 1)}
+	if options.tls != nil && options.tls.Certificates[0].Leaf != nil {
+		c.certExpires = options.tls.Certificates[0].Leaf.NotAfter.UnixMicro()
+	}
 	if host.artifacts != "" && c.objects == nil {
 		c.objects, err = artifact.Open(host.artifacts)
 		if err != nil {
@@ -263,6 +274,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	c.accessRoutes(mux, true)
 	c.accessRoutes(restricted, false)
 	mux.HandleFunc("GET /api/cluster", c.snapshot)
+	mux.HandleFunc("GET /api/doctor", c.doctor)
 	restricted.HandleFunc("GET /api/cluster", c.explain)
 	mux.HandleFunc("POST /api/submit", c.submission)
 	for _, m := range []*http.ServeMux{mux, restricted} {
@@ -379,7 +391,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	}
 	go func() {
 		if options.cert != "" {
-			result <- server.ServeTLS(listener, options.cert, options.key)
+			result <- server.ServeTLS(listener, "", "")
 		} else {
 			result <- server.Serve(listener)
 		}

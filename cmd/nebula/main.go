@@ -114,7 +114,9 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			return checkCommand(ctx, args[1:], out, logs)
 		case "login", "logout", "whoami", "user", "team", "service-account", "token", "grant", "revoke", "access", "audit":
 			return accessCommand(ctx, args, out, logs)
-		case "storage", "prune", "pin", "unpin", "doctor", "verify", "compact", "backup", "restore":
+		case "doctor":
+			return doctorCommand(ctx, args, out, logs)
+		case "storage", "prune", "pin", "unpin", "verify", "compact", "backup", "restore":
 			return maintenanceCommand(ctx, args, out, logs)
 		case "env":
 			return envCommand(ctx, args[1:], out, logs)
@@ -166,13 +168,14 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula publish [DIR] | publish --project NAME pipeline.ts")
 		fmt.Fprintln(logs, "       nebula pipelines | launch [flags] PROJECT/PIPELINE")
 		fmt.Fprintln(logs, "       nebula agent --connect URL [--name NAME] [--allow-exec]")
+		fmt.Fprintln(logs, "       nebula quarantine|unquarantine|drain|undrain ID | --pool POOL")
 		fmt.Fprintln(logs, "       nebula cluster | explain RUN | priority RUN LEVEL | drain AGENT | pause QUEUE")
 		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT] [--artifacts DIR] [--config FILE]")
 		fmt.Fprintln(logs, "       nebula export --artifacts DIR DIGEST DEST")
 		fmt.Fprintln(logs, "       nebula storage [--db PATH] [--config FILE] [--older-than 30d] [--artifacts DIR] [--json]")
 		fmt.Fprintln(logs, "       nebula prune [storage flags] [--apply]")
 		fmt.Fprintln(logs, "       nebula pin | unpin [--db PATH] RUN")
-		fmt.Fprintln(logs, "       nebula doctor | verify [--db PATH] [--artifacts DIR]")
+		fmt.Fprintln(logs, "       nebula doctor --server URL [--json] | doctor|verify [--db PATH] [--artifacts DIR]")
 		fmt.Fprintln(logs, "       nebula compact [--db PATH]")
 		fmt.Fprintln(logs, "       nebula backup | restore [--db PATH] [--artifacts DIR] BACKUP_FILE")
 		flags.PrintDefaults()

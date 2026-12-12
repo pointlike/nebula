@@ -26,29 +26,30 @@ import (
 // All admission is bounded, including runs blocked on an exclusive group.
 // Queueing for a run gate reserves no agent capacity or execution permits.
 type coordinator struct {
-	managed   bool
-	artifacts string
-	objects   *artifact.Store
-	term      *leaderTerm
-	obs       *observation
-	ctx       context.Context
-	store     *history.Store
-	ledger    *cluster.Ledger
-	profile   engine.Run
-	hub       *cluster.Hub
-	scheduler *scheduler.Scheduler
-	timeout   time.Duration
-	logs      io.Writer
-	cfg       serverConfig
-	mu        sync.Mutex
-	live      map[string]*running
-	attached  map[string]chan reply // HTTP clients awaiting a root result across child-only suspensions
-	groups    map[string][]*running
-	admitting []*running        // submissions whose root policy is still unknown
-	restarts  []cluster.Pending // accepted before this coordinator started
-	drained   chan struct{}     // non-nil after admission closes
-	wg        sync.WaitGroup
-	wake      chan struct{}
+	certExpires int64
+	managed     bool
+	artifacts   string
+	objects     *artifact.Store
+	term        *leaderTerm
+	obs         *observation
+	ctx         context.Context
+	store       *history.Store
+	ledger      *cluster.Ledger
+	profile     engine.Run
+	hub         *cluster.Hub
+	scheduler   *scheduler.Scheduler
+	timeout     time.Duration
+	logs        io.Writer
+	cfg         serverConfig
+	mu          sync.Mutex
+	live        map[string]*running
+	attached    map[string]chan reply // HTTP clients awaiting a root result across child-only suspensions
+	groups      map[string][]*running
+	admitting   []*running        // submissions whose root policy is still unknown
+	restarts    []cluster.Pending // accepted before this coordinator started
+	drained     chan struct{}     // non-nil after admission closes
+	wg          sync.WaitGroup
+	wake        chan struct{}
 }
 
 type running struct {

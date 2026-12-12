@@ -118,7 +118,7 @@ func serveReplicas(ctx context.Context, options serverOptions, host grants, time
 	defer s.Close()
 	go func() {
 		if options.cert != "" {
-			cancel(s.ServeTLS(ln, options.cert, options.key))
+			cancel(s.ServeTLS(ln, "", ""))
 		} else {
 			cancel(s.Serve(ln))
 		}
