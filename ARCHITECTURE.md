@@ -644,15 +644,42 @@ without a heartbeat, the UI treats an active run as interrupted. A suspended
 run needs no heartbeat. An interruption is an observation, never permission
 to dispatch an attempt again.
 
-`nebula ui` serves [Solid.js 2 and Zag](web/src/main.tsx) on loopback. The
-server checks SQLite's connection-local `data_version` for external commits
-and streams run summaries with server-sent events. A reconnect gets a fresh
-snapshot. The browser requests details for the selected run and fetches new
-log batches by cursor. Cancellation signals an active writer through the
-activity row. For waiting runs, cancellation competes directly with the
-next firing by appending a terminal event and deleting the wake-up in one
-transaction. The dashboard never executes pipeline code or resolves artifact
-paths.
+`nebula ui` serves the [Solid.js 2 and Zag dashboard](web/src/main.tsx)
+on loopback. Go embeds the application, lazy-loaded pages, icons and
+font. `GET /api/me` returns 204 for standalone history, which opens on
+the newest run. A coordinator supplies an identity or requires sign-in.
+Its overview uses the authorized history and catalog; administrators
+also see a fleet snapshot. Navigation and command search share the same
+page list. The server checks each request independently.
+
+The [history stream](web/src/history.tsx) starts with up to 50 summaries and
+sends deltas until the window changes. SQLite's connection-local
+`data_version` detects external commits. Reconnection starts with a
+fresh snapshot. A selected run stays subscribed outside the window;
+filtered search opens a separate stream only while needed. A policy
+change ends the subscription. Refreshing the session disposes protected
+run data even when the user's name and journal version stay the same.
+
+The [run workspace](web/src/RunView.tsx) shares one invocation ID across
+the graph, timeline, step list and inspector. The URL pins an explicit
+selection. Otherwise the server's [run-wide summary](internal/dashboard/detail.go)
+identifies an issue even outside the current 200-invocation window.
+Name searches can fetch an index without loading every preview.
+The [graph](web/src/Graph.tsx) lays out nodes in topological order,
+batching edges by type and highlighting the selected node's edges.
+
+While a read is in flight, newer revisions queue one follow-up read.
+Changing windows or losing access invalidates the old read. The browser
+appends log batches by cursor. [Log views](web/src/Logs.tsx) mount up to
+200 records each; search and export use all fetched records. This bounds
+DOM rows, not bytes retained in memory or lines per record. Standalone
+tree previews are JSON. Only the coordinator's authorized artifact index
+supplies archive downloads; matching previews identify producers.
+
+Cancellation signals an active writer through the activity row. For
+waiting runs, cancellation competes directly with the next firing by
+appending a terminal event and deleting the wake-up in one transaction.
+The dashboard never executes pipeline code or resolves artifact paths.
 
 ### Observability and execution analytics (9E)
 
@@ -2425,6 +2452,48 @@ module consistency, 121 TypeScript tests, the packed SDK consumer and
 the dashboard build passed. The offline self-build matched the direct
 build byte for byte for both the 31,187,104-byte static Linux amd64
 executable and the SDK tarball.
+
+### Milestone 27: Dashboard checks
+
+The stripped Linux amd64 executable served all 39 built files byte for
+byte on loopback in standalone and coordinator modes. Chromium exercised
+the embedded UI against SQLite histories, including an empty database,
+sign-in, live log grant and revocation, launch, cancellation, signals,
+recovery, artifact download, child navigation, fleet operations, analysis
+and simulation. A ready submission resumed; an outstanding authorization
+with no repeat budget showed an unknown outcome and no resume action.
+With detail and log responses delayed by 750 ms, output appeared during
+execution and all 36 numbered messages arrived once.
+
+Chromium, Firefox and WebKit exercised step selection, keyboard navigation,
+mobile layouts, the command palette and dark mode. Chromium checks covered
+15 routes at 1,340, 390 and 320 pixels. Automated axe checks found no
+WCAG 2.0/2.1 A or AA violations on the tested views, including the mobile
+drawer and run finder. These were browser checks on Linux.
+
+For comparison with the production UI at `c1393a5`, each build used the
+same local histories and seven fresh Chromium contexts per case. Graph
+readiness includes fonts and two animation frames after selection. Both
+large-run views opened on invocation 2 to compare the same 199 visible
+nodes. Without a deep link the new view found failure 225 on the next
+page. The log test supplied 12,000 synthetic records to the run-wide tab
+and searched for a unique marker in the final record.
+
+| Median time | Before | After |
+| --- | ---: | ---: |
+| Open an eight-node graph | 161 ms | 145 ms |
+| Open the first large-run page | 193 ms | 177 ms |
+| Select a graph node, through the next frame | 16.6 ms | 16.7 ms |
+| Open run logs and display the last record | 917 ms | 100 ms |
+| Filter logs to the final record | 147 ms | 49 ms |
+
+The log view mounted 200 rows instead of 12,000. A separate export
+contained all 1,100 matches for a stream and text filter. Entry JavaScript
+grew from 242,466 to 253,889 bytes and entry CSS from 29,875 to 53,355
+bytes. Total uncompressed dashboard assets grew from 624,449 to 745,781
+bytes. The stripped binary grew from 32,399,623 to 32,522,503 bytes
+(120 KiB). The Go race suite, vet, module checks, 142 TypeScript tests
+and production dashboard build passed.
 
 ### Acceptance scenarios
 

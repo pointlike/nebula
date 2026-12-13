@@ -239,10 +239,17 @@ Start a coordinator with the [example project](examples/catalog/nebula.json):
 go run ./cmd/nebula serve --project examples/catalog --db catalog.db
 ```
 
-Open [127.0.0.1:7331](http://127.0.0.1:7331), select **Plan a release**,
-then **Run pipeline**. Try changing `arch` to `arm64`. The form submits to the
-same scheduler as the CLI and opens the live run. This example computes a tag
-and logs a plan; it needs no filesystem or process grants.
+Open [127.0.0.1:7331](http://127.0.0.1:7331), choose **Browse pipelines**,
+then **Plan a release → Run pipeline**. Try changing `arch` to `arm64`.
+The form submits to the same scheduler as the CLI and opens the live run.
+This example computes a tag and logs a plan; it needs no filesystem or
+process grants.
+
+The coordinator opens on **Overview**. Use **Active** to find work in
+progress or **Issues** to find failed and interrupted runs among the
+latest 50 you can see. Administrators also get a fleet summary with
+links to the cluster and system metrics. Press `Ctrl+K` (`⌘K` on Mac)
+to jump to a page, pipeline or recent run.
 
 ### Register a local project
 
@@ -318,15 +325,17 @@ build must use exactly the same application inputs.
 
 ### Operate a pipeline
 
-- **Overview** and **Runs** show history for the selected project and pipeline.
+- Open a pipeline's **Overview** for recent activity or **Runs** for its
+  full history.
 - **Insights** shows execution trends, resource use and comparisons for administrators.
 - **Simulations** lets administrators compare capacity changes and model failures.
-  **Revisions** compares changed source files, runs a particular revision or
+- **Revisions** compares changed source files, runs a particular revision or
   makes it current. Publishing again moves the current pointer and retains
   operator settings. A watched directory also publishes on service startup.
 - **Run again** creates a fresh run with the recorded revision, inputs and
-  execution settings. **Run with changes** opens an editable copy. **Run
-  latest** revalidates the recorded inputs against the current revision.
+  execution settings. Open the arrow beside it for **Run with changes**
+  (edit a copy) or **Run latest** (revalidate the recorded inputs against
+  the current revision).
   These actions can repeat effects. **Resume** uses the original run ID and
   checks the retained coordinator submission, history version, grants and
   outstanding authorizations. Waiting runs wake automatically.
@@ -1921,21 +1930,34 @@ go run ./cmd/nebula run --db runs.db --id build-01 --jobs 2 --previews \
   --allow-exec --source examples/hello --artifacts ./objects examples/build.ts
 ```
 
-The dashboard follows the newest run. Select a run in the sidebar to keep it
-open, or click **Runs** to follow new runs again. Use **Older** and **Newer**
-to browse 50 runs at a time. Search by pipeline name or ID and filter by
-status across the full history. A selected run stays live even after it
-leaves the page.
+The standalone dashboard follows the newest run. Pick a recent run in the
+sidebar to keep it open, or press `/` to search **All runs** by pipeline
+name or run ID. Filter by status and use **Older** and **Newer** to browse
+50 runs at a time. The selected run stays live even after it leaves the
+page. Choose **Runs** to follow the newest run again.
 
-- **Graph** shows data dependencies as solid lines and control dependencies as
-  dashed lines. Drag to pan, scroll to zoom, or use the fit button.
-- **Timeline** shows queues, attempts and sleeps. Select a step in either view
-  for its retry history, deadline, cache decision, logs and available previews.
-  Large graphs and timelines show 200 invocations at a time. Use **Go to #**
-  or a dependency link to jump across pages. Edges connect visible nodes;
-  the counts above the graph cover the whole run.
-- **Logs** shows output across steps. Search by text and filter by step, attempt and stream.
-- **Artifacts** lists previewed snapshots with their producer, size and digest.
+- **Graph** opens on the failing step when there is one. Solid lines show
+  data dependencies and dashed lines show control dependencies. Drag to pan,
+  scroll to zoom, or use **Fit graph** and **Center selected step**.
+- Switch to **Timeline** for queue and execution times or **Steps** to
+  search the list. All three views share a selection. Press `J` or `K`
+  for the next or previous step. Use **Copy step link** to share a URL
+  that opens that invocation directly.
+- The inspector below the graph shows the selected step's logs, timing,
+  attempts, dependencies and available previews. Drag the divider or focus
+  it and use the arrow keys to resize. Double-click or press `Enter` to
+  reset. The browser remembers the split, collapsed sidebar and theme.
+- **Logs** collects output across steps. Scroll up to pause, then choose
+  **Follow** to catch up. Search by text or filter by step, attempt and
+  stream. Copy and download include every matching record, even when only
+  200 are on screen.
+- **Artifacts** lists recorded tree previews for standalone runs. On a
+  coordinator you can download exported trees as tar archives with artifact
+  access. Matching previews link back to the producing steps.
+
+Large runs show 200 invocations at a time. Use **Go to #**, a dependency
+link or a step name in **Steps** to reach another page. Edges connect
+visible nodes; the counts above the graph cover the whole run.
 
 **Cancel run** is available while waiting or after an active writer's first
 heartbeat. Cancellation is terminal; start a fresh run with a new ID to try
@@ -2668,5 +2690,6 @@ go build -o /tmp/nebula ./cmd/nebula
 ```
 
 Keep the generated bundle with the source changes. For live frontend edits,
-start `nebula ui` on its default port and run `npm run dev --prefix web`.
-The development server proxies `/api` to the local dashboard.
+start `nebula ui` or `nebula serve --project examples/catalog` on its
+default port and run `npm run dev --prefix web`. The development server
+proxies `/api` and `/auth` to `127.0.0.1:7331`.
