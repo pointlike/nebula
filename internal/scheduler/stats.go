@@ -40,7 +40,7 @@ type BlockedStats struct {
 
 func (b *BlockedStats) add(reason string, n int) {
 	switch reason {
-	case noMatch, draining:
+	case noMatch, noBinding, draining:
 		b.NoAgent += n
 	case queuePaused:
 		b.QueuePaused += n

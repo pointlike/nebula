@@ -374,6 +374,9 @@ func (t *Trace) checkAttempt(n *Node, a Attempt, queued bool) error {
 		if !queued && a.Options.Environment != nil {
 			return errors.New("execution environment requires admission")
 		}
+		if !queued && len(a.Options.Bindings) != 0 {
+			return errors.New("bindings require admission")
+		}
 		if err := a.Options.ValidateFor(n.target()); err != nil {
 			return err
 		}

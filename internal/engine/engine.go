@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"nebula/internal/binding"
 	"nebula/internal/environment"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
@@ -125,6 +126,7 @@ type Run struct {
 	Container          bool
 	Network            bool
 	ContainerOnly      bool
+	Bindings           []binding.Capability
 	// Locality is an optional placement hint, independent of validation.
 	Locality         func(handler string, input json.RawMessage) string
 	Reconcile        Reconcile
@@ -265,13 +267,16 @@ func (s *execution) validate(ctx context.Context, turn *Turn, batch *Event) erro
 	if j.replaying() {
 		e := &j.past[j.version]
 		replay = e.Kind == Dispatched || e.Kind == Ready
-		if e.Kind == Finished && e.Issue != nil && e.Issue.Kind == "environment" {
-			// A failed resolution has no ready attempt. Replay the decision
-			// without consulting the registry or requiring live grants.
-			return errors.New(e.Failure)
+		if e.Kind == Finished && e.Issue != nil {
+			// A failed preflight has no ready attempt. Replay the decision
+			// without consulting today's registry or permissions.
+			switch e.Issue.Kind {
+			case "environment", "binding", "agent_access":
+				return errors.New(e.Failure)
+			}
 		}
 	}
-	var environments bool
+	var prepare bool
 	var closed map[ID]bool
 	var keys signalKeys
 	for _, cmd := range turn.Commands {
@@ -291,6 +296,17 @@ func (s *execution) validate(ctx context.Context, turn *Turn, batch *Event) erro
 			if err := cmd.Options.Validate(); err != nil {
 				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
 			}
+			if requests := cmd.Options.Bindings; len(requests) != 0 {
+				if step.Kind != "step" || !binding.Supports(step.target()) {
+					return fmt.Errorf("invocation %d: handler %q does not support bindings", cmd.ID, step.target())
+				}
+				if !replay {
+					if err := s.checkBindings(step.target(), requests); err != nil {
+						return protocolError{"binding", fmt.Errorf("invocation %d: %w", cmd.ID, err)}
+					}
+				}
+				prepare = true
+			}
 			if env := cmd.Options.Environment; env != nil {
 				if env.Pin != nil {
 					return fmt.Errorf("invocation %d: orchestration cannot supply an environment pin", cmd.ID)
@@ -301,7 +317,7 @@ func (s *execution) validate(ctx context.Context, turn *Turn, batch *Event) erro
 				if !replay && r.ResolveEnvironment == nil && j.trace.bindings().environments[env.Name] == nil {
 					return protocolError{"environment", fmt.Errorf("environment %q: container execution is not enabled", env.Name)}
 				}
-				environments = true
+				prepare = true
 			}
 		}
 		if step.isWait() {
@@ -378,9 +394,9 @@ func (s *execution) validate(ctx context.Context, turn *Turn, batch *Event) erro
 	if len(batch.Children) != 0 && !replay && r.Children == nil {
 		return errChildRunner
 	}
-	if environments {
+	if prepare {
 		// Resolve only after validating the whole turn, including handlers.
-		if err := s.pinEnvironments(ctx, turn); err != nil {
+		if err := s.prepareOptions(ctx, turn); err != nil {
 			return protocolError{"environment", err}
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"nebula/internal/binding"
 	"nebula/internal/scheduler"
 )
 
@@ -126,6 +127,28 @@ func (s *execution) recoverReady(commands []Command) ([]Command, error) {
 	return append(batch, commands...), nil
 }
 
+// Do not reveal whether the coordinator declares a name before checking the
+// run's access. Recovered work must pass the same checks as fresh commands.
+func (s *execution) checkBindings(handler string, requests []binding.Request) error {
+	r := &s.run
+	if r.Scheduler != nil && r.local == nil && !r.Scheduler.AllowsBindings(r.ID, requests) {
+		return scheduler.ErrAccess
+	}
+	if !s.checkedBindings {
+		if err := binding.ValidateCapabilities(r.Bindings); err != nil {
+			return err
+		}
+		s.checkedBindings = true
+	}
+	if !binding.Matches(r.Bindings, requests) {
+		return errors.New("binding not declared or type mismatch")
+	}
+	if r.Steps[handler] == nil {
+		return errors.New("bindings require a registered, unscoped step")
+	}
+	return nil
+}
+
 func (s *execution) enqueue(commands []Command) error {
 	w := s.pool
 	if w.session == nil {
@@ -160,13 +183,18 @@ func (s *execution) enqueue(commands []Command) error {
 		}
 		// A recovered ready command or retry did not pass through live
 		// validation on this host. Never let a runner confer extra grants.
+		if len(req.Options.Bindings) != 0 && (s.run.Resume || cmd.attempt > 1) {
+			if err := s.checkBindings(req.Handler, req.Options.Bindings); err != nil {
+				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
+			}
+		}
 		if s.run.ContainerOnly || req.Options.Environment != nil {
 			grants := s.run.grants()
 			if err := grants.CheckGrants(req.Handler, req.Options.Environment); err != nil {
 				return fmt.Errorf("invocation %d: %w", cmd.ID, err)
 			}
 		}
-		if s.run.local != nil && !s.run.local.Fits(req.Handler, req.Options) {
+		if s.run.local != nil && !s.run.local.FitsValidated(req.Handler, &req.Options) {
 			return fmt.Errorf("invocation %d: local agent cannot satisfy scheduling requirements or resources", cmd.ID)
 		}
 		if scope := s.run.active[n.Parent]; scope != nil && scope.busy == n.ID {
@@ -202,7 +230,7 @@ func (s *execution) propose(ctx context.Context) error {
 		a := Assignment{Run: s.run.ID, Agent: l.Agent, Handler: n.target(), Invocation: id, Attempt: n.Attempts, Input: cmd.Input}
 		if cmd.Options != nil {
 			a.Options = *cmd.Options
-			if a.Options.Environment != nil {
+			if a.Options.Environment != nil || len(a.Options.Bindings) != 0 {
 				a.Options = a.Options.Clone()
 			}
 		}
@@ -305,6 +333,14 @@ func (s *execution) authorize(ctx context.Context, batch []proposal) error {
 		}
 		p.lease.Accepted()
 		e.Authorizations[i] = Authorization{id, s.trace.Nodes[id-1].Attempts, p.lease.Agent}
+		if s.store == nil || !s.checkedBindings {
+			continue
+		}
+		if opt := s.pending[id].Options; opt != nil {
+			for _, request := range opt.Bindings {
+				e.BindingUses = append(e.BindingUses, request.Scope())
+			}
+		}
 	}
 	if err := s.commit(ctx, e); err != nil {
 		if errors.Is(err, ErrCanceled) || errors.Is(err, scheduler.ErrAccess) {

@@ -299,8 +299,9 @@ func (l *Lease) Current() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, active := s.active[l]
+	scope := l.ticket.owner.run.scope
 	return active && s.agents[l.Agent] == l.runner && l.ticket.owner.err == nil &&
-		l.ticket.owner.run.scope.allows(l.runner)
+		scope.allows(l.runner) && (len(l.ticket.Options.Bindings) == 0 || scope.allowsBindings(l.ticket.Options.Bindings))
 }
 
 func (l *Lease) Release() {

@@ -91,7 +91,7 @@ func (c *coordinator) agentScope(p *access.Policy, r access.Run) *scheduler.Scop
 		p.Binding(project).Scope == "" && p.Binding(r.Scope).Scope == "" {
 		return nil
 	}
-	scope := &scheduler.Scope{Agents: make(map[string]string)}
+	scope := &scheduler.Scope{Agents: make(map[string]string), BindingUses: p.BindingUses(r.RunAs)}
 	if c.allowed(p, r, "local") {
 		scope.Agents["local"] = c.cfg.LocalPool
 	}
@@ -155,6 +155,11 @@ func (h *authorizedHistory) Append(ctx context.Context, id string, version int, 
 		defer release()
 		if !p.Executable(h.who) {
 			return scheduler.ErrAccess
+		}
+		for _, scope := range e.BindingUses {
+			if !p.Can(h.who.RunAs, "use", scope) {
+				return scheduler.ErrAccess
+			}
 		}
 		for _, a := range e.Authorizations {
 			if !h.c.allowed(p, h.who, a.Agent) {

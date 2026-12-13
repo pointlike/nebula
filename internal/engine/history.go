@@ -114,6 +114,7 @@ type Event struct {
 	ResumeKey   string          `json:"-"`
 	ResumeData  []byte          `json:"-"`
 	Private     bool            `json:"-"`
+	BindingUses []string        `json:"-"` // logical scopes checked at the authorization fence
 	Attempts    []Attempt       `json:"attempts,omitempty"`
 	// Completed and ChildCompleted carry ordered deliveries, possibly
 	// extended by Joined receipts. Terminal events may contain undelivered
@@ -315,8 +316,11 @@ func (j *journal) finish(ctx context.Context, turn Turn, failure, cleanup error,
 	} else if failure != nil {
 		event.Failure = cmp.Or(failure.Error(), "pipeline failed")
 		event.Issue = &Failure{Kind: "pipeline"}
-		if p, ok := failure.(protocolError); ok && p.kind == "environment" {
+		if p, ok := failure.(protocolError); ok && (p.kind == "environment" || p.kind == "binding") {
 			event.Issue.Kind = p.kind
+		}
+		if errors.Is(failure, scheduler.ErrAccess) {
+			event.Issue.Kind = "agent_access"
 		}
 	} else if j.store != nil {
 		event.OutputHash = digest(turn.Output)

@@ -3,11 +3,14 @@ package scheduler
 import (
 	"cmp"
 	"slices"
+
+	"nebula/internal/binding"
 )
 
 const (
 	groupLimit = "concurrency group limit"
 	noMatch    = "no matching agent"
+	noBinding  = "binding unavailable"
 	draining   = "matching agent draining"
 )
 
@@ -107,6 +110,9 @@ func (a *Agent) mismatch(handler string, opt *Options) string {
 			return "missing label: " + label
 		}
 	}
+	if len(opt.Bindings) != 0 && !binding.Matches(a.Bindings, opt.Bindings) {
+		return noBinding
+	}
 	return ""
 }
 
@@ -180,8 +186,18 @@ func (s *Scheduler) placement(t *ticket, held *runner) (free, feasible *runner, 
 			continue
 		}
 		if why := a.static(t); why != "" {
-			if feasible == nil && (why == draining || why == "request exceeds agent capacity" || why == "workspace disk reserved" || why == "reserved for critical work") && (reason == noMatch || why < reason) {
-				reason = why
+			if feasible == nil {
+				switch why {
+				case noBinding:
+					if reason == noMatch {
+						reason = why
+					}
+				case draining, "request exceeds agent capacity", "workspace disk reserved", "reserved for critical work":
+					// Prefer a more specific blocker on an agent with the binding.
+					if reason == noMatch || reason == noBinding || why < reason {
+						reason = why
+					}
+				}
 			}
 			continue
 		}

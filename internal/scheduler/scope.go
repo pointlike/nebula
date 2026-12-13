@@ -3,6 +3,8 @@ package scheduler
 import (
 	"errors"
 	"maps"
+
+	"nebula/internal/binding"
 )
 
 // Scope lists eligible agent IDs and their coordinator-assigned pools,
@@ -10,6 +12,9 @@ import (
 // empty Scope permits no execution.
 type Scope struct {
 	Agents map[string]string
+	// BindingUses is a live access filter, independent of agent capabilities.
+	// Nil is unrestricted. Do not copy a principal's grants into simulations.
+	BindingUses map[string]bool `json:"-"`
 }
 
 // ErrAccess means no permitted agent can be used, even if all were online.
@@ -20,13 +25,14 @@ var ErrAccess = errors.New("agent access denied")
 type agentScope struct {
 	agents map[string]string
 	pools  map[string]bool
+	uses   map[string]bool
 }
 
 func (s *Scope) snapshot() *agentScope {
 	if s == nil {
 		return nil
 	}
-	a := &agentScope{agents: maps.Clone(s.Agents), pools: make(map[string]bool)}
+	a := &agentScope{agents: maps.Clone(s.Agents), pools: make(map[string]bool), uses: maps.Clone(s.BindingUses)}
 	for _, pool := range a.agents {
 		a.pools[pool] = true
 	}
@@ -34,7 +40,34 @@ func (s *Scope) snapshot() *agentScope {
 }
 
 func (a *agentScope) equal(b *agentScope) bool {
-	return a == b || a != nil && b != nil && maps.Equal(a.agents, b.agents)
+	return a == b || a != nil && b != nil && maps.Equal(a.agents, b.agents) &&
+		(a.uses == nil) == (b.uses == nil) && maps.Equal(a.uses, b.uses)
+}
+
+// AllowsBindings lets the engine check the principal before reporting an
+// undeclared dependency. Submit and the durable fence recheck live access.
+func (s *Scheduler) AllowsBindings(id string, requests []binding.Request) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.runs[id]
+	return r != nil && r.scope.allowsBindings(requests)
+}
+
+func (a *agentScope) allowsBindings(requests []binding.Request) bool {
+	if a == nil {
+		return true
+	}
+	if len(a.agents) == 0 {
+		return false
+	}
+	if a.uses != nil {
+		for _, req := range requests {
+			if !a.uses[req.Scope()] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (a *agentScope) allows(r *runner) bool {
@@ -46,6 +79,9 @@ func (a *agentScope) allows(r *runner) bool {
 }
 
 func (a *agentScope) admits(req *Request) bool {
+	if len(req.Options.Bindings) != 0 && !a.allowsBindings(req.Options.Bindings) {
+		return false
+	}
 	pool := req.Options.Requires.Pool
 	if pin := req.Affinity.runner; pin != nil {
 		return a.allows(pin) && (pool == "" || pool == pin.Pool)

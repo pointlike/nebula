@@ -24,6 +24,8 @@ type execution struct {
 	retries   map[ID]Command // only opt-in commands, reconstructed by replay
 	children  []ChildRequest // original commands, reconstructed by replay
 	pollAt    int64
+
+	checkedBindings bool // validate the run's catalog once, on first live use
 }
 
 func (s *execution) dispatch(ctx context.Context, commands []Command, event *Event) ([]Command, error) {

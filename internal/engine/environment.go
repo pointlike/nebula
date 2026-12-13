@@ -11,14 +11,13 @@ import (
 )
 
 func (r *Run) grants() scheduler.Agent {
-	return scheduler.Agent{Container: r.Container, Network: r.Network, ContainerOnly: r.ContainerOnly}
+	return scheduler.Agent{Container: r.Container, Network: r.Network, ContainerOnly: r.ContainerOnly, Bindings: r.Bindings}
 }
 
-// Only the pin is a recorded decision. Keep all other authored fields and
-// the original command bytes for the journal's normal exact comparison.
-func (s *execution) pinEnvironments(ctx context.Context, turn *Turn) error {
+// Snapshot binding requests for pending work and retries. Only an environment
+// pin comes from history; the journal compares every authored field exactly.
+func (s *execution) prepareOptions(ctx context.Context, turn *Turn) error {
 	grants := s.run.grants()
-	bindings := s.trace.bindings()
 	turn.Commands = slices.Clone(turn.Commands) // The adapter can reuse its turn.
 	waits := 0
 	for i := range turn.Commands {
@@ -28,11 +27,16 @@ func (s *execution) pinEnvironments(ctx context.Context, turn *Turn) error {
 			waits++ // Waits have no entries in the recorded attempt list.
 			continue
 		}
-		if cmd.Options == nil || cmd.Options.Environment == nil {
+		if cmd.Options == nil || cmd.Options.Environment == nil && len(cmd.Options.Bindings) == 0 {
 			continue
 		}
 		opt := cmd.Options.Clone()
+		cmd.Options = &opt
 		env := opt.Environment
+		if env == nil {
+			continue
+		}
+		bindings := s.trace.bindings()
 		if prior := bindings.environments[env.Name]; prior != nil {
 			env.Pin = prior.Pin
 		} else if s.replaying() {
@@ -65,7 +69,6 @@ func (s *execution) pinEnvironments(ctx context.Context, turn *Turn) error {
 				return fmt.Errorf("environment %q: %w", env.Name, err)
 			}
 		}
-		cmd.Options = &opt
 	}
 	return nil
 }

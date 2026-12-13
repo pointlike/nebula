@@ -2,9 +2,12 @@ package access
 
 import (
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
+
+	"nebula/internal/binding"
 )
 
 type Grant struct {
@@ -82,6 +85,7 @@ type principal struct {
 	grants                     []Grant
 	global                     permission
 	catalog, agents, pools     map[string]permission
+	uses                       map[string]bool // exact secret:NAME or resource:NAME
 }
 
 func (r *principal) add(g Grant) {
@@ -92,10 +96,19 @@ func (r *principal) add(g Grant) {
 	}
 	target, key, rights := &r.catalog, g.Scope, catalogRoles[g.Role]
 	if kind, id, ok := strings.Cut(g.Scope, ":"); ok {
-		target, key, rights = &r.agents, id, permView|agentActions[g.Role]
-		if kind == "pool" {
+		switch kind {
+		case "secret", "resource":
+			if r.uses == nil {
+				r.uses = make(map[string]bool)
+			}
+			r.uses[g.Scope] = true
+			return
+		case "pool":
 			target = &r.pools
+		case "agent":
+			target = &r.agents
 		}
+		key, rights = id, permView|agentActions[g.Role]
 	}
 	if *target == nil {
 		*target = make(map[string]permission)
@@ -197,6 +210,11 @@ func (p *Policy) Effective(name string) (teams []string, grants []Grant) {
 
 func (p *Policy) Can(name, action, scope string) bool {
 	r := p.byName[name]
+	if action == "use" {
+		kind, id, _ := strings.Cut(scope, ":")
+		return r != nil && (r.uses[scope] || r.global&permAdmin != 0 &&
+			(kind == "secret" || kind == "resource") && binding.ValidName(id))
+	}
 	want := catalogActions[action]
 	if r == nil || want == 0 || scope != "*" && !validCatalogScope(scope) {
 		return false
@@ -204,6 +222,18 @@ func (p *Policy) Can(name, action, scope string) bool {
 	project, _, _ := strings.Cut(scope, "/")
 	have := r.global | r.catalog[project] | r.catalog[scope]
 	return have&(permAdmin|want) != 0 || name == Runner && want == permRun && p.shared[scope]
+}
+
+// BindingUses snapshots the execution principal's logical grants for admission.
+// Only administrators have unrestricted (nil) access.
+func (p *Policy) BindingUses(name string) map[string]bool {
+	if p.Admin(name) {
+		return nil
+	}
+	if r := p.byName[name]; r != nil && len(r.uses) != 0 {
+		return maps.Clone(r.uses)
+	}
+	return map[string]bool{}
 }
 
 // Visible returns whole projects (or "*" for all) and fully qualified pipelines.
@@ -314,13 +344,17 @@ func (p *Policy) validateMember(m Member) error {
 func (p *Policy) validateGrant(g Grant) error {
 	if g.Subject == "system:automation" {
 		if g.Role != "use" {
-			return errors.New("automation only accepts agent or pool use grants")
+			return errors.New("automation only accepts use grants")
 		}
 	} else if !p.hasAccount(g.Subject) && !p.hasTeam(g.Subject) {
 		return errors.New("unknown or reserved grant subject")
 	}
 	if kind, id, ok := strings.Cut(g.Scope, ":"); ok {
-		if kind != "agent" && kind != "pool" || !validPolicyID(id) || agentActions[g.Role] == 0 {
+		if kind == "secret" || kind == "resource" {
+			if g.Role != "use" || !binding.ValidName(id) {
+				return errors.New("expected use on a named secret or resource")
+			}
+		} else if kind != "agent" && kind != "pool" || !validPolicyID(id) || agentActions[g.Role] == 0 {
 			return errors.New("expected view, use or manage on an agent or pool")
 		}
 	} else if catalogRoles[g.Role] == 0 || g.Scope != "*" && (g.Role == "admin" || !validCatalogScope(g.Scope)) {
