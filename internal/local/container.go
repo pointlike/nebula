@@ -47,10 +47,10 @@ func (c *container) command(ctx context.Context, args ...string) *exec.Cmd {
 // --rm covers normal exits, even after the runner dies. Use a name known
 // before create so cancellation and client errors can also remove containers
 // that never started or whose ID the client never received.
-func (c *container) launch(ctx context.Context, spec Command, dir workdir, output streams, u *resource.Usage) (err error) {
+func (c *container) launch(ctx context.Context, spec Command, work, bindings string, output streams, u *resource.Usage) (err error) {
 	setup := time.Now()
 	name := "nebula-" + rand.Text()
-	create, err := c.create(ctx, name, dir.work, spec)
+	create, err := c.create(ctx, name, work, bindings, spec)
 	if err != nil {
 		u.SetupUs += time.Since(setup).Microseconds()
 		return engine.InvalidInput(err)
@@ -60,7 +60,7 @@ func (c *container) launch(ctx context.Context, spec Command, dir workdir, outpu
 	u.SetupUs += time.Since(setup).Microseconds()
 	started := false
 	defer func() {
-		if err == nil || create.Process == nil {
+		if err == nil || create.Process == nil || engine.IsInvalidResult(err) {
 			return
 		}
 		start := time.Now()
@@ -91,6 +91,14 @@ func (c *container) launch(ctx context.Context, spec Command, dir workdir, outpu
 	started = cmd.Process != nil
 	u.ProcessUs = time.Since(start).Microseconds()
 	// A successful exit wins a race with late cancellation.
+	if err != nil && started && bindings != "" {
+		if cmd.ProcessState == nil {
+			return engine.ErrIndeterminate
+		}
+		if cmd.ProcessState.Success() {
+			return completedExecFailure("container result collection")
+		}
+	}
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -133,17 +141,28 @@ func prepareBind(ctx context.Context, work string) error {
 	})
 }
 
-func (c *container) create(ctx context.Context, name, work string, spec Command) (*exec.Cmd, error) {
-	work, err := filepath.Abs(work)
+func (c *container) mount(src, dst string) (string, error) {
+	src, err := filepath.Abs(src)
+	if err != nil {
+		return "", err
+	}
+	// --mount has its own CSV grammar, independent of shell quoting.
+	if strings.ContainsAny(src, ",\"\r\n") {
+		return "", errors.New("unsupported character in container mount path")
+	}
+	mount := "type=bind,src=" + src + ",dst=" + dst
+	if c.podman {
+		mount += ",relabel=private"
+	}
+	return mount, nil
+}
+
+func (c *container) create(ctx context.Context, name, work, bindings string, spec Command) (*exec.Cmd, error) {
+	mount, err := c.mount(work, "/workspace")
 	if err != nil {
 		return nil, err
 	}
-	// --mount has its own CSV grammar, independent of shell quoting.
-	if strings.ContainsAny(work, ",\"\r\n") {
-		return nil, errors.New("unsupported character in container workspace path")
-	}
 	uid, gid := os.Geteuid(), os.Getegid()
-	mount := "type=bind,src=" + work + ",dst=/workspace"
 	args := []string{
 		"create", "--rm", "--name", name, "--pull=missing", "--platform", c.pin.OS + "/" + c.pin.Arch,
 		"--network", c.pin.Network, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -152,13 +171,14 @@ func (c *container) create(ctx context.Context, name, work string, spec Command)
 	}
 	if c.podman {
 		args = append(args, "--http-proxy=false")
-		mount += ",relabel=private"
 		if uid != 0 {
 			args = append(args, "--userns=keep-id")
 		}
 	} else {
 		for _, k := range dockerProxies {
-			args = append(args, "--env", k)
+			if _, explicit := spec.Env[k]; !explicit {
+				args = append(args, "--env", k)
+			}
 		}
 	}
 	if uid == 0 {
@@ -168,6 +188,14 @@ func (c *container) create(ctx context.Context, name, work string, spec Command)
 		gid = nobody
 	}
 	args = append(args, "--user", fmt.Sprintf("%d:%d", uid, gid), "--mount", mount)
+	if bindings != "" {
+		private, err := c.mount(bindings, containerBindings)
+		if err != nil {
+			return nil, err
+		}
+		// Avoid persisting output in the runtime's own log store too.
+		args = append(args, "--mount", private+",readonly", "--log-driver=none")
+	}
 	cpu := c.limits.CPUMillis
 	if cpu == 0 {
 		cpu = 1000

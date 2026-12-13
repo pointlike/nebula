@@ -40,20 +40,20 @@ func (r Runner) Handler(project string, disabled bool) engine.Handler {
 		if err := json.Unmarshal(payload, &spec); err != nil {
 			return engine.Result{}, engine.InvalidInput(fmt.Errorf("decode exec: %w", err))
 		}
-		e, err := r.prepare(ctx, spec)
+		e, err := r.prepare(ctx, "exec", &spec)
 		if err != nil {
 			return engine.Result{}, engine.InvalidInput(err)
 		}
 		var result engine.Result
 		var usage resource.Usage
 		var ref *artifact.Ref
-		if spec.Cache != nil && e.container == nil && !disabled {
+		if spec.Cache != nil && e.container == nil && !disabled && len(e.bindings) == 0 {
 			result.Cache = &engine.CacheInfo{}
 			ref, err = cache.build(ctx, e, spec, result.Cache, &usage)
 		} else {
 			if spec.Cache != nil {
 				reason := "disabled"
-				if e.container != nil {
+				if e.container != nil && len(e.bindings) == 0 {
 					reason = "container execution"
 				}
 				result.Cache = &engine.CacheInfo{Status: "bypass", Reason: reason}

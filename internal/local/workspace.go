@@ -56,7 +56,7 @@ func (r Runner) Workspace() *engine.Scope {
 		Steps: engine.Registry{
 			"workspace.exec": measured(func(ctx context.Context, cmd command, u *resource.Usage) (any, error) {
 				spec := Command{Argv: cmd.Argv}
-				e, err := r.prepare(ctx, spec)
+				e, err := r.prepare(ctx, "workspace.exec", &spec)
 				if err != nil {
 					return nil, engine.InvalidInput(err)
 				}
@@ -72,7 +72,7 @@ func (r Runner) Workspace() *engine.Scope {
 				if err := artifact.Validate(sel.Paths); err != nil {
 					return artifact.Ref{}, err
 				}
-				e, err := r.executor(ctx)
+				e, err := r.prepare(ctx, "workspace.snapshot", nil)
 				if err != nil {
 					return artifact.Ref{}, engine.InvalidInput(err)
 				}

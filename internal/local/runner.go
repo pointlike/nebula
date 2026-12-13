@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"nebula/internal/artifact"
+	"nebula/internal/binding"
 	"nebula/internal/engine"
 	"nebula/internal/resource"
 	"nebula/internal/scheduler"
+	"nebula/internal/secrets"
 )
 
 type Runner struct {
@@ -32,6 +34,7 @@ type Runner struct {
 	Runtime       string // "docker" or "podman" enables containers
 	Network       bool   // permit bridge networking when requested
 	ContainerOnly bool   // deny host commands, including explicit host overrides
+	Bindings      *secrets.Store
 }
 
 // A workspace spans commands. Bind each command's streams at execution time,
@@ -83,45 +86,57 @@ func (spec Command) validate() error {
 type executor struct {
 	Runner
 	container *container
+	bindings  []binding.Request
 }
 
-func (r Runner) executor(ctx context.Context) (executor, error) {
-	req := engine.Placement(ctx)
-	env := req.Environment
-	if env == nil && !r.ContainerOnly {
-		return executor{Runner: r}, nil
+func (r Runner) prepare(ctx context.Context, handler string, spec *Command) (executor, error) {
+	if spec != nil {
+		if err := spec.validate(); err != nil {
+			return executor{}, err
+		}
 	}
-	if err := req.ValidateFor("exec"); err != nil {
+	req := engine.Placement(ctx)
+	e := executor{Runner: r, bindings: req.Bindings}
+	env := req.Environment
+	if env == nil && !r.ContainerOnly && len(req.Bindings) == 0 {
+		return e, nil
+	}
+	if err := req.ValidateFor(handler); err != nil {
 		return executor{}, err
+	}
+	if len(req.Bindings) != 0 {
+		if r.Bindings == nil {
+			return executor{}, errors.New("worker has no bindings configured")
+		}
+		if err := checkBindingEnv(req.Bindings, spec); err != nil {
+			return executor{}, err
+		}
 	}
 	grants := scheduler.Agent{
 		Container: r.Runtime == "docker" || r.Runtime == "podman",
 		Network:   r.Network, ContainerOnly: r.ContainerOnly,
 	}
-	if err := grants.CheckGrants("exec", env); err != nil {
+	if err := grants.CheckGrants(handler, env); err != nil {
 		return executor{}, err
+	}
+	if env == nil {
+		return e, nil
 	}
 	p := env.Pin
 	if p.OS != runtime.GOOS || p.Arch != runtime.GOARCH {
 		return executor{}, fmt.Errorf("environment %q requires %s/%s, worker is %s/%s", env.Name, p.OS, p.Arch, runtime.GOOS, runtime.GOARCH)
 	}
 	if p.Executor == "host" {
-		return executor{Runner: r}, nil
+		return e, nil
 	}
 	c, err := r.prepareContainer(req)
-	return executor{r, c}, err
-}
-
-func (r Runner) prepare(ctx context.Context, spec Command) (executor, error) {
-	if err := spec.validate(); err != nil {
-		return executor{}, err
-	}
-	return r.executor(ctx)
+	e.container = c
+	return e, err
 }
 
 // Exec returns nil for a check with no declared outputs.
 func (r Runner) Exec(ctx context.Context, spec Command) (*artifact.Ref, error) {
-	e, err := r.prepare(ctx, spec)
+	e, err := r.prepare(ctx, "exec", &spec)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +152,13 @@ func (r executor) execute(ctx context.Context, spec Command, u *resource.Usage) 
 	}
 	defer func() {
 		start := time.Now()
-		err = errors.Join(err, dir.close())
+		if cleanup := dir.close(); cleanup != nil {
+			if len(r.bindings) == 0 {
+				err = errors.Join(err, cleanup)
+			} else if err == nil {
+				result, err = nil, completedExecFailure("workspace cleanup")
+			}
+		}
 		u.CleanupUs += time.Since(start).Microseconds()
 	}()
 	// Only standalone, uncached exec gets a per-invocation environment.
@@ -160,6 +181,11 @@ func (r executor) execute(ctx context.Context, spec Command, u *resource.Usage) 
 	ref, err := r.Store.Snapshot(ctx, dir.work, spec.Outputs)
 	u.ArtifactUs = time.Since(start).Microseconds()
 	if err != nil {
+		if len(r.bindings) != 0 {
+			// Snapshot errors may include filenames derived from credentials.
+			// The command already succeeded; never retry its effects.
+			return nil, completedExecFailure("output snapshot")
+		}
 		if r.container != nil && ctx.Err() != nil {
 			// The command already succeeded. Preemption during publication
 			// must not turn its effects into a restartable cancellation.
@@ -214,13 +240,49 @@ func (r executor) materialize(ctx context.Context, input *artifact.Ref) (workdir
 	return dir, nil
 }
 
-func (r executor) runProcess(ctx context.Context, spec Command, dir workdir, u *resource.Usage) error {
-	var err error
-	if r.container != nil {
-		err = r.container.launch(ctx, spec, dir, r.streams(ctx), u)
+// A confirmed exit followed by a publication or cleanup failure is a
+// definitive result. Do not let retry, recovery or preemption repeat it.
+func completedExecFailure(stage string) error {
+	return engine.InvalidResult(fmt.Errorf("exec completed but %s failed", stage))
+}
+
+func (r executor) runProcess(ctx context.Context, spec Command, dir workdir, u *resource.Usage) (err error) {
+	// Bound commands send both streams to the null device. This also
+	// excludes split writes from live observers and remote log frames.
+	var output streams
+	var bindingDir string
+	if len(r.bindings) != 0 {
+		start := time.Now()
+		files, bindErr := r.bind(ctx, dir)
+		u.SetupUs += time.Since(start).Microseconds()
+		if bindErr != nil {
+			return bindErr
+		}
+		defer func(parent context.Context) {
+			start := time.Now()
+			err = files.finish(parent, err)
+			u.CleanupUs += time.Since(start).Microseconds()
+		}(ctx)
+		ctx, bindingDir = files.session.Context(), files.dir
+		maps.Copy(files.env, spec.Env)
+		spec.Env = files.env
 	} else {
-		p := hostProcess{argv: spec.Argv, env: spec.Env, streams: r.streams(ctx)}
-		_, err = p.run(ctx, dir, u)
+		output = r.streams(ctx)
+	}
+	if r.container != nil {
+		err = r.container.launch(ctx, spec, dir.work, bindingDir, output, u)
+	} else {
+		p := hostProcess{argv: spec.Argv, env: spec.Env, streams: output}
+		var cmd *exec.Cmd
+		cmd, err = p.run(ctx, dir, u)
+		if err != nil && cmd != nil && len(r.bindings) != 0 {
+			if cmd.ProcessState == nil {
+				return engine.ErrIndeterminate
+			}
+			if cmd.ProcessState.Success() {
+				return completedExecFailure("process cleanup")
+			}
+		}
 		if err != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}

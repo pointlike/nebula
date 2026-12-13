@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"nebula/internal/artifact"
+	"nebula/internal/binding"
 	"nebula/internal/engine"
 	"nebula/internal/environment"
 	"nebula/internal/local"
@@ -48,7 +49,17 @@ create)
     case "$1" in
       --rm) touch auto ;;
       --name) echo "$2" > live ;;
-      --mount) path=${2#type=bind,src=}; echo "${path%%,dst=*}" > work ;;
+      --mount)
+        path=${2#type=bind,src=}
+        path=${path%%,dst=*}
+        case "$2" in
+          *,dst=/workspace*) echo "$path" > work ;;
+          *)
+            echo "$path" > private
+            stat -c '%u:%a' "$path" "$path"/* > modes
+            cat "$path"/resource-*.json > resource
+            cat "$path"/secret-* >&2 ;;
+        esac ;;
       --env-file) cat "$2" > env ;;
       *@sha256:*) break ;;
     esac
@@ -401,5 +412,102 @@ func TestContainerWorkspaceSharesOnlyTheWorkingCopy(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "result")
 	if err := r.Store.Materialize(ctx, ref.Digest, dest); err != nil || readFake(t, dest, "out") != "guest\nguest\n" {
 		t.Fatalf("missing intermediate state: %v", err)
+	}
+}
+
+func TestContainerBindingMount(t *testing.T) {
+	for _, cli := range []string{"docker", "podman"} {
+		t.Run(cli, func(t *testing.T) {
+			r, dir := fakeRuntime(t, cli)
+			var logs bytes.Buffer
+			r.Bindings, r.Logs = testBindings(t), &logs
+			ctx := engine.WithPlacement(t.Context(), scheduler.Options{
+				Environment: containerSpec(), Bindings: []binding.Request{dbFile, tokenFile},
+			})
+			h := r.Handler("", false)
+			spec := json.RawMessage(`{"argv":["deploy"],"outputs":["out"],"cache":{}}`)
+			got, err := h(ctx, spec)
+			if err != nil || got.Cache == nil || got.Cache.Reason != "disabled" || logs.Len() != 0 {
+				t.Fatalf("bound container: %+v %v", got.Cache, err)
+			}
+			private := strings.TrimSpace(readFake(t, dir, "private"))
+			work := strings.TrimSpace(readFake(t, dir, "work"))
+			mount := "type=bind,src=" + private + ",dst=/run/nebula-bindings"
+			if cli == "podman" {
+				mount += ",relabel=private"
+			}
+			args := strings.Split(readFake(t, dir, "args"), "\x00")
+			if strings.HasPrefix(private, work) || !slices.Contains(args, mount+",readonly") || !slices.Contains(args, "--log-driver=none") {
+				t.Fatalf("invalid private mount: %q", args)
+			}
+			uid := os.Geteuid()
+			if uid == 0 {
+				uid = 65534
+			}
+			if got := readFake(t, dir, "modes"); got != fmt.Sprintf("%d:700\n%d:600\n%d:600\n", uid, uid, uid) {
+				t.Fatalf("wrong binding access: %q", got)
+			}
+			env := readFake(t, dir, "env")
+			resource := readFake(t, dir, "resource")
+			if !strings.Contains(env, "DB_FILE=/run/nebula-bindings/resource-0.json\n") ||
+				!strings.Contains(env, "TOKEN_FILE=/run/nebula-bindings/secret-0\n") ||
+				!strings.Contains(resource, `"password":"/run/nebula-bindings/secret-0"`) ||
+				strings.Contains(env+resource+strings.Join(args, " "), testCredential) {
+				t.Fatal("invalid container-visible bindings")
+			}
+			if _, err := os.Stat(private); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("private files remain: %v", err)
+			}
+			t.Setenv("FAIL", "command")
+			if _, err := h(ctx, spec); err == nil || logs.Len() != 0 {
+				t.Fatalf("failed command: %v", err)
+			}
+			if _, err := os.Stat(strings.TrimSpace(readFake(t, dir, "private"))); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("private files remain after failure: %v", err)
+			}
+		})
+	}
+}
+
+func TestDockerBindingReadOnly(t *testing.T) {
+	digest := os.Getenv("NEBULA_TEST_DOCKER_ALPINE")
+	if digest == "" {
+		t.Skip("set NEBULA_TEST_DOCKER_ALPINE to the sha256 digest of a local Alpine image")
+	}
+	r := testRunner(t)
+	r.Runtime, r.Bindings = "docker", testBindings(t)
+	env := containerSpec()
+	env.Pin.Image = "docker.io/library/alpine@" + digest
+	ctx := engine.WithPlacement(t.Context(), scheduler.Options{Environment: env, Bindings: []binding.Request{dbFile, tokenFile}})
+	_, err := r.Exec(ctx, local.Command{Argv: []string{"sh", "-ec", `
+		test -z "${NEBULA_TEST_SOURCE+x}"
+		test "$(id -u)" != 0
+		grep -F "\"password\":\"$TOKEN_FILE\"" "$DB_FILE"
+		test "$(wc -c < "$TOKEN_FILE")" -eq 8
+		if echo overwrite > "$TOKEN_FILE"; then exit 1; fi
+		if touch "$(dirname "$TOKEN_FILE")/extra"; then exit 1; fi
+	`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertClean(t, r.TempDir)
+}
+
+func TestContainerBindingMountInjection(t *testing.T) {
+	r, dir := fakeRuntime(t, "docker")
+	r.Bindings = testBindings(t)
+	r.TempDir = filepath.Join(r.TempDir, "data,dst=elsewhere")
+	if err := os.Mkdir(r.TempDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := engine.WithPlacement(t.Context(), scheduler.Options{Environment: containerSpec(), Bindings: []binding.Request{tokenFile}})
+	if _, err := r.Exec(ctx, local.Command{Argv: []string{"true"}}); !engine.IsInvalidInput(err) {
+		t.Fatalf("unsafe --mount source: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "calls")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("invalid mount reached runtime")
+	}
+	if entries, err := os.ReadDir(r.TempDir); err != nil || len(entries) != 0 {
+		t.Fatalf("binding files remain: %v %v", entries, err)
 	}
 }

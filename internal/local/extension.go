@@ -32,21 +32,32 @@ func (r Runner) Extension(b *extension.Bundle, name string) engine.Handler {
 		if len(argv) == 0 {
 			return result, engine.InvalidInput(errors.New("unknown extension handler"))
 		}
-		if r.ContainerOnly || engine.Placement(ctx).Environment != nil {
+		if r.ContainerOnly {
 			return result, engine.InvalidInput(errors.New("extension requires host execution"))
+		}
+		e, err := r.prepare(ctx, name, nil)
+		if err != nil {
+			return result, engine.InvalidInput(err)
 		}
 		if !utf8.Valid(input) || !json.Valid(input) {
 			return result, engine.InvalidInput(errors.New("extension input must be one UTF-8 JSON value"))
 		}
 
 		setup := time.Now()
-		dir, err := (executor{Runner: r}).materialize(ctx, nil)
+		dir, err := e.materialize(ctx, nil)
 		if err != nil {
 			return result, errors.New("cannot create extension workspace")
 		}
 		result.Usage = &resource.Usage{}
-		defer func() {
+		var files *credentialFiles
+		defer func(parent context.Context) {
 			start := time.Now()
+			if files != nil {
+				err = files.finish(parent, err)
+				if err != nil {
+					result.Output = nil
+				}
+			}
 			if cleanup := dir.close(); cleanup != nil {
 				failure := errors.New("cannot clean up extension workspace")
 				if err == nil {
@@ -56,7 +67,7 @@ func (r Runner) Extension(b *extension.Bundle, name string) engine.Handler {
 				}
 			}
 			result.Usage.CleanupUs += time.Since(start).Microseconds()
-		}()
+		}(ctx)
 		// HOME and TMPDIR must still resolve after chdir into the bundle.
 		if !filepath.IsAbs(dir.tmp) {
 			home, err := filepath.Abs(dir.tmp)
@@ -68,6 +79,16 @@ func (r Runner) Extension(b *extension.Bundle, name string) engine.Handler {
 		if err := b.Materialize(dir.work); err != nil {
 			return result, errors.New("cannot materialize extension bundle")
 		}
+		p := hostProcess{argv: argv}
+		if len(e.bindings) != 0 {
+			files, err = e.bind(ctx, dir)
+			if err != nil {
+				return result, err
+			}
+			ctx, p.env = files.session.Context(), files.env
+		} else {
+			p.stderr = &extensionStream{dst: r.streams(ctx).stderr, left: extensionStreamLimit}
+		}
 
 		// The handler is a validated public name and the key is hex or
 		// empty. Preserve the original JSON bytes, including large numbers.
@@ -77,14 +98,7 @@ func (r Runner) Extension(b *extension.Bundle, name string) engine.Handler {
 		child, cancel := context.WithCancel(ctx)
 		defer cancel()
 		stdout := &extensionStream{dst: &output, left: extensionStreamLimit, cancel: cancel}
-		p := hostProcess{
-			argv:  argv,
-			stdin: &request,
-			streams: streams{
-				stdout: stdout,
-				stderr: &extensionStream{dst: r.streams(ctx).stderr, left: extensionStreamLimit},
-			},
-		}
+		p.stdin, p.stdout = &request, stdout
 		result.Usage.SetupUs = time.Since(setup).Microseconds()
 		cmd, err := p.run(child, dir, result.Usage)
 		if cmd != nil && errors.Is(err, exec.ErrWaitDelay) {
@@ -99,6 +113,9 @@ func (r Runner) Extension(b *extension.Bundle, name string) engine.Handler {
 		}
 		if !utf8.Valid(output.Bytes()) || !json.Valid(output.Bytes()) {
 			return result, engine.InvalidResult(errors.New("extension stdout must be one UTF-8 JSON value"))
+		}
+		if files != nil && containsCredential(output.Bytes(), files.session.Values()) {
+			return result, engine.InvalidResult(errors.New("extension output contains a bound credential"))
 		}
 		result.Output = bytes.TrimSpace(output.Bytes())
 		return result, nil
