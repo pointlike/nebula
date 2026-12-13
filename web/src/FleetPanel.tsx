@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, lazy, onCleanup, onSettled, Show, Loading } from "solid-js"
 import { Tabs } from "./Tabs"
-import { ChevronRight, Cpu, RefreshCw } from "@lucide/solid"
+import { ChevronRight, Cpu, RefreshCw, Stethoscope } from "@lucide/solid"
 import { createAction, dateTime, request, size } from "./model"
 import { actions, type Action, type Agent, type AgentState, createFleet, type Diagnostics, type FleetAPI, labels } from "./fleet"
 import { Planner, RolloutProgress } from "./FleetPlan"
@@ -21,16 +21,18 @@ function Details(p: { agent: Agent; api: FleetAPI; inspect: (handler: string) =>
   const controls = (): Action[] => [
     a().manualDrain ? "undrain" : "drain", a().quarantined ? "release" : "quarantine", a().maintenance ? "exit" : "enter",
   ]
-  return <div class="fleet-detail">
+  return <div class="fleet-detail" role="group" aria-label={`Details for ${a().id}`}>
     <Show when={a().problem}><strong class="fleet-issue">{a().problem}</strong></Show>
     <Show when={a().connected != null}>
       <strong>Holds: {holds().join(", ") || "None"}</strong>
       <p role="status" class={!!a().blockers?.length ? "fleet-issue" : ""}>
         {a().blockers?.length ? `Maintenance blockers: ${a().blockers!.join(" · ")}` : "No maintenance blockers reported."}
       </p>
+      <p>Holds stop new placements. Wait for the maintenance state before stopping an agent.</p>
       <div class="fleet-bar">
         <For each={controls()}>{action =>
-          <button disabled={p.api.disabled() || needsClearance(action) && !!a().blockers?.length}
+          <button class={action === "quarantine" ? "cluster-danger" : ""}
+            disabled={p.api.disabled() || needsClearance(action) && !!a().blockers?.length}
             onClick={() => p.api.update(action, [a().id])}>{actions[action]}</button>
         }</For>
       </div>
@@ -139,9 +141,10 @@ function Inventory(p: {
         </Show>
         <button onClick={() => p.select(new Set())}>Clear</button>
         <select aria-label="Bulk action" onChange={e => setAction(e.currentTarget.value as Action)}>
-          <For each={Object.entries(actions)}>{([value, text]) => <option value={value}>{text}</option>}</For>
+          <For each={Object.entries(actions)}>{([value, text]) => <option value={value} selected={action() === value}>{text}</option>}</For>
         </select>
-        <button disabled={p.api.disabled() || needsClearance(action()) && !!blocked().length}
+        <button class={action() === "quarantine" ? "cluster-danger" : ""}
+          disabled={p.api.disabled() || needsClearance(action()) && !!blocked().length}
           onClick={() => p.api.update(action(), [...p.selected])}>Apply</button>
         <button onClick={p.plan}>Plan selected</button>
         <Show when={blocked().length}>
@@ -152,7 +155,9 @@ function Inventory(p: {
         </Show>
       </div>
     </Show>
-    <Show when={rows().length} fallback={<p class="fleet-pad">{p.agents.length ? "No matching agents." : "No agents recorded."}</p>}>
+    <Show when={rows().length} fallback={<p class="fleet-pad" role="status">{p.agents.length
+      ? "No matching agents. Try another ID, pool or label, or clear the health filter."
+      : p.api.error() ? "No registered agents to show." : "No agents recorded."}</p>}>
       <table class="fleet-table" aria-label="Agent inventory">
         <thead><tr>
           <th><PageCheckbox /></th>
@@ -164,17 +169,17 @@ function Inventory(p: {
           <For keyed={false} each={rows()}>{a => {
             const open = () => expanded() === a().id
             return <>
-              <tr class={open() ? "fleet-open" : ""}>
+              <tr class={open() ? "fleet-open" : ""} data-checked={p.selected.has(a().id) ? "" : undefined}>
                 <td><input type="checkbox" aria-label={`Select ${a().id}`} disabled={p.api.disabled()}
                   checked={p.selected.has(a().id)} onChange={e => toggle([a()], e.currentTarget.checked)} /></td>
                 <td>
-                  <button class="fleet-id" aria-expanded={open() ? "true" : "false"} onClick={() => expand(open() ? "" : a().id)}>
+                  <button class="fleet-id" title="Agent details and controls" aria-expanded={open() ? "true" : "false"} onClick={() => expand(open() ? "" : a().id)}>
                     <ChevronRight aria-hidden="true" />{a().id}
                   </button>
                   <p>{[a().pool, a().version].filter(Boolean).join(" · ")}</p>
                 </td>
                 <td>
-                  <small class={!!a().healthy ? "fleet-good" : a().healthy === false ? "fleet-bad" : ""}>{health(a())}</small>
+                  <small class={a().healthy ? "fleet-good" : a().healthy === false ? "fleet-bad" : ""}>{health(a())}</small>
                   <p class="fleet-state">{a().state || (a().draining ? "draining" : "accepting")}
                     <Show when={a().maintenance && a().blockers?.length}>{n => ` · ${n()} ${n() === 1 ? "blocker" : "blockers"}`}</Show>
                   </p>
@@ -199,6 +204,7 @@ function Inventory(p: {
 
 function Doctor() {
   const [data, setData] = createSignal<Diagnostics>()
+  const issues = createMemo(() => data()?.findings?.filter(f => f.level !== "ok").length ?? 0)
   const check = createAction()
   const controller = new AbortController()
   const run = () => check.run(async () => {
@@ -208,16 +214,22 @@ function Doctor() {
   onSettled(() => { void run() })
   onCleanup(() => controller.abort())
   return <div class="fleet-pad">
-    <div class="fleet-bar">
+    <div class="fleet-bar fleet-checks">
       <strong>Operational checks</strong>
+      <Show when={data()?.findings?.length}>
+        <small role="status" class={issues() ? "fleet-warning" : "fleet-good"}>
+          {issues() ? `${issues()} ${issues() === 1 ? "issue" : "issues"}` : "All passed"}
+        </small>
+      </Show>
       <button onClick={run} disabled={check.busy()}>{check.busy() ? "Checking…" : "Run again"}</button>
     </div>
     <Show when={check.error()}><div role="alert" class="error">{check.error()}</div></Show>
     <Show when={data()}>{result =>
       <For each={result().findings} fallback={<p>No findings.</p>}>{f => <div class="fleet-finding">
-        <small class={f.level === "ok" ? "fleet-good" : f.level === "error" ? "fleet-bad" : ""}>{f.level}</small>
-        <strong>{f.check}</strong> · {f.detail}
-        <Show when={f.remedy}><p>{f.remedy}</p></Show>
+        <small class={f.level === "ok" ? "fleet-good" : f.level === "error" ? "fleet-bad" : "fleet-warning"}>{f.level}</small>
+        <div><strong>{f.check}</strong> · {f.detail}
+          <Show when={f.remedy}><p><strong>Next step:</strong> {f.remedy}</p></Show>
+        </div>
       </div>}</For>
     }</Show>
   </div>
@@ -230,7 +242,7 @@ export default function FleetPanel(p: { registered: AgentState[] }) {
   const agents = createMemo<Agent[]>(() => api.view() ? api.view()!.agents || [] : p.registered)
   const pools = createMemo(() => [...new Set(agents().map(a => a.pool).filter(Boolean))].sort())
   const unhealthy = createMemo(() => agents().filter(a => a.healthy === false).length)
-  let extensionsTab!: HTMLButtonElement
+  let extensionsTab!: HTMLButtonElement, planTab!: HTMLButtonElement
   function inspect(handler: string) {
     setTab({ value: "extensions", handler })
     extensionsTab.focus()
@@ -241,8 +253,11 @@ export default function FleetPanel(p: { registered: AgentState[] }) {
     void api.refresh()
   }
   return <section class="fleet" aria-labelledby="agents-title">
-    <h2 id="agents-title">
-      <Cpu aria-hidden="true" /> Agents <small>{agents().length}</small>
+    <h2 id="agents-title" tabindex="-1">
+      <Cpu aria-hidden="true" /> Agents
+      <Show when={api.view() && agents().length}>
+        <small class={unhealthy() ? "" : "fleet-good"}>{agents().length - unhealthy()} of {agents().length} healthy</small>
+      </Show>
       <Show when={unhealthy()}><small class="fleet-bad">{unhealthy()} unhealthy</small></Show>
       <button class="fleet-refresh" aria-label="Refresh fleet" title="Refresh fleet" disabled={api.change.busy()}
         onClick={refresh}><RefreshCw aria-hidden="true" /></button>
@@ -252,17 +267,19 @@ export default function FleetPanel(p: { registered: AgentState[] }) {
     </div>}</Show>
     <Show when={api.change.error()}><div class="error" role="alert">{api.change.error()}</div></Show>
     <RolloutProgress api={api} />
-    <Tabs.Root class="fleet-panel" value={tab().value} onValueChange={e => { setTab({ value: e.value }); api.poll() }}>
+    <Tabs.Root class="sheet fleet-panel" value={tab().value} onValueChange={e => { setTab({ value: e.value }); api.poll() }}>
       <Tabs.List aria-label="Fleet tools">
         <Tabs.Trigger value="inventory">Inventory</Tabs.Trigger>
-        <Tabs.Trigger value="plan">Planner</Tabs.Trigger>
-        <Tabs.Trigger value="doctor">Doctor</Tabs.Trigger>
+        <Tabs.Trigger value="plan" ref={el => { planTab = el }}>Planner</Tabs.Trigger>
+        <Tabs.Trigger value="doctor"><Stethoscope aria-hidden="true" />Doctor</Tabs.Trigger>
         <Tabs.Trigger value="extensions" ref={el => { extensionsTab = el }}>Extensions</Tabs.Trigger>
         <Tabs.Trigger value="resources">Resources</Tabs.Trigger>
       </Tabs.List>
       <Tabs.Content value="inventory">
-        <Inventory agents={agents()} api={api} pools={pools()} selected={selected()} select={select}
-          plan={() => setTab({ value: "plan" })} inspect={inspect} />
+        <Show when={api.view() || api.error() || agents().length} fallback={<p role="status" class="fleet-pad">Loading agents…</p>}>
+          <Inventory agents={agents()} api={api} pools={pools()} selected={selected()} select={select}
+            plan={() => { setTab({ value: "plan" }); planTab.focus() }} inspect={inspect} />
+        </Show>
       </Tabs.Content>
       <Tabs.Content value="plan">
         <Planner api={api} pools={pools()} selected={selected()} clear={() => select(new Set())} />

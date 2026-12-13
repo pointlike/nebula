@@ -1,25 +1,64 @@
-.access .access-user, .access-actions, .token-secret div {
-  display: flex; align-items: center; gap: 12px; font-size: 13px;
+.access .access-user, .access-actions, .token-secret div, .access .subnav > div {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 13px;
 }
-.access .access-user { flex-wrap: wrap }
+.access h2 { flex-wrap: wrap }
+.access-user small { color: var(--accent); background: var(--tint) }
 .access-user svg { width: 15px }
-.access-actions { justify-content: flex-end; white-space: nowrap }
-.access-actions + .access-actions { margin-top: 8px }
-.access-actions button { color: var(--accent) }
-.access :is(p, form, .token-secret) + .sheet, .access form + .error { margin-top: 16px }
+.access .subnav { flex-wrap: wrap; gap: 0 20px }
+.access .subnav > div { gap: 0 20px }
+.access .subnav > div + div::before { content: ""; height: 18px; border-left: 1px solid var(--edge) }
+.access :is(p, form, .token-secret) + .sheet, .access form + :is(p,.error) { margin-top: 14px }
 .access > .error { position: sticky; top: 0; z-index: 1 }
 .access .report-tools h2 { margin: 0 }
 .access .access-bar { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap }
 .access form.access-bar label { flex: 1 1 168px; min-width: 0 }
-.access .access-bar button { min-height: 39px }
-.access td { white-space: normal; min-width: 92px }
-.access td:first-child { width: 23% }
-.access td:has(time), .access td:has(code) { min-width: 150px }
+.access input::placeholder { color: var(--mute); opacity: 1 }
+.access .access-bar button { min-height: 38px }
+.access .access-check { display: grid; gap: 14px; font-size: 13px }
+.access-check label { display: grid; gap: 7px; grid-template-columns: minmax(0,1fr); font-weight: 520 }
+.access-check [role=status] { border-top: 1px solid var(--edge); padding-top: 14px; line-height: 1.6 }
+.access-check p { margin-top: 4px }
+
+.access table { text-align: left }
+.access td { white-space: normal }
+.access table td:first-child { width: 23% }
+.access table :is(td,th):last-child { text-align: right }
+.access td code { font-size: 12px }
+.access td button:not(.icon) { min-height: 30px }
+.access td button:not(.icon):enabled:hover { text-decoration: underline }
+.access-actions { justify-content: flex-end }
+.access-actions button { color: var(--accent) }
+.access-actions + .access-actions { margin-top: 5px }
+.access .access-good { color: var(--green-ink); background: var(--green-bg) }
+.access .access-danger { color: var(--red) }
 .access .token-secret { background: var(--tint); border-color: var(--ring) }
 .token-secret p { margin: 5px 0 12px }
-.token-secret code { flex: 1; user-select: all; line-height: 1.6 }
-@container (max-width: 560px) {
-  .access .subnav { flex-wrap: wrap; gap: 0 17px }
+.token-secret code { flex: 1; user-select: all; line-height: 1.6; min-width: 0 }
+.token-secret .icon { color: var(--accent); background: var(--paper); width: 36px; height: 36px }
+
+@container (max-width: 700px) {
+  .access .subnav > div { width: 100%; gap: 0 16px }
+  .access .subnav > div + div::before { content: none }
   .access .subnav a { padding-block: 10px }
+  .access :is(table,tbody) { display: block }
+  .access thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  .access tbody tr { display: grid; gap: 7px; grid-template-columns: minmax(0,1fr); padding: 14px; background: var(--paper) }
+  .access tr + tr { border-top: 1px solid var(--edge) }
+  .access tr:hover { background: var(--side) }
+  .access table tr td, .access table tr td:first-child, .access table tr td:last-child {
+    min-width: 0; max-width: none; width: auto; position: static; text-align: left;
+    border: 0; padding: 0; box-shadow: none; background: transparent;
+  }
+  .access table tr td[data-label] { position: relative; padding-left: 35% }
+  .access td[data-label]::before { content: attr(data-label); position: absolute; left: 0; width: 32%; color: var(--mute); font-size: 12px }
+  .access-actions { justify-content: start; gap: 6px 18px }
+  .access td button:not(.icon) { min-height: 36px }
+}
+@container (max-width: 560px) {
   .access form.access-bar label { flex-basis: 100% }
+  .token-secret code { flex-basis: 100% }
+}
+@container (max-width: 330px) {
+  .access .subnav > div { gap: 0 10px }
+  .access .subnav a { font-size: 12px }
 }

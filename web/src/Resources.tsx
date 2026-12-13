@@ -6,7 +6,7 @@ import { post } from "./catalog"
 import type { RemovalImpact } from "./fleet"
 import { Impact } from "./FleetImpact"
 import { FleetPager, pageSize } from "./FleetPager"
-import { request } from "./model"
+import { CopyButton, request } from "./model"
 import "./resources.css"
 
 type Provider = { name: string; extension: string; provider: string; version: string; digest: string }
@@ -41,6 +41,7 @@ function List<T>(p: {
 
 function Inspector(p: { binding: Binding }) {
   const { name, type, digest } = p.binding
+  const scope = `${type ? "resource:" : "secret:"}${name}`
   const available = p.binding.available || []
   const [selected, select] = createSignal(new Set<string>())
   const [plan, setPlan] = createSignal<{ agents?: string[]; since?: string }>()
@@ -68,7 +69,7 @@ function Inspector(p: { binding: Binding }) {
     setPlan({ agents: selected().size ? [...selected()] : undefined, since: since || undefined })
   }
   return <div class="extension-inspector fleet-pad">
-    <strong>Access scope · <code>{type ? "resource:" : "secret:"}{name}</code></strong>
+    <div class="fleet-bar"><strong>Access scope · <code>{scope}</code></strong><CopyButton what="access scope" value={scope} /></div>
     <p>Digest <code>{digest}</code></p>
     <Show when={available.length}>
       <fieldset class="binding-agents" disabled={impact.loading || stale()} aria-label="Limit preview to selected agents">
@@ -119,7 +120,8 @@ export default function Resources() {
           const count = b.available?.length || 0
           const open = () => expanded() === b.name
           return <>
-            <button class="extension-handler" aria-expanded={open() ? "true" : "false"} onClick={() => expand(open() ? "" : b.name)}>
+            <button class="extension-handler" title="Inspect access scope and preview removal"
+              aria-expanded={open() ? "true" : "false"} onClick={() => expand(open() ? "" : b.name)}>
               <ChevronRight aria-hidden="true" />
               <strong>{b.name}</strong>
               <span>{b.type || "Direct secret"}{b.provider && ` · ${b.provider}`}</span>

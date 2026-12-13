@@ -17,7 +17,8 @@ type Snapshot = {
 }
 
 function Bytes(p: { value: number }) {
-  return <data value={p.value} title={`${p.value.toLocaleString()} bytes`}>{size(p.value)}</data>
+  const exact = () => `${p.value.toLocaleString()} bytes`
+  return <data value={p.value} title={exact()} aria-label={exact()}>{size(p.value)}</data>
 }
 
 function DiskUsage(p: { data: Snapshot }) {
@@ -29,7 +30,7 @@ function DiskUsage(p: { data: Snapshot }) {
     { name: "Database file", bytes: databaseBytes, color: "var(--accent)", hint: `${size(freeBytes)} reusable inside the file` },
     { name: "WAL file", bytes: walBytes, color: "var(--blue)", hint: "Write-ahead log" },
   ]
-  const store = p.data.categories.filter(c => ["Artifacts", "Cache", "Temporary"].includes(c.name))
+  const store = (p.data.categories || []).filter(c => ["Artifacts", "Cache", "Temporary"].includes(c.name))
   if (store.length) files.push({
     name: "Artifact store", bytes: store.reduce((sum, c) => sum + c.bytes, 0), color: "var(--green)",
     hint: `${size(store.reduce((sum, c) => sum + c.reclaimable, 0))} reclaimable`,
@@ -80,7 +81,8 @@ function Breakdown(p: { data: Snapshot }) {
     <div class="storage-grid">
       <section>
         <h2><Layers3 />Usage by category</h2>
-        <DataTable label="Usage by category" columns={["Category", "Size", "Reclaimable"]} rows={categories}>{row => <>
+        <DataTable label="Usage by category" columns={["Category", "Size", "Reclaimable"]} rows={categories}
+          empty="No storage categories reported.">{row => <>
           <td>{row.name}</td>
           <td><Bytes value={row.bytes} /></td>
           <td><div class="storage-reclaim">
@@ -88,7 +90,7 @@ function Breakdown(p: { data: Snapshot }) {
             <Bytes value={row.reclaimable} />
           </div></td>
         </>}</DataTable>
-        <p class="hint">Database categories show logical payload. Reclaimable bytes are part of each size.
+        <p class="hint">Each bar shows the reclaimable share of that category. Database categories show logical payload.
           Removing records can free pages for reuse without shrinking the database file.</p>
       </section>
       <RetentionSummary policy={p.data.retention} pins={p.data.pins} />

@@ -52,7 +52,7 @@ export function RolloutProgress(p: { api: FleetAPI }) {
       <Show when={active(r())}>
         <div class="fleet-bar">
           <button class="primary" disabled={p.api.disabled() || !canAdvance()} onClick={() => command("advance")}>Advance</button>
-          <button disabled={p.api.disabled()} onClick={() => command("abort")}>Abort rollout</button>
+          <button class="cluster-danger" disabled={p.api.disabled()} onClick={() => command("abort")}>Abort rollout</button>
         </div>
       </Show>
     </section>
@@ -162,9 +162,10 @@ export function Planner(p: { api: FleetAPI; pools: string[]; selected: Set<strin
   }
   return <div class="fleet-pad">
     <form onSubmit={submit} onInput={() => setPreview(undefined)}>
+      <p>Preview maintenance or an upgrade in batches. A preview makes no changes to agents.</p>
       <Show when={p.selected.size}>
         <div class="fleet-bar">
-          <details><summary>{p.selected.size} selected agents</summary><p>{[...p.selected].join(", ")}</p></details>
+          <details><summary>{p.selected.size} selected {p.selected.size === 1 ? "agent" : "agents"}</summary><p>{[...p.selected].join(", ")}</p></details>
           <button type="button" disabled={study.busy() || p.api.change.busy()} onClick={p.clear}>Clear selection</button>
         </div>
       </Show>

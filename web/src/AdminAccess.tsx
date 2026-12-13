@@ -59,21 +59,22 @@ function Accounts(p: Editor) {
       <form class="sheet access-bar" onSubmit={e => p.save("password", { name, ...fields(e) })}>
         <label>New password for {name}
           <input name="password" type="password" required autocomplete="new-password" ref={el => queueMicrotask(() => el.focus())} />
-          <span class="hint">Changing the password revokes all tokens and sessions for this account.</span>
+          <span class="hint access-danger">Changing the password revokes all tokens and sessions for this account.</span>
         </label>
         <button type="button" onClick={() => setReset("")}>Cancel</button>
         <button type="submit" class="primary" disabled={p.busy}>Set password</button>
       </form>
     }</Show>
-    <DataTable rows={p.state.accounts} columns={["Account", "Identity", "Status", ""]} empty="No accounts yet.">{a => <>
+    <DataTable label="Accounts" rows={p.state.accounts} columns={["Account", "Identity", "Status", "Actions"]} empty="No accounts yet.">{a => <>
       <td>{a.name}</td>
-      <td>{a.issuer ? <>{a.issuer}<p>Subject: {a.subject}</p></> : a.name.startsWith("service:") ? "Service" : "Local"}</td>
-      <td>{a.disabled ? "Disabled" : "Enabled"}</td>
+      <td data-label="Identity">{a.issuer ? <>{a.issuer}<p>Subject: {a.subject}</p></> : a.name.startsWith("service:") ? "Service" : "Local"}</td>
+      <td data-label="Status"><small class={a.disabled ? "" : "access-good"}>{a.disabled ? "Disabled" : "Enabled"}</small></td>
       <td><div class="access-actions">
         <Show when={a.name.startsWith("user:")}>
-          <button disabled={p.busy} onClick={() => setReset(a.name)}>Set password</button>
+          <button aria-label={`Set password for ${a.name}`} disabled={p.busy} onClick={() => setReset(a.name)}>Set password</button>
         </Show>
-        <button disabled={p.busy} onClick={() => toggle(a)}>{a.disabled ? "Enable" : "Disable"}</button>
+        <button class={a.disabled ? "" : "access-danger"} aria-label={`${a.disabled ? "Enable" : "Disable"} ${a.name}`}
+          disabled={p.busy} onClick={() => toggle(a)}>{a.disabled ? "Enable" : "Disable"}</button>
       </div></td>
     </>}</DataTable>
   </>
@@ -102,11 +103,11 @@ function Teams(p: Editor) {
         <button type="submit" class="primary" disabled={p.busy}>Add member</button>
       </form>
     </Show>
-    <DataTable rows={p.state.teams || []} columns={["Team", "Members"]} empty="No teams yet.">{team => <>
-      <td>{team}</td><td>
+    <DataTable label="Teams" rows={p.state.teams || []} columns={["Team", "Members"]} empty="No teams yet.">{team => <>
+      <td>{team}</td><td data-label="Members">
         <For each={p.state.members?.filter(m => m.team === team)} fallback="No members">{m =>
           <div class="access-actions">{m.name}
-            <button disabled={p.busy} onClick={() => p.save("remove", m)}>Remove</button>
+            <button class="access-danger" aria-label={`Remove ${m.name} from ${team}`} disabled={p.busy} onClick={() => p.save("remove", m)}>Remove</button>
           </div>
         }</For>
       </td>
@@ -129,11 +130,11 @@ function CheckAccess(p: Props) {
   const [name, setName] = createSignal("")
   const [scope, setScope] = createSignal("")
   const check = createQuery(
-    () => name() && scope() && new URLSearchParams({ name: name(), scope: scope() }),
+    () => !!name() && !!scope() && new URLSearchParams({ name: name(), scope: scope() }),
     q => request<Check>(`/api/access/effective?${q}`))
   return <>
     <h2><Users />Check effective access</h2>
-    <section class="sheet">
+    <section class="sheet access-check">
       <div class="form-pair">
         <label>Account<select onChange={e => setName(e.currentTarget.value)}>
           <option value="">Choose an account</option>
@@ -145,14 +146,15 @@ function CheckAccess(p: Props) {
           <For each={p.catalog?.pipelines}>{pipe => <option>{key(pipe)}</option>}</For>
         </select></label>
       </div>
-      <Show when={check.error}><div class="error" role="alert">{check.error?.message}</div></Show>
-      <Show when={!check.loading && !check.error && check.data}>{result => <>
+      <Show when={check.loading}><p role="status">Checking access…</p></Show>
+      <Show when={check.error}><div class="error" role="alert">{check.error?.message} <button onClick={() => check.refetch()}>Retry</button></div></Show>
+      <Show when={!check.loading && !check.error && check.data}>{result => <div role="status">
+        <strong class={result().reason ? "access-danger" : ""}>{result().reason || `Permitted agents: ${result().agents.join(", ")}`}</strong>
         <p>Teams: {result().teams.join(", ") || "None"}</p>
         <p>Pipeline actions: {result().actions.join(", ") || "None"}</p>
         <p>Run as <strong>{result().runAs}</strong> · Revision {short(result().revision)}</p>
-        <p>{result().reason || `Permitted agents: ${result().agents.join(", ")}`}</p>
-        <p>Placement also depends on step requirements and available capacity.</p>
-      </>}</Show>
+        <p class="hint">Placement also depends on step requirements and available capacity.</p>
+      </div>}</Show>
     </section>
   </>
 }
@@ -180,20 +182,24 @@ function Grants(p: Editor) {
         <optgroup label="Agents, pools & bindings"><For each={agentRoles}>{r => <option>{r}</option>}</For></optgroup>
       </select></label>
       <label>Scope
-        <Show when={role() !== "admin"} fallback={<input name="scope" value="*" readonly />}>
+        <Show when={role() !== "admin"} fallback={<input name="scope" value="*" readonly aria-describedby="admin-scope" />}>
           <input name="scope" list="grant-scopes" required aria-describedby={role() === "use" ? "use-scope" : undefined}
             placeholder={agent() ? "pool:gpu or agent:gpu-01" : "*, project or project/pipeline"} />
           <datalist id="grant-scopes"><For each={choices()}>{s => <option value={s} />}</For></datalist>
         </Show>
       </label>
-      <button class="primary" type="submit" disabled={p.busy}>Grant access</button>
+      <button class="primary" type="submit" disabled={p.busy}>{role() === "admin" ? "Grant admin access" : "Grant access"}</button>
     </form>
+    <Show when={role() === "admin"}>
+      <p class="access-danger" id="admin-scope">The admin role gives full control of this instance, including accounts and credentials.</p>
+    </Show>
     <Show when={role() === "use"}>
       <p class="hint" id="use-scope">For a binding, enter <code>secret:NAME</code> or <code>resource:NAME</code> as the scope.</p>
     </Show>
-    <DataTable rows={p.state.grants || []} columns={["Subject", "Role", "Scope", ""]} empty="No grants yet.">{g =>
-      <><td>{g.subject}</td><td>{g.role}</td><td><code>{g.scope}</code></td>
-        <td><button class="link" disabled={p.busy} onClick={() => revoke(g)}>Revoke</button></td></>
+    <DataTable label="Grants" rows={p.state.grants || []} columns={["Subject", "Role", "Scope", "Action"]} empty="No grants yet.">{g =>
+      <><td>{g.subject}</td><td data-label="Role">{g.role}</td><td data-label="Scope"><code>{g.scope}</code></td>
+        <td><button class="access-danger" aria-label={`Revoke ${g.role} on ${g.scope} from ${g.subject}`}
+          disabled={p.busy} onClick={() => revoke(g)}>Revoke</button></td></>
     }</DataTable>
     <CheckAccess {...p} />
   </>
@@ -269,14 +275,15 @@ function Boundaries(p: Editor) {
         </>
       }}</Show>
     </form>
-    <DataTable rows={p.state.boundaries || []} columns={["Scope", "Pools", "Agents", "Run as", "Revision", ""]} empty="No execution boundaries.">{b => <>
-      <td>{b.scope}</td><td>{b.pools?.join(", ") || "Any"}</td><td>{b.agents?.join(", ") || "Any"}</td><td>{b.runAs || "Caller"}</td>
-      <td><Show when={b.revision} fallback="—">{rev =>
+    <DataTable label="Execution boundaries" rows={p.state.boundaries || []} columns={["Scope", "Pools", "Agents", "Run as", "Revision", "Actions"]} empty="No execution boundaries.">{b => <>
+      <td>{b.scope}</td><td data-label="Pools">{b.pools?.join(", ") || "Any"}</td><td data-label="Agents">{b.agents?.join(", ") || "Any"}</td>
+      <td data-label="Run as">{b.runAs || "Caller"}</td>
+      <td data-label="Revision"><Show when={b.revision} fallback="—">{rev =>
         <span class="hash" title={rev()}>{short(rev())}<CopyButton what="revision" value={rev()} /></span>
       }</Show></td>
       <td><div class="access-actions">
-        <button onClick={() => { setScope(b.scope); input.focus() }}>Edit</button>
-        <button disabled={p.busy} onClick={() => {
+        <button aria-label={`Edit boundary for ${b.scope}`} onClick={() => { setScope(b.scope); input.focus() }}>Edit</button>
+        <button class="access-danger" aria-label={`Clear boundary for ${b.scope}`} disabled={p.busy} onClick={() => {
           if (confirm(`Clear the boundary for ${b.scope}?`)) p.save("clear-boundary", { scope: b.scope })
         }}>Clear</button>
       </div></td>

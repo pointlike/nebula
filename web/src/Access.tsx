@@ -1,6 +1,6 @@
 import { createQuery } from "./query"
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { Cpu, KeyRound, LogOut, RefreshCw, ShieldCheck, Workflow } from "@lucide/solid"
+import { Cpu, History, KeyRound, LogOut, RefreshCw, ShieldCheck, Workflow } from "@lucide/solid"
 import { AdminAccess, type AccessState, type Agent, type Token } from "./AdminAccess"
 import { href, key, post, type Catalog } from "./catalog"
 import { DataTable } from "./InsightUI"
@@ -18,14 +18,16 @@ function Effective(p: Props) {
   return <>
     <h2><ShieldCheck />Effective grants</h2>
     <p>Teams: {p.me.teams?.join(", ") || "None"}</p>
-    <DataTable rows={p.me.grants || []} columns={["Granted to", "Role", "Scope"]} empty="No direct or team grants.">{g =>
-      <><td>{g.subject}</td><td>{g.role}</td><td><code>{g.scope}</code></td></>
+    <DataTable label="Effective grants" rows={p.me.grants || []} columns={["Granted to", "Role", "Scope"]} empty="No direct or team grants.">{g =>
+      <><td>{g.subject}</td><td data-label="Role">{g.role}</td><td data-label="Scope"><code>{g.scope}</code></td></>
     }</DataTable>
     <h2><Workflow />Pipeline access</h2>
-    <DataTable rows={p.catalog?.pipelines || []} columns={["Pipeline", "Effective actions", "Launch"]} empty="No visible pipelines.">{pipe =>
+    <DataTable label="Pipeline access" rows={p.catalog?.pipelines || []} columns={["Pipeline", "Effective actions", "Launch"]}
+      empty={p.catalog ? "No visible pipelines." : "Pipeline access unavailable."}>{pipe =>
       <><td><a class="link" href={href(pipe)}>{key(pipe)}</a></td>
-        <td>{p.catalog?.permissions?.[key(pipe)]?.join(", ") || "—"}</td>
-        <td>{pipe.state !== "active" ? label(pipe.state) : p.me.admin || pipe.allowRun ? "Allowed" : "Unavailable"}</td></>
+        <td data-label="Actions">{p.catalog?.permissions?.[key(pipe)]?.join(", ") || "—"}</td>
+        <td data-label="Launch">{pipe.state !== "active" ? label(pipe.state) : p.me.admin || pipe.allowRun
+          ? <small class="access-good">Allowed</small> : "Unavailable"}</td></>
     }</DataTable>
   </>
 }
@@ -65,23 +67,24 @@ function Tokens(p: { rows: Token[]; admin?: AccessState; refresh: () => void }) 
           </select></label>
         }</Show>
         <label>Token label<input name="label" placeholder="CLI on laptop" required /></label>
-        <label>Lifetime<input name="ttl" value="720h" required title="Duration from 1s to 8760h" /></label>
+        <label><span>Lifetime <span class="hint">1s to 8760h</span></span><input name="ttl" value="720h" required /></label>
         <button class="primary" type="submit" disabled={action.busy()}>Issue token</button>
       </form>
     }>{result =>
-      <section class="sheet token-secret" role="status">
-        <strong>Token for {result().token.name}</strong>
-        <p>Copy this secret now. You won’t be able to view it again.</p>
+      <section class="sheet token-secret" aria-labelledby="issued-token">
+        <strong id="issued-token" tabindex="-1" ref={el => queueMicrotask(() => el.focus())}>Token for {result().token.name}</strong>
+        <p role="status">Copy this secret now. You won’t be able to view it again.</p>
         <div><code>{result().secret}</code><CopyButton what="token" value={result().secret} />
-          <button class="link" onClick={() => setIssued(undefined)}>Done</button></div>
+          <button class="primary" onClick={() => setIssued(undefined)}>Done</button></div>
       </section>
     }</Show>
     <Show when={action.error()}><div role="alert" class="error">{action.error()}</div></Show>
     <h2>Active tokens and sessions</h2>
-    <DataTable rows={p.rows} columns={["Label", "Owner", "ID", "Expires", ""]} empty="No active credentials.">{t =>
-      <><td>{t.label || "—"} {t.session && <small>Session</small>}</td><td>{t.name}</td>
-        <td><code>{t.id}</code></td><td><time>{dateTime(t.expires)}</time></td>
-        <td><button class="link" disabled={action.busy()} onClick={() => revoke(t)}>Revoke</button></td></>
+    <DataTable label="Active tokens and sessions" rows={p.rows} columns={["Label", "Owner", "ID", "Expires", "Action"]} empty="No active credentials.">{t =>
+      <><td>{t.label || "—"} <small>{t.session ? "Session" : "Token"}</small></td><td data-label="Owner">{t.name}</td>
+        <td data-label="ID"><code>{t.id}</code></td><td data-label="Expires"><time>{dateTime(t.expires)}</time></td>
+        <td><button class="access-danger" aria-label={`Revoke ${t.session ? "session" : "token"} ${t.id} for ${t.name}`}
+          disabled={action.busy()} onClick={() => revoke(t)}>Revoke</button></td></>
     }</DataTable>
   </>
 }
@@ -98,16 +101,17 @@ function Agents() {
   return <>
     <div class="report-tools">
       <h2><Cpu />Agents and pools</h2>
-      <button class="icon" title="Refresh agents" onClick={() => agents.refetch()} disabled={agents.loading}><RefreshCw /></button>
+      <button class="icon" title="Refresh agents" aria-label="Refresh agents" onClick={() => agents.refetch()} disabled={agents.loading}><RefreshCw /></button>
     </div>
     <Show when={action.error() || agents.error}><div class="error" role="alert">{action.error() || agents.error?.message}</div></Show>
+    <Show when={agents.loading}><p role="status">Loading agents…</p></Show>
     <Show when={!agents.error && agents.data}>{rows =>
-      <DataTable rows={rows()} columns={["Agent", "Pool", "Status", "Your access", "Admission"]} empty="No visible agents.">{a =>
-        <><td>{a.id}</td><td>{a.pool || "—"}</td>
-          <td>{a.disabled ? "Disabled" : a.online ? "Online" : "Offline"}{a.draining && " · Draining"}</td>
-          <td>{["view", a.canUse && "use", a.canManage && "manage"].filter(Boolean).join(", ")}</td>
-          <td><Show when={a.canManage && a.online && !a.disabled} fallback="—">
-            <button class="link" disabled={action.busy()} onClick={() => toggle(a)}>{a.draining ? "Resume" : "Drain"}</button>
+      <DataTable label="Agents and pools" rows={rows()} columns={["Agent", "Pool", "Status", "Your access", "Admission"]} empty="No visible agents.">{a =>
+        <><td>{a.id}</td><td data-label="Pool">{a.pool || "—"}</td>
+          <td data-label="Status"><small class={a.online && !a.disabled ? "access-good" : ""}>{a.disabled ? "Disabled" : a.online ? "Online" : "Offline"}</small>{a.draining && " · Draining"}</td>
+          <td data-label="Your access">{["view", a.canUse && "use", a.canManage && "manage"].filter(Boolean).join(", ")}</td>
+          <td data-label="Admission"><Show when={a.canManage && a.online && !a.disabled} fallback="—">
+            <button class="link" aria-label={`${a.draining ? "Resume" : "Drain"} ${a.id}`} disabled={action.busy()} onClick={() => toggle(a)}>{a.draining ? "Resume" : "Drain"}</button>
           </Show></td></>
       }</DataTable>
     }</Show>
@@ -122,6 +126,7 @@ function Audit() {
     return request<Event[]>(`/api/audit?${params}`)
   })
   return <>
+    <h2><History />Audit history</h2>
     <form class="sheet access-bar" onSubmit={e => {
       e.preventDefault()
       setPage({ q: String(new FormData(e.currentTarget).get("q")).trim(), cursors: [] })
@@ -129,11 +134,13 @@ function Audit() {
       <label>Search audit history<input type="search" name="q" placeholder="Actor, action, target or result" /></label>
       <button type="submit" class="primary">Search</button>
     </form>
+    <Show when={events.loading}><p role="status">Loading audit history…</p></Show>
     <Show when={events.error}><div role="alert" class="error">{events.error?.message} <button onClick={() => events.refetch()}>Retry</button></div></Show>
     <Show when={!events.error && !events.loading && events.data}>{rows => <>
-      <DataTable rows={rows()} limit={100} columns={["Time", "Actor", "Action", "Target", "Result"]} empty="No matching events.">{event =>
-        <><td><time title={`Event ${event.id}`}>{dateTime(event.at)}</time></td><td>{event.actor}</td>
-          <td>{event.action}</td><td>{event.target}</td><td>{event.result}</td></>
+      <DataTable label="Audit history" rows={rows()} limit={100} columns={["Time", "Actor", "Action", "Target", "Result"]} empty="No matching events.">{event =>
+        <><td><time title={`Event ${event.id}`}>{dateTime(event.at)}</time></td><td data-label="Actor">{event.actor}</td>
+          <td data-label="Action">{event.action}</td><td data-label="Target">{event.target || "—"}</td>
+          <td data-label="Result"><small class={event.result === "ok" || event.result === "accepted" ? "access-good" : ""}>{event.result}</small></td></>
       }</DataTable>
       <Show when={page().cursors.length || rows().length === 100}>
         <div class="history-pager">
@@ -154,8 +161,10 @@ export default function Access(p: Props) {
   const manage = () => p.me.admin && p.me.managed
   const personal = () => p.me.managed && !p.me.name.startsWith("system:")
   const allTokens = () => manage() && (query().has("all") || !personal())
-  const pages = () => ["me", ...(personal() || manage() ? ["tokens"] : []), "agents",
-    ...(manage() ? adminPages : []), ...(p.me.admin ? ["audit"] : [])]
+  const groups = () => [
+    { name: "Personal", pages: ["me", ...(personal() || manage() ? ["tokens"] : []), "agents"] },
+    { name: "Administration", pages: [...(manage() ? adminPages : []), ...(p.me.admin ? ["audit"] : [])] },
+  ].filter(group => group.pages.length)
   const state = createQuery(
     () => manage() && (adminPages.includes(page()) || page() === "tokens" && allTokens()),
     () => request<AccessState>("/api/access"))
@@ -176,14 +185,17 @@ export default function Access(p: Props) {
         <Show when={p.me.session}><button class="link" disabled={action.busy()} onClick={signOut}><LogOut />Sign out</button></Show>
       </div>
     </div>
-    <div class="subnav">
-      <For each={pages()}>{item =>
-        <a aria-current={page() === item ? "page" : undefined} href={item === "me" ? "#@access" : `#@access/${item}`}>
-          {item === "me" ? "My access" : label(item)}
-        </a>
-      }</For>
+    <div class="subnav" role="navigation" aria-label="Access">
+      <For each={groups()}>{group => <div role="group" aria-label={group.name}>
+        <For each={group.pages}>{item =>
+          <a aria-current={page() === item ? "page" : undefined} href={item === "me" ? "#@access" : `#@access/${item}`}>
+            {item === "me" ? "My access" : label(item)}
+          </a>
+        }</For>
+      </div>}</For>
     </div>
     <Show when={action.error()}><div role="alert" class="error">{action.error()}</div></Show>
+    <Show when={state.loading || own.loading}><p role="status">Loading access…</p></Show>
     <Show when={state.error || own.error}>{error =>
       <div role="alert" class="error">{error().message} <button onClick={() => state.error ? state.refetch() : own.refetch()}>Retry</button></div>
     }</Show>

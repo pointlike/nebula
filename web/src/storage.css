@@ -1,14 +1,20 @@
 .storage .report-tools { margin: 0 0 20px }
-.storage .storage-note { display: flex; align-items: center; gap: 8px; margin: 0 0 14px }
+.storage .storage-note {
+  display: flex; align-items: start; gap: 8px; margin: 0 0 14px;
+  background: var(--canvas); border: 1px solid var(--edge); border-radius: var(--radius); padding: 12px 14px;
+}
 .storage-note svg { flex: none; width: 16px; height: 16px; color: var(--accent) }
 .disk-heading, .disk-usage dt, .storage-rules dt { display: flex; align-items: center; gap: 8px }
 .disk-heading { gap: 6px 14px; flex-wrap: wrap }
 .disk-heading p:first-of-type { margin-right: auto }
-.disk-heading h2 { margin: 0; font-size: 19px; gap: 6px }
+.storage .disk-heading h2 { margin: 0; font-size: 19px; gap: 6px }
 .disk-heading h2 svg { margin-right: 4px; width: 20px; height: 20px }
-.disk-bar { display: flex; height: 12px; border-radius: 5px; background: var(--hover); overflow: hidden; margin: 18px 0 }
+.storage .disk-heading p:last-child { color: var(--mute); font-size: 12px }
+.storage .disk-heading time { color: inherit; font-size: inherit }
+.disk-bar { display: flex; height: 12px; border-radius: var(--radius); background: var(--hover); overflow: hidden; margin: 18px 0 }
 .disk-usage dl { display: flex; padding: 0; gap: 16px }
-.disk-usage dl > div { flex: 1 }
+.disk-usage dl > div { flex: 1; min-width: 0 }
+.disk-usage dl > div + div { border-left: 1px solid var(--edge); padding-left: 18px }
 .storage dt { font-weight: 500; color: var(--secondary); font-size: 13px }
 .disk-usage dt i { width: 9px; height: 9px; border-radius: 3px }
 .disk-usage dd:first-of-type { font-size: clamp(18px, 2.2cqw, 23px); font-weight: 620; letter-spacing: -.5px; margin-bottom: 4px }
@@ -34,10 +40,11 @@
 @container (max-width: 510px) {
   .disk-usage dl { flex-direction: column; gap: 12px }
   .disk-usage dl > div { display: grid; grid-template-columns: 1fr auto; align-items: center }
+  .disk-usage dl > div + div { border: 0; border-top: 1px solid var(--edge); padding: 12px 0 0 }
   .disk-usage dd.hint { grid-column: 1/-1 }
   .storage .storage-rules { grid-template-columns: minmax(0, 1fr); gap: 15px }
   .storage table :is(th,td) { padding: 10px 8px; font-size: 12px }
   .storage-grid td:last-child { width: auto }
-  .storage-reclaim { display: block }
-  .storage-reclaim span { display: none }
+  .storage-reclaim { grid-template-columns: 1fr; gap: 4px }
+  .storage-reclaim span { grid-row: 2 }
 }

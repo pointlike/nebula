@@ -132,7 +132,8 @@ function Handlers(p: { data: ExtensionInfo[]; handler?: string }) {
         const available = info.providers?.reduce((n, a) => n + Number(a.state === "available"), 0) || 0
         const open = () => expanded() === info.handler
         return <>
-          <button class="extension-handler" aria-expanded={open() ? "true" : "false"} onClick={() => expand(open() ? undefined : info.handler)}>
+          <button class="extension-handler" title="Inspect providers and preview removal"
+            aria-expanded={open() ? "true" : "false"} onClick={() => expand(open() ? undefined : info.handler)}>
             <ChevronRight aria-hidden="true" />
             <strong>{info.handler}</strong>
             <span>{info.expected ? `${info.expected.name} · ${info.expected.version}` : "No grant"}</span>
