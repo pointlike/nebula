@@ -332,12 +332,10 @@ func (s *execution) authorize(ctx context.Context, batch []proposal) error {
 			return s.reject(ctx, err)
 		}
 		p.lease.Accepted()
-		e.Authorizations[i] = Authorization{id, s.trace.Nodes[id-1].Attempts, p.lease.Agent}
-		if s.store == nil || !s.checkedBindings {
-			continue
-		}
-		if opt := s.pending[id].Options; opt != nil {
-			for _, request := range opt.Bindings {
+		node := &s.trace.Nodes[id-1]
+		e.Authorizations[i] = Authorization{id, node.Attempts, p.lease.Agent}
+		if node.Options != nil && s.store != nil {
+			for _, request := range node.Options.Bindings {
 				e.BindingUses = append(e.BindingUses, request.Scope())
 			}
 		}
