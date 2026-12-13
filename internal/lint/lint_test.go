@@ -25,8 +25,13 @@ export default pipeline("main", async (label: string) => {
 })`
 	d, r := AnalyzeWithRequirements("src/main.ts", source)
 	want := []Requirement{
-		{"log", 7, 39}, {"readText", 9, 32}, {"exec", 11, 9},
-		{"snapshot", 11, 30}, {"log", 13, 3}, {"sha256", 14, 10}, {"readText", 14, 23},
+		{Handler: "log", Line: 7, Column: 39},
+		{Handler: "readText", Line: 9, Column: 32},
+		{Handler: "exec", Line: 11, Column: 9},
+		{Handler: "snapshot", Line: 11, Column: 30},
+		{Handler: "log", Line: 13, Column: 3},
+		{Handler: "sha256", Line: 14, Column: 10},
+		{Handler: "readText", Line: 14, Column: 23},
 	}
 	if !slices.Equal(r, want) {
 		t.Errorf("requirements: got %+v, want %+v", r, want)

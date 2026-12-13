@@ -139,6 +139,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	}
 	handlers := slices.DeleteFunc(slices.Clone(embedded.Handlers), func(name string) bool { return name == "readText" || name == "snapshot" })
 	if options.noLocal {
+		embedded.Bindings = nil
 		embedded.Handlers = slices.DeleteFunc(embedded.Handlers, func(name string) bool {
 			return name == "exec" || strings.HasPrefix(name, "workspace.") || host.extensions.handlers[name] != nil
 		})
@@ -187,6 +188,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	defer stopStartup()
 	hub := cluster.NewHub(sch, ledger, store)
 	hub.Extensions = host.extensions.descriptors
+	hub.Bindings = profile.Bindings
 	if options.term != nil {
 		hub.Epoch, hub.Authority = options.term.lease.Epoch, options.term.valid
 	}
@@ -204,6 +206,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	profile.ResumeKey = domain + profile.ResumeKey
 	c := &coordinator{managed: admin != "", ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout, artifacts: host.artifacts, term: options.term, objects: host.objects,
 		live: map[string]*running{}, groups: map[string][]*running{}, wake: make(chan struct{}, 1)}
+	c.bindings = host.extensions.catalog
 	if options.tls != nil && options.tls.Certificates[0].Leaf != nil {
 		c.certExpires = options.tls.Certificates[0].Leaf.NotAfter.UnixMicro()
 	}
@@ -280,6 +283,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	mux.HandleFunc("GET /api/doctor", c.doctor)
 	mux.HandleFunc("GET /api/extensions", c.listExtensions)
 	mux.HandleFunc("POST /api/extensions/plan", c.planExtension)
+	mux.HandleFunc("GET /api/bindings", c.listBindings)
+	mux.HandleFunc("POST /api/bindings/plan", c.planBinding)
 	mux.HandleFunc("GET /api/fleet", c.fleetView)
 	mux.HandleFunc("POST /api/fleet", c.fleetAction)
 	mux.HandleFunc("POST /api/fleet/plan", c.fleetPlan)

@@ -46,6 +46,17 @@ func (c *coordinator) doctor(w http.ResponseWriter, r *http.Request) {
 		if len(c.hub.Extensions) > 0 {
 			d.extensions(fleet.Extensions(c.hub.Extensions, agents))
 		}
+		if len(c.hub.Bindings) > 0 {
+			missing := 0
+			for _, b := range c.hub.Bindings {
+				if len(fleet.BindingAgents(b, agents)) == 0 {
+					missing++
+				}
+			}
+			d.warnIf("bindings", missing != 0,
+				fmt.Sprintf("%d bindings; %d without a matching agent.", len(c.hub.Bindings), missing),
+				"Compare nebula resources with the --bindings and --extension grants on each agent.")
+		}
 	}
 	d.scheduling(c.scheduler.Stats())
 	d.artifacts(ctx, c)

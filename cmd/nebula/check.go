@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"nebula/internal/binding"
 	"nebula/internal/lint"
 	"nebula/internal/orchestration"
 	"nebula/internal/project"
@@ -29,6 +30,7 @@ type checker struct {
 	root, input, trigger, event string
 	sources                     map[string]string
 	diagnostics                 []lint.Diagnostic
+	bindings                    []binding.Capability
 }
 
 func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error {
@@ -62,6 +64,7 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 	if err := c.extensions.load(io.Discard, false); err != nil {
 		return err
 	}
+	c.bindings = c.extensions.store.Capabilities()
 	// Omission skips a sample; an explicitly empty value is not a sample.
 	f.Visit(func(opt *flag.Flag) {
 		switch opt.Name {
@@ -187,6 +190,11 @@ func (c *checker) analyze(file, source string) {
 	for _, r := range requirements {
 		var missing []string
 		switch r.Handler {
+		case "secret", "resource":
+			b, ok := binding.Find(c.bindings, r.Name)
+			if r.Name != "" && (!ok || (r.Handler == "secret") != (b.Type == "") || r.Type != "" && r.Type != b.Type) {
+				missing = append(missing, fmt.Sprintf("--bindings FILE with a matching %s %q", r.Handler, r.Name))
+			}
 		case "readText":
 			if c.file == "" {
 				missing = append(missing, "--file")

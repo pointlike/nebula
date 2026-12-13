@@ -17,6 +17,7 @@ import (
 	"nebula/internal/history"
 	"nebula/internal/local"
 	"nebula/internal/maintenance"
+	"nebula/internal/secrets"
 )
 
 type lockedWriter struct {
@@ -31,6 +32,7 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 }
 
 type buildOptions struct {
+	bindings         *secrets.Store
 	journal          *history.Store
 	remote           *artifact.S3Config
 	objects          *artifact.Store
@@ -82,7 +84,7 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 	if b.allowExec || containers {
 		run.Container, run.Network, run.ContainerOnly = containers, b.network, !b.allowExec
 		run.ResolveEnvironment = b.resolve
-		runner := local.Runner{Store: store, TempDir: dir, Logs: logs,
+		runner := local.Runner{Store: store, TempDir: dir, Logs: logs, Bindings: b.bindings,
 			Runtime: b.containerRuntime, Network: b.network, ContainerOnly: !b.allowExec}
 		project, err := filepath.Abs(filepath.Dir(pipeline))
 		if err != nil {

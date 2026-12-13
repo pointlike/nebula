@@ -26,6 +26,7 @@ import (
 // All admission is bounded, including runs blocked on an exclusive group.
 // Queueing for a run gate reserves no agent capacity or execution permits.
 type coordinator struct {
+	bindings    bindingCatalog
 	certExpires int64
 	managed     bool
 	artifacts   string

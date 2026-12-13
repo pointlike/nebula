@@ -59,6 +59,7 @@ func (g grants) configureRun(execution *engine.Run, logs io.Writer, pipeline str
 	}
 	execution.Definition = "cli-v1:" + g.file
 	execution.Steps = registry(g.file, logs)
+	g.bindings = g.extensions.store
 	if err := g.configure(execution, logs, pipeline); err != nil {
 		return err
 	}
@@ -123,6 +124,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			return doctorCommand(ctx, args, out, logs)
 		case "extension", "extensions":
 			return extensionCommand(ctx, args, out, logs)
+		case "provider", "providers", "resource", "resources", "secrets":
+			return bindingCommand(ctx, args, out, logs)
 		case "storage", "prune", "pin", "unpin", "verify", "compact", "backup", "restore":
 			return maintenanceCommand(ctx, args, out, logs)
 		case "env":
@@ -181,6 +184,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula pipelines | launch [flags] PROJECT/PIPELINE")
 		fmt.Fprintln(logs, "       nebula agent --connect URL [--name NAME] [--allow-exec]")
 		fmt.Fprintln(logs, "       nebula extension check|test DIR | extensions | extension inspect HANDLER [--agent ID] [--since 24h]")
+		fmt.Fprintln(logs, "       nebula provider check|test DIR | providers | provider inspect ALIAS")
+		fmt.Fprintln(logs, "       nebula resources | secrets list | resource inspect NAME | resource check NAME --bindings FILE")
 		fmt.Fprintln(logs, "       nebula agents [--pool POOL] [--label LABEL] [--unhealthy] | agent inspect ID")
 		fmt.Fprintln(logs, "       nebula maintenance enter|exit ID [--wait] | maintenance plan [--pool POOL] [--batch-size N]")
 		fmt.Fprintln(logs, "       nebula quarantine|unquarantine|drain|undrain ID | --pool POOL")
@@ -238,7 +243,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	}
 	if *remote {
 		if args[0] != "run" || *db != "" || host.file != "" || host.allowExec || host.source != "" || host.artifacts != "" || host.noCache ||
-			host.containerRuntime != "" || host.network || len(host.hostOverrides) != 0 || len(host.extensions.dirs) != 0 {
+			host.containerRuntime != "" || host.network || len(host.hostOverrides) != 0 || len(host.extensions.dirs) != 0 || host.extensions.path != "" {
 			return errors.New("remote runs use the coordinator's database and host grants")
 		}
 		return submit(ctx, *server, *id, pos[0], *moduleRoot, *input, *priority, *queue, *jobs, *timeout, *previews, *detach, out)

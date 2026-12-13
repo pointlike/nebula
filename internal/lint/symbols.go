@@ -12,6 +12,7 @@ const (
 	unknown kind = iota
 	namespace
 	stepFactory
+	bindingFactory
 	taskFactory
 	taskFunc
 	workspaceFunc
@@ -37,6 +38,8 @@ func (v symbol) member(key string) symbol {
 		switch key {
 		case "step", "extension":
 			return symbol{kind: stepFactory}
+		case "secret", "resource":
+			return symbol{bindingFactory, key}
 		case "pipeline":
 			return symbol{kind: taskFactory}
 		case "sleep", "child", "all", "settled":

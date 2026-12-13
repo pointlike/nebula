@@ -65,7 +65,7 @@ func (a capacityFlags) agent(id, pool string, run engine.Run) (scheduler.Agent, 
 		}
 	}
 	return scheduler.Agent{ID: id, OS: runtime.GOOS, Arch: runtime.GOARCH, Pool: pool, Labels: labels, Handlers: handlers, MaxConcurrent: a.jobs,
-		Container: run.Container, Network: run.Network, ContainerOnly: run.ContainerOnly,
+		Container: run.Container, Network: run.Network, ContainerOnly: run.ContainerOnly, Bindings: run.Bindings,
 		Reserved: scheduler.Resources{CPUMillis: int64(reserve)},
 		Capacity: scheduler.Resources{CPUMillis: int64(cpu), Memory: a.memory << 20, Disk: a.disk << 20}}, nil
 }

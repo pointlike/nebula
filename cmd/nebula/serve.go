@@ -52,7 +52,7 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	if err := options.validate(); err != nil {
 		return err
 	}
-	if len(host.extensions.dirs) != 0 && options.noLocal && options.listen == "" {
+	if (len(host.extensions.dirs) != 0 || host.extensions.path != "") && options.noLocal && options.listen == "" {
 		return errors.New("remote extensions require --listen or --project")
 	}
 	if err := host.extensions.load(logs, options.noLocal); err != nil {

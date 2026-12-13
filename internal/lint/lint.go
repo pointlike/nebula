@@ -28,11 +28,12 @@ type Diagnostic struct {
 	LineText string `json:"-"`
 }
 
-// Requirement is a statically named handler call, not a prediction that a
+// Requirement is a statically named handler or binding, not a prediction that a
 // branch will run or that the task will be demanded.
 type Requirement struct {
 	Handler      string
 	Line, Column int
+	Name, Type   string // literal arguments of secret() or resource()
 }
 
 func Analyze(filename, source string) []Diagnostic {
@@ -149,6 +150,18 @@ func (a *analysis) results(f *file.File, data []byte) ([]Diagnostic, []Requireme
 	}
 	for _, c := range a.calls {
 		fn := c.scope.resolve(c.node.Callee)
+		if fn.kind == bindingFactory {
+			args := c.node.ArgumentList
+			line, col := position(c.node.Idx0())
+			if line != 0 && len(args) > 0 && literal(args[0]) != "" {
+				r := Requirement{Handler: fn.name, Name: literal(args[0]), Line: line, Column: col}
+				if fn.name == "resource" && len(args) > 1 {
+					r.Type = literal(args[1])
+				}
+				requirements = append(requirements, r)
+			}
+			continue
+		}
 		// Calls precede their arguments in the walk, so the callback's
 		// parameter is known before resolving calls inside its body.
 		if fn.kind == workspaceFunc && len(c.node.ArgumentList) > 1 {
@@ -167,7 +180,7 @@ func (a *analysis) results(f *file.File, data []byte) ([]Diagnostic, []Requireme
 		}
 		if fn.name != "" {
 			if line, col := position(c.node.Idx0()); line != 0 {
-				requirements = append(requirements, Requirement{fn.name, line, col})
+				requirements = append(requirements, Requirement{Handler: fn.name, Line: line, Column: col})
 			}
 		}
 	}
