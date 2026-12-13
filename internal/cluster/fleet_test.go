@@ -42,12 +42,15 @@ func fleetChange(t *testing.T, h *Hub, action string, ids ...string) {
 
 // Use a real handshake and join the handler after disconnection. The
 // WebSocket close reason and enrollment secrets are deliberately sensitive.
-func enroll(t *testing.T, ctx context.Context, h *Hub, hello frame, health *agentHealth) (*websocket.Conn, frame, func()) {
+func enroll(t *testing.T, ctx context.Context, h *Hub, hello frame, health *agentHealth, allowed ...string) (*websocket.Conn, frame, func()) {
 	t.Helper()
+	if allowed == nil {
+		allowed = []string{"echo"}
+	}
 	done := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(done)
-		h.ServeAgent(w, r, "general", []string{"echo"})
+		h.ServeAgent(w, r, "general", allowed)
 	}))
 	t.Cleanup(server.Close)
 	header := http.Header{agentHeader: []string{hello.Agent.ID}, "Authorization": []string{"Bearer private-key"}}

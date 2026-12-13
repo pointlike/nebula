@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"nebula/internal/engine"
+	"nebula/internal/extension"
 	"nebula/internal/fleet"
 	"nebula/internal/local"
 	"nebula/internal/scheduler"
@@ -22,10 +23,11 @@ import (
 // Hub owns connection generations. Socket loss stops new admission immediately;
 // already authorized attempts can reconnect with the same session and receipt.
 type Hub struct {
-	Scheduler *scheduler.Scheduler
-	Ledger    *Ledger
-	History   engine.History
-	Verify    func(context.Context, string, json.RawMessage) error
+	Scheduler  *scheduler.Scheduler
+	Ledger     *Ledger
+	History    engine.History
+	Verify     func(context.Context, string, json.RawMessage) error
+	Extensions []extension.Descriptor // immutable coordinator grants, including remote-only bundles
 	// Set together before serving. The epoch is immutable for this hub.
 	Epoch     int64
 	Authority func() bool
@@ -43,6 +45,8 @@ type peer struct {
 	id, session  string
 	conn         *link
 	generation   string
+	grants       map[string]string // effective handler -> extension digest, or "" for built-ins
+	fingerprint  string
 	registered   bool
 	ready        bool
 	unchecked    bool // receipt arrived since the last spool report
@@ -110,10 +114,12 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		return
 	}
 	a.Pool = pool
-	a.Handlers = slices.DeleteFunc(a.Handlers, func(name string) bool { return !slices.Contains(allowed, name) })
-	if len(a.Handlers) == 0 || a.Normalize() != nil {
+	handlers, grants := h.matchHandlers(a.Handlers, allowed, hello.Extensions, welcome.Version)
+	a.Handlers = handlers
+	if len(a.Handlers) == 0 && len(hello.Extensions) == 0 || a.Normalize() != nil {
 		return
 	}
+	fp := fingerprint(a, hello.Extensions...)
 	h.mu.Lock()
 	p := h.peers[a.ID]
 	if p != nil && p.session != hello.Session && h.replaceable(p) {
@@ -124,9 +130,12 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	resume := p != nil && p.registered
 	old := h.records[a.ID]
 	if p == nil {
-		p = &peer{generation: token(), id: a.ID, session: hello.Session, expired: make(chan struct{}), pending: make(map[string]*offer)}
+		p = &peer{generation: token(), id: a.ID, session: hello.Session, expired: make(chan struct{}), pending: make(map[string]*offer),
+			grants: grants, fingerprint: fp}
 		h.peers[a.ID] = p
-	} else if p.session != hello.Session || p.conn != nil {
+	} else if p.session != hello.Session || p.conn != nil || p.fingerprint != fp {
+		// Resumed leases (including a lost adoption welcome) still refer
+		// to the original registration. Never inherit a different pin.
 		h.mu.Unlock()
 		return
 	}
@@ -141,7 +150,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	defer h.detach(p, l)
 	welcome.Resume, welcome.Pool = resume, a.Pool
 	if h.Epoch > 0 && !resume && len(hello.Tokens) != 0 {
-		welcome.Tokens, err = h.adopt(l.ctx, p, a.Handlers, hello.Tokens)
+		welcome.Tokens, err = h.adopt(l.ctx, p, hello.Tokens)
 		if err != nil {
 			return
 		}
@@ -158,7 +167,8 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 		// The resumed leases still refer to the original registration.
 		a = old.Agent
 	}
-	record, err := h.registration(l.ctx, old, a, hello.Build, welcome.Version, ready.Health)
+	record, err := h.registration(l.ctx, old, fleet.Agent{AgentState: scheduler.AgentState{Agent: a},
+		Protocol: welcome.Version, Fingerprint: fp, Extensions: hello.Extensions}, hello.Build, ready.Health)
 	if err != nil || !h.current() {
 		return
 	}
@@ -365,7 +375,7 @@ func (h *Hub) request(ctx context.Context, p *peer, m frame) (*offer, error) {
 		h.mu.Unlock()
 		return nil, engine.ErrOfferLost
 	}
-	if l == nil || p.adopted > 0 || h.Epoch > 0 && !p.ready || !l.send(m) {
+	if l == nil || p.adopted > 0 || (h.Epoch > 0 || m.ExtensionDigest != "") && !p.ready || !l.send(m) {
 		if h.peers[p.id] == p {
 			h.Scheduler.Drain(p.id, true)
 		}
@@ -432,11 +442,16 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 	if p == nil {
 		return engine.Reservation{}, engine.ErrOfferLost
 	}
+	digest, ok := p.grants[a.Handler]
+	if !ok {
+		return engine.Reservation{}, engine.ErrOfferLost
+	}
 	if !fitsStart(a.Input) {
 		return engine.Reservation{}, errors.New("agent input exceeds frame limit")
 	}
 	id := token()
-	o, err := h.request(ctx, p, frame{Type: "offer", Token: id, Run: a.Run, Invocation: a.Invocation, Handler: a.Handler, Options: &a.Options, Scope: a.Scope})
+	o, err := h.request(ctx, p, frame{Type: "offer", Token: id, Run: a.Run, Invocation: a.Invocation, Handler: a.Handler,
+		ExtensionDigest: digest, Options: &a.Options, Scope: a.Scope})
 	if err != nil {
 		return engine.Reservation{}, err
 	}
@@ -477,7 +492,7 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 			h.owners[scopeKey{a.Run, a.Scope}] = p
 		}
 		o.log = func(stream, text string) { fmt.Fprint(engine.LogWriter(ctx, stream, io.Discard), text) }
-		if a.Handler == "exec" || a.Handler == "workspace.exec" {
+		if a.Handler == "exec" || a.Handler == "workspace.exec" || digest != "" {
 			o.live = &LiveUsage{Agent: a.Agent, Run: a.Run, Invocation: int(a.Invocation), Attempt: a.Attempt}
 		}
 		h.mu.Unlock()

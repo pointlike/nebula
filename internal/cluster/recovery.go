@@ -233,12 +233,19 @@ func (h *Hub) decodeReceipt(ctx context.Context, id, handler string, o outcome) 
 
 func (h *Hub) decode(ctx context.Context, handler string, result outcome) (engine.Result, error) {
 	if result.Lost || result.Error != "" && len(result.Output) != 0 ||
-		result.Error == "" && (result.Canceled || result.Invalid || result.Code != nil) {
+		result.Error == "" && (result.Canceled || result.Invalid || result.InvalidResult || result.Code != nil) {
 		return engine.Result{}, engine.ErrIndeterminate
 	}
 	var r engine.Result
 	if result.Usage != nil && result.Usage.Valid() {
 		r.Usage = result.Usage
+	}
+	if result.InvalidResult {
+		if result.Canceled || result.Invalid || result.Code != nil || result.CacheBypass != "" ||
+			!extensionHandler(handler) || descriptorFor(h.Extensions, handler) == nil {
+			return engine.Result{}, engine.ErrIndeterminate
+		}
+		return r, engine.InvalidResult(errors.New(result.Error))
 	}
 	// Agents have no shared build cache. Accept only the bounded reasons
 	// they can report, never a cache key or an asserted hit.

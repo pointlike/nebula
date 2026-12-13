@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"slices"
 	"time"
 
 	"nebula/internal/engine"
@@ -33,7 +32,7 @@ func (l *Ledger) adopt(ctx context.Context, id, generation string, m *missing, n
 // Only a startup binding AND possession of its opaque token on the
 // authenticated agent connection can authorize continuation. Never offer,
 // start, or recreate a mutable workspace here.
-func (h *Hub) adopt(ctx context.Context, p *peer, handlers, active []string) ([]string, error) {
+func (h *Hub) adopt(ctx context.Context, p *peer, active []string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, heartbeat)
 	defer cancel()
 	var keep []string
@@ -49,7 +48,8 @@ func (h *Hub) adopt(ctx context.Context, p *peer, handlers, active []string) ([]
 			h.mu.Unlock()
 			continue
 		}
-		if !time.Now().Before(m.expires) || m.handler == "workspace.exec" || m.handler == "workspace.snapshot" || !slices.Contains(handlers, m.handler) {
+		digest, granted := p.grants[m.handler]
+		if !time.Now().Before(m.expires) || m.handler == "workspace.exec" || m.handler == "workspace.snapshot" || !granted {
 			// A live claim we cannot retain isn't proof of absence.
 			m.faulted = true
 			h.mu.Unlock()
@@ -80,6 +80,8 @@ func (h *Hub) adopt(ctx context.Context, p *peer, handlers, active []string) ([]
 			o := &offer{started: true, recovery: m}
 			if m.handler == "exec" {
 				o.archives = grant
+			}
+			if m.handler == "exec" || digest != "" {
 				o.live = &LiveUsage{Agent: p.id, Run: m.run, Invocation: int(m.invocation), Attempt: m.attempt}
 			}
 			p.pending[id] = o

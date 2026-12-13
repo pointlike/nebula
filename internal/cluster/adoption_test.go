@@ -454,10 +454,10 @@ func TestAdoptedReceiptDeadline(t *testing.T) {
 			done <- err
 		}()
 		synctest.Wait()
-		p := &peer{id: n.Agent, conn: &link{}, generation: token(), pending: map[string]*offer{}, expired: make(chan struct{})}
+		p := &peer{id: n.Agent, conn: &link{}, generation: token(), grants: map[string]string{"echo": ""}, pending: map[string]*offer{}, expired: make(chan struct{})}
 		h.peers[n.Agent] = p
 		time.Sleep(lease / 2)
-		if ids, err := h.adopt(ctx, p, []string{"echo"}, []string{id}); err != nil || !slices.Equal(ids, []string{id}) {
+		if ids, err := h.adopt(ctx, p, []string{id}); err != nil || !slices.Equal(ids, []string{id}) {
 			t.Fatal("could not adopt live attempt", err)
 		}
 		for range 2 {

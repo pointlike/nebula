@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"nebula/internal/extension"
 	"nebula/internal/fleet"
 	"nebula/internal/release"
 	"nebula/internal/scheduler"
@@ -30,11 +31,16 @@ func boundedAgent(a scheduler.Agent) bool {
 }
 
 // Capabilities are independent of build version, registration, and load.
-func fingerprint(a scheduler.Agent) string {
+func fingerprint(a scheduler.Agent, installed ...extension.Descriptor) string {
 	a.ID = ""
 	a.Labels = slices.Compact(slices.Sorted(slices.Values(a.Labels)))
 	a.Handlers = slices.Compact(slices.Sorted(slices.Values(a.Handlers)))
-	data, _ := json.Marshal(a)
+	// Bundle and handler lists are canonical at registration. Omitting
+	// an empty list preserves fingerprints from existing rollout plans.
+	data, _ := json.Marshal(struct {
+		scheduler.Agent
+		Extensions []extension.Descriptor `json:"extensions,omitempty"`
+	}{a, installed})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -74,7 +80,8 @@ func (h *Hub) restoreFleet(ctx context.Context) error {
 			return err
 		}
 		var a fleet.Agent
-		if err := json.Unmarshal(data, &a); err != nil || id == "" || a.ID != id || id == "local" || !boundedAgent(a.Agent) || len(a.Events) > 12 {
+		if err := json.Unmarshal(data, &a); err != nil || id == "" || a.ID != id || id == "local" || !boundedAgent(a.Agent) || len(a.Events) > 12 ||
+			extension.ValidateDescriptors(a.Extensions) != nil || len(a.Extensions) > 0 && a.Fingerprint != fingerprint(a.Agent, a.Extensions...) {
 			return errors.New("invalid agent inventory record")
 		}
 		if a.Connected {
@@ -113,9 +120,8 @@ func updateHealth(a *fleet.Agent, sample *agentHealth) {
 }
 
 // Persist the effective registration before publishing any capacity.
-func (h *Hub) registration(ctx context.Context, old *fleet.Agent, info scheduler.Agent, build *release.Manifest, version int, health *agentHealth) (*fleet.Agent, error) {
-	a := fleet.Agent{AgentState: scheduler.AgentState{Agent: info}, Connected: true,
-		Version: "legacy/unknown", Protocol: version, Fingerprint: fingerprint(info)}
+func (h *Hub) registration(ctx context.Context, old *fleet.Agent, a fleet.Agent, build *release.Manifest, health *agentHealth) (*fleet.Agent, error) {
+	a.Version, a.Connected = "legacy/unknown", true
 	if build != nil {
 		a.Version, a.Build = build.Version, build
 	}
@@ -212,6 +218,7 @@ func (h *Hub) fleetLocked() []fleet.Agent {
 		var a fleet.Agent
 		if rec := h.records[id]; rec != nil {
 			a = *rec
+			a.Extensions = cloneExtensions(a.Extensions)
 			a.Events = slices.Clone(a.Events)
 			if rec.Build != nil {
 				build := *rec.Build
@@ -228,7 +235,8 @@ func (h *Hub) fleetLocked() []fleet.Agent {
 		a.AgentState = s
 		if s.ID == "local" {
 			build := release.Current()
-			a.Version, a.Build, a.Protocol, a.Fingerprint = build.Version, &build, build.MaxProtocol, fingerprint(s.Agent)
+			a.Extensions = h.localExtensions(s.Handlers)
+			a.Version, a.Build, a.Protocol, a.Fingerprint = build.Version, &build, build.MaxProtocol, fingerprint(s.Agent, a.Extensions...)
 			a.Connected, a.Healthy, a.LastSeen, a.Since = true, true, now, h.started
 		}
 	}

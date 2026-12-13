@@ -24,7 +24,8 @@ import (
 )
 
 // The v5 registration envelope lets a previous coordinator ignore Build.
-// v6 adds negotiation and health, retaining v5 fencing and live adoption.
+// v6 adds negotiation, health and optional extension pins, retaining v5
+// fencing and live adoption.
 const protocol = 5
 const (
 	agentHeader   = "X-Nebula-Agent"
@@ -64,6 +65,11 @@ type frame struct {
 	Outcome     *outcome           `json:"outcome,omitempty"`
 	Reports     reportBatch        `json:"reports,omitempty"`
 	Error       string             `json:"error,omitempty"`
+
+	// A v6-capable registration advertises bundles. Offers carry only
+	// the digest of the one bundle authorized for the handler.
+	Extensions      extensionList `json:"extensions,omitempty"`
+	ExtensionDigest string        `json:"extensionDigest,omitempty"`
 }
 
 // Reject an unsendable start before the engine durably authorizes it. Reserve
@@ -90,6 +96,8 @@ type outcome struct {
 	Code        *int            `json:"code,omitempty"`
 	Invalid     bool            `json:"invalid,omitempty"`
 	Canceled    bool            `json:"canceled,omitempty"`
+
+	InvalidResult bool `json:"invalidResult,omitempty"` // pinned extensions only
 }
 
 // Only an explicit negative response to a start or probe confirms loss. An
@@ -170,8 +178,11 @@ func (l *link) writeLoop() {
 	defer l.ws.CloseNow()
 	tick := time.NewTicker(heartbeat)
 	defer tick.Stop()
+	// wsjson encodes synchronously. Reuse one frame instead of boxing a
+	// fresh copy for every message, and release payloads before waiting.
+	var m frame
 	for {
-		var m frame
+		m = frame{}
 		select {
 		case <-l.ctx.Done():
 			return
@@ -203,7 +214,7 @@ func (l *link) writeLoop() {
 			}
 		}
 		ctx, cancel := context.WithTimeout(l.ctx, heartbeat)
-		err := wsjson.Write(ctx, l.ws, m)
+		err := wsjson.Write(ctx, l.ws, &m)
 		cancel()
 		if err != nil {
 			return
@@ -226,5 +237,5 @@ func invalidFrame(err error) bool {
 	case websocket.StatusProtocolError, websocket.StatusInvalidFramePayloadData, websocket.StatusMessageTooBig:
 		return true
 	}
-	return errors.As(err, &syntax) || errors.As(err, &field) || errors.Is(err, websocket.ErrMessageTooBig)
+	return errors.As(err, &syntax) || errors.As(err, &field) || errors.Is(err, websocket.ErrMessageTooBig) || errors.Is(err, errExtensions)
 }

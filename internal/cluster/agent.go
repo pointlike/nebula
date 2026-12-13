@@ -21,6 +21,7 @@ import (
 	"nebula/internal/artifact"
 	"nebula/internal/engine"
 	"nebula/internal/environment"
+	"nebula/internal/extension"
 	"nebula/internal/local"
 	"nebula/internal/release"
 	"nebula/internal/resource"
@@ -30,6 +31,7 @@ import (
 type Agent struct {
 	Server, Key, Dir string
 	Info             scheduler.Agent
+	Extensions       []extension.Descriptor // immutable installed bundles
 	Store            *artifact.Store
 	Steps            engine.Registry
 	Workspace        func() *engine.Scope
@@ -79,6 +81,9 @@ func (j *task) running() bool {
 
 func (a *Agent) Run(ctx context.Context) error {
 	if err := release.Current().Validate(); err != nil {
+		return err
+	}
+	if err := extension.ValidateDescriptors(a.Extensions); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(a.Dir, "receipts"), 0700); err != nil {
@@ -229,15 +234,18 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 	defer l.stop()
 	a.mu.Lock()
 	var active []string
+	var activeExtension bool
 	for token, j := range a.jobs {
 		if j.running() {
 			active = append(active, token)
+			activeExtension = activeExtension || j.offer.ExtensionDigest != ""
 		}
 	}
 	a.mu.Unlock()
 	info := a.Info
 	build := release.Current()
-	l.send(frame{Type: "register", Version: build.MinProtocol, Build: &build, Epoch: a.epoch, Agent: &info, Session: a.session, Tokens: active})
+	l.send(frame{Type: "register", Version: build.MinProtocol, Build: &build, Epoch: a.epoch, Agent: &info,
+		Extensions: a.Extensions, Session: a.session, Tokens: active})
 	welcome, err := l.read()
 	if err != nil {
 		if invalidFrame(err) {
@@ -255,6 +263,11 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 	}
 	if err := checkWelcome(build, welcome); err != nil {
 		return err
+	}
+	if activeExtension && welcome.Version < 6 {
+		// Do not extend a live extension lease through a legacy coordinator.
+		// Keep the normal disconnected grace period and receipt replay.
+		return errors.New("live extensions require agent protocol v6")
 	}
 	if welcome.Epoch > a.epoch {
 		if err := spool(filepath.Join(a.Dir, "epoch"), []byte(strconv.FormatInt(welcome.Epoch, 10))); err != nil {
@@ -367,7 +380,8 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		j := a.jobs[m.Token]
 		switch m.Type {
 		case "offer":
-			if j != nil || ready.Health != nil && !a.health.report().Ready || !a.accept(m) {
+			if j != nil || ready.Health != nil && !a.health.report().Ready ||
+				welcome.Version < 6 && m.ExtensionDigest != "" || !a.accept(m) {
 				l.send(frame{Type: "rejected", Token: m.Token})
 			} else {
 				a.jobs[m.Token] = &task{offer: m}
@@ -447,7 +461,15 @@ func (a *Agent) receiptFiles() ([]os.DirEntry, error) {
 }
 
 func (a *Agent) accept(m frame) bool {
-	if len(m.Input) != 0 || m.Run != "" && m.Invocation <= 0 {
+	if len(m.Input) != 0 || len(m.Extensions) != 0 || m.Run != "" && m.Invocation <= 0 {
+		return false
+	}
+	if extensionHandler(m.Handler) {
+		d := descriptorFor(a.Extensions, m.Handler)
+		if d == nil || m.ExtensionDigest == "" || m.ExtensionDigest != d.Digest || m.Run == "" {
+			return false
+		}
+	} else if m.ExtensionDigest != "" {
 		return false
 	}
 	if m.Options == nil || !a.Info.Fits(m.Handler, *m.Options) || m.Options.Resources.CPUMillis <= 0 {
@@ -532,9 +554,15 @@ func (a *Agent) execute(ctx context.Context, job *task, input json.RawMessage) {
 	switch {
 	case err == nil:
 		o.Output = result.Output
-	case engine.IsInvalidResult(err), errors.Is(err, engine.ErrIndeterminate), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrDiverged):
+	case errors.Is(err, engine.ErrIndeterminate), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrDiverged):
 		// No valid result to forward; never flatten this into a retryable
 		// handler error or report the execution token as lost.
+	case engine.IsInvalidResult(err):
+		// A pinned extension can definitively report unusable stdout.
+		// Built-ins retain their original indeterminate receipt semantics.
+		if m.ExtensionDigest != "" {
+			o.Error, o.InvalidResult = err.Error(), true
+		}
 	default:
 		o.Error = err.Error()
 		// A late cancellation does not prove that the command stopped.
@@ -647,7 +675,7 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 	if m.Run != "" {
 		ctx = engine.WithInvocation(ctx, m.Run, m.Invocation)
 	}
-	if m.Handler == "exec" || m.Handler == "workspace.exec" {
+	if m.Handler == "exec" || m.Handler == "workspace.exec" || m.ExtensionDigest != "" {
 		ctx = local.WithSampler(ctx, func(_ context.Context, read func() resource.Usage) func() {
 			return a.samples.add(&probe{token: m.Token, read: read})
 		})

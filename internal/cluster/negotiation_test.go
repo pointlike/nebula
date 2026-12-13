@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"nebula/internal/engine"
 	"nebula/internal/release"
 	"nebula/internal/scheduler"
 )
@@ -142,7 +143,10 @@ func TestAgentRegistration(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			a := &Agent{Server: server.URL, Dir: t.TempDir(), Info: scheduler.Agent{ID: "builder"}, Logs: io.Discard}
+			d := testExtension()
+			a := &Agent{Server: server.URL, Dir: t.TempDir(), Logs: io.Discard, Extensions: extensionList{d},
+				Info:  scheduler.Agent{ID: "builder", Handlers: []string{"echo", "demo.echo"}, Capacity: scheduler.Resources{CPUMillis: 1000}},
+				Steps: engine.Registry{"echo": unexpectedStart, "demo.echo": unexpectedStart}}
 			id := token()
 			if err := os.Mkdir(filepath.Dir(a.path(id)), 0700); err != nil {
 				t.Fatal(err)
@@ -175,7 +179,9 @@ func TestAgentRegistration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if hello := read("register"); hello.Version != 5 || hello.Build == nil || *hello.Build != current || !validToken(hello.Session) {
+			hello := read("register")
+			if hello.Version != 5 || hello.Build == nil || *hello.Build != current || !validToken(hello.Session) ||
+				len(hello.Extensions) != 1 || hello.Extensions[0].Digest != d.Digest {
 				t.Fatal("agent did not advertise its range in a legacy envelope")
 			}
 			send(tc.reply)
@@ -222,6 +228,29 @@ func TestAgentRegistration(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 			check(read("heartbeat"), 0)
+			for _, offer := range []struct {
+				handler, pin, want string
+				input              json.RawMessage
+			}{
+				{"demo.echo", "", "rejected", nil},
+				{"demo.echo", strings.Repeat("b", 64), "rejected", nil},
+				{"demo.echo", d.Digest, "rejected", json.RawMessage(`"too soon"`)},
+				{"echo", d.Digest, "rejected", nil},
+				{"echo", "", "accepted", nil},
+				{"demo.echo", d.Digest, "accepted", nil},
+			} {
+				id := token()
+				send(frame{Type: "offer", Run: "job", Invocation: 1, Handler: offer.handler, Token: id, Input: offer.input,
+					ExtensionDigest: offer.pin, Options: &scheduler.Options{Resources: a.Info.Capacity}})
+				want := offer.want
+				if tc.reply.Version == 5 && offer.handler == "demo.echo" {
+					want = "rejected"
+				}
+				if read(want).Token != id {
+					t.Fatal("wrong offer token")
+				}
+				send(frame{Type: "cancel", Token: id})
+			}
 			stop()
 			if err := <-done; err != nil {
 				t.Fatal(err)
