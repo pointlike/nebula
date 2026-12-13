@@ -106,7 +106,7 @@ func TestAtomicSaveAndRecovery(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		// Cancel during debounce. The next Wait still observes the save.
-		ctx, cancel := context.WithTimeout(t.Context(), interval+interval/2)
+		ctx, cancel := context.WithTimeout(t.Context(), interval+debounce/2)
 		defer cancel()
 		if err := w.Wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Wait: %v", err)

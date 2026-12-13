@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const interval = 100 * time.Millisecond
+const (
+	interval = 100 * time.Millisecond
+	debounce = 25 * time.Millisecond
+)
 
 // Watcher is for serial use. It holds no open files between polls.
 type Watcher struct {
@@ -104,10 +107,14 @@ func (w *Watcher) Track(sources map[string]string, extra ...string) error {
 // if the caller cancels during debounce.
 func (w *Watcher) Wait(ctx context.Context) error {
 	for {
+		delay := interval
+		if w.pending {
+			delay = debounce
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(interval):
+		case <-time.After(delay):
 		}
 		changed, err := w.scan(ctx, w.files, nil)
 		if err != nil {
