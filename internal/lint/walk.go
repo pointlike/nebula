@@ -22,6 +22,14 @@ func (s *scope) declarations(list []*ast.Binding, kind token.Token) {
 			init = decl.Initializer
 		}
 		b := target.bind(decl.Target, init)
+		if _, array := decl.Target.(*ast.ArrayPattern); array {
+			s.value(decl.Initializer)
+			continue
+		}
+		if pattern, ok := decl.Target.(*ast.ObjectPattern); ok && readsResult(pattern) {
+			s.value(decl.Initializer)
+			continue
+		}
 		s.walk(decl.Initializer, b)
 	}
 }
@@ -85,6 +93,32 @@ func (s *scope) visit(node ast.Node) {
 	s.walk(node, nil)
 }
 
+// Record only operands that can resolve to a Task. Ordinary arguments and
+// return values may intentionally forward a lazy handle without awaiting it.
+func (s *scope) value(expr ast.Expression) {
+	switch expr.(type) {
+	case *ast.Identifier, *ast.CallExpression, *ast.Optional, *ast.OptionalChain:
+		s.operands = append(s.operands, operand{scope: s, expr: expr})
+	}
+	s.visit(expr)
+}
+
+func readsResult(pattern *ast.ObjectPattern) bool {
+	for _, prop := range pattern.Properties {
+		switch p := prop.(type) {
+		case *ast.PropertyShort:
+			if p.Name.Name != "then" {
+				return true
+			}
+		case *ast.PropertyKeyed:
+			if key := literal(p.Key); key != "" && key != "then" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Pass a result destination through expressions whose value is forwarded.
 // In particular, arrow expression bodies return their value, and only the
 // last item in a comma expression can be consumed by its parent.
@@ -97,16 +131,32 @@ func (s *scope) walk(node ast.Node, result *binding) {
 			s.visit(arg)
 		}
 	case *ast.ConditionalExpression:
-		s.visit(n.Test)
+		s.value(n.Test)
 		s.walk(n.Consequent, result)
 		s.walk(n.Alternate, result)
 	case *ast.BinaryExpression:
-		s.visit(n.Left)
 		switch n.Operator {
-		case token.LOGICAL_AND, token.LOGICAL_OR, token.COALESCE:
+		case token.LOGICAL_AND, token.LOGICAL_OR:
+			s.value(n.Left)
 			s.walk(n.Right, result)
-		default:
+		case token.COALESCE:
+			s.visit(n.Left)
+			s.walk(n.Right, result)
+		case token.EQUAL, token.NOT_EQUAL, token.STRICT_EQUAL, token.STRICT_NOT_EQUAL:
+			// Identity comparisons between shared handles are meaningful.
+			if primitive(n.Left) || primitive(n.Right) {
+				s.value(n.Left)
+				s.value(n.Right)
+			} else {
+				s.visit(n.Left)
+				s.visit(n.Right)
+			}
+		case token.IN, token.INSTANCEOF:
+			s.visit(n.Left)
 			s.visit(n.Right)
+		default:
+			s.value(n.Left)
+			s.value(n.Right)
 		}
 	case *ast.SequenceExpression:
 		for i, item := range n.Sequence {
@@ -126,7 +176,7 @@ func (s *scope) walk(node ast.Node, result *binding) {
 		if n.NamedExports != nil && n.FromClause == nil {
 			for _, spec := range n.NamedExports.ExportsList {
 				id := &ast.Identifier{Name: spec.IdentifierName}
-				s.uses = append(s.uses, use{s, id, ""})
+				s.uses = append(s.uses, use{scope: s, id: id})
 			}
 		}
 	case *ast.BlockStatement:
@@ -148,7 +198,7 @@ func (s *scope) walk(node ast.Node, result *binding) {
 	case *ast.ThrowStatement:
 		s.visit(n.Argument)
 	case *ast.IfStatement:
-		s.visit(n.Test)
+		s.value(n.Test)
 		s.visit(n.Consequent)
 		s.visit(n.Alternate)
 	case *ast.SwitchStatement:
@@ -171,15 +221,15 @@ func (s *scope) walk(node ast.Node, result *binding) {
 	case *ast.LabelledStatement:
 		s.visit(n.Statement)
 	case *ast.WhileStatement:
-		s.visit(n.Test)
+		s.value(n.Test)
 		s.visit(n.Body)
 	case *ast.DoWhileStatement:
 		s.visit(n.Body)
-		s.visit(n.Test)
+		s.value(n.Test)
 	case *ast.ForStatement:
 		block := s.child()
 		block.visit(n.Initializer)
-		block.visit(n.Test)
+		block.value(n.Test)
 		block.walk(n.Update, &s.discarded)
 		block.visit(n.Body)
 	case *ast.ForInStatement:
@@ -228,7 +278,10 @@ func (s *scope) walk(node ast.Node, result *binding) {
 		block := s.child()
 		block.function = block
 		block.visit(n.Block)
-	case *ast.Identifier, *ast.DotExpression, *ast.BracketExpression:
+	case *ast.Identifier:
+		ignored := result == &s.discarded || result != nil && result.init == n
+		s.uses = append(s.uses, use{scope: s, id: n, global: n.Name.String(), ignored: ignored})
+	case *ast.DotExpression, *ast.BracketExpression:
 		s.reference(node.(ast.Expression), false)
 	case *ast.PrivateDotExpression:
 		s.visit(n.Left)
@@ -243,6 +296,7 @@ func (s *scope) walk(node ast.Node, result *binding) {
 			s.visit(arg)
 		}
 	case *ast.AwaitExpression:
+		s.operands = append(s.operands, operand{scope: s, expr: n.Argument, awaited: true})
 		s.visit(n.Argument)
 	case *ast.YieldExpression:
 		s.visit(n.Argument)
@@ -255,12 +309,14 @@ func (s *scope) walk(node ast.Node, result *binding) {
 			s.walk(n.Operand, &s.discarded)
 		case token.TYPEOF:
 			s.reference(n.Operand, true)
+		case token.NOT, token.BITWISE_NOT, token.PLUS, token.MINUS:
+			s.value(n.Operand)
 		default:
 			s.visit(n.Operand)
 		}
 	case *ast.ArrayLiteral:
 		for _, item := range n.Value {
-			s.visit(item)
+			s.walk(item, result)
 		}
 	case *ast.ArrayPattern:
 		for _, item := range n.Elements {
@@ -274,7 +330,7 @@ func (s *scope) walk(node ast.Node, result *binding) {
 		s.visit(n.Rest)
 	case *ast.ObjectLiteral:
 		for _, prop := range n.Value {
-			s.visit(prop)
+			s.walk(prop, result)
 		}
 	case *ast.PropertyShort:
 		s.visit(&n.Name)
@@ -283,13 +339,17 @@ func (s *scope) walk(node ast.Node, result *binding) {
 		if n.Computed {
 			s.visit(n.Key)
 		}
-		s.visit(n.Value)
+		s.walk(n.Value, result)
 	case *ast.SpreadElement:
 		s.visit(n.Expression)
 	case *ast.TemplateLiteral:
 		s.visit(n.Tag)
 		for _, expr := range n.Expressions {
-			s.visit(expr)
+			if n.Tag == nil {
+				s.value(expr)
+			} else {
+				s.visit(expr)
+			}
 		}
 	}
 }
@@ -297,7 +357,7 @@ func (s *scope) walk(node ast.Node, result *binding) {
 func (s *scope) loop(into ast.ForInto, source ast.Expression, body ast.Statement) {
 	block := s.child()
 	block.visit(into)
-	block.visit(source)
+	block.value(source)
 	block.visit(body)
 }
 
@@ -308,14 +368,19 @@ func (s *scope) reference(e ast.Expression, probe bool) {
 	case *ast.Identifier:
 		id, global = n, n.Name.String()
 	case *ast.DotExpression:
-		id, global = globalMember(n.Left, n.Identifier.Name.String())
+		key := n.Identifier.Name.String()
+		id, global = globalMember(n.Left, key)
 		if id == nil {
-			s.visit(n.Left)
+			s.receiver(n.Left, key)
 		}
 	case *ast.BracketExpression:
-		id, global = globalMember(n.Left, literal(n.Member))
+		key := literal(n.Member)
+		if index, ok := n.Member.(*ast.NumberLiteral); ok {
+			key = index.Literal
+		}
+		id, global = globalMember(n.Left, key)
 		if id == nil {
-			s.visit(n.Left)
+			s.receiver(n.Left, key)
 		}
 		s.visit(n.Member)
 	default:
@@ -325,8 +390,25 @@ func (s *scope) reference(e ast.Expression, probe bool) {
 		if probe {
 			global = ""
 		}
-		s.uses = append(s.uses, use{s, id, global})
+		s.uses = append(s.uses, use{scope: s, id: id, global: global})
 	}
+}
+
+func (s *scope) receiver(left ast.Expression, key string) {
+	switch key {
+	case "", "then", "constructor", "toString", "valueOf", "hasOwnProperty":
+		s.visit(left)
+	default:
+		s.value(left)
+	}
+}
+
+func primitive(expr ast.Expression) bool {
+	switch expr.(type) {
+	case *ast.StringLiteral, *ast.NumberLiteral, *ast.BooleanLiteral:
+		return true
+	}
+	return false
 }
 
 func globalMember(left ast.Expression, key string) (*ast.Identifier, string) {

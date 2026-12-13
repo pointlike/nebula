@@ -34,10 +34,13 @@ type Requirement struct {
 	Handler      string
 	Line, Column int
 	Name, Type   string // literal arguments of secret() or resource()
+	Environment  string // literal environment name for exec or workspace
+	Bridge       bool   // requests bridge networking
+	Dynamic      bool   // cannot determine host vs container statically
 }
 
 func Analyze(filename, source string) []Diagnostic {
-	d, _ := AnalyzeWithRequirements(filename, source)
+	d, _ := analyze(filename, source, false)
 	return d
 }
 
@@ -49,6 +52,10 @@ func Requirements(filename, source string) []Requirement {
 // AnalyzeWithRequirements shares parsing and name resolution between checks.
 // The compiler owns syntax and import errors.
 func AnalyzeWithRequirements(filename, source string) ([]Diagnostic, []Requirement) {
+	return analyze(filename, source, true)
+}
+
+func analyze(filename, source string, withRequirements bool) ([]Diagnostic, []Requirement) {
 	loader := api.LoaderTS
 	if filepath.Ext(filename) == ".js" {
 		loader = api.LoaderJS
@@ -75,20 +82,22 @@ func AnalyzeWithRequirements(filename, source string) ([]Diagnostic, []Requireme
 	root := &scope{analysis: &a}
 	root.function = root
 	root.statements(program.Body)
-	return a.results(program.File, js.Map)
+	return a.results(program.File, js.Map, withRequirements)
 }
 
 type analysis struct {
 	uses       []use
 	calls      []call
+	operands   []operand
 	firstParam map[ast.Expression]*binding
 	discarded  binding
 }
 
 type use struct {
-	scope  *scope
-	id     *ast.Identifier
-	global string // name to check if unbound; empty for a typeof probe
+	scope   *scope
+	id      *ast.Identifier
+	global  string // name to check if unbound; empty for a typeof probe
+	ignored bool   // bare discard or a const alias, which forwards demand
 }
 
 type call struct {
@@ -128,7 +137,9 @@ func positions(f *file.File, data []byte) func(file.Idx) (int, int) {
 	}
 }
 
-func (a *analysis) results(f *file.File, data []byte) ([]Diagnostic, []Requirement) {
+type reporter func(file.Idx, Diagnostic)
+
+func (a *analysis) results(f *file.File, data []byte, withRequirements bool) ([]Diagnostic, []Requirement) {
 	position := positions(f, data)
 	var diagnostics []Diagnostic
 	var requirements []Requirement
@@ -143,46 +154,32 @@ func (a *analysis) results(f *file.File, data []byte) ([]Diagnostic, []Requireme
 	// a global or SDK import, and a closure or another branch can use a task.
 	for _, u := range a.uses {
 		if b := u.scope.lookup(u.id.Name.String()); b != nil {
-			b.used = true
+			if !u.ignored {
+				b.markUsed()
+			}
 		} else if d := globalDiagnostic(u.global); d.Code != "" {
 			report(u.id.Idx, d)
 		}
 	}
 	for _, c := range a.calls {
 		fn := c.scope.resolve(c.node.Callee)
-		if fn.kind == bindingFactory {
-			args := c.node.ArgumentList
-			line, col := position(c.node.Idx0())
-			if line != 0 && len(args) > 0 && literal(args[0]) != "" {
-				r := Requirement{Handler: fn.name, Name: literal(args[0]), Line: line, Column: col}
-				if fn.name == "resource" && len(args) > 1 {
-					r.Type = literal(args[1])
-				}
-				requirements = append(requirements, r)
-			}
-			continue
-		}
 		// Calls precede their arguments in the walk, so the callback's
 		// parameter is known before resolving calls inside its body.
-		if fn.kind == workspaceFunc && len(c.node.ArgumentList) > 1 {
+		if fn.kind == buildFunc && fn.name == "workspace" && len(c.node.ArgumentList) > 1 {
 			if b := a.firstParam[c.node.ArgumentList[1]]; b != nil {
 				b.symbol = symbol{kind: workspaceHandle}
 			}
-		} else if fn.kind != taskFunc {
-			continue
 		}
-		if c.result != nil && !c.result.used {
-			report(c.node.Idx0(), Diagnostic{
-				Severity: "warning", Code: "NB1001",
-				Message: "Discarded lazy Task will never run",
-				Hint:    "Use await, return it, or pass it to a step, pipeline, child(), all(), or settled().",
-			})
-		}
-		if fn.name != "" {
-			if line, col := position(c.node.Idx0()); line != 0 {
-				requirements = append(requirements, Requirement{Handler: fn.name, Line: line, Column: col})
+		r := c.check(fn, report)
+		if withRequirements && r.Handler != "" {
+			r.Line, r.Column = position(c.node.Idx0())
+			if r.Line != 0 {
+				requirements = append(requirements, r)
 			}
 		}
+	}
+	for _, op := range a.operands {
+		op.check(report)
 	}
 	slices.SortFunc(diagnostics, func(a, b Diagnostic) int {
 		return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))

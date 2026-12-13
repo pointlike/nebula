@@ -1,0 +1,212 @@
+package lint
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestTaskValues(t *testing.T) {
+	const source = `import {pipeline, all, map, mapSettled, step} from "@nebula/sdk"
+import {readText as read, log} from "@nebula/sdk/steps"
+import {snapshot} from "@nebula/sdk/build"
+const save = step("ci.save")
+export default pipeline("test", async () => {
+  const task = read(), alias = task
+  if (alias) await log("empty?")
+  const count = read().trim().length
+  const {digest} = snapshot()
+  const [a, b] = all([task, read()])
+  await log("value: " + task)
+  await log(` + "`input: ${alias}`" + `)
+  if (task === "") return
+  await [log("a"), log("b")]
+  await log
+  await save({task})
+  const dropped = log("silent")
+  void dropped
+  const pair = [read(), log("no")]
+  map([1], {concurrency: 1}, i => log(String(i)))
+  const work = mapSettled([1], {concurrency: 1}, () => read())
+  return alias[0]
+})`
+	ds := Analyze("app.ts", source)
+	want := []struct {
+		line, col int
+		code      string
+	}{
+		{7, 7, "NB1004"}, {8, 17, "NB1004"}, {9, 20, "NB1004"}, {10, 18, "NB1004"},
+		{11, 25, "NB1004"}, {12, 23, "NB1004"}, {13, 7, "NB1004"}, {14, 9, "NB1004"},
+		{15, 9, "NB1004"}, {16, 15, "NB1004"}, {17, 19, "NB1001"},
+		{19, 17, "NB1001"}, {19, 25, "NB1001"}, {20, 3, "NB1006"}, {21, 16, "NB1006"},
+		{22, 10, "NB1004"},
+	}
+	if len(ds) != len(want) {
+		t.Fatalf("diagnostics: %+v", ds)
+	}
+	for i, w := range want {
+		d := ds[i]
+		if d.Line != w.line || d.Column != w.col || d.Code != w.code || d.Severity != "warning" || d.Hint == "" {
+			t.Errorf("want %+v, got %+v", w, d)
+		}
+	}
+}
+
+func TestInvalidTaskCalls(t *testing.T) {
+	const source = `import * as sdk from "@nebula/sdk"
+import {readText} from "@nebula/sdk/steps"
+const sub = sdk.pipeline("sub", () => readText())
+const { child: spawn, all: join } = sdk
+export default sdk.pipeline("main", async () => {
+  const t = readText()
+  await spawn(sub())
+  await spawn(readText)
+  await join(t)
+  await join(t, readText())
+  await sdk.settled([readText])
+  await t()
+  await sdk.sleep(t)
+})`
+	ds := Analyze("invalid.js", source)
+	if len(ds) != 7 {
+		t.Fatalf("diagnostics: %+v", ds)
+	}
+	for i, d := range ds {
+		if d.Line != 7+i || d.Code != "NB1005" || d.Severity != "error" || d.Hint == "" {
+			t.Errorf("diagnostic %d: %+v", i, d)
+		}
+	}
+}
+
+func TestDemandFollowsAliases(t *testing.T) {
+	const source = `import {log} from "@nebula/sdk/steps"
+export function test() {
+  const unused = log("silent")
+  const alias = unused, another = alias
+  const record = {result: log("dropped")}
+  const live = log("joined")
+  const first = live, second = first
+  return () => second
+}`
+	ds := Analyze("aliases.js", source)
+	if len(ds) != 2 || ds[0].Code != "NB1001" || ds[0].Line != 3 || ds[1].Code != "NB1001" || ds[1].Line != 5 {
+		t.Fatalf("diagnostics: %+v", ds)
+	}
+}
+
+func TestValidTaskUses(t *testing.T) {
+	const source = `import {pipeline, child, map, all, step} from "@nebula/sdk"
+import * as steps from "@nebula/sdk/steps"
+import {readText as read} from "@nebula/sdk/steps"
+import {exec} from "@nebula/sdk/build"
+const sub = pipeline("sub", (value: string) => steps.log(value))
+const custom = step("child")
+const relay = pipeline("relay", value => value.task)
+export default pipeline("main", async params => {
+  const t = read(), alias = t
+  if (t !== alias || typeof t.then !== "function") return
+  const {then} = alias
+  await t.then(s => steps.log(s))
+  await alias["then"](s => steps.log(s))
+  const tasks = [t, read()]
+  await all(tasks)
+  await child(sub, t)
+  await custom(t)
+  await relay({ task: t })
+  const value = (await read()).trim()
+  await map([value], {concurrency: 2}, text => sub(text))
+  await exec("build", {input: params.tree, argv: ["make"]})
+  const tag = (strings, handle) => handle
+  await tag` + "`${alias}`" + `
+  function other(read, child, map) {
+    if (read()) child(read())
+    map([1], x => x)
+    return read().length
+  }
+  return steps.sha256(alias)
+})`
+	if ds := Analyze("valid.ts", source); len(ds) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", ds)
+	}
+}
+
+func TestInvalidBindingAndPlacement(t *testing.T) {
+	const source = `import {pipeline, secret, resource, environment, step} from "@nebula/sdk"
+import {exec, snapshot, workspace} from "@nebula/sdk/build"
+import {log} from "@nebula/sdk/steps"
+const token = secret("token")
+const registry = resource("cache", "container.registry/v2")
+const builder = environment("build", {image:"gcc:15"})
+export default pipeline("test", async () => {
+  secret("bad name")
+  resource("registry", "missing-version")
+  await log(token)
+  await exec("wrong", {argv: ["x"], secretFiles: {TOKEN: registry}})
+  await exec("reserved", {argv: ["x"], resourceFiles: {Path: registry}})
+  await exec("env", {argv: ["x"], env: {TOKEN: token}})
+  await exec("duplicate", {argv: ["x"], env: {TOKEN: "x"}, secretFiles: {TOKEN: token}})
+  await exec("raw", {argv: ["x"], bindings: []})
+  await exec("image", {argv: ["x"], environment: "gcc:15"})
+  const op = step("ext.action", {environment: builder})
+  await workspace(snapshot(), async ws => {
+    await ws.exec("x", ["x"], {environment: builder})
+    return ws.snapshot(["out"])
+  }, {secretFiles: {TOKEN: token}})
+  await exec("leak", {argv:["use", token]})
+  const builtin = step("log", {secretFiles: {TOKEN: token}})
+})`
+	ds, rs := AnalyzeWithRequirements("options.ts", source)
+	want := []int{8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 21, 22, 23}
+	if len(ds) != len(want) {
+		t.Fatalf("diagnostics: %+v", ds)
+	}
+	for i, d := range ds {
+		code := "NB1007"
+		if d.Line >= 16 && d.Line <= 21 {
+			code = "NB1008"
+		}
+		if d.Line != want[i] || d.Code != code || d.Severity != "error" || d.Hint == "" {
+			t.Errorf("diagnostic %d: %+v", i, d)
+		}
+	}
+	if slices.ContainsFunc(rs, func(r Requirement) bool { return r.Line == 8 || r.Line == 9 }) {
+		t.Errorf("asked for an invalid binding: %+v", rs)
+	}
+}
+
+func TestDynamicAndValidOptions(t *testing.T) {
+	const source = `import {pipeline, secret, resource, environment} from "@nebula/sdk"
+import * as b from "@nebula/sdk/build"
+import {other} from "./options"
+const TOKEN = secret("token"), REG = resource("r", "repo/v1")
+const builder = environment("tools", {image: "alpine", network: "bridge"})
+const alias = builder
+export default pipeline("run", async options => {
+  await b.exec("one", {argv:["test"], environment:alias, secretFiles:{TOKEN}, resourceFiles:{REG}})
+  await b.exec("two", {argv:["test"], ...options})
+  await b.exec("three", {argv:["test"], environment:other, secretFiles: {TOKEN: options.secret}})
+  await b.exec("four", {argv:["test"]})
+  await b.workspace(b.snapshot(), ws => ws.snapshot(["out"]), {environment: builder})
+})`
+	ds, rs := AnalyzeWithRequirements("valid.ts", source)
+	if len(ds) > 0 {
+		t.Fatalf("diagnostics: %+v", ds)
+	}
+	var calls []string
+	for _, r := range rs {
+		if r.Handler != "exec" && r.Handler != "workspace" {
+			continue
+		}
+		target := r.Environment
+		if r.Bridge {
+			target += "+bridge"
+		}
+		if r.Dynamic {
+			target = "?"
+		}
+		calls = append(calls, r.Handler+":"+target)
+	}
+	if strings.Join(calls, ",") != "exec:tools+bridge,exec:?,exec:?,exec:,workspace:tools+bridge" {
+		t.Fatalf("requirements: %+v", rs)
+	}
+}

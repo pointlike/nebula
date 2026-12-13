@@ -2,6 +2,7 @@ package lint
 
 import (
 	"encoding/base64"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -220,6 +221,40 @@ export default pipeline("manifest", async (label: string) => {
 	for b.Loop() {
 		AnalyzeWithRequirements("manifest.ts", source)
 	}
+}
+
+// A large module with independent scopes and shared SDK imports.
+func BenchmarkAnalyzeLarge(b *testing.B) {
+	var src strings.Builder
+	src.WriteString(`import { all, environment, pipeline } from "@nebula/sdk"
+import { log, readText, sha256 } from "@nebula/sdk/steps"
+import { exec } from "@nebula/sdk/build"
+const builder = environment("build", { image: "gcc:15" })
+`)
+	for i := range 200 {
+		fmt.Fprintf(&src, `export const check%d = pipeline("check%d", async (label: string) => {
+  const text = readText()
+  const [a, b] = await all([sha256(text), sha256(label)])
+  if (a !== b) await log(label + ": " + a)
+  return exec("build", { environment: builder, argv: ["make", b] })
+})
+`, i, i)
+	}
+	source := src.String()
+	b.Run("check", func(b *testing.B) {
+		b.SetBytes(int64(len(source)))
+		b.ReportAllocs()
+		for b.Loop() {
+			AnalyzeWithRequirements("project.ts", source)
+		}
+	})
+	b.Run("dev", func(b *testing.B) {
+		b.SetBytes(int64(len(source)))
+		b.ReportAllocs()
+		for b.Loop() {
+			Analyze("project.ts", source)
+		}
+	})
 }
 
 func TestFeatureProbes(t *testing.T) {

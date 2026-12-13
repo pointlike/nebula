@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf16"
 
 	"nebula/internal/binding"
 	"nebula/internal/lint"
@@ -42,6 +41,7 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 		f.PrintDefaults()
 	}
 	asJSON := f.Bool("json", false, "emit a JSON array of diagnostics")
+	format := f.String("format", "", "diagnostic format: human (default), plain (editor), github (Actions), or json")
 	f.StringVar(&c.root, "module-root", "", "root for imports when checking one file")
 	f.StringVar(&c.input, "input", "", "check a sample JSON input against one pipeline")
 	f.StringVar(&c.trigger, "trigger", "", "check a project trigger's mapping with --event")
@@ -50,6 +50,17 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 	pos, err := parseArgs(f, args)
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		if *format != "" && *format != "json" {
+			return errors.New("--json conflicts with --format " + *format)
+		}
+		*format = "json"
+	}
+	switch *format {
+	case "", "human", "plain", "github", "json":
+	default:
+		return errors.New("expected --format human, plain, github, or json")
 	}
 	if len(pos) > 1 {
 		return errors.New("expected a single project directory or pipeline file")
@@ -75,7 +86,7 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 		}
 	})
 	if len(c.diagnostics) > 0 {
-		return c.report(out, *asJSON)
+		return c.report(out, *format)
 	}
 	info, err := os.Stat(target)
 	switch {
@@ -88,12 +99,14 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 		if !info.IsDir() {
 			target = filepath.Dir(target)
 		}
+		c.root = target
 		c.project(ctx, target)
 	default:
 		if c.trigger != "" || c.event != "" {
 			return errors.New("--trigger and --event require a TypeScript project")
 		}
 		s, m, err := orchestration.CheckFile(ctx, target, c.root)
+		c.root = cmp.Or(c.root, filepath.Dir(target))
 		maps.Copy(c.sources, s.Sources)
 		if err == nil && c.input != "" {
 			_, err = m.Validate(json.RawMessage(c.input))
@@ -105,7 +118,7 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 			c.analyze(file, source)
 		}
 	}
-	return c.report(out, *asJSON)
+	return c.report(out, *format)
 }
 
 func (c *checker) project(ctx context.Context, dir string) {
@@ -189,11 +202,15 @@ func (c *checker) analyze(file, source string) {
 	c.diagnostics = append(c.diagnostics, diagnostics...)
 	for _, r := range requirements {
 		var missing []string
+		var hint string
 		switch r.Handler {
 		case "secret", "resource":
 			b, ok := binding.Find(c.bindings, r.Name)
 			if r.Name != "" && (!ok || (r.Handler == "secret") != (b.Type == "") || r.Type != "" && r.Type != b.Type) {
 				missing = append(missing, fmt.Sprintf("--bindings FILE with a matching %s %q", r.Handler, r.Name))
+				if r.Type != "" {
+					hint = fmt.Sprintf("The resource type must match %q exactly, including its version.", r.Type)
+				}
 			}
 		case "readText":
 			if c.file == "" {
@@ -203,12 +220,26 @@ func (c *checker) analyze(file, source string) {
 			if c.artifacts == "" {
 				missing = append(missing, "--artifacts")
 			}
-			if r.Handler == "snapshot" {
+			switch {
+			case r.Handler == "snapshot":
 				if c.source == "" {
 					missing = append(missing, "--source")
 				}
-			} else if !c.allowExec && c.containerRuntime == "" {
-				missing = append(missing, "--allow-exec or --container-runtime")
+			case r.Dynamic:
+				if !c.allowExec && c.containerRuntime == "" {
+					missing = append(missing, "--allow-exec or --container-runtime")
+				}
+			case r.Environment != "" && !slices.Contains(c.hostOverrides, r.Environment):
+				if c.containerRuntime == "" {
+					missing = append(missing, "--container-runtime podman or docker")
+				}
+				if r.Bridge && !c.network {
+					missing = append(missing, "--allow-container-network")
+				}
+				hint = fmt.Sprintf("Environment %q requests container execution.", r.Environment)
+			case !c.allowExec:
+				missing = append(missing, "--allow-exec")
+				hint = "This call runs on the host. To use a container, set its environment option."
 			}
 		default:
 			if strings.Contains(r.Handler, ".") && !strings.HasPrefix(r.Handler, "workspace.") && c.extensions.handlers[r.Handler] == nil {
@@ -219,78 +250,8 @@ func (c *checker) analyze(file, source string) {
 			c.diagnostics = append(c.diagnostics, lint.Diagnostic{
 				File: file, Line: r.Line, Column: r.Column, Severity: "warning", Code: "NB2002",
 				Message: fmt.Sprintf("Local execution of %s needs %s.", r.Handler, strings.Join(missing, " and ")),
+				Hint:    hint,
 			})
 		}
 	}
-}
-
-func (c *checker) report(out io.Writer, asJSON bool) error {
-	slices.SortFunc(c.diagnostics, func(a, b lint.Diagnostic) int {
-		return cmp.Or(strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column),
-			strings.Compare(a.Code, b.Code), strings.Compare(a.Message, b.Message))
-	})
-	// A top-level access can fail both lint and initialization. Prefer the
-	// specific lint diagnostic with a hint at the same source position.
-	c.diagnostics = slices.CompactFunc(c.diagnostics, func(a, b lint.Diagnostic) bool {
-		if a.Code == "NB2001" {
-			a, b = b, a
-		}
-		return a == b || a.Line > 0 && a.File == b.File && a.Line == b.Line && a.Column == b.Column &&
-			(a.Code == "NB1002" || a.Code == "NB1003") && b.Code == "NB2001"
-	})
-	if asJSON {
-		if err := json.NewEncoder(out).Encode(c.diagnostics); err != nil {
-			return err
-		}
-	}
-	failed := false
-	var current string
-	var lines []string
-	for _, d := range c.diagnostics {
-		failed = failed || d.Severity == "error"
-		if asJSON {
-			continue
-		}
-		where := d.File
-		if d.Line > 0 {
-			where += fmt.Sprintf(":%d:%d", d.Line, d.Column)
-		}
-		fmt.Fprintf(out, "%s  %s %s: %s\n", where, d.Severity, d.Code, d.Message)
-		if current != d.File {
-			current, lines = d.File, strings.Split(c.sources[d.File], "\n")
-		}
-		line := d.LineText
-		if d.Line > 0 && d.Line <= len(lines) && lines[d.Line-1] != "" {
-			line = lines[d.Line-1]
-		}
-		if line != "" && len(line) <= 240 {
-			printExcerpt(out, strings.TrimSuffix(line, "\r"), d.Line, d.Column)
-		}
-		if d.Hint != "" {
-			fmt.Fprintln(out, "  "+d.Hint)
-		}
-	}
-	if failed {
-		return errors.New("check failed")
-	}
-	if !asJSON && len(c.diagnostics) == 0 {
-		fmt.Fprintln(out, "No issues found.")
-	}
-	return nil
-}
-
-func printExcerpt(out io.Writer, line string, number, column int) {
-	fmt.Fprintf(out, "  %d │ %s\n", number, line)
-	units := utf16.Encode([]rune(line))
-	if column < 1 || column > len(units)+1 {
-		return
-	}
-	padding := make([]byte, column-1)
-	for i := range padding {
-		padding[i] = ' '
-		if units[i] == '\t' {
-			padding[i] = '\t'
-		}
-	}
-	fmt.Fprintf(out, "  %*s │ %s^\n", len(fmt.Sprint(number)), "", padding)
 }

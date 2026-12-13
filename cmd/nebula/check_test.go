@@ -122,3 +122,157 @@ func TestCheckProjectTriggers(t *testing.T) {
 		t.Fatal(ds)
 	}
 }
+
+func TestCheckFormats(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const root = "src,100%"
+	if err := os.MkdirAll(filepath.Join(root, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(root, "nested", "run.ts")
+	write := func(body string) {
+		t.Helper()
+		source := `import {pipeline, child} from "@nebula/sdk"
+import {log} from "@nebula/sdk/steps"
+export default pipeline("demo", async () => {
+  ` + body + `
+})`
+		if err := os.WriteFile(entry, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(ok bool, args ...string) string {
+		t.Helper()
+		var out, logs strings.Builder
+		err := run(t.Context(), append([]string{"check", entry, "--module-root", root}, args...), &out, &logs)
+		if (err == nil) != ok {
+			t.Fatalf("check %v: %v, stdout %q, stderr %q", args, err, out.String(), logs.String())
+		}
+		return out.String()
+	}
+	write(`log("dropped")`)
+	plain := check(true, "--format", "plain")
+	if !strings.HasPrefix(plain, entry+":4:3: warning NB1001:") || strings.Count(plain, "\n") != 1 ||
+		!strings.Contains(plain, "Hint: Use await") {
+		t.Fatalf("plain: %q", plain)
+	}
+	gh := check(true, "--format=github")
+	if !strings.HasPrefix(gh, "::warning file=src%2C100%25/nested/run.ts,line=4,col=3,title=NB1001::") ||
+		strings.Count(gh, "\n") != 1 || !strings.Contains(gh, "Hint:") {
+		t.Fatalf("github: %q", gh)
+	}
+	human := check(true)
+	if !strings.Contains(human, "nested/run.ts:4:3  warning NB1001") ||
+		!strings.Contains(human, "  4 │   log(\"dropped\")\n    │   ^") {
+		t.Fatalf("human: %q", human)
+	}
+	if got, want := check(true, "--format", "json"), check(true, "--json"); got != want ||
+		!strings.Contains(got, `"file":"nested/run.ts"`) || strings.Contains(got, "dropped") {
+		t.Fatalf("json: got %q, want %q", got, want)
+	}
+	write(`await child(log("oops"))`)
+	if got := check(false, "--format", "github"); !strings.HasPrefix(got, "::error ") || !strings.Contains(got, "title=NB1005::") {
+		t.Fatalf("github error: %q", got)
+	}
+	write(`await log("joined")`)
+	for _, format := range []string{"plain", "github"} {
+		if got := check(true, "--format", format); got != "" {
+			t.Fatalf("clean %s: %q", format, got)
+		}
+	}
+	if got := check(true, "--json"); got != "[]\n" {
+		t.Fatalf("clean JSON: %q", got)
+	}
+	check(false, "--format", "typo")
+	check(false, "--json", "--format", "plain")
+}
+
+func TestCheckEscapesWorkflowCommands(t *testing.T) {
+	var out strings.Builder
+	d := lint.Diagnostic{
+		File: "a%0A:,\r\nb.ts", Code: "NB2001", Severity: "error",
+		Message: "100%: x,y\r\n::warning::injected", Hint: "a%0Ab\nc",
+	}
+	if err := writeAnnotation(&out, "github", d); err != nil {
+		t.Fatal(err)
+	}
+	const want = "::error file=a%250A%3A%2C%0D%0Ab.ts,title=NB2001::100%25: x,y%0D%0A::warning::injected Hint: a%250Ab%0Ac\n"
+	if out.String() != want {
+		t.Fatalf("workflow command: %q", out.String())
+	}
+}
+
+func TestCheckLongExcerpt(t *testing.T) {
+	var out strings.Builder
+	const marker = "task.digest"
+	line := strings.Repeat("😀", 150) + marker + strings.Repeat("x", 200)
+	printExcerpt(&out, line, 12, 301)
+	source, caret, ok := strings.Cut(out.String(), "\n")
+	if !ok || !strings.Contains(source, marker) || !strings.HasSuffix(source, "…") ||
+		strings.Contains(source, "�") || len(source) > 400 {
+		t.Fatal(out.String())
+	}
+	// Each emoji is two UTF-16 units. The gutter and ellipsis each
+	// occupy one unit, just as on a short source line.
+	before, _, _ := strings.Cut(source, marker)
+	pad, _, _ := strings.Cut(caret, "^")
+	if len([]rune(before))+strings.Count(before, "😀") != len([]rune(pad)) || !strings.Contains(caret, "^") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestCheckBuildGrants(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "run.ts")
+	objects := filepath.Join(dir, "unopened")
+	if err := os.WriteFile(entry, []byte(`import {environment, pipeline} from "@nebula/sdk"
+import {exec} from "@nebula/sdk/build"
+const tools = environment("tools", {image:"alpine", network:"bridge"})
+export default pipeline("build", async () => {
+  await exec("host", {argv:["test"]})
+  await exec("container", {environment:tools, argv:["test"]})
+})`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(flags ...string) []lint.Diagnostic {
+		t.Helper()
+		return checkJSON(t, true, append([]string{entry, "--artifacts", objects}, flags...)...)
+	}
+	if ds := check("--allow-exec"); len(ds) != 1 || ds[0].Line != 6 || ds[0].Code != "NB2002" ||
+		!strings.Contains(ds[0].Message, "--container-runtime") || !strings.Contains(ds[0].Message, "--allow-container-network") {
+		t.Fatalf("missing container grant: %+v", ds)
+	}
+	if ds := check("--container-runtime", "docker"); len(ds) != 2 || ds[0].Line != 5 ||
+		!strings.Contains(ds[0].Message, "--allow-exec") || !strings.Contains(ds[1].Message, "--allow-container-network") {
+		t.Fatalf("missing host and bridge grants: %+v", ds)
+	}
+	if ds := check("--allow-exec", "--environment", "tools=host"); len(ds) != 0 {
+		t.Fatalf("host override: %+v", ds)
+	}
+	if ds := check("--allow-exec", "--container-runtime", "podman", "--allow-container-network"); len(ds) != 0 {
+		t.Fatalf("complete grants: %+v", ds)
+	}
+	if _, err := os.Stat(objects); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("check opened the artifact store")
+	}
+}
+
+func TestCheckResourceTypeHint(t *testing.T) {
+	dir := t.TempDir()
+	entry, config := filepath.Join(dir, "use.ts"), filepath.Join(dir, "bindings.json")
+	if err := os.WriteFile(entry, []byte(`import {pipeline, resource} from "@nebula/sdk"
+import {exec} from "@nebula/sdk/build"
+export default pipeline("demo", () => exec("run", {
+  argv: ["use"], resourceFiles: {DB: resource("db", "database/v2")},
+}))`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(`{"resources":{"db":{"type":"database/v1","config":{"url":"PRIVATE"}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ds := checkJSON(t, true, entry, "--bindings", config, "--allow-exec", "--artifacts", filepath.Join(dir, "objects"))
+	if len(ds) != 1 || ds[0].Code != "NB2002" || ds[0].Line != 4 ||
+		!strings.Contains(ds[0].Hint, "database/v2") || strings.Contains(ds[0].Message+ds[0].Hint, "PRIVATE") {
+		t.Fatalf("wrong resource grant: %+v", ds)
+	}
+}

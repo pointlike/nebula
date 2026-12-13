@@ -13,22 +13,33 @@ const (
 	namespace
 	stepFactory
 	bindingFactory
+	bindingValue
+	environmentFactory
+	environmentValue
 	taskFactory
-	taskFunc
-	workspaceFunc
+	taskFunc // a declared step, pipeline or signal, or a built-in step
+	builtinTask
+	buildFunc
 	workspaceHandle
+	taskValue
+	collectionFunc // map and mapSettled return eager Promises
 )
 
-// Only an SDK import can introduce a known symbol. The name is a module
-// specifier for a namespace or a static handler name for a task function.
+// Only an SDK import can introduce a known symbol. Keep SDK combinators
+// distinct from user-declared steps with the same handler name.
 type symbol struct {
-	kind kind
-	name string
+	name   string
+	kind   kind
+	bridge bool // environment() with an explicit request for bridge networking
+}
+
+func (v symbol) createsTask() bool {
+	return v.kind == taskFunc || v.kind == builtinTask || v.kind == buildFunc
 }
 
 func (v symbol) member(key string) symbol {
 	if v.kind == workspaceHandle && (key == "exec" || key == "snapshot") {
-		return symbol{taskFunc, "workspace." + key}
+		return symbol{kind: buildFunc, name: "workspace." + key}
 	}
 	if v.kind != namespace {
 		return symbol{}
@@ -37,13 +48,17 @@ func (v symbol) member(key string) symbol {
 	case "@nebula/sdk":
 		switch key {
 		case "step", "extension":
-			return symbol{kind: stepFactory}
+			return symbol{kind: stepFactory, name: key}
 		case "secret", "resource":
-			return symbol{bindingFactory, key}
+			return symbol{kind: bindingFactory, name: key}
+		case "environment":
+			return symbol{kind: environmentFactory}
 		case "pipeline":
 			return symbol{kind: taskFactory}
 		case "sleep", "child", "all", "settled":
-			return symbol{kind: taskFunc}
+			return symbol{kind: builtinTask, name: key}
+		case "map", "mapSettled":
+			return symbol{kind: collectionFunc, name: key}
 		}
 	case "@nebula/sdk/events":
 		if key == "signal" {
@@ -52,14 +67,12 @@ func (v symbol) member(key string) symbol {
 	case "@nebula/sdk/steps":
 		switch key {
 		case "readText", "sha256", "lineCount", "log":
-			return symbol{taskFunc, key}
+			return symbol{kind: taskFunc, name: key}
 		}
 	case "@nebula/sdk/build":
 		switch key {
-		case "snapshot", "exec":
-			return symbol{taskFunc, key}
-		case "workspace":
-			return symbol{workspaceFunc, key}
+		case "snapshot", "exec", "workspace":
+			return symbol{kind: buildFunc, name: key}
 		}
 	}
 	return symbol{}
@@ -78,6 +91,19 @@ type binding struct {
 	scope *scope
 	init  ast.Expression
 	key   string
+}
+
+// A const alias forwards demand; declaring it alone does not consume a
+// Task. Follow each link at most once, before resolve caches its symbol.
+func (b *binding) markUsed() {
+	for b != nil && !b.used {
+		b.used = true
+		id, alias := b.init.(*ast.Identifier)
+		if !alias {
+			return
+		}
+		b = b.scope.lookup(id.Name.String())
+	}
 }
 
 func (s *scope) child() *scope {
@@ -110,7 +136,7 @@ func (s *scope) imports(d *ast.ImportDeclaration) {
 	if clause == nil || d.FromClause == nil {
 		return
 	}
-	module := symbol{namespace, d.FromClause.ModuleSpecifier.String()}
+	module := symbol{kind: namespace, name: d.FromClause.ModuleSpecifier.String()}
 	if id := clause.ImportedDefaultBinding; id != nil {
 		s.declare(id.Name.String())
 	}
@@ -147,13 +173,24 @@ func (s *scope) resolve(e ast.Expression) symbol {
 	case *ast.OptionalChain:
 		return s.resolve(n.Expression)
 	case *ast.CallExpression:
-		switch s.resolve(n.Callee).kind {
+		fn := s.resolve(n.Callee)
+		if fn.createsTask() {
+			return symbol{kind: taskValue}
+		}
+		switch fn.kind {
 		case stepFactory:
 			if len(n.ArgumentList) > 0 {
-				return symbol{taskFunc, literal(n.ArgumentList[0])}
+				return symbol{kind: taskFunc, name: literal(n.ArgumentList[0])}
 			}
 		case taskFactory:
 			return symbol{kind: taskFunc}
+		case bindingFactory:
+			return symbol{kind: bindingValue, name: fn.name}
+		case environmentFactory:
+			if len(n.ArgumentList) >= 2 {
+				options := properties(n.ArgumentList[1])
+				return symbol{kind: environmentValue, name: literal(n.ArgumentList[0]), bridge: literal(options["network"]) == "bridge"}
+			}
 		}
 	}
 	return symbol{}
