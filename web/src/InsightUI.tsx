@@ -1,5 +1,6 @@
-import { createMemo, createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
-import { Radio, RefreshCw } from "lucide-solid"
+import type { JSX } from "@solidjs/web"
+import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js"
+import { Radio, RefreshCw } from "@lucide/solid"
 import { dateTime, duration, request, time, type Run } from "./model"
 
 export { runHref } from "./model"
@@ -62,11 +63,11 @@ export function Report<T>(p: {
       if (!controller.signal.aborted) fail((e as Error).message)
     } finally { setLoading(false) }
   }
-  onMount(() => {
+  onSettled(() => {
     void refresh()
     if (p.live) {
       const timer = setInterval(() => { if (!document.hidden) void refresh() }, 15000)
-      onCleanup(() => clearInterval(timer))
+      return () => clearInterval(timer)
     }
   })
   onCleanup(() => controller.abort())
@@ -74,7 +75,7 @@ export function Report<T>(p: {
     <div class="report-tools">
       {p.tools}
       <button class="icon" title="Refresh data" aria-label="Refresh data" disabled={loading()} onClick={refresh}>
-        <RefreshCw classList={{ spin: loading() }} />
+        <RefreshCw class={loading() ? "spin" : ""} />
       </button>
     </div>
     <Show when={error()}><div role="alert" class="error">{error()} <button onClick={refresh}>Retry</button></div></Show>
@@ -215,7 +216,7 @@ export function Trend<T extends { at: number }>(p: {
       </div>
       <div class="trend-grid">
         <div class="y-axis"><span>{format(chart().max)}</span><span>{format(chart().min)}</span></div>
-        <div class="plot" role="slider" tabIndex={0} aria-label={p.title} aria-valuemin={0} aria-valuemax={chart().last}
+        <div class="plot" role="slider" tabindex={0} aria-label={p.title} aria-valuemin={0} aria-valuemax={chart().last}
           aria-valuenow={index()} aria-valuetext={`${dateTime(row().at)} ${chart().paths.map(l => `${l.label}: ${value(l.read)}`).join(", ")}`}
           onPointerDown={point} onPointerMove={point} onPointerLeave={e => { if (e.pointerType === "mouse") setCursor() }}
           onKeyDown={key} onBlur={() => setCursor()}>

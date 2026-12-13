@@ -1,5 +1,6 @@
-import { createMemo, createResource, createSignal, For, lazy, onCleanup, Show, Switch, Match } from "solid-js"
-import { ArrowRight, ChevronRight, CircleCheck, Folder, GitCommitHorizontal, Play, Search, Workflow } from "lucide-solid"
+import { createQuery } from "./query"
+import { createMemo, createSignal, For, lazy, onCleanup, Show, Switch, Match } from "solid-js"
+import { ArrowRight, ChevronRight, CircleCheck, Folder, GitCommitHorizontal, Play, Search, Workflow } from "@lucide/solid"
 import { api, boundaryHref, canRun, href, key, post, short, title, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { CopyButton, dateTime, duration, elapsed, label, request, Status, type Run } from "./model"
 import { ExecutionDefaults, LaunchForm } from "./Launch"
@@ -60,7 +61,7 @@ function PipelineIndex(p: Props) {
   // Skip pipelines already covered by the feed. A burst can replace the
   // entire window between snapshots, so also check for a displaced head.
   let head: string | undefined
-  const [older, { refetch }] = createResource(() => {
+  const older = createQuery(() => {
     if (!p.hasMore || p.catalog.pipelines.every(pipe => latest().has(key(pipe)))) return false
     const q = new URLSearchParams()
     for (const k of [...latest().keys()].sort()) q.append("skip", k)
@@ -70,7 +71,7 @@ function PipelineIndex(p: Props) {
     return request<Record<string,Run>>(url)
   })
   refreshWhile(() => p.hasMore && !older.loading &&
-    (!p.runs.some(r => r.id === head) || Object.values(older() || {}).some(pending)), refetch)
+    (!p.runs.some(r => r.id === head) || Object.values(older.data || {}).some(pending)), older.refetch)
   const command = `nebula publish --server ${location.origin}`
   return <>
     <Show when={projectName()}><div class="eyebrow"><a href="#@pipelines">All projects</a></div></Show>
@@ -107,7 +108,7 @@ function PipelineIndex(p: Props) {
               <div><strong>{title(pipe)}</strong><p>{pipe.metadata.description || pipe.entry}</p></div>
             </a>
             <a class="hash" href={href(pipe) + "/revisions"}><GitCommitHorizontal /> {short(pipe.current)}</a>
-            <Show when={latest().get(key(pipe)) || p.hasMore && older()?.[key(pipe)]}
+            <Show when={latest().get(key(pipe)) || p.hasMore && older.data?.[key(pipe)]}
               fallback={<p>{older.loading ? "Loading…" : "No runs yet"}</p>}>{run =>
               <a class="last-run" href={runURL(run())}><Status value={run().status} badge />
                 <time>{run().startedAt && dateTime(run().startedAt!)}</time>
@@ -130,13 +131,13 @@ function History(p: Selected & { overview: boolean }) {
     if (p.overview) q.set("limit", "8")
     return q
   })
-  const [stats, { refetch }] = createResource(
-    () => p.overview && data.connected && data.runs.map(r => [r.id, r.status]),
-    () => request<Stats>(api(p.pipe)+"/stats"))
+  const stats = createQuery(
+    () => p.overview && data.connected && { url: api(p.pipe)+"/stats", runs: data.runs.map(r => [r.id, r.status]) },
+    ({ url }) => request<Stats>(url))
   refreshWhile(() => p.overview && !!data.next && !stats.loading &&
-    (stats()?.pending || 0) > data.runs.filter(pending).length, refetch)
+    (stats.data?.pending || 0) > data.runs.filter(pending).length, stats.refetch)
   return <>
-    <Show when={p.overview && stats()}>{s =>
+    <Show when={p.overview && stats.data}>{s =>
       <div class="sheet stats">
         <div><p>Total runs</p><strong>{s().total}</strong></div>
         <div><p>Success rate</p><strong>{s().decided ? Math.round(100 * s().passed / s().decided) + "%" : "—"}</strong></div>
@@ -199,10 +200,10 @@ function Settings(p: Selected) {
 
 type Files = Record<string,string>
 function Compare(p: { pipe:Pipeline; digest:string }) {
-  const [files] = createResource(() => [p.digest,p.pipe.current], ids =>
+  const files = createQuery(() => [p.digest,p.pipe.current], ids =>
     Promise.all(ids.map(id => request<Files>(api(p.pipe)+"/sources?revision="+id))))
   const changes = createMemo(() => {
-    const [a,b] = files() || [{},{}] as Files[]
+    const [a,b] = files.data || [{},{}] as Files[]
     return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(k => a[k] !== b[k]).sort()
   })
   return <div class="sheet compare">
@@ -210,7 +211,7 @@ function Compare(p: { pipe:Pipeline; digest:string }) {
     <Show when={!files.loading} fallback={<p>Loading sources…</p>}>
       <For each={changes()} fallback={<p>Source files match. Entry point or runtime metadata differs.</p>}>{path =>
         <details><summary>{path}</summary><div class="form-pair">
-          <For each={files()}>{f => <pre>{Object.hasOwn(f,path) ? f[path] : "File absent"}</pre>}</For>
+          <For each={files.data}>{f => <pre>{Object.hasOwn(f,path) ? f[path] : "File absent"}</pre>}</For>
         </div></details>
       }</For>
     </Show>
@@ -255,12 +256,20 @@ function Details(p: Selected) {
   const page = () => p.hash.split("?")[0].split("/")[3] || "overview"
   const tabs = () => ["overview", "runs", ...(p.admin ? ["insights"] : []), "revisions",
     ...(p.admin ? ["triggers"] : []), ...(allowed(p, "maintain") ? ["settings"] : [])]
-  const [entries] = createResource(() => page() === "run" ? canRun(p.pipe, p.admin) && p.hash : page() === "revisions" && `${key(p.pipe)}:${p.pipe.version}`,
-    () => request<Revision[]>(api(p.pipe)))
+  // Pin the open launch form to its initial revision across catalog updates.
+  const source = createMemo(() => {
+    const route = page() === "run" ? canRun(p.pipe, p.admin) && p.hash
+      : page() === "revisions" && `${key(p.pipe)}:${p.pipe.version}`
+    if (route) return { route, url: api(p.pipe), current: p.pipe.current }
+  }, { equals: (a, b) => a?.route === b?.route })
+  const entries = createQuery(source, async ({ url, route, current }) =>
+    ({ route, current, list: await request<Revision[]>(url) }))
   return <Show when={page() !== "run"} fallback={
     <Show when={canRun(p.pipe,p.admin)} fallback={<p>Launching is unavailable for this pipeline.</p>}>
-      <Show when={!entries.loading && entries()} keyed>{list => <LaunchForm pipe={p.pipe} admin={p.admin} catalog={p.catalog}
-        revisions={list} query={new URLSearchParams(p.hash.split("?")[1])} />}</Show>
+      <Show when={!entries.loading && entries.data?.route === p.hash && entries.data} keyed>{entry =>
+        <LaunchForm pipe={p.pipe} admin={p.admin} catalog={p.catalog} revisions={entry.list}
+          current={entry.current} query={new URLSearchParams(entry.route.split("?")[1])} />
+      }</Show>
     </Show>
   }>
     <div class="eyebrow"><a href={"#@pipelines/"+p.pipe.project}>{p.pipe.project}</a> / {p.pipe.pipeline}</div>
@@ -285,7 +294,7 @@ function Details(p: Selected) {
       </Match>
       <Match when={page()==="triggers" && p.admin}><Triggers catalog={p.catalog} hash={p.hash} pipe={p.pipe} /></Match>
       <Match when={page()==="settings" && allowed(p, "maintain")}><Settings {...p} /></Match>
-      <Match when={page()==="revisions"}><Show when={entries()}>{list => <Revisions {...p} entries={list()} />}</Show></Match>
+      <Match when={page()==="revisions"}><Show when={entries.data}>{list => <Revisions {...p} entries={list().list} />}</Show></Match>
     </Switch>
   </Show>
 }

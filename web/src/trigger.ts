@@ -1,5 +1,4 @@
-import { createSignal, onCleanup, onMount } from "solid-js"
-import { createStore, reconcile } from "solid-js/store"
+import { createSignal, onSettled, createStore, reconcile } from "solid-js"
 import type { Identity } from "./catalog"
 import { request } from "./model"
 
@@ -52,7 +51,7 @@ export const sourceLink = (project: string, name: string) => `#@sources?${new UR
 
 // Keep the last good rows on a failed refresh. Reconcile by ID so an unchanged
 // response doesn't replace focused controls or reset a delivery's open details.
-export function liveList<T extends { id: string }>(url: string) {
+export function liveList<T extends { id: string }>(url: string | (() => string)) {
   const [items, setItems] = createStore<T[]>([])
   const [loaded, setLoaded] = createSignal(false)
   const [error, fail] = createSignal("")
@@ -63,7 +62,7 @@ export function liveList<T extends { id: string }>(url: string) {
     pending?.abort()
     const controller = pending = new AbortController()
     try {
-      const rows = await request<T[]>(url, { signal: controller.signal })
+      const rows = await request<T[]>(typeof url === "string" ? url : url(), { signal: controller.signal })
       if (controller.signal.aborted) return
       setItems(reconcile(rows || []))
       setLoaded(true)
@@ -74,17 +73,17 @@ export function liveList<T extends { id: string }>(url: string) {
       if (pending === controller) pending = undefined
     }
   }
-  onMount(() => {
+  onSettled(() => {
     const update = () => { if (!document.hidden && !pending) void refresh() }
     update()
     const timer = setInterval(update, 15_000)
     document.addEventListener("visibilitychange", update)
-    onCleanup(() => {
+    return () => {
       disposed = true
       pending?.abort()
       clearInterval(timer)
       document.removeEventListener("visibilitychange", update)
-    })
+    }
   })
   return { items, loaded, error, refresh }
 }

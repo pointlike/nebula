@@ -1,6 +1,6 @@
-import { createMemo, createSignal, For, Index, type JSX, onCleanup, onMount, Show } from "solid-js"
-import { createStore, reconcile } from "solid-js/store"
-import { Layers3, ListOrdered, Network, Workflow } from "lucide-solid"
+import type { JSX } from "@solidjs/web"
+import { createMemo, createSignal, For, onSettled, Show, createStore, reconcile } from "solid-js"
+import { Layers3, ListOrdered, Network, Workflow } from "@lucide/solid"
 import { dateTime, duration, label, measured, request, type Resources, size, time, type Usage, UsageDisclosure } from "./model"
 import { post, priorities } from "./catalog"
 import "./cluster.css"
@@ -55,7 +55,7 @@ function InfrastructurePanel(p: { data: Infrastructure; agents: AgentState[]; qu
         <div>
           <dt>Leader</dt>
           <dd role="status">
-            <strong classList={{ problem: !p.data.leader }}>{p.data.leader || (p.data.epoch ? "No leader" : "Unavailable")}</strong>
+            <strong class={!p.data.leader ? "problem" : ""}>{p.data.leader || (p.data.epoch ? "No leader" : "Unavailable")}</strong>
             <Show when={p.data.epoch}><small class="epoch">Epoch {p.data.epoch}</small></Show>
           </dd>
           <Show when={p.data.expires}>{at => <dd>Lease expiry {dateTime(at())}</dd>}</Show>
@@ -72,7 +72,7 @@ function InfrastructurePanel(p: { data: Infrastructure; agents: AgentState[]; qu
           <dd>
             <strong>{{ s3: "S3", local: "Local", none: "Not configured" }[p.data.storage]}</strong>
             <Show when={traffic()}>{t =>
-              <small role="status" classList={{ problem: t().failures > 0, healthy: t().failures === 0 }}>
+              <small role="status" class={t().failures ? "problem" : "healthy"}>
                 {t().failures} transfer {t().failures === 1 ? "failure" : "failures"}
               </small>
             }</Show>
@@ -83,7 +83,7 @@ function InfrastructurePanel(p: { data: Infrastructure; agents: AgentState[]; qu
         </div>
         <div>
           <dt>Registered agents</dt>
-          <dd role="status" classList={{ problem: draining() === p.agents.length }}>
+          <dd role="status" class={draining() === p.agents.length ? "problem" : ""}>
             <Show when={p.agents.length} fallback="No agents registered">
               {p.agents.length - draining()} accepting · {draining()} draining
             </Show>
@@ -91,7 +91,7 @@ function InfrastructurePanel(p: { data: Infrastructure; agents: AgentState[]; qu
         </div>
         <div>
           <dt>Recovery</dt>
-          <dd role="status" classList={{ attention: p.data.recovering > 0 }}>
+          <dd role="status" class={p.data.recovering > 0 ? "attention" : ""}>
             {p.data.recovering} {p.data.recovering === 1 ? "attempt" : "attempts"} recovering
           </dd>
         </div>
@@ -114,10 +114,10 @@ function InfrastructurePanel(p: { data: Infrastructure; agents: AgentState[]; qu
             </li>}</For>
           </Records>
           <Records title="Failover history" count={p.data.history?.length ?? 0}>
-            <Index each={p.data.history} fallback={<li>No leadership history reported</li>}>{entry => <li>
+            <For keyed={false} each={p.data.history} fallback={<li>No leadership history reported</li>}>{entry => <li>
               <strong>Epoch {entry().epoch} · {entry().leader}</strong>
               <span>{entry().at ? dateTime(entry().at) : "—"}</span>
-            </li>}</Index>
+            </li>}</For>
           </Records>
         </div>
       </Show>
@@ -144,10 +144,10 @@ export default function Cluster() {
       }
     } catch (e) { if (!c.signal.aborted) setRefreshError((e as Error).message) }
   }
-  onMount(() => {
+  onSettled(() => {
     void refresh()
     const timer = setInterval(() => { if (!document.hidden) void refresh() }, 1500)
-    onCleanup(() => { clearInterval(timer); pending?.abort() })
+    return () => { clearInterval(timer); pending?.abort() }
   })
   async function control(action: string, id: string, value?: string) {
     fail("")

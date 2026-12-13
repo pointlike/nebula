@@ -1,5 +1,5 @@
 import { Show } from "solid-js"
-import { Orbit } from "lucide-solid"
+import { Orbit } from "@lucide/solid"
 import { post } from "./catalog"
 import { createAction } from "./model"
 import { checkSession } from "./session"

@@ -1,6 +1,6 @@
-import { createMemo, createSignal, createUniqueId, For, type JSX, onCleanup, onMount, Show } from "solid-js"
-import { createMutable, unwrap } from "solid-js/store"
-import { Activity, ChevronRight, Cpu, FlaskConical, Play, Plus, Save, SlidersHorizontal, Trash2, X } from "lucide-solid"
+import type { JSX } from "@solidjs/web"
+import { createMemo, createSignal, createUniqueId, For, onCleanup, onSettled, Show, createStore, reconcile, snapshot, type StoreSetter } from "solid-js"
+import { Activity, ChevronRight, Cpu, FlaskConical, Play, Plus, Save, SlidersHorizontal, Trash2, X } from "@lucide/solid"
 import { post } from "./catalog"
 import { duration } from "./model"
 import { defaults, faultTargets, scenario, type Draft, type FaultType, type SimulationReport, type Target, type Workload } from "./simulation"
@@ -37,8 +37,7 @@ function Choice(p: { label: string; value: string; options: readonly string[]; c
 }
 
 function Section(p: { title: string; icon: JSX.Element; hint: string; count?: number; children: JSX.Element }) {
-  const expanded = !!p.count
-  return <details class="sim-section" open={expanded}>
+  return <details class="sim-section" open={!!p.count}>
     <summary>{p.icon}<span>{p.title} <Show when={p.count}><small>{p.count}</small></Show></span><ChevronRight /></summary>
     <p>{p.hint}</p>
     {p.children}
@@ -52,44 +51,44 @@ function Rule(p: { label: string; remove: () => void; children: JSX.Element }) {
   </div>
 }
 
-function Faults(p: { d: Draft; targets: Record<Target, string[]> }) {
-  const rows = p.d.faults
+function Faults(p: { d: Draft; edit: StoreSetter<Draft>; targets: Record<Target, string[]> }) {
   const scopes = (type: FaultType) => faultTargets[type].filter(scope => p.targets[scope].length)
   function newFault(type: FaultType) {
     const scope = scopes(type)[0] || faultTargets[type][0]
     return { type, scope, target: p.targets[scope][0] || "", value: type === "failure" || type === "timeout" ? 0.1 : 2 }
   }
-  return <Section icon={<Activity />} title="Fault injection" count={rows.length}
+  return <Section icon={<Activity />} title="Fault injection" count={p.d.faults.length}
     hint="Start times are relative to the beginning of the window. Leave duration blank to continue through the end.">
-    <For each={rows}>{(f, i) => <Rule label={`fault ${i() + 1}`} remove={() => rows.splice(i(), 1)}>
-      <label>Fault type<select value={f.type} onChange={e => Object.assign(f, newFault(e.currentTarget.value as FaultType))}>
+    <For each={p.d.faults}>{(f, i) => <Rule label={`fault ${i() + 1}`} remove={() => p.edit(d => { d.faults.splice(i(), 1) })}>
+      <label>Fault type<select value={f.type} onChange={e => p.edit(d => { Object.assign(d.faults[i()], newFault(e.currentTarget.value as FaultType)) })}>
         <For each={Object.keys(faultTargets) as FaultType[]}>{t => <option value={t} disabled={!scopes(t).length}>{title(t)}</option>}</For>
       </select></label>
       <Show when={faultTargets[f.type].length > 1}>
-        <Choice label="Target type" options={scopes(f.type)} value={f.scope} change={s => {
-          f.scope = s as Target
-          f.target = p.targets[f.scope][0] || ""
-        }} />
+        <Choice label="Target type" options={scopes(f.type)} value={f.scope} change={s => p.edit(d => {
+          const fault = d.faults[i()]
+          fault.scope = s as Target
+          fault.target = p.targets[fault.scope][0] || ""
+        })} />
       </Show>
-      <Choice label={title(f.scope)} options={p.targets[f.scope]} value={f.target} change={s => f.target = s} />
+      <Choice label={title(f.scope)} options={p.targets[f.scope]} value={f.target} change={s => p.edit(d => { d.faults[i()].target = s })} />
       <Show when={f.type === "failure" || f.type === "timeout"}>
         <label>Probability (0–1)<input type="number" step="any" min="0" max="1" required value={f.value}
-          onChange={e => f.value = e.currentTarget.valueAsNumber} /></label>
+          onChange={e => p.edit(d => { d.faults[i()].value = e.currentTarget.valueAsNumber })} /></label>
       </Show>
       <Show when={f.type === "latency" || f.type === "burst"}>
-        <label>Multiplier ×<input type="number" required {...factor} value={f.value} onChange={e => f.value = e.currentTarget.valueAsNumber} /></label>
+        <label>Multiplier ×<input type="number" required {...factor} value={f.value} onChange={e => p.edit(d => { d.faults[i()].value = e.currentTarget.valueAsNumber })} /></label>
       </Show>
-      <label>Start at<input required value={f.at} placeholder="15m" onInput={e => f.at = e.currentTarget.value} /></label>
-      <label>Fault duration<input value={f.duration} placeholder="Until end" onInput={e => f.duration = e.currentTarget.value} /></label>
+      <label>Start at<input required value={f.at} placeholder="15m" onInput={e => p.edit(d => { d.faults[i()].at = e.currentTarget.value })} /></label>
+      <label>Fault duration<input value={f.duration} placeholder="Until end" onInput={e => p.edit(d => { d.faults[i()].duration = e.currentTarget.value })} /></label>
     </Rule>}</For>
-    <button class="launch-link" type="button" disabled={rows.length >= 256}
-      onClick={() => rows.push({ ...newFault(p.targets.agent.length ? "disconnect" : "outage"), at: "0s", duration: "" })}>
+    <button class="launch-link" type="button" disabled={p.d.faults.length >= 256}
+      onClick={() => p.edit(d => { d.faults.push({ ...newFault(p.targets.agent.length ? "disconnect" : "outage"), at: "0s", duration: "" }) })}>
       <Plus />Add fault
     </button>
   </Section>
 }
 
-function Fields(p: { d: Draft; workload: Workload }) {
+function Fields(p: { d: Draft; edit: StoreSetter<Draft>; workload: Workload }) {
   const d = p.d, w = p.workload
   const agents = new Map(w.agents?.map(agent => [agent.id, agent]))
   const ids = [...agents.keys()]
@@ -105,77 +104,76 @@ function Fields(p: { d: Draft; workload: Workload }) {
       storage: ["s3"], service: ["coordinator", "database"],
     }
   })
-  const limits = d.expectations
   return <>
     <div class="sim-fields sim-basics">
-      <label>Scenario name<input value={d.name} maxLength="100" placeholder="Untitled scenario" onInput={e => d.name = e.currentTarget.value} /></label>
-      <label>Traffic ×<input type="number" required {...factor} value={d.frequency} onChange={e => d.frequency = e.currentTarget.valueAsNumber} /></label>
-      <label>Duration<input value={d.duration} placeholder={duration(w.to - w.from)} onInput={e => d.duration = e.currentTarget.value} /></label>
+      <label>Scenario name<input value={d.name} maxlength="100" placeholder="Untitled scenario" onInput={e => p.edit(d => { d.name = e.currentTarget.value })} /></label>
+      <label>Traffic ×<input type="number" required {...factor} value={d.frequency} onChange={e => p.edit(d => { d.frequency = e.currentTarget.valueAsNumber })} /></label>
+      <label>Duration<input value={d.duration} placeholder={duration(w.to - w.from)} onInput={e => p.edit(d => { d.duration = e.currentTarget.value })} /></label>
       <label>Seed<input required type="number" min={Number.MIN_SAFE_INTEGER} max={Number.MAX_SAFE_INTEGER}
-        value={d.seed} onChange={e => d.seed = e.currentTarget.valueAsNumber} /></label>
-      <label>Iterations<input required type="number" min="1" max="100" value={d.iterations} onChange={e => d.iterations = e.currentTarget.valueAsNumber} /></label>
+        value={d.seed} onChange={e => p.edit(d => { d.seed = e.currentTarget.valueAsNumber })} /></label>
+      <label>Iterations<input required type="number" min="1" max="100" value={d.iterations} onChange={e => p.edit(d => { d.iterations = e.currentTarget.valueAsNumber })} /></label>
     </div>
     <p class="hint">1× replays the original traffic. Duration defaults to the full window. Use times like 30s, 15m or 2h.</p>
     <Section icon={<SlidersHorizontal />} title="Traffic & step speed" count={d.steps.length + d.workload.length + Number(d.transferSpeed !== 1)}
       hint="Pipeline multipliers combine with global traffic. A duration of 0.5× halves the time spent on a step.">
-      <For each={d.workload}>{(r, i) => <Rule label={`pipeline override ${i() + 1}`} remove={() => d.workload.splice(i(), 1)}>
-        <Choice label="Pipeline" value={r.name} options={targets().pipeline} change={s => r.name = s} />
+      <For each={d.workload}>{(r, i) => <Rule label={`pipeline override ${i() + 1}`} remove={() => p.edit(d => { d.workload.splice(i(), 1) })}>
+        <Choice label="Pipeline" value={r.name} options={targets().pipeline} change={s => p.edit(d => { d.workload[i()].name = s })} />
         <label>Pipeline traffic ×<input required type="number" {...factor} min="0" value={r.frequency}
-          onChange={e => r.frequency = e.currentTarget.valueAsNumber} /></label>
+          onChange={e => p.edit(d => { d.workload[i()].frequency = e.currentTarget.valueAsNumber })} /></label>
       </Rule>}</For>
-      <For each={d.steps}>{(r, i) => <Rule label={`step override ${i() + 1}`} remove={() => d.steps.splice(i(), 1)}>
-        <Choice label="Step" options={targets().step} value={r.name} change={s => r.name = s} />
-        <label>Step duration ×<input type="number" required {...factor} value={r.multiplier} onChange={e => r.multiplier = e.currentTarget.valueAsNumber} /></label>
+      <For each={d.steps}>{(r, i) => <Rule label={`step override ${i() + 1}`} remove={() => p.edit(d => { d.steps.splice(i(), 1) })}>
+        <Choice label="Step" options={targets().step} value={r.name} change={s => p.edit(d => { d.steps[i()].name = s })} />
+        <label>Step duration ×<input type="number" required {...factor} value={r.multiplier} onChange={e => p.edit(d => { d.steps[i()].multiplier = e.currentTarget.valueAsNumber })} /></label>
       </Rule>}</For>
       <div class="sim-fields">
-        <label>Transfer speed ×<input type="number" required {...factor} value={d.transferSpeed} onChange={e => d.transferSpeed = e.currentTarget.valueAsNumber} /></label>
+        <label>Transfer speed ×<input type="number" required {...factor} value={d.transferSpeed} onChange={e => p.edit(d => { d.transferSpeed = e.currentTarget.valueAsNumber })} /></label>
         <button type="button" class="launch-link" disabled={!w.pipelines?.length}
-          onClick={() => d.workload.push({ name: w.pipelines[0], frequency: 2 })}><Plus />Add pipeline</button>
+          onClick={() => p.edit(d => { d.workload.push({ name: w.pipelines[0], frequency: 2 }) })}><Plus />Add pipeline</button>
         <button type="button" class="launch-link" disabled={!w.names?.length}
-          onClick={() => d.steps.push({ name: w.names[0], multiplier: 0.5 })}><Plus />Add step</button>
+          onClick={() => p.edit(d => { d.steps.push({ name: w.names[0], multiplier: 0.5 }) })}><Plus />Add step</button>
       </div>
     </Section>
     <Section icon={<Cpu />} title="Fleet capacity" count={d.fleet.length + d.agents.length}
       hint="Set replicas to zero to remove a pool. Blank fields keep recorded capacity. Pool changes apply after agent changes.">
-      <For each={d.fleet}>{(r, i) => <Rule label={`pool override ${i() + 1}`} remove={() => d.fleet.splice(i(), 1)}>
-        <Choice label="Pool" options={pools} value={r.name} change={s => r.name = s} />
+      <For each={d.fleet}>{(r, i) => <Rule label={`pool override ${i() + 1}`} remove={() => p.edit(d => { d.fleet.splice(i(), 1) })}>
+        <Choice label="Pool" options={pools} value={r.name} change={s => p.edit(d => { d.fleet[i()].name = s })} />
         <label>Replicas<input type="number" min="0" max="10000" placeholder={String(w.agents.filter(a => a.pool === r.name).length)}
-          value={r.replicas ?? ""} onChange={e => r.replicas = optional(e.currentTarget)} /></label>
-        <label>Slots per agent<input type="number" min="1" max="1000000" placeholder="Recorded" value={r.slots ?? ""} onChange={e => r.slots = optional(e.currentTarget)} /></label>
+          value={r.replicas ?? ""} onChange={e => p.edit(d => { d.fleet[i()].replicas = optional(e.currentTarget) })} /></label>
+        <label>Slots per agent<input type="number" min="1" max="1000000" placeholder="Recorded" value={r.slots ?? ""} onChange={e => p.edit(d => { d.fleet[i()].slots = optional(e.currentTarget) })} /></label>
       </Rule>}</For>
-      <For each={d.agents}>{(a, i) => <Rule label={`agent override ${i() + 1}`} remove={() => d.agents.splice(i(), 1)}>
-        <Choice label="Agent" options={ids} value={a.id} change={s => a.id = s} />
-        <label>Change<select value={a.remove ? "remove" : "replace"} onChange={e => a.remove = e.currentTarget.value === "remove"}>
+      <For each={d.agents}>{(a, i) => <Rule label={`agent override ${i() + 1}`} remove={() => p.edit(d => { d.agents.splice(i(), 1) })}>
+        <Choice label="Agent" options={ids} value={a.id} change={s => p.edit(d => { d.agents[i()].id = s })} />
+        <label>Change<select value={a.remove ? "remove" : "replace"} onChange={e => p.edit(d => { d.agents[i()].remove = e.currentTarget.value === "remove" })}>
           <option value="remove">Remove</option><option value="replace">Replace</option>
         </select></label>
         <Show when={!a.remove}>
           <label>Slots<input type="number" min="1" max="1000000" placeholder={String(agents.get(a.id)?.maxConcurrent || "Auto")}
-            value={a.slots ?? ""} onChange={e => a.slots = optional(e.currentTarget)} /></label>
+            value={a.slots ?? ""} onChange={e => p.edit(d => { d.agents[i()].slots = optional(e.currentTarget) })} /></label>
           <label>CPU (milli)<input type="number" min="1" placeholder={String(agents.get(a.id)?.capacity.cpuMillis || "Auto")}
-            value={a.cpuMillis ?? ""} onChange={e => a.cpuMillis = optional(e.currentTarget)} /></label>
+            value={a.cpuMillis ?? ""} onChange={e => p.edit(d => { d.agents[i()].cpuMillis = optional(e.currentTarget) })} /></label>
           <p class="hint">New agent ID: <code>{a.id}~replacement</code></p>
         </Show>
       </Rule>}</For>
       <div class="sim-fields">
-        <button class="launch-link" type="button" disabled={!pools.length} onClick={() => d.fleet.push({ name: pools[0] })}><Plus />Change pool</button>
-        <button class="launch-link" type="button" disabled={!ids.length} onClick={() => d.agents.push({ id: ids[0], remove: true })}><Plus />Change agent</button>
+        <button class="launch-link" type="button" disabled={!pools.length} onClick={() => p.edit(d => { d.fleet.push({ name: pools[0] }) })}><Plus />Change pool</button>
+        <button class="launch-link" type="button" disabled={!ids.length} onClick={() => p.edit(d => { d.agents.push({ id: ids[0], remove: true }) })}><Plus />Change agent</button>
       </div>
     </Section>
-    <Faults d={d} targets={targets()} />
+    <Faults d={d} edit={p.edit} targets={targets()} />
     <Section icon={<FlaskConical />} title="What-if analysis & thresholds"
-      count={[d.sweep, d.nMinusOne, d.sensitivity].filter(Boolean).length + Object.values(limits).filter(v => v != null).length}
+      count={[d.sweep, d.nMinusOne, d.sensitivity].filter(Boolean).length + Object.values(d.expectations).filter(v => v != null).length}
       hint="Try multiple traffic levels or simulate one change at a time. Set optional limits to measure how often your scenario meets them.">
       <div class="sim-fields">
-        <label>Traffic sweep ×<input value={d.sweep} placeholder="1, 1.5, 2, 3" onInput={e => d.sweep = e.currentTarget.value} /></label>
-        <label><input type="checkbox" checked={d.nMinusOne} onChange={e => d.nMinusOne = e.currentTarget.checked} />N−1 · lose each agent</label>
-        <label><input type="checkbox" checked={d.sensitivity} onChange={e => d.sensitivity = e.currentTarget.checked} />Step & pool sensitivity</label>
+        <label>Traffic sweep ×<input value={d.sweep} placeholder="1, 1.5, 2, 3" onInput={e => p.edit(d => { d.sweep = e.currentTarget.value })} /></label>
+        <label><input type="checkbox" checked={d.nMinusOne} onChange={e => p.edit(d => { d.nMinusOne = e.currentTarget.checked })} />N−1 · lose each agent</label>
+        <label><input type="checkbox" checked={d.sensitivity} onChange={e => p.edit(d => { d.sensitivity = e.currentTarget.checked })} />Step & pool sensitivity</label>
       </div>
       <div class="sim-fields">
-        <label>Max P95 duration<input placeholder="10m" value={limits.p95Duration || ""} onInput={e => limits.p95Duration = e.currentTarget.value || undefined} /></label>
-        <label>Max recovery time<input placeholder="5m" value={limits.recoveryTime || ""} onInput={e => limits.recoveryTime = e.currentTarget.value || undefined} /></label>
+        <label>Max P95 duration<input placeholder="10m" value={d.expectations.p95Duration || ""} onInput={e => p.edit(d => { d.expectations.p95Duration = e.currentTarget.value || undefined })} /></label>
+        <label>Max recovery time<input placeholder="5m" value={d.expectations.recoveryTime || ""} onInput={e => p.edit(d => { d.expectations.recoveryTime = e.currentTarget.value || undefined })} /></label>
         <For each={[["maxBacklog", "Max backlog"], ["maxUnfinished", "Max unfinished"], ["indeterminateRuns", "Max indeterminate"], ["failedRuns", "Max failed"], ["minThroughput", "Min runs/hour"]] as const}>
           {([key, name]) => <label>{name}<input type="number" min="0" step={key === "minThroughput" ? "any" : 1}
-            value={limits[key] ?? ""} onChange={e => limits[key] = optional(e.currentTarget)} /></label>}
+            value={d.expectations[key] ?? ""} onChange={e => p.edit(d => { d.expectations[key] = optional(e.currentTarget) })} /></label>}
         </For>
       </div>
     </Section>
@@ -194,31 +192,31 @@ export function ScenarioEditor(p: {
   workload: Workload; url: string; user?: string; initial?: Draft; back?: () => void
   finish: (draft: Draft, report: SimulationReport) => void
 }) {
-  const key = `nebula:scenarios:v1:${JSON.stringify(p.user ?? null)}`
-  const [saved, setSaved] = createSignal(savedScenarios(key))
-  const [draft, setDraft] = createSignal(createMutable(structuredClone(p.initial || defaults())))
+  const key = () => `nebula:scenarios:v1:${JSON.stringify(p.user ?? null)}`
+  const [saved, setSaved] = createSignal(() => savedScenarios(key()))
+  const [draft, edit] = createStore(() => structuredClone(p.initial || defaults()))
   const [canceled, setCanceled] = createSignal(false)
   const [message, notify] = createSignal("")
   const [saveError, setSaveError] = createSignal("")
   const [error, fail] = createSignal("")
   const [pending, setPending] = createSignal<AbortController>()
-  const existing = () => saved().some(d => d.name === draft().name.trim())
+  const existing = () => saved().some(d => d.name === draft.name.trim())
   let form!: HTMLFormElement
-  onMount(() => form.addEventListener("invalid", e => {
+  onSettled(() => form.addEventListener("invalid", e => {
     const section = (e.target as HTMLElement).closest("details")
     if (section) section.open = true
   }, true))
   onCleanup(() => pending()?.abort())
 
   function load(d: Draft) {
-    setDraft(createMutable(structuredClone(d)))
+    edit(reconcile(structuredClone(d)))
     fail("")
     setCanceled(false)
     setSaveError("")
     notify("")
   }
   function changeSaved(remove: boolean) {
-    const d = structuredClone(unwrap(draft()))
+    const d = structuredClone(snapshot(draft))
     d.name = d.name.trim()
     setSaveError("")
     notify("")
@@ -227,7 +225,7 @@ export function ScenarioEditor(p: {
     const next = saved().filter(item => item.name !== d.name)
     if (!remove) next.unshift(d)
     try {
-      sessionStorage.setItem(key, JSON.stringify(next))
+      sessionStorage.setItem(key(), JSON.stringify(next))
       setSaved(next)
       notify(`${remove ? "Deleted" : "Saved"} “${d.name}” ${remove ? "from" : "in"} this tab.`)
     } catch { setSaveError("Could not save changes in this tab. Check browser storage.") }
@@ -241,7 +239,7 @@ export function ScenarioEditor(p: {
     setSaveError("")
     fail("")
     try {
-      const current = structuredClone(unwrap(draft()))
+      const current = structuredClone(snapshot(draft))
       const body = scenario(current, p.workload)
       setPending(controller)
       const result = await post<SimulationReport>(p.url, body, controller.signal)
@@ -269,7 +267,7 @@ export function ScenarioEditor(p: {
       </div>
       <Show when={saveError()}><div role="alert" class="error">{saveError()}</div></Show>
       <Show when={message()}><p role="status">{message()}</p></Show>
-      <Show when={draft()} keyed>{d => <Fields d={d} workload={p.workload} />}</Show>
+      <Fields d={draft} edit={edit} workload={p.workload} />
     </fieldset>
     <Show when={error()}><div role="alert" class="error">{error()}</div></Show>
     <div class="form-end">

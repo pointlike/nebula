@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { Search, X } from "lucide-solid"
+import { Search, X } from "@lucide/solid"
 import { CopyButton, dateTime, label } from "./model"
 import { DataTable, Measures, number, stamp, Trend } from "./InsightUI"
 

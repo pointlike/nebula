@@ -1,5 +1,5 @@
-import { createSignal, ErrorBoundary, Show } from "solid-js"
-import { ArrowRight, History } from "lucide-solid"
+import { createSignal, Errored, Show } from "solid-js"
+import { ArrowRight, History } from "@lucide/solid"
 import { dateTime, type Run } from "./model"
 import { HistoryFilters, number, periods, Report } from "./InsightUI"
 import { ScenarioEditor } from "./ScenarioEditor"
@@ -32,7 +32,7 @@ function Workspace(p: { workload: Workload; url: string; user?: string }) {
     setLast({ draft, report, name: `#${++revision} · ${draft.name || "Candidate"}` })
     switchView(false)
   }
-  return <div ref={panel} tabIndex={-1} class="sim-panel">
+  return <div ref={panel} tabindex={-1} class="sim-panel">
     <Show when={!editing() && last()} keyed fallback={
       <ScenarioEditor workload={p.workload} url={p.url} user={p.user} initial={last()?.draft}
         finish={finish} back={last() && (() => switchView(false))} />
@@ -94,8 +94,8 @@ function Page(p: Props) {
 
 export default function Simulations(p: Props) {
   return <Show when={p.hash} keyed>{hash =>
-    <ErrorBoundary fallback={(err, reset) => <div class="error" role="alert">{err.message} <button onClick={reset}>Retry</button></div>}>
+    <Errored fallback={(err, reset) => <div class="error" role="alert">{String(err())} <button onClick={reset}>Retry</button></div>}>
       <Page {...p} hash={hash} />
-    </ErrorBoundary>
+    </Errored>
   }</Show>
 }

@@ -2,7 +2,7 @@ import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
   Ban, Check, Circle, CircleHelp, Clock3, ClockAlert, Copy, Folder, GitFork, GitMerge, LoaderCircle, Package, Radio,
   SquareFunction, Terminal, Workflow, X,
-} from "lucide-solid"
+} from "@lucide/solid"
 import { checkSession } from "./session"
 
 export type Times = { startedAt?: number; endedAt?: number; status: string }
@@ -125,7 +125,7 @@ export function UsageDetails(p: { usage: Usage }) {
 }
 
 export function UsageDisclosure(p: { usage: Usage; summary: string; open?: boolean }) {
-  const [expanded, setExpanded] = createSignal(p.open)
+  const [expanded, setExpanded] = createSignal(() => p.open)
   return <details open={p.open} onToggle={e => setExpanded(e.currentTarget.open)}>
     <summary>{p.summary}</summary>
     <Show when={expanded()}><UsageDetails usage={p.usage} /></Show>

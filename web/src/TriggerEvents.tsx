@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js"
-import { RotateCcw } from "lucide-solid"
+import { RotateCcw } from "@lucide/solid"
 import { post, short } from "./catalog"
 import { createAction, dateTime } from "./model"
 import { endpoint, liveList, scheduled, type Delivery, type TestResult, type Trigger } from "./trigger"
@@ -69,7 +69,7 @@ function Replay(p: { trigger: Trigger; delivery: Delivery; refresh: () => Promis
 }
 
 export function Deliveries(p: { trigger: Trigger }) {
-  const list = liveList<Delivery>(endpoint(p.trigger, "deliveries"))
+  const list = liveList<Delivery>(() => endpoint(p.trigger, "deliveries"))
   return <div class="trigger-history">
     <div class="trigger-line">
       <p>Last 100 deliveries. <Show when={!scheduled(p.trigger.kind)}>

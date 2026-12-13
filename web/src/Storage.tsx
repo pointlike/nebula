@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js"
-import { Info, Clock3, HardDrive, Layers3, Pin, Workflow } from "lucide-solid"
+import { Info, Clock3, HardDrive, Layers3, Pin, Workflow } from "@lucide/solid"
 import type { Identity } from "./catalog"
 import { DataTable, Report } from "./InsightUI"
 import { size } from "./model"
@@ -39,7 +39,7 @@ function DiskUsage(p: { data: Snapshot }) {
     <div class="disk-heading">
       <h2><HardDrive /><Bytes value={total} /> on disk</h2>
       <p>{store.length ? "Database, WAL and artifact store" : "Database and WAL files"}</p>
-      <p role="status">Last scan <time dateTime={scanned.toISOString()}>{scanned.toLocaleString()}</time></p>
+      <p role="status">Last scan <time datetime={scanned.toISOString()}>{scanned.toLocaleString()}</time></p>
     </div>
     <div class="disk-bar" aria-hidden="true">
       <For each={files}>{file => <i style={{ background: file.color, flex: file.bytes }} />}</For>

@@ -51,7 +51,7 @@ The target architecture keeps the language adapter separate from scheduling:
 flowchart LR
     SDK["TypeScript SDK · Sobek"] -->|Commands| R["Go engine"]
     R -->|Recorded results| SDK
-    UI["CLI and Solid.js / Ark UI dashboard"] <-->|Run API| R
+    UI["CLI and Solid.js 2 dashboard"] <-->|Run API| R
     R <-->|History, timers, ready work| DB[(SQLite or PostgreSQL)]
     R -->|Leased attempts| E["Executor"]
     E -->|Outcomes and log references| R
@@ -644,7 +644,7 @@ without a heartbeat, the UI treats an active run as interrupted. A suspended
 run needs no heartbeat. An interruption is an observation, never permission
 to dispatch an attempt again.
 
-`nebula ui` serves [Solid.js and Ark UI](web/src/main.tsx) on loopback. The
+`nebula ui` serves [Solid.js 2 and Zag](web/src/main.tsx) on loopback. The
 server checks SQLite's connection-local `data_version` for external commits
 and streams run summaries with server-sent events. A reconnect gets a fresh
 snapshot. The browser requests details for the selected run and fetches new

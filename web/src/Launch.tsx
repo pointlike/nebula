@@ -1,5 +1,5 @@
-import { createSignal, For, Match, Show, Switch } from "solid-js"
-import { ArrowRight, Play, RotateCcw, SlidersHorizontal } from "lucide-solid"
+import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js"
+import { ArrowRight, Play, RotateCcw, SlidersHorizontal } from "@lucide/solid"
 import { api, canRun, href, key, launch, priorities, short, title, type Catalog, type Field, type Launch, type Pipeline, type Revision } from "./catalog"
 import { dateTime, label, request, type Run } from "./model"
 
@@ -100,22 +100,27 @@ export function parseInput(data: FormData, fields?: Record<string, Field>) {
 }
 
 export function LaunchForm(p: {
-  pipe: Pipeline; catalog: Catalog; admin: boolean; revisions: Revision[]; query: URLSearchParams
+  pipe: Pipeline; catalog: Catalog; admin: boolean; revisions: Revision[]; current: string; query: URLSearchParams
 }) {
   const [error, fail] = createSignal("")
   const [busy, setBusy] = createSignal(false)
   const [previous, setPrevious] = createSignal<Launch>()
-  const [digest, select] = createSignal(p.query.get("revision") || p.pipe.current)
-  const from = p.admin && p.query.get("from")
+  const [selected, select] = createSignal<string>()
+  const digest = () => selected() || p.query.get("revision") || p.current
+  const from = () => p.admin && p.query.get("from")
   const revision = () => p.revisions.find(r => r.digest === digest())
   const stale = () => digest() !== p.pipe.current && !p.revisions.some(r => r.digest === p.pipe.current)
   const defaults = () => previous()?.revision === digest() ? previous() : undefined
-  if (from) {
-    request<Launch>(`${api(p.pipe)}/parameters?run=${encodeURIComponent(from)}`).then(params => {
+  createEffect(() => {
+    const run = from()
+    return run && `${api(p.pipe)}/parameters?run=${encodeURIComponent(run)}`
+  }, url => {
+    if (!url) return
+    request<Launch>(url).then(params => {
       select(params.revision)
       setPrevious(params)
     }).catch(e => fail(e.message))
-  }
+  })
   async function submit(e: SubmitEvent & {currentTarget: HTMLFormElement}) {
     e.preventDefault()
     if (busy()) return
@@ -136,10 +141,10 @@ export function LaunchForm(p: {
   return <div class="form-shell">
     <div class="eyebrow"><a href={href(p.pipe)}>{key(p.pipe)}</a></div>
     <h1>Run {revision()?.metadata.title || revision()?.metadata.name || title(p.pipe)}</h1>
-    <p>{from ? `New run using parameters from ${from}` : revision()?.metadata.description}</p>
+    <p>{from() ? `New run using parameters from ${from()}` : revision()?.metadata.description}</p>
     <Show when={stale()}><p role="status">A new revision was published. This form still uses {short(digest())}. <a href={href(p.pipe)}>View current revision</a></p></Show>
     <Show when={error()}><div role="alert" class="error">{error()}</div></Show>
-    <Show when={!from || previous()}>
+    <Show when={!from() || previous()}>
       <form class="sheet" onSubmit={submit}>
         <label>Pipeline revision
           <select disabled={!p.admin} value={digest()} onChange={e => {select(e.currentTarget.value); fail("")}}>

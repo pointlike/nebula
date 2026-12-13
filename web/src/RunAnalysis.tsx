@@ -1,6 +1,7 @@
-import { createResource, createSignal, For, Show } from "solid-js"
-import { Tabs } from "@ark-ui/solid/tabs"
-import { ArrowLeft, ArrowLeftRight, ArrowRight, ChartSpline, GitCompare, Layers3, Route, SquareTerminal } from "lucide-solid"
+import { createQuery } from "./query"
+import { createSignal, For, Show } from "solid-js"
+import { Tabs } from "./Tabs"
+import { ArrowLeft, ArrowLeftRight, ArrowRight, ChartSpline, GitCompare, Layers3, Route, SquareTerminal } from "@lucide/solid"
 import { href, short, type Identity } from "./catalog"
 import { dateTime, duration, recoveryCount, request, size, Status, type Run, type Usage } from "./model"
 import { analysisHref } from "./insightRoutes"
@@ -99,7 +100,7 @@ function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; se
       <p class="hint">Recoveries count repeats scheduled after unknown outcomes. Execution and queue totals include only recorded timings.</p>
     </Show>
     <SignalSummary stats={a} />
-    <Tabs.Root class="analysis-tabs" value={p.tab} onValueChange={e => p.select(e.value)} lazyMount>
+    <Tabs.Root class="analysis-tabs" value={p.tab} onValueChange={e => p.select(e.value)}>
       <Tabs.List>
         <Tabs.Trigger value="performance"><Route />Performance</Tabs.Trigger>
         <Tabs.Trigger value="metrics"><ChartSpline />App metrics <small>{metrics.length}</small></Tabs.Trigger>
@@ -116,7 +117,7 @@ export function RunAnalysis(p: { id: string; runs: Run[]; coordinator?: boolean 
   const [tab, select] = createSignal("performance")
   // Suggest a baseline from one preceding window, even on a direct link.
   // Comparison also accepts arbitrary IDs, independent of the suggestion.
-  const [previous] = createResource(() => p.id || false, async id => {
+  const previous = createQuery(() => p.id || false, async id => {
     const page = (q: Record<string,string>) => request<{ runs: Run[] }>(`/api/runs?${new URLSearchParams(q)}`)
     const i = p.runs.findIndex(r => r.id === id)
     const run = i < 0 ? (await page({id})).runs[0] : p.runs[i]
@@ -127,7 +128,7 @@ export function RunAnalysis(p: { id: string; runs: Run[]; coordinator?: boolean 
     const older = await page({ project: run.project || "", pipeline: run.pipeline || "", before: String(run.startedAt || 0), beforeID: id })
     return older.runs.find(matches)?.id
   })
-  const baseline = () => previous.loading || previous.error ? "" : previous() || ""
+  const baseline = () => previous.loading || previous.error ? "" : previous.data || ""
   return <>
     <div class="eyebrow"><a href="#@insights"><ArrowLeft /> Insights</a></div>
     <h1>Run analysis</h1>
@@ -196,8 +197,8 @@ function Differences(p: { data: Comparison }) {
 }
 
 export function Comparison(p: { runs: Run[]; first: string; second: string }) {
-  const [first, setFirst] = createSignal(p.first)
-  const [second, setSecond] = createSignal(p.second)
+  const [first, setFirst] = createSignal(() => p.first)
+  const [second, setSecond] = createSignal(() => p.second)
   const valid = () => first() && second() && first() !== second()
   function swap() {
     const before = first()

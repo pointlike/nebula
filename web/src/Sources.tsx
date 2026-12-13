@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { ChevronLeft, ChevronRight, Radio, Search, Webhook } from "lucide-solid"
+import { ChevronLeft, ChevronRight, Radio, Search, Webhook } from "@lucide/solid"
 import { key } from "./catalog"
 import { CopyButton, dateTime, label, size } from "./model"
 import { auth, endpoint, link, liveList, type Delivery, type SignalRoute, type Source, type TestResult, type Trigger } from "./trigger"
@@ -22,10 +22,10 @@ const pending = (s: Source) => `${s.pending} pending · ${size(s.pendingBytes)}`
 
 function Row(p: View) {
   const s = p.source
-  const url = link("#@sources", s.id)
+  const url = () => link("#@sources", s.id)
   const routes = createMemo(() => Object.keys(s.signals ?? {}).length)
   return <article class="trigger-row">
-    <a class="pipe-label" href={url}>
+    <a class="pipe-label" href={url()}>
       <span class="glyph"><Show when={s.kind === "webhook"} fallback={<Radio />}><Webhook /></Show></span>
       <div><strong>{s.name}</strong><p>{s.project} · {kind(s)}</p></div>
     </a>
@@ -41,7 +41,7 @@ function Row(p: View) {
     </div>
     <State item={s} issue={issue(s)} />
     <Controls item={s} refresh={p.refresh} />
-    <a class="icon" href={url} aria-label={`View ${s.name} details`}><ChevronRight /></a>
+    <a class="icon" href={url()} aria-label={`View ${s.name} details`}><ChevronRight /></a>
     <Show when={issue(s)}>{message => <div class="error">{message()}</div>}</Show>
   </article>
 }
@@ -96,7 +96,7 @@ function Configuration(p: Subscriptions) {
 }
 
 function Events(p: Subscriptions) {
-  const list = liveList<Receipt>(endpoint(p.source, "events"))
+  const list = liveList<Receipt>(() => endpoint(p.source, "events"))
   return <div class="trigger-history">
     <div class="trigger-line"><p>Last 100 events and their deliveries.</p><button onClick={list.refresh}>Refresh</button></div>
     <Show when={list.error()}><div role="alert" class="error">{list.error()}</div></Show>
@@ -206,8 +206,8 @@ export default function Sources(p: { hash: string }) {
     return q ? list.items.filter(s => `${s.project}/${s.name} ${kind(s)} ${s.events?.join(" ") || ""}`.toLowerCase().includes(q)) : list.items
   })
   let root!: HTMLDivElement
-  createEffect(() => {
-    if (p.hash) root.closest(".scroll")?.scrollTo(0, 0)
+  createEffect(() => p.hash, hash => {
+    if (hash) root.closest(".scroll")?.scrollTo(0, 0)
   })
   return <div ref={root} class="triggers">
     <Show when={list.error()}><div class="error" role="alert">{list.error()} <button onClick={list.refresh}>Retry</button></div></Show>

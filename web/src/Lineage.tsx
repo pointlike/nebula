@@ -1,6 +1,5 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js"
-import { createStore, reconcile } from "solid-js/store"
-import { ChevronRight, CornerLeftUp, GitFork, Link2, RefreshCw } from "lucide-solid"
+import { createEffect, createSignal, For, onCleanup, Show, createStore, reconcile } from "solid-js"
+import { ChevronRight, CornerLeftUp, GitFork, Link2, RefreshCw } from "@lucide/solid"
 import { label, request, runHref, Status } from "./model"
 
 type RunRef = { id: string; name?: string; status?: string; invocation?: number; hasChildren?: boolean }
@@ -17,7 +16,8 @@ type Page = {
 // a child index, and the server's progress counts cover all windows.
 export function createLineage(id: string) {
   const [page, setPage] = createStore<Page>({})
-  const [cursors, setCursors] = createSignal<number[]>([])
+  let cursors: number[] = []
+  const [index, setIndex] = createSignal(0)
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal(false)
   let pending: AbortController | undefined
@@ -40,7 +40,8 @@ export function createLineage(id: string) {
       }
     } finally {
       if (!controller.signal.aborted) {
-        setCursors(stack)
+        cursors = stack
+        setIndex(stack.length)
         setLoading(false)
       }
     }
@@ -49,21 +50,21 @@ export function createLineage(id: string) {
   const total = () => page.total ?? page.children?.length ?? 0
   const owned = () => !!parent() || total() > 0
   const visible = () => owned() || !!page.related?.length
-  const refresh = () => load(cursors())
+  const refresh = () => load(cursors)
 
   // Child completions need not advance the parent's journal. Poll only while
   // there is outstanding work and never overlap an in-flight page request.
-  createEffect(() => {
-    if (total() <= (page.completed ?? 0)) return
+  createEffect(() => total() > (page.completed ?? 0), watching => {
+    if (!watching) return
     const timer = setInterval(() => { if (!document.hidden && !loading()) void refresh() }, 3000)
-    onCleanup(() => clearInterval(timer))
+    return () => clearInterval(timer)
   })
   return {
     page, parent, total, visible, refresh, loading, error,
     relatedOnly: () => !owned() && !!page.related?.length,
-    index: () => cursors().length,
-    previous: () => load(cursors().slice(0, -1)),
-    next: () => page.next && load([...cursors(), page.next]),
+    index,
+    previous: () => load(cursors.slice(0, -1)),
+    next: () => page.next && load([...cursors, page.next]),
   }
 }
 
@@ -84,7 +85,7 @@ export function Lineage(p: { data: ReturnType<typeof createLineage>; inspect: (i
   const paged = () => !!page.next || index() > 0
   return <div class="lineage scroll">
     <button class="icon" title="Refresh lineage" aria-label="Refresh lineage" disabled={loading()} onClick={p.data.refresh}>
-      <RefreshCw classList={{ spin: loading() }} />
+      <RefreshCw class={loading() ? "spin" : ""} />
     </button>
     <Show when={p.data.error()}><p role="status">Lineage unavailable. <button class="link" onClick={p.data.refresh}>Retry</button></p></Show>
     <Show when={!p.data.visible() && !p.data.error()}><p>{loading() ? "Loading runs…" : "No linked runs available."}</p></Show>

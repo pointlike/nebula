@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js"
-import { Tabs } from "@ark-ui/solid/tabs"
-import { ChevronDown, ChevronUp, Clock3, Download, FileBox, Search, X } from "lucide-solid"
+import { createQuery } from "./query"
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
+import { Tabs } from "./Tabs"
+import { ChevronDown, ChevronUp, Clock3, Download, FileBox, Search, X } from "@lucide/solid"
 import { post } from "./catalog"
 import {
   Artifact, CopyButton, createAction, dateTime, deadline, Detail, duration, elapsed, label, Log, request, Resources, runHref, scheduleKind, Selection, size, Status,
@@ -20,31 +21,31 @@ export function Timeline(p: Selection) {
           <span>Duration</span>
         </div>
         <For each={p.nodes}>{node => {
-          const wait = node.kind === "signal" || node.kind === "child"
+          const wait = () => node.kind === "signal" || node.kind === "child"
           const end = () => node.endedAt || p.run.endedAt || (live() ? p.now : undefined)
           const queueEnd = () => node.startedAt || (live() && (node.status === "dispatched" || node.status === "ready") ? p.now : undefined)
-          return <button aria-pressed={p.selected === node.id} onClick={() => p.select(node.id)} title={stepTitle(node, p.run)}>
+          return <button aria-pressed={p.selected === node.id ? "true" : "false"} onClick={() => p.select(node.id)} title={stepTitle(node, p.run)}>
             <span><Status value={stepStatus(node, p.run)} /><strong>{node.name}
               <Show when={stepNote(node, p.run)}>{note => <span>{note()}</span>}</Show>
             </strong></span>
             <div class="track">
-              <For each={!wait && node.history?.filter(a => a.startedAt && a.endedAt && a.number < (node.attempts || 0))}>{attempt =>
+              <For each={!wait() && node.history?.filter(a => a.startedAt && a.endedAt && a.number < (node.attempts || 0))}>{attempt =>
                 <i class={`bar ${attempt.status}`} title={`Attempt ${attempt.number} · ${elapsed(attempt, p.now)}`} style={{
                   left: offset(attempt.startedAt), right: `calc(100% - ${offset(attempt.endedAt)})`,
                 }} />
               }</For>
-              <Show when={!wait && node.queuedAt && queueEnd()}>{until =>
+              <Show when={!wait() && node.queuedAt && queueEnd()}>{until =>
                 <i class="queue" title={`Queued ${duration(node.queueUs ?? (until() - node.queuedAt!))}`} style={{
                   left: offset(node.queuedAt), right: `calc(100% - ${offset(until())})`,
                 }} />
               }</Show>
               <Show when={node.startedAt && end()}>
-                <i class={`bar ${wait ? node.kind : node.status}`} title={wait ? undefined : `${node.name} · ${elapsed(node, p.now)}`} style={{
+                <i class={`bar ${wait() ? node.kind : node.status}`} title={wait() ? undefined : `${node.name} · ${elapsed(node, p.now)}`} style={{
                   left: offset(node.startedAt), right: `calc(100% - ${offset(end())})`,
                 }} />
               </Show>
             </div>
-            <span>{elapsed(node, p.now, wait ? p.run.endedAt : undefined)}</span>
+            <span>{elapsed(node, p.now, wait() ? p.run.endedAt : undefined)}</span>
           </button>
         }}</For>
         <div class="key"><i class="queue" />Queued<i class="bar" />Execution
@@ -86,8 +87,8 @@ export function Logs(p: { logs: Log[]; nodes?: Step[]; names?: string[] }) {
   function clear() { setSearch(""); setStream(""); setStep(""); setAttempt("") }
   let box!: HTMLDivElement
   let follow = true
-  createEffect(() => {
-    if (entries().length && follow) queueMicrotask(() => { box.scrollTop = box.scrollHeight })
+  createEffect(() => entries().length, count => {
+    if (count && follow) queueMicrotask(() => { box.scrollTop = box.scrollHeight })
   })
   return <div class="logs">
     <Show when={p.nodes || p.logs.length}>
@@ -163,7 +164,7 @@ export function Artifacts(p: { items: ReturnType<typeof artifacts> }) {
 export function RunArtifacts(p: { id: string; previews: ReturnType<typeof artifacts> }) {
   const [cursors, setCursors] = createSignal<string[]>([])
   const names = createMemo(() => new Map(p.previews.map(({ node, ref }) => [ref.digest, node.name])))
-  const [items, { refetch }] = createResource(cursors, stack => {
+  const items = createQuery(cursors, stack => {
     const query = new URLSearchParams({ id: p.id })
     if (stack.length) query.set("after", stack.at(-1)!)
     return request<Artifact[]>(`/api/run-artifact?${query}`)
@@ -171,13 +172,13 @@ export function RunArtifacts(p: { id: string; previews: ReturnType<typeof artifa
   return <div class="scroll artifacts">
     <div class="history-pager">
       <button disabled={items.loading || !cursors().length} onClick={() => setCursors(stack => stack.slice(0, -1))}>Previous</button>
-      <button disabled={items.loading} onClick={() => refetch()}>Refresh</button>
-      <button disabled={items.loading || items.error || items()?.length !== 100}
-        onClick={() => setCursors(stack => [...stack, items()!.at(-1)!.digest])}>Next</button>
+      <button disabled={items.loading} onClick={() => items.refetch()}>Refresh</button>
+      <button disabled={items.loading || !!items.error || items.data?.length !== 100}
+        onClick={() => setCursors(stack => [...stack, items.data!.at(-1)!.digest])}>Next</button>
     </div>
-    <Show when={items.error}><div class="error" role="alert">{items.error.message}</div></Show>
+    <Show when={items.error}><div class="error" role="alert">{items.error?.message}</div></Show>
     <Show when={!items.error && !items.loading} fallback={items.loading && <p class="missing">Loading artifacts…</p>}>
-      <For each={items()} fallback={<p class="missing">{cursors().length ? "No more artifacts." : "No artifacts available."}</p>}>
+      <For each={items.data} fallback={<p class="missing">{cursors().length ? "No more artifacts." : "No artifacts available."}</p>}>
         {item => <ArtifactRow item={item} name={names().get(item.digest)} runID={p.id} />}
       </For>
     </Show>
@@ -199,8 +200,7 @@ function ImageReference(p: { image: string; requested?: boolean }) {
 }
 
 function EnvironmentDetails(p: { node: Step }) {
-  const handler = p.node.handler || p.node.name
-  if (p.node.kind !== "step" || (handler !== "exec" && !handler.startsWith("workspace."))) return
+  const handler = () => p.node.handler || p.node.name
   const env = () => p.node.options?.environment
   const pin = () => env()?.pin
   const container = () => pin()?.executor === "container"
@@ -208,7 +208,7 @@ function EnvironmentDetails(p: { node: Step }) {
   const network = () => container() ? pin()?.network ?? env()?.network : "host"
 
   // Options arrive with the first attempt. Before then, an absent pin doesn't imply host execution.
-  return <Show when={env() || p.node.attempts}>
+  return <Show when={p.node.kind === "step" && (handler() === "exec" || handler().startsWith("workspace.")) && (env() || p.node.attempts)}>
     <dl class="environment" aria-label="Execution environment">
       <Show when={env()?.name}>{name => <div><dt>Environment</dt><dd>{name()}</dd></div>}</Show>
       <div><dt>Executor</dt><dd>{label(pin()?.executor ?? "host")}
@@ -329,17 +329,17 @@ export function Inspector(p: Selection & {
     }</For>
   </dd></div>
 
-  const child = p.node.kind === "child"
-  if (child || p.node.kind === "signal") return <section class="inspector run-wait" classList={{ expanded: expanded() }}>
+  const child = () => p.node.kind === "child"
+  const waitPanel = () => <section class={expanded() ? "inspector run-wait expanded" : "inspector run-wait"}>
     <div class="inspector-head">
-      <div class="step-title"><StepIcon node={p.node} /><strong>{child ? "Child run" : "Signal wait"}</strong><Status value={status()} badge /></div>
+      <div class="step-title"><StepIcon node={p.node} /><strong>{child() ? "Child run" : "Signal wait"}</strong><Status value={status()} badge /></div>
       {actions}
     </div>
     <div class="scroll">
       <Show when={p.node.error}><div class="error">{p.node.error}</div></Show>
       <dl>
-        <div><dt>{child ? `Invocation #${p.node.id}` : "Signal name"}</dt><dd>{p.node.name}</dd></div>
-        <Show when={child} fallback={<>
+        <div><dt>{child() ? `Invocation #${p.node.id}` : "Signal name"}</dt><dd>{p.node.name}</dd></div>
+        <Show when={child()} fallback={<>
           <div><dt>Signal key</dt><dd><Show when={p.node.signalKey} fallback="—">{key =>
             <><code>{key()}</code><CopyButton what="signal key" value={key()} /></>
           }</Show></dd></div>
@@ -354,7 +354,7 @@ export function Inspector(p: Selection & {
         <div><dt>Elapsed</dt><dd>{elapsed(p.node, p.now, p.run.endedAt)}</dd></div>
         {dependencies}
       </dl>
-      <Show when={!child && status() === "waiting" && p.node.signalKey && p.signalRun}>{id =>
+      <Show when={!child() && status() === "waiting" && p.node.signalKey && p.signalRun}>{id =>
         <SendSignal run={id()} node={p.node} />
       }</Show>
     </div>
@@ -368,69 +368,71 @@ export function Inspector(p: Selection & {
     if (stepType(p.node) !== "exec" || !Array.isArray(argv)) return
     return argv.map(arg => /^[\w./:=+-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" ")
   })
-  return <Tabs.Root class="inspector" classList={{ expanded: expanded() }} lazyMount
-    value={tabs().includes(tab()) ? tab() : "Overview"} onValueChange={e => setTab(e.value)}>
-    <div class="inspector-head">
-      <div class="step-title"><StepIcon node={p.node} /><strong title={p.node.name}>{p.node.name}</strong>
-        <Status value={status()} badge />
-        <span class="elapsed">{elapsed(p.node, p.now)}</span>
-      </div>
-      <Tabs.List>
-        <For each={tabs()}>{tab => <Tabs.Trigger value={tab}>
-          {tab}<Show when={tab === "Logs" && logs().length}><small>{logs().length}</small></Show>
-        </Tabs.Trigger>}</For>
-      </Tabs.List>
-      {actions}
-    </div>
-    <Tabs.Content value="Overview" class="scroll">
-      <Show when={uncertain()}><RecoveryDetails node={p.node} pending={status() === "unknown"} /></Show>
-      <Show when={deadline(p.node.deadline)}>{at =>
-        <div class="deadline"><Clock3 />
-          {p.node.kind === "timer" ? "Deadline" : `${scheduleKind(p.node.history?.at(-1) ?? p.node)} · Attempt ${1 + (p.node.attempts || 0)} due`} · {dateTime(at())}
+  return <Show when={!child() && p.node.kind !== "signal"} fallback={waitPanel()}>
+    <Tabs.Root class={expanded() ? "inspector expanded" : "inspector"}
+      value={tabs().includes(tab()) ? tab() : "Overview"} onValueChange={e => setTab(e.value)}>
+      <div class="inspector-head">
+        <div class="step-title"><StepIcon node={p.node} /><strong title={p.node.name}>{p.node.name}</strong>
+          <Status value={status()} badge />
+          <span class="elapsed">{elapsed(p.node, p.now)}</span>
         </div>
-      }</Show>
-      <Show when={p.node.history?.length}><AttemptHistory node={p.node} /></Show>
-      <Show when={p.node.error && !p.node.history?.length}>
-        <div class="error">{p.node.failure && <strong>{label(p.node.failure!.kind)} {p.node.failure?.exitCode} · </strong>}{p.node.error}</div>
-      </Show>
-      <Show when={command()}>{argv =>
-        <div class="command"><code>{argv()}</code><CopyButton what="command" value={argv()} /></div>
-      }</Show>
-      <EnvironmentDetails node={p.node} />
-      <Show when={p.node.usage && !p.node.history?.some(a => a.usage && a.number === p.node.attempts)}>
-        <UsageDetails usage={p.node.usage!} />
-      </Show>
-      <dl>
-        <div><dt>Handler</dt><dd>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</dd></div>
-        <div><dt>Started</dt><dd>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
-        <Show when={p.node.kind === "step"}>
-          <Show when={p.node.agent}><div><dt>Agent</dt><dd>{p.node.agent}</dd></div></Show>
-          <Show when={p.node.options?.resources}>{r =>
-            <div><dt>Reserved</dt><dd>{resourceRequest(r(), p.node.options?.preferredCPUMillis)}</dd></div>
-          }</Show>
-          <Show when={p.node.options?.concurrency?.group}>{key => <div><dt>Permit</dt><dd>{key()}</dd></div>}</Show>
-          <div><dt>Queue time</dt><dd>{p.node.startedAt ? duration(p.node.queueUs || 0) : "—"}</dd></div>
-          <div><dt>Attempts</dt><dd>{p.node.attempts || 0}</dd></div>
-          <Show when={p.node.retry}>{retry => <div><dt>Retry limit</dt><dd>{retry().attempts - 1}</dd></div>}</Show>
-          <Show when={!uncertain() && p.node.recovery === "repeat"}>
-            <div><dt>Recovery policy</dt><dd>{recoveryPolicy(p.node)}</dd></div>
-          </Show>
-          <Show when={p.node.preemptions}><div><dt>Preemptions</dt><dd>{p.node.preemptions}</dd></div></Show>
+        <Tabs.List>
+          <For each={tabs()}>{tab => <Tabs.Trigger value={tab}>
+            {tab}<Show when={tab === "Logs" && logs().length}><small>{logs().length}</small></Show>
+          </Tabs.Trigger>}</For>
+        </Tabs.List>
+        {actions}
+      </div>
+      <Tabs.Content value="Overview" class="scroll">
+        <Show when={uncertain()}><RecoveryDetails node={p.node} pending={status() === "unknown"} /></Show>
+        <Show when={deadline(p.node.deadline)}>{at =>
+          <div class="deadline"><Clock3 />
+            {p.node.kind === "timer" ? "Deadline" : `${scheduleKind(p.node.history?.at(-1) ?? p.node)} · Attempt ${1 + (p.node.attempts || 0)} due`} · {dateTime(at())}
+          </div>
+        }</Show>
+        <Show when={p.node.history?.length}><AttemptHistory node={p.node} /></Show>
+        <Show when={p.node.error && !p.node.history?.length}>
+          <div class="error">{p.node.failure && <strong>{label(p.node.failure!.kind)} {p.node.failure?.exitCode} · </strong>}{p.node.error}</div>
         </Show>
-        {dependencies}
-        <div><dt>Cache</dt><dd>{p.node.cache ? label(p.node.cache.status) : "Off"} {p.node.cache?.reason && `· ${p.node.cache.reason}`}
-          <Show when={p.node.cache?.key}>{key => <CopyButton what="cache key" value={key()} />}</Show>
-        </dd></div>
-      </dl>
-    </Tabs.Content>
-    <Show when={p.logs}><Tabs.Content value="Logs"><Logs logs={logs()} /></Tabs.Content></Show>
-    <Show when={p.canReadPreviews}>
-      <Tabs.Content value="Input" class="scroll">
-        <Payload value={p.values?.input} fallback={p.values ? `Only the input digest was recorded: sha256:${p.values.inputHash}` : "No handler input."} />
+        <Show when={command()}>{argv =>
+          <div class="command"><code>{argv()}</code><CopyButton what="command" value={argv()} /></div>
+        }</Show>
+        <EnvironmentDetails node={p.node} />
+        <Show when={p.node.usage && !p.node.history?.some(a => a.usage && a.number === p.node.attempts)}>
+          <UsageDetails usage={p.node.usage!} />
+        </Show>
+        <dl>
+          <div><dt>Handler</dt><dd>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</dd></div>
+          <div><dt>Started</dt><dd>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
+          <Show when={p.node.kind === "step"}>
+            <Show when={p.node.agent}><div><dt>Agent</dt><dd>{p.node.agent}</dd></div></Show>
+            <Show when={p.node.options?.resources}>{r =>
+              <div><dt>Reserved</dt><dd>{resourceRequest(r(), p.node.options?.preferredCPUMillis)}</dd></div>
+            }</Show>
+            <Show when={p.node.options?.concurrency?.group}>{key => <div><dt>Permit</dt><dd>{key()}</dd></div>}</Show>
+            <div><dt>Queue time</dt><dd>{p.node.startedAt ? duration(p.node.queueUs || 0) : "—"}</dd></div>
+            <div><dt>Attempts</dt><dd>{p.node.attempts || 0}</dd></div>
+            <Show when={p.node.retry}>{retry => <div><dt>Retry limit</dt><dd>{retry().attempts - 1}</dd></div>}</Show>
+            <Show when={!uncertain() && p.node.recovery === "repeat"}>
+              <div><dt>Recovery policy</dt><dd>{recoveryPolicy(p.node)}</dd></div>
+            </Show>
+            <Show when={p.node.preemptions}><div><dt>Preemptions</dt><dd>{p.node.preemptions}</dd></div></Show>
+          </Show>
+          {dependencies}
+          <div><dt>Cache</dt><dd>{p.node.cache ? label(p.node.cache.status) : "Off"} {p.node.cache?.reason && `· ${p.node.cache.reason}`}
+            <Show when={p.node.cache?.key}>{key => <CopyButton what="cache key" value={key()} />}</Show>
+          </dd></div>
+        </dl>
       </Tabs.Content>
-      <Tabs.Content value="Output" class="scroll">
-        <Payload value={p.values?.output} fallback={p.values?.size ? `Output preview unavailable (${size(p.values.size)}).` : "No output recorded."} />
-      </Tabs.Content>
-    </Show>
-  </Tabs.Root>
+      <Show when={p.logs}><Tabs.Content value="Logs"><Logs logs={logs()} /></Tabs.Content></Show>
+      <Show when={p.canReadPreviews}>
+        <Tabs.Content value="Input" class="scroll">
+          <Payload value={p.values?.input} fallback={p.values ? `Only the input digest was recorded: sha256:${p.values.inputHash}` : "No handler input."} />
+        </Tabs.Content>
+        <Tabs.Content value="Output" class="scroll">
+          <Payload value={p.values?.output} fallback={p.values?.size ? `Output preview unavailable (${size(p.values.size)}).` : "No output recorded."} />
+        </Tabs.Content>
+      </Show>
+    </Tabs.Root>
+  </Show>
 }

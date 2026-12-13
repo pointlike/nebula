@@ -28,7 +28,7 @@ export function Impact(p: { result: RemovalImpact; subject: "bundle" | "handler"
   return <div class="fleet-preview">
     <div role="status">
       <strong>Removal impact · {since}</strong>
-      <p classList={{ "fleet-issue": !!stalled?.length }}>{summary()}</p>
+      <p class={!!stalled?.length ? "fleet-issue" : ""}>{summary()}</p>
     </div>
     <Show when={stalled?.length}><p class="fleet-notes fleet-issue"><strong>Newly stalled pipelines</strong>{"\n"}{stalled!.join(", ")}</p></Show>
     <p class="fleet-notes">

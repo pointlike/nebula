@@ -1,5 +1,5 @@
-import { createMemo, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
-import { Activity, ArrowRight, ChartSpline, CircleAlert, History, Layers3 } from "lucide-solid"
+import { createMemo, createSignal, Errored, For, Match, onSettled, Show, Switch } from "solid-js"
+import { Activity, ArrowRight, ChartSpline, CircleAlert, History, Layers3 } from "@lucide/solid"
 import { href, short, type Identity } from "./catalog"
 import { dateTime, duration, recoveryCount, request, size, Status, type Run } from "./model"
 import { analysisHref } from "./insightRoutes"
@@ -45,13 +45,13 @@ function Alerts(p: { alerts?: Alert[]; system?: boolean }) {
 function SystemAlerts() {
   const [alerts, setAlerts] = createSignal<Alert[]>()
   const [failed, fail] = createSignal(false)
-  onMount(() => {
+  onSettled(() => {
     const controller = new AbortController()
     const to = Date.now() * 1000
     request<System>(`/api/insights/system?from=${to - 60e6}&to=${to}`, {signal: controller.signal})
       .then(data => setAlerts(data.alerts))
       .catch(() => { if (!controller.signal.aborted) fail(true) })
-    onCleanup(() => controller.abort())
+    return () => controller.abort()
   })
   return <Show when={!failed()} fallback={<p class="hint"><a class="link" href="#@insights/system">System alerts unavailable</a></p>}>
     <Alerts alerts={alerts()} system />
@@ -254,8 +254,8 @@ function Page(p: Props) {
 
 export default function Insights(p: Props) {
   return <Show when={p.hash} keyed>{hash =>
-    <ErrorBoundary fallback={err => <div class="error">{err.message} <a href="#@insights">Back to Insights</a></div>}>
+    <Errored fallback={err => <div class="error">{String(err())} <a href="#@insights">Back to Insights</a></div>}>
       <Page {...p} hash={hash} />
-    </ErrorBoundary>
+    </Errored>
   }</Show>
 }

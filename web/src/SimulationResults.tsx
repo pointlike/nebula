@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { Tabs } from "@ark-ui/solid/tabs"
-import { Activity, ChartColumn, Cpu, FlaskConical, Gauge, Layers3, Pencil, ShieldCheck, TriangleAlert } from "lucide-solid"
+import { Tabs } from "./Tabs"
+import { Activity, ChartColumn, Cpu, FlaskConical, Gauge, Layers3, Pencil, ShieldCheck, TriangleAlert } from "@lucide/solid"
 import { duration } from "./model"
 import { DataTable, Measures, number } from "./InsightUI"
 import { Playback } from "./SimulationPlayback"
@@ -243,7 +243,7 @@ export function SimulationResults(p: {
     <Show when={r.findings?.length}>
       <div class="sim-findings"><strong>Findings</strong><For each={r.findings}>{text => <p>{text}</p>}</For></div>
     </Show>
-    <Tabs.Root class="analysis-tabs" defaultValue="overview" lazyMount unmountOnExit>
+    <Tabs.Root class="analysis-tabs" defaultValue="overview" unmountOnExit>
       <Tabs.List>
         <Tabs.Trigger value="overview"><Activity />Overview</Tabs.Trigger>
         <Tabs.Trigger value="bottlenecks"><Cpu />Bottlenecks</Tabs.Trigger>

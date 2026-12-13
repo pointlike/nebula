@@ -1,6 +1,6 @@
-import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js"
-import { unwrap } from "solid-js/store"
-import { CalendarClock } from "lucide-solid"
+import { createQuery } from "./query"
+import { createMemo, createSignal, For, Match, Show, Switch, snapshot } from "solid-js"
+import { CalendarClock } from "@lucide/solid"
 import { api, key, post, short, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { Parameters, parseInput } from "./Launch"
 import { createAction, dateTime, label, request } from "./model"
@@ -26,9 +26,9 @@ export function SchedulePreview(p: { schedule: Schedule; activeID?: string }) {
 }
 
 function ScheduleFields(p: { kind: Kind; original?: Trigger }) {
-  const [cron, setCron] = createSignal(p.original?.cron || "0 9 * * 1-5")
-  const [zone, setZone] = createSignal(p.original?.timezone || "UTC")
-  const [every, setEvery] = createSignal(p.original?.every || "1h")
+  const [cron, setCron] = createSignal(() => p.original?.cron || "0 9 * * 1-5")
+  const [zone, setZone] = createSignal(() => p.original?.timezone || "UTC")
+  const [every, setEvery] = createSignal(() => p.original?.every || "1h")
   const [policy, setPolicy] = createSignal<string>(p.original?.missed || "latest")
   const schedule = createMemo(() => p.kind === "cron"
     ? { cron: cron().trim(), timezone: zone().trim() } : { every: every().trim() })
@@ -148,14 +148,14 @@ export function TriggerForm(p: {
 }) {
   // Capture the exact version and defaults being edited, independent of polling
   // or a new catalog publication via SSE.
-  const original = p.trigger && structuredClone(unwrap(p.trigger))
+  const original = p.trigger && structuredClone(snapshot(p.trigger))
   const pipelines = p.catalog.pipelines.filter(pipe => !original || pipe.project === original.project)
   const initial = original || p.pipe || pipelines.find(pipe => pipe.state === "active") || pipelines[0]
   const [targetID, setTarget] = createSignal(initial ? key(initial) : "")
   const target = createMemo(() => pipelines.find(pipe => key(pipe) === targetID()))
   const [digest, setDigest] = createSignal(original?.revision || "")
-  const [entries, { refetch }] = createResource(target, pipe => request<Revision[]>(api(pipe)))
-  const revision = createMemo(() => !entries.error && !entries.loading && entries()?.find(r => r.digest === (digest() || target()?.current)))
+  const entries = createQuery(target, pipe => request<Revision[]>(api(pipe)))
+  const revision = createMemo(() => !entries.error && !entries.loading && entries.data?.find(r => r.digest === (digest() || target()?.current)))
   const [kind, setKind] = createSignal<Kind>(original?.kind || "cron")
   const [override, setOverride] = createSignal(original?.kind === "webhook" && original.input !== undefined)
   const useInput = () => kind() !== "webhook" || override()
@@ -203,9 +203,9 @@ export function TriggerForm(p: {
       </label>
       <Switch>
         <Match when={!target()}><p>No target available. <a class="link" href="#@pipelines">View pipelines</a></p></Match>
-        <Match when={entries.error}><div class="error" role="alert">{entries.error.message} <button type="button" onClick={() => refetch()}>Retry</button></div></Match>
+        <Match when={entries.error}><div class="error" role="alert">{entries.error?.message} <button type="button" onClick={() => entries.refetch()}>Retry</button></div></Match>
         <Match when={entries.loading}><p>Loading revisions…</p></Match>
-        <Match when={entries()}>{list => <>
+        <Match when={entries.data}>{list => <>
           <label>Pipeline revision
             <select name="revision" value={digest()} onChange={e => setDigest(e.currentTarget.value)}>
               <option value="">Follow current · {short(target()!.current)}</option>

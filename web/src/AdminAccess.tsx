@@ -1,5 +1,6 @@
-import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js"
-import { KeyRound, Users, Workflow } from "lucide-solid"
+import { createQuery } from "./query"
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
+import { KeyRound, Users, Workflow } from "@lucide/solid"
 import { key, post, short, type Catalog } from "./catalog"
 import { DataTable } from "./InsightUI"
 import { CopyButton, createAction, request } from "./model"
@@ -127,7 +128,7 @@ type Check = {
 function CheckAccess(p: Props) {
   const [name, setName] = createSignal("")
   const [scope, setScope] = createSignal("")
-  const [check] = createResource(
+  const check = createQuery(
     () => name() && scope() && new URLSearchParams({ name: name(), scope: scope() }),
     q => request<Check>(`/api/access/effective?${q}`))
   return <>
@@ -144,8 +145,8 @@ function CheckAccess(p: Props) {
           <For each={p.catalog?.pipelines}>{pipe => <option>{key(pipe)}</option>}</For>
         </select></label>
       </div>
-      <Show when={check.error}><div class="error" role="alert">{check.error.message}</div></Show>
-      <Show when={!check.loading && !check.error && check()}>{result => <>
+      <Show when={check.error}><div class="error" role="alert">{check.error?.message}</div></Show>
+      <Show when={!check.loading && !check.error && check.data}>{result => <>
         <p>Teams: {result().teams.join(", ") || "None"}</p>
         <p>Pipeline actions: {result().actions.join(", ") || "None"}</p>
         <p>Run as <strong>{result().runAs}</strong> · Revision {short(result().revision)}</p>
@@ -179,7 +180,7 @@ function Grants(p: Editor) {
         <optgroup label="Agents, pools & bindings"><For each={agentRoles}>{r => <option>{r}</option>}</For></optgroup>
       </select></label>
       <label>Scope
-        <Show when={role() !== "admin"} fallback={<input name="scope" value="*" readOnly />}>
+        <Show when={role() !== "admin"} fallback={<input name="scope" value="*" readonly />}>
           <input name="scope" list="grant-scopes" required aria-describedby={role() === "use" ? "use-scope" : undefined}
             placeholder={agent() ? "pool:gpu or agent:gpu-01" : "*, project or project/pipeline"} />
           <datalist id="grant-scopes"><For each={choices()}>{s => <option value={s} />}</For></datalist>
@@ -199,8 +200,8 @@ function Grants(p: Editor) {
 }
 
 function Binding(p: { state: AccessState; original?: Boundary; current?: string }) {
-  const [runAs, setRunAs] = createSignal(p.original?.runAs || "")
-  const [revision, setRevision] = createSignal(p.original?.revision || "")
+  const [runAs, setRunAs] = createSignal(() => p.original?.runAs || "")
+  const [revision, setRevision] = createSignal(() => p.original?.revision || "")
   return <>
     <label>Run as
       <select name="runAs" value={runAs()} onChange={e => setRunAs(e.currentTarget.value)}>
@@ -225,7 +226,7 @@ function Binding(p: { state: AccessState; original?: Boundary; current?: string 
 }
 
 function Boundaries(p: Editor) {
-  const [scope, setScope] = createSignal(p.scope)
+  const [scope, setScope] = createSignal(() => p.scope)
   const current = () => p.catalog?.pipelines.find(pipe => key(pipe) === scope())?.current
   const available = () => [...new Set([...scopes(p.catalog), ...(p.state.boundaries || []).map(b => b.scope)])]
   let input!: HTMLInputElement

@@ -1,6 +1,7 @@
-import { createSignal, Show, type JSX } from "solid-js"
-import { Tabs } from "@ark-ui/solid/tabs"
-import { ArrowRight, History, Pause, Pencil, Play, Trash2 } from "lucide-solid"
+import type { JSX } from "@solidjs/web"
+import { createSignal, Show } from "solid-js"
+import { Tabs } from "./Tabs"
+import { ArrowRight, History, Pause, Pencil, Play, Trash2 } from "@lucide/solid"
 import { key, post } from "./catalog"
 import { createAction, label } from "./model"
 import { editable, endpoint, link, type Source, type Trigger } from "./trigger"
@@ -39,16 +40,14 @@ export function Controls(p: { item: Trigger | Source; base?: string; refresh: ()
 }
 
 export function EventPanels(p: { configuration: JSX.Element; history: JSX.Element; test: JSX.Element }) {
-  return <Tabs.Root class="sheet trigger-panels" defaultValue="configuration" lazyMount>
+  return <Tabs.Root class="sheet trigger-panels" defaultValue="configuration">
     <Tabs.List>
       <Tabs.Trigger value="configuration">Configuration</Tabs.Trigger>
       <Tabs.Trigger value="history"><History /> History</Tabs.Trigger>
       <Tabs.Trigger value="test">Dry run</Tabs.Trigger>
     </Tabs.List>
     <Tabs.Content value="configuration">{p.configuration}</Tabs.Content>
-    <Tabs.Content value="history">
-      <Tabs.Context>{tabs => <Show when={tabs().value === "history"}>{p.history}</Show>}</Tabs.Context>
-    </Tabs.Content>
+    <Tabs.Content value="history" unmountOnExit>{p.history}</Tabs.Content>
     <Tabs.Content value="test">{p.test}</Tabs.Content>
   </Tabs.Root>
 }

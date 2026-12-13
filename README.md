@@ -2658,7 +2658,7 @@ was taken.
 
 ## Develop the dashboard
 
-The [Solid.js and Ark UI source](web/src/main.tsx) builds into
+The [Solid.js 2 and Zag source](web/src/main.tsx) builds into
 `internal/dashboard/dist`, embedded by Go. With Node.js 22.12+ and npm:
 
 ```sh

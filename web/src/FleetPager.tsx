@@ -1,5 +1,5 @@
 import { Show } from "solid-js"
-import { ChevronRight } from "lucide-solid"
+import { ChevronRight } from "@lucide/solid"
 
 export const pageSize = 10
 

@@ -1,5 +1,5 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
-import { Pause, Play, StepBack, StepForward } from "lucide-solid"
+import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js"
+import { Pause, Play, StepBack, StepForward } from "@lucide/solid"
 import { duration } from "./model"
 import { number } from "./InsightUI"
 import type { Draft, Point, Result, TraceEvent } from "./simulation"
@@ -67,12 +67,13 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
   let last = first
   for (const e of trace) if (e.run) last = e.atUs
   const canFit = last > first && last - first < p.durationUs * 0.9
-  const [fit, setFit] = createSignal(canFit && !p.result.truncated)
+  const initiallyFit = canFit && !p.result.truncated
+  const [fit, setFit] = createSignal(initiallyFit)
   const start = () => fit() ? first : 0
   const end = () => fit() ? last : p.durationUs
   const span = () => end() - start()
   const chart = createMemo(() => graph(points, start(), end()))
-  const [cursor, setCursor] = createSignal<{ us: number; index?: number }>({ us: start() })
+  const [cursor, setCursor] = createSignal<{ us: number; index?: number }>({ us: initiallyFit ? first : 0 })
   const [playing, play] = createSignal(false)
   const [speed, setSpeed] = createSignal(0)
   const [inspect, setInspect] = createSignal(false)
@@ -106,7 +107,7 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
   function filter(run: string, agent: string) {
     setRun(run)
     setAgent(agent)
-    jump(matches()[0])
+    jump(trace.findIndex(e => (!run || e.run === Number(run)) && (!agent || e.agent === agent)))
   }
   function jumpFault(i: number) {
     const f = faults[i]
@@ -118,17 +119,16 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
       (e.detail === `${f.type} ${f.target}` || e.detail === f.type && e.agent === f.target))
     seek(f.us, idx < 0 ? undefined : idx)
   }
-  createEffect(() => {
-    if (!playing()) return
-    const scale = speed() || span() / 20e6
-    const initial = untrack(at)
+  createEffect(() => playing() && { scale: speed() || span() / 20e6, initial: untrack(at) }, playback => {
+    if (!playback) return
+    const { initial, scale } = playback
     const started = performance.now()
     const timer = setInterval(() => {
       const next = Math.min(end(), initial + Math.round((performance.now() - started) * scale * 1000))
       setCursor({ us: next })
       if (next === end()) play(false)
     }, 40)
-    onCleanup(() => clearInterval(timer))
+    return () => clearInterval(timer)
   })
   return <section class="sheet trend sim-playback">
     <div class="trend-title">
@@ -141,8 +141,10 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
         <span><i style={{ background: "var(--blue)" }} />Queued <strong>{number(current()?.queued || 0)}</strong></span>
         <Show when={faults.length}><span><i style={{ background: "var(--red)" }} />Fault start</span></Show>
         <Show when={canFit}><label><input type="checkbox" checked={fit()} onChange={e => {
-          setFit(e.currentTarget.checked)
-          seek(Math.max(start(), Math.min(end(), at())))
+          const fit = e.currentTarget.checked
+          setFit(fit)
+          play(false)
+          if (fit) setCursor({ us: Math.max(first, Math.min(last, at())) })
         }} />Fit to runs</label></Show>
       </div>
       <div class="trend-grid">
@@ -191,7 +193,7 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
           </select>
         </Show>
         <Show when={trace.length}>
-          <button class="link" aria-expanded={inspect()} onClick={() => {
+          <button class="link" aria-expanded={inspect() ? "true" : "false"} onClick={() => {
             if (inspect()) { setRun(""); setAgent("") }
             setInspect(!inspect())
           }}>{inspect() ? "Hide trace" : "Inspect trace"} · {number(trace.length)}</button>

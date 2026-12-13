@@ -1,5 +1,5 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
-import { Maximize, Minus, Plus, Zap } from "lucide-solid"
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js"
+import { Maximize, Minus, Plus, Zap } from "@lucide/solid"
 import { deadline, elapsed, label, scheduleKind, stepNote, stepStatus, stepTitle, time, Selection, Status, Step, StepIcon } from "./model"
 
 // IDs are in topological order. Assign each invocation to the first column
@@ -63,17 +63,20 @@ export function Graph(p: Selection & { focus?: number }) {
     (bounds().w - (vertical() ? 28 : 68)) / dag().width, (bounds().h - (vertical() ? 65 : 96)) / dag().height))
   // An explicit jump (including a parent link) can land outside the fitted
   // viewport on a wide graph. Leave manual pan and zoom alone afterwards.
-  createEffect(on([() => p.focus, dag, bounds], ([id, graph, { w, h }]) => {
+  createEffect(() => {
+    const id = p.focus, graph = dag(), { w, h } = bounds()
     if (!id || !w || !h) return
     const card = graph.cards.find(c => c.node.id === id)
     if (!card) return
-    const z = scale()
+    const z = untrack(scale), position = untrack(pan)
     const x = (graph.width / 2 - card.x - graph.cardWidth / 2) * z
     const y = (graph.height / 2 - card.y - graph.cardHeight / 2) * z
-    const clippedX = Math.abs(pan().x - x) > (w - graph.cardWidth * z) / 2
-    const clippedY = Math.abs(pan().y - y) > (h - graph.cardHeight * z) / 2 - 20
-    if (clippedX || clippedY) setPan({ x, y })
-  }))
+    const clippedX = Math.abs(position.x - x) > (w - graph.cardWidth * z) / 2
+    const clippedY = Math.abs(position.y - y) > (h - graph.cardHeight * z) / 2 - 20
+    if (clippedX || clippedY) return { x, y }
+  }, position => {
+    if (position) setPan(position)
+  })
   function caption(node: Step) {
     const at = deadline(node.deadline)
     if (at && node.status === "waiting" && (node.kind === "step" || node.kind === "timer")) {
@@ -91,13 +94,13 @@ export function Graph(p: Selection & { focus?: number }) {
     setPan(pos => ({ x: x + (pos.x - x) * delta, y: y + (pos.y - y) * delta }))
     setZoom(z)
   }
-  onMount(() => {
+  onSettled(() => {
     const observer = new ResizeObserver(([entry]) => setBounds({ w: entry.contentRect.width, h: entry.contentRect.height }))
     observer.observe(canvas)
-    onCleanup(() => observer.disconnect())
+    return () => observer.disconnect()
   })
   let drag: { x: number; y: number } | undefined
-  return <div class="canvas" classList={{ vertical: vertical() }} ref={canvas}
+  return <div class={vertical() ? "canvas vertical" : "canvas"} ref={canvas}
     onWheel={e => {
       e.preventDefault()
       const rect = canvas.getBoundingClientRect()
@@ -116,24 +119,24 @@ export function Graph(p: Selection & { focus?: number }) {
       }}>
         <svg width={dag().width} height={dag().height} aria-hidden="true">
           <g transform={vertical() ? "matrix(0 1 1 0 0 0)" : undefined}>
-            <For each={dag().paths}>{edge =>
-              <path d={edge.d} classList={{ control: edge.control, connected: p.selected === edge.from || p.selected === edge.to }} />
+            <For keyed={false} each={dag().paths}>{edge =>
+              <path d={edge().d} class={`${edge().control ? "control" : ""} ${p.selected === edge().from || p.selected === edge().to ? "connected" : ""}`} />
             }</For>
           </g>
         </svg>
-        <For each={dag().cards}>{({ x, y, node }) =>
-          <button class="node" aria-pressed={p.selected === node.id} title={stepTitle(node, p.run)}
-            style={{ left: `${x}px`, top: `${y}px`, width: `${dag().cardWidth}px`, height: `${dag().cardHeight}px` }}
-            onClick={() => p.select(node.id)}>
-            <StepIcon node={node} />
+        <For each={dag().cards} keyed={card => card.node.id}>{card =>
+          <button class="node" aria-pressed={p.selected === card().node.id ? "true" : "false"} title={stepTitle(card().node, p.run)}
+            style={{ left: `${card().x}px`, top: `${card().y}px`, width: `${dag().cardWidth}px`, height: `${dag().cardHeight}px` }}
+            onClick={() => p.select(card().node.id)}>
+            <StepIcon node={card().node} />
             <div class="node-label">
-              <strong>{node.name}</strong>
+              <strong>{card().node.name}</strong>
               <small>
-                <Show when={node.cache?.status === "hit"}><Zap />Cached · </Show>
-                {caption(node)}
+                <Show when={card().node.cache?.status === "hit"}><Zap />Cached · </Show>
+                {caption(card().node)}
               </small>
             </div>
-            <Status value={stepStatus(node, p.run)} />
+            <Status value={stepStatus(card().node, p.run)} />
           </button>
         }</For>
       </div>

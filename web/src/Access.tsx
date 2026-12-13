@@ -1,5 +1,6 @@
-import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js"
-import { Cpu, KeyRound, LogOut, RefreshCw, ShieldCheck, Workflow } from "lucide-solid"
+import { createQuery } from "./query"
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
+import { Cpu, KeyRound, LogOut, RefreshCw, ShieldCheck, Workflow } from "@lucide/solid"
 import { AdminAccess, type AccessState, type Agent, type Token } from "./AdminAccess"
 import { href, key, post, type Catalog } from "./catalog"
 import { DataTable } from "./InsightUI"
@@ -86,21 +87,21 @@ function Tokens(p: { rows: Token[]; admin?: AccessState; refresh: () => void }) 
 }
 
 function Agents() {
-  const [agents, { refetch }] = createResource(() => request<VisibleAgent[]>("/api/agents"))
+  const agents = createQuery(() => true, () => request<VisibleAgent[]>("/api/agents"))
   const action = createAction()
   function toggle(a: VisibleAgent) {
     void action.run(async () => {
       await post("/api/control", { action: a.draining ? "undrain" : "drain", id: a.id })
-      await refetch()
+      await agents.refetch()
     })
   }
   return <>
     <div class="report-tools">
       <h2><Cpu />Agents and pools</h2>
-      <button class="icon" title="Refresh agents" onClick={() => refetch()} disabled={agents.loading}><RefreshCw /></button>
+      <button class="icon" title="Refresh agents" onClick={() => agents.refetch()} disabled={agents.loading}><RefreshCw /></button>
     </div>
-    <Show when={action.error() || agents.error}><div class="error" role="alert">{action.error() || agents.error.message}</div></Show>
-    <Show when={!agents.error && agents()}>{rows =>
+    <Show when={action.error() || agents.error}><div class="error" role="alert">{action.error() || agents.error?.message}</div></Show>
+    <Show when={!agents.error && agents.data}>{rows =>
       <DataTable rows={rows()} columns={["Agent", "Pool", "Status", "Your access", "Admission"]} empty="No visible agents.">{a =>
         <><td>{a.id}</td><td>{a.pool || "—"}</td>
           <td>{a.disabled ? "Disabled" : a.online ? "Online" : "Offline"}{a.draining && " · Draining"}</td>
@@ -115,7 +116,7 @@ function Agents() {
 
 function Audit() {
   const [page, setPage] = createSignal({ q: "", cursors: [] as number[] })
-  const [events, { refetch }] = createResource(page, ({ q, cursors }) => {
+  const events = createQuery(page, ({ q, cursors }) => {
     const params = new URLSearchParams({ q })
     if (cursors.length) params.set("before", String(cursors.at(-1)))
     return request<Event[]>(`/api/audit?${params}`)
@@ -128,8 +129,8 @@ function Audit() {
       <label>Search audit history<input type="search" name="q" placeholder="Actor, action, target or result" /></label>
       <button type="submit" class="primary">Search</button>
     </form>
-    <Show when={events.error}><div role="alert" class="error">{events.error.message} <button onClick={() => refetch()}>Retry</button></div></Show>
-    <Show when={!events.error && !events.loading && events()}>{rows => <>
+    <Show when={events.error}><div role="alert" class="error">{events.error?.message} <button onClick={() => events.refetch()}>Retry</button></div></Show>
+    <Show when={!events.error && !events.loading && events.data}>{rows => <>
       <DataTable rows={rows()} limit={100} columns={["Time", "Actor", "Action", "Target", "Result"]} empty="No matching events.">{event =>
         <><td><time title={`Event ${event.id}`}>{dateTime(event.at)}</time></td><td>{event.actor}</td>
           <td>{event.action}</td><td>{event.target}</td><td>{event.result}</td></>
@@ -155,10 +156,10 @@ export default function Access(p: Props) {
   const allTokens = () => manage() && (query().has("all") || !personal())
   const pages = () => ["me", ...(personal() || manage() ? ["tokens"] : []), "agents",
     ...(manage() ? adminPages : []), ...(p.me.admin ? ["audit"] : [])]
-  const [state, { refetch }] = createResource(
+  const state = createQuery(
     () => manage() && (adminPages.includes(page()) || page() === "tokens" && allTokens()),
     () => request<AccessState>("/api/access"))
-  const [own, { refetch: refreshOwn }] = createResource(
+  const own = createQuery(
     () => page() === "tokens" && personal() && !allTokens(), () => request<Token[]>("/api/tokens"))
   function signOut() {
     void action.run(async () => {
@@ -184,7 +185,7 @@ export default function Access(p: Props) {
     </div>
     <Show when={action.error()}><div role="alert" class="error">{action.error()}</div></Show>
     <Show when={state.error || own.error}>{error =>
-      <div role="alert" class="error">{error().message} <button onClick={() => state.error ? refetch() : refreshOwn()}>Retry</button></div>
+      <div role="alert" class="error">{error().message} <button onClick={() => state.error ? state.refetch() : own.refetch()}>Retry</button></div>
     }</Show>
     <Switch fallback={<Effective {...p} />}>
       <Match when={page() === "tokens" && (personal() || manage())}>
@@ -194,17 +195,17 @@ export default function Access(p: Props) {
           </Show>
         </h2>
         <Show when={allTokens()} fallback={
-          <Show when={!own.error && own()}>{rows => <Tokens rows={rows()} refresh={() => void refreshOwn()} />}</Show>
+          <Show when={!own.error && own.data}>{rows => <Tokens rows={rows()} refresh={() => void own.refetch()} />}</Show>
         }>
-          <Show when={!state.error && state()}>{all => <Tokens rows={all().tokens} admin={all()} refresh={() => void refetch()} />}</Show>
+          <Show when={!state.error && state.data}>{all => <Tokens rows={all().tokens} admin={all()} refresh={() => void state.refetch()} />}</Show>
         </Show>
       </Match>
       <Match when={page() === "agents"}><Agents /></Match>
       <Match when={p.me.admin && page() === "audit"}><Audit /></Match>
       <Match when={manage() && adminPages.includes(page()) && page()} keyed>{section =>
-        <Show when={!state.error && state()} keyed>{data =>
+        <Show when={!state.error && state.data} keyed>{data =>
           <AdminAccess state={data} catalog={p.catalog} page={section} scope={query().get("scope") || ""}
-            refresh={() => { checkSession(); void refetch() }} />
+            refresh={() => { checkSession(); void state.refetch() }} />
         }</Show>
       }</Match>
     </Switch>

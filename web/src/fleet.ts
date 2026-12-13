@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from "solid-js"
+import { createSignal, onSettled } from "solid-js"
 import { post } from "./catalog"
 import { createAction, request, type Resources } from "./model"
 import type { Metrics } from "./simulation"
@@ -74,16 +74,16 @@ export function createFleet(inventoryOpen: () => boolean) {
   function poll() {
     if (!document.hidden && !change.busy() && (inventoryOpen() || active(view()?.rollout))) void refresh()
   }
-  onMount(() => {
+  onSettled(() => {
     poll()
     const timer = setInterval(poll, 4000)
     document.addEventListener("visibilitychange", poll)
-    onCleanup(() => {
+    return () => {
       clearInterval(timer)
       document.removeEventListener("visibilitychange", poll)
       controller.abort()
       pending?.abort()
-    })
+    }
   })
 
   const disabled = () => !view() || !!error() || change.busy()

@@ -1,5 +1,7 @@
-import { createMemo, createResource, createSignal, For, type JSX, onCleanup, Show } from "solid-js"
-import { ChevronRight } from "lucide-solid"
+import { createQuery } from "./query"
+import type { JSX } from "@solidjs/web"
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { ChevronRight } from "@lucide/solid"
 import { post } from "./catalog"
 import type { RemovalImpact } from "./fleet"
 import { Impact } from "./FleetImpact"
@@ -45,7 +47,7 @@ function Inspector(p: { binding: Binding }) {
   const [stale, setStale] = createSignal(false)
   const controller = new AbortController()
   onCleanup(() => controller.abort())
-  const [impact] = createResource(plan, async req => {
+  const impact = createQuery(plan, async req => {
     const result = await post<RemovalImpact & { name: string }>("/api/bindings/plan", { name, ...req }, controller.signal)
     if (result.name !== name) throw new Error("Binding changed. Refresh the fleet before previewing removal.")
     const targets = new Set(req.agents || available)
@@ -96,8 +98,8 @@ function Inspector(p: { binding: Binding }) {
         </div>
       </form>
     </Show>
-    <Show when={plan() && impact.error}><div class="error" role="alert">{impact.error.message}</div></Show>
-    <Show when={plan() && !impact.loading && !impact.error && impact()} keyed>{result => <Impact result={result} subject="binding" />}</Show>
+    <Show when={plan() && impact.error}><div class="error" role="alert">{impact.error?.message}</div></Show>
+    <Show when={plan() && !impact.loading && !impact.error && impact.data} keyed>{result => <Impact result={result} subject="binding" />}</Show>
   </div>
 }
 
@@ -105,23 +107,23 @@ export default function Resources() {
   const [expanded, expand] = createSignal("")
   const controller = new AbortController()
   onCleanup(() => controller.abort())
-  const [data, { refetch }] = createResource(() => request<Inventory>("/api/bindings", { signal: controller.signal }))
+  const data = createQuery(() => true, () => request<Inventory>("/api/bindings", { signal: controller.signal }))
   return <Show when={!data.loading} fallback={<p class="fleet-pad" role="status">Loading resources…</p>}>
     <Show when={data.error}><div class="error" role="alert">
-      {data.error.message} <button onClick={() => refetch()}>Retry</button>
+      {data.error?.message} <button onClick={() => data.refetch()}>Retry</button>
     </div></Show>
-    <Show when={!data.error && data()} keyed>{inventory => <>
+    <Show when={!data.error && data.data} keyed>{inventory => <>
       <List title="Bindings" subject="binding" items={inventory.bindings}
         text={b => [b.name, b.type || "Direct secret", b.provider, b.digest].join(" ")}>
         {b => {
           const count = b.available?.length || 0
           const open = () => expanded() === b.name
           return <>
-            <button class="extension-handler" aria-expanded={open()} onClick={() => expand(open() ? "" : b.name)}>
+            <button class="extension-handler" aria-expanded={open() ? "true" : "false"} onClick={() => expand(open() ? "" : b.name)}>
               <ChevronRight aria-hidden="true" />
               <strong>{b.name}</strong>
               <span>{b.type || "Direct secret"}{b.provider && ` · ${b.provider}`}</span>
-              <small classList={{ "fleet-good": !!count, "fleet-bad": !count }}>
+              <small class={count ? "fleet-good" : "fleet-bad"}>
                 {count ? `${count} ${count === 1 ? "agent" : "agents"} available` : "Unavailable"}
               </small>
             </button>

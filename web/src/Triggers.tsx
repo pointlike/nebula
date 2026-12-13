@@ -1,6 +1,5 @@
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { createStore } from "solid-js/store"
-import { CalendarClock, ChevronLeft, ChevronRight, GitBranch, Plus, Radio, Rss, Search, Webhook, Workflow } from "lucide-solid"
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch, createStore } from "solid-js"
+import { CalendarClock, ChevronLeft, ChevronRight, GitBranch, Plus, Radio, Rss, Search, Webhook, Workflow } from "@lucide/solid"
 import { href, key, short, type Catalog, type Pipeline } from "./catalog"
 import { CopyButton, dateTime, label } from "./model"
 import { auth, editable, events, hook, kinds, link, liveList, missed, scheduled, sourceLink, type Trigger } from "./trigger"
@@ -30,9 +29,9 @@ type View = { trigger: Trigger; issue: string; base: string; refresh: () => Prom
 
 function Row(p: View) {
   const t = p.trigger
-  const url = link(p.base, t.id)
+  const url = () => link(p.base, t.id)
   return <article class="trigger-row">
-    <a class="pipe-label" href={url}>
+    <a class="pipe-label" href={url()}>
       <span class="glyph">
         <Switch fallback={<GitBranch />}>
           <Match when={scheduled(t.kind)}><CalendarClock /></Match>
@@ -50,14 +49,14 @@ function Row(p: View) {
     </div>
     <State item={t} issue={p.issue} />
     <Controls item={t} refresh={p.refresh} />
-    <a class="icon" href={url} aria-label={`View ${t.name} details`}><ChevronRight /></a>
+    <a class="icon" href={url()} aria-label={`View ${t.name} details`}><ChevronRight /></a>
     <Show when={p.issue}><div class="error">{p.issue}</div></Show>
   </article>
 }
 
 function Configuration(p: { trigger: Trigger }) {
   const t = p.trigger
-  const url = `${location.origin}/hooks/${t.id}`
+  const url = () => `${location.origin}/hooks/${t.id}`
   return <div class="trigger-config">
     <Show when={t.owner === "code"}><p>Managed in <code>nebula.ts</code>. Publish changes from the project to update this configuration.</p></Show>
     <dl>
@@ -92,7 +91,7 @@ function Configuration(p: { trigger: Trigger }) {
       <SchedulePreview activeID={t.paused ? undefined : t.id} schedule={{ cron: t.cron, timezone: t.timezone, every: t.every }} />
     }</Show>
     <Show when={hook(t.kind)}>
-      <div><strong>Webhook URL</strong><div class="hook-url"><code>{url}</code><CopyButton what="webhook URL" value={url} /></div></div>
+      <div><strong>Webhook URL</strong><div class="hook-url"><code>{url()}</code><CopyButton what="webhook URL" value={url()} /></div></div>
     </Show>
     <div><strong>Pipeline input</strong>
       <Switch fallback={<pre>{JSON.stringify(t.input, null, 2)}</pre>}>
@@ -152,8 +151,8 @@ export default function Triggers(p: { catalog: Catalog; hash: string; pipe?: Pip
     if (location.hash === path) location.replace(link(base, t.id))
   }
   let root!: HTMLDivElement
-  createEffect(() => {
-    if (p.hash) root.closest(".scroll")?.scrollTo(0, 0)
+  createEffect(() => p.hash, hash => {
+    if (hash) root.closest(".scroll")?.scrollTo(0, 0)
   })
   return <div class="triggers" ref={root}>
     <Show when={list.error()}><div class="error" role="alert">{list.error()} <button onClick={list.refresh}>Retry</button></div></Show>
@@ -161,11 +160,11 @@ export default function Triggers(p: { catalog: Catalog; hash: string; pipe?: Pip
       <Match when={query().has("new")}><TriggerForm catalog={p.catalog} pipe={p.pipe} cancel={base} saved={saved} /></Match>
       <Match when={!list.loaded()}><Show when={!list.error()}><p>Loading triggers…</p></Show></Match>
       <Match when={query().get("id")} keyed>{_id =>
-        <Show when={selected()} fallback={<p>Trigger not found. <a class="link" href={base}>Back to triggers</a></p>}>{trigger =>
-          <Show when={query().has("edit") && editable(trigger())} fallback={
-            <Details trigger={trigger()} issue={issue(trigger())} base={base} refresh={list.refresh} />
+        <Show when={selected()} keyed fallback={<p>Trigger not found. <a class="link" href={base}>Back to triggers</a></p>}>{trigger =>
+          <Show when={query().has("edit") && editable(trigger)} fallback={
+            <Details trigger={trigger} issue={issue(trigger)} base={base} refresh={list.refresh} />
           }>
-            <TriggerForm catalog={p.catalog} pipe={p.pipe} trigger={trigger()} cancel={link(base, trigger().id)} saved={saved} />
+            <TriggerForm catalog={p.catalog} pipe={p.pipe} trigger={trigger} cancel={link(base, trigger.id)} saved={saved} />
           </Show>
         }</Show>
       }</Match>
@@ -186,22 +185,22 @@ export default function Triggers(p: { catalog: Catalog; hash: string; pipe?: Pip
         }>
           <div class="catalog-tools">
             <label class="search"><Search /><input type="search" aria-label="Search triggers" placeholder="Search triggers and pipelines…"
-              value={filter.search} onInput={e => setFilter("search", e.currentTarget.value)} /></label>
-            <select aria-label="Filter by type" value={filter.kind} onChange={e => setFilter("kind", e.currentTarget.value)}>
+              value={filter.search} onInput={e => setFilter(d => { d.search = e.currentTarget.value })} /></label>
+            <select aria-label="Filter by type" value={filter.kind} onChange={e => setFilter(d => { d.kind = e.currentTarget.value })}>
               <option value="">All types</option>
               <For each={Object.entries(kinds)}>{([value, text]) => <option value={value}>{text}</option>}</For>
             </select>
-            <select aria-label="Filter by trigger status" value={filter.status} onChange={e => setFilter("status", e.currentTarget.value)}>
+            <select aria-label="Filter by trigger status" value={filter.status} onChange={e => setFilter(d => { d.status = e.currentTarget.value })}>
               <option value="">All statuses</option><option value="active">Active</option>
               <option value="paused">Paused</option><option value="issues">Needs attention</option>
             </select>
-            <select aria-label="Filter by owner" value={filter.owner} onChange={e => setFilter("owner", e.currentTarget.value)}>
+            <select aria-label="Filter by owner" value={filter.owner} onChange={e => setFilter(d => { d.owner = e.currentTarget.value })}>
               <option value="">All owners</option><option value="dashboard">Dashboard</option><option value="code">Code</option>
             </select>
           </div>
           <div class="sheet rows">
             <For each={visible().slice(0, limit())} fallback={<p class="missing">No matching triggers. <button class="link"
-              onClick={() => setFilter({ search: "", kind: "", status: "", owner: "" })}>Clear filters</button></p>}>
+              onClick={() => setFilter(() => ({ search: "", kind: "", status: "", owner: "" }))}>Clear filters</button></p>}>
               {t => <Row trigger={t} issue={issue(t)} base={base} refresh={list.refresh} />}
             </For>
           </div>

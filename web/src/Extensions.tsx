@@ -1,5 +1,6 @@
-import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
-import { ChevronRight } from "lucide-solid"
+import { createQuery } from "./query"
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { ChevronRight } from "@lucide/solid"
 import { post } from "./catalog"
 import type { ExtensionImpact, ExtensionInfo, ExtensionRequest } from "./fleet"
 import { FleetPager, pageSize } from "./FleetPager"
@@ -27,7 +28,7 @@ function Inspector(p: { info: ExtensionInfo; inventory: ExtensionInfo[] }) {
   })
   const controller = new AbortController()
   onCleanup(() => controller.abort())
-  const [impact] = createResource(plan, async req => {
+  const impact = createQuery(plan, async req => {
     const result = await post<ExtensionImpact>("/api/extensions/plan", req, controller.signal)
     if (result.handler !== handler || result.expected?.digest !== expected?.digest) {
       throw new Error("The coordinator grant changed. Refresh the fleet before previewing removal.")
@@ -76,7 +77,7 @@ function Inspector(p: { info: ExtensionInfo; inventory: ExtensionInfo[] }) {
           <span><strong>{a.agent}</strong> · {a.name} · {a.version}
             {a.state !== "available" && available.has(a.agent) && " · Serves another handler in this bundle"}
           </span>
-          <small classList={{ "fleet-good": a.state === "available", "fleet-bad": a.state === "mismatch" || a.state === "ungranted" }}>
+          <small class={a.state === "available" ? "fleet-good" : a.state === "mismatch" || a.state === "ungranted" ? "fleet-bad" : ""}>
             {a.state}
           </small>
           <code>{a.digest}</code>
@@ -96,14 +97,14 @@ function Inspector(p: { info: ExtensionInfo; inventory: ExtensionInfo[] }) {
         </div>
       </form>
     </Show>
-    <Show when={plan() && impact.error}><div class="error" role="alert">{impact.error.message}</div></Show>
-    <Show when={plan() && !impact.loading && !impact.error && impact()} keyed>{result => <Impact result={result} subject={expected ? "bundle" : "handler"} />}</Show>
+    <Show when={plan() && impact.error}><div class="error" role="alert">{impact.error?.message}</div></Show>
+    <Show when={plan() && !impact.loading && !impact.error && impact.data} keyed>{result => <Impact result={result} subject={expected ? "bundle" : "handler"} />}</Show>
   </div>
 }
 
 function Handlers(p: { data: ExtensionInfo[]; handler?: string }) {
-  const [query, setQuery] = createSignal(p.handler || "")
-  const [expanded, expand] = createSignal(p.handler)
+  const [query, setQuery] = createSignal(() => p.handler || "")
+  const [expanded, expand] = createSignal(() => p.handler)
   const [offset, setOffset] = createSignal(0)
   const matching = createMemo(() => {
     const text = query().trim(), q = text.toLowerCase()
@@ -131,11 +132,11 @@ function Handlers(p: { data: ExtensionInfo[]; handler?: string }) {
         const available = info.providers?.reduce((n, a) => n + Number(a.state === "available"), 0) || 0
         const open = () => expanded() === info.handler
         return <>
-          <button class="extension-handler" aria-expanded={open()} onClick={() => expand(open() ? undefined : info.handler)}>
+          <button class="extension-handler" aria-expanded={open() ? "true" : "false"} onClick={() => expand(open() ? undefined : info.handler)}>
             <ChevronRight aria-hidden="true" />
             <strong>{info.handler}</strong>
             <span>{info.expected ? `${info.expected.name} · ${info.expected.version}` : "No grant"}</span>
-            <small classList={{ "fleet-good": !!total && available === total, "fleet-bad": !available }}>
+            <small class={!!total && available === total ? "fleet-good" : !available ? "fleet-bad" : ""}>
               {total ? `${available} of ${total} available` : "No providers"}
             </small>
           </button>
@@ -149,14 +150,14 @@ function Handlers(p: { data: ExtensionInfo[]; handler?: string }) {
 export default function Extensions(p: { handler?: string }) {
   const controller = new AbortController()
   onCleanup(() => controller.abort())
-  const [data, { refetch }] = createResource(() => request<ExtensionInfo[] | null>("/api/extensions", { signal: controller.signal }))
+  const data = createQuery(() => true, () => request<ExtensionInfo[] | null>("/api/extensions", { signal: controller.signal }))
   return <Show when={!data.loading} fallback={<p class="fleet-pad" role="status">Loading extensions…</p>}>
     <Show when={data.error}><div class="error" role="alert">
-      {data.error.message} <button onClick={() => refetch()}>Retry</button>
+      {data.error?.message} <button onClick={() => data.refetch()}>Retry</button>
     </div></Show>
     <Show when={!data.error}>
-      <Show when={data()?.length} fallback={<p class="fleet-pad">No extension handlers registered or installed.</p>}>
-        <Handlers data={data()!} handler={p.handler} />
+      <Show when={data.data?.length} fallback={<p class="fleet-pad">No extension handlers registered or installed.</p>}>
+        <Handlers data={data.data!} handler={p.handler} />
       </Show>
     </Show>
   </Show>

@@ -1,11 +1,11 @@
-import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch } from "solid-js"
-import { render } from "solid-js/web"
-import { createStore, reconcile } from "solid-js/store"
-import { Tabs } from "@ark-ui/solid/tabs"
+import { createQuery } from "./query"
+import { createEffect, createMemo, createSignal, createStore, Errored, For, lazy, Match, onSettled, Show, Loading, reconcile, Switch } from "solid-js"
+import { render } from "@solidjs/web"
+import { Tabs } from "./Tabs"
 import {
   Boxes, CalendarDays, ChartNoAxesGantt, ChartSpline, CheckCheck, ChevronRight, Clock3, CornerLeftUp, Database, GitFork,
   History, Link2, ListFilter, Moon, Network, PanelLeft, Radio, Search, SquareTerminal, Sun, X, Zap,
-} from "lucide-solid"
+} from "@lucide/solid"
 import { CopyButton, dateTime, deadline, Detail, elapsed, label, Log, recoveryCount, request, Run, runHref, Status, Step, stepStatus, time } from "./model"
 import { Graph } from "./Graph"
 import { createLineage, Lineage } from "./Lineage"
@@ -40,21 +40,20 @@ function Sidebar(p: { runs: Run[]; next?: Cursor; current?: string; db: string; 
   const [search, setSearch] = createSignal("")
   const pager = createPager()
   let list!: HTMLElement
-  createEffect(() => {
-    const value = query().trim()
-    if (value === search()) return
+  createEffect(() => [query().trim(), search()] as const, ([value, previous]) => {
+    if (value === previous) return
     const timer = setTimeout(() => { pager.reset(); setSearch(value) }, 200)
-    onCleanup(() => clearTimeout(timer))
+    return () => clearTimeout(timer)
   })
   const filtered = () => !!(search() || status() || !pager.atStart())
   const page = watchRuns(() => {
-    list.scrollTop = 0
     if (!filtered()) return
     const q = pager.params()
     if (search()) q.set("q", search())
     if (status()) q.set("status", status())
     return q
   })
+  createEffect(() => [search(), status(), pager.params()], () => { list.scrollTop = 0 })
   const visible = () => filtered() ? page.runs : p.runs
   const filter = (value: string) => { pager.reset(); setStatus(value) }
   return <aside>
@@ -66,7 +65,7 @@ function Sidebar(p: { runs: Run[]; next?: Cursor; current?: string; db: string; 
       <div>
         <label class="search"><Search /><input type="search" placeholder="Search runs…" aria-label="Search runs"
           value={query()} onInput={e => setQuery(e.currentTarget.value)} /></label>
-        <label class="filter" classList={{ active: !!status() }} title="Filter by status"><ListFilter />
+        <label class={status() ? "filter active" : "filter"} title="Filter by status"><ListFilter />
           <select aria-label="Filter by status" value={status()} onChange={e => filter(e.currentTarget.value)}>
             <option value="">All statuses</option>
             <For each={["passed", "failed", "running", "waiting", "canceled", "interrupted"]}>{s => <option value={s}>{label(s)}</option>}</For>
@@ -117,9 +116,9 @@ function RunView(p: { id: string; run: Run; invocation?: number; now: number; co
     const registered = timed().some(n => n.kind === "child" && n.status !== "pending")
     return registered || paged() ? detail.status : "initial"
   })
-  createEffect(on([lineagePhase, () => p.me], ([phase, me]) => {
-    if (phase && (!p.coordinator || me)) void lineage.refresh()
-  }))
+  createEffect(() => [lineagePhase(), !p.coordinator || p.me] as const, ([phase, authorized]) => {
+    if (phase && authorized) void lineage.refresh()
+  })
   const showLineage = () => lineage.visible() || tab() === "Lineage"
   const canReadLogs = () => !p.coordinator || !!detail.canReadLogs
   const canReadPreviews = () => !p.coordinator || !!detail.canReadPreviews
@@ -135,8 +134,8 @@ function RunView(p: { id: string; run: Run; invocation?: number; now: number; co
     setSelected(id)
   }
   function inspect(id: number) { setTab("Graph"); select(id) }
-  createEffect(() => {
-    if (p.invocation) inspect(p.invocation)
+  createEffect(() => p.invocation, invocation => {
+    if (invocation) inspect(invocation)
     else page(0)
   })
   const active = createMemo(() => {
@@ -151,50 +150,53 @@ function RunView(p: { id: string; run: Run; invocation?: number; now: number; co
       list.reduce<Step | undefined>((a, n) => !a || (a.durationUs || 0) < (n.durationUs || 0) ? n : a, undefined))?.id
   })
   let cursor = 0
-  createEffect(() => {
-    if ((!canReadLogs() && tab() === "Logs") || (!canReadArtifacts() && tab() === "Artifacts")) setTab("Graph")
+  createEffect(() => (!canReadLogs() && tab() === "Logs") || (!canReadArtifacts() && tab() === "Artifacts"), hidden => {
+    if (hidden) setTab("Graph")
   })
-  createEffect(() => {
-    if (!canReadLogs() || tab() !== "Logs" || !paged() || !logs().length || names().length >= count()) return
+  createEffect(() => canReadLogs() && tab() === "Logs" && paged() && logs().length && names().length < count() && count(), needed => {
+    if (!needed) return
     const controller = new AbortController()
-    onCleanup(() => controller.abort())
     request<string[]>(`/api/run?id=${id}&view=names`, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setNames(data) })
       .catch(err => { if (!controller.signal.aborted) setError(err.message) })
+    return () => controller.abort()
   })
   createEffect(() => {
     const { version, heartbeat, status } = p.run
     if (p.coordinator && !p.me) return
-    if (!version && !heartbeat && !status) return
+    if (version || heartbeat || status) return { offset: offset(), version, heartbeat, status }
+  }, change => {
+    if (!change) return
+    const url = `/api/run?id=${id}&limit=${limit}&offset=${change.offset}`
     const controller = new AbortController()
-    onCleanup(() => controller.abort())
-    request<Detail>(`/api/run?id=${id}&limit=${limit}&offset=${offset()}`, { signal: controller.signal }).then(data => {
+    request<Detail>(url, { signal: controller.signal }).then(data => {
       if (!controller.signal.aborted) {
         setDetail(reconcile(data))
         if (data.totals && (selected() ?? 0) > data.totals.count) page(0)
         setError("")
       }
     }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
+    return () => controller.abort()
   })
-  createEffect(() => {
-    if (p.coordinator || tab() !== "Artifacts" || !paged()) return
+  createEffect(() => !p.coordinator && tab() === "Artifacts" && paged() && p.run.version, version => {
+    if (!version) return
     const controller = new AbortController()
-    onCleanup(() => controller.abort())
-    request<Detail>(`/api/run?id=${id}&view=artifacts&version=${p.run.version}`, { signal: controller.signal })
+    request<Detail>(`/api/run?id=${id}&view=artifacts&version=${version}`, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setArtifacts(artifacts(data.invocations || [], data)) })
       .catch(err => { if (!controller.signal.aborted) setError(err.message) })
+    return () => controller.abort()
   })
-  createEffect(() => {
-    if (!canReadLogs()) { cursor = 0; setLogs([]); setNames([]); return }
-    if (p.run.logCursor <= cursor) return
+  createEffect(() => canReadLogs() && p.run.logCursor, next => {
+    if (next === false) { cursor = 0; setLogs([]); setNames([]); return }
+    if (next <= cursor) return
     const controller = new AbortController()
-    onCleanup(() => controller.abort())
     request<{ cursor: number; logs: Log[] }>(`/api/logs?id=${id}&after=${cursor}`, { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return
         cursor = data.cursor
         setLogs(prev => [...prev, ...data.logs])
       }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
+    return () => controller.abort()
   })
   async function cancel() {
     if (!confirm(`Cancel ${p.run.id}? This run cannot be resumed.`)) return
@@ -274,7 +276,7 @@ function RunView(p: { id: string; run: Run; invocation?: number; now: number; co
         </>}</div>
       </Show>
     </section>
-    <Tabs.Root class="workspace" value={tab()} onValueChange={e => setTab(e.value)} lazyMount>
+    <Tabs.Root class="workspace" value={tab()} onValueChange={e => setTab(e.value)}>
       <Tabs.List>
         <Tabs.Trigger value="Graph"><Network />Graph</Tabs.Trigger>
         <Show when={showLineage()}>
@@ -358,8 +360,8 @@ function App(p: { me?: Me }) {
     const n = Number(new URLSearchParams(hash().split("?")[1]).get("invocation"))
     if (Number.isSafeInteger(n) && n > 0) return n
   })
-  const data = watchRuns(() => new URLSearchParams(watch() ? `watch=${watch()}` : ""), p.me ? checkSession : undefined)
-  const [catalog, { refetch }] = createResource(() => data.coordinator && [data.catalog, p.me], () => request<Catalog>("/api/pipelines"))
+  const data = watchRuns(() => new URLSearchParams(watch() ? `watch=${watch()}` : ""), () => { if (p.me) checkSession() })
+  const catalog = createQuery(() => data.coordinator && [data.catalog, p.me], () => request<Catalog>("/api/pipelines"))
   const admin = () => data.coordinator && !data.runner && (p.me?.admin ?? true)
   const access = () => p.me && /^@access(?:[/?]|$)/.test(hash())
   const cluster = () => admin() && hash() === "@cluster"
@@ -378,25 +380,26 @@ function App(p: { me?: Me }) {
     return data.runs.find(r => encodeURIComponent(r.id) === watch()) ||
       (data.selected && encodeURIComponent(data.selected.id) === watch() ? data.selected : undefined)
   })
-  createEffect(() => {
-    document.documentElement.dataset.theme = localStorage.theme = dark() ? "dark" : "light"
-    document.title = `${access() ? "Access" : insights() ? "Insights" : simulations() ? "Simulations" : storage() ? "Storage" : pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`
+  createEffect(dark, enabled => {
+    document.documentElement.dataset.theme = localStorage.theme = enabled ? "dark" : "light"
   })
-  onMount(() => {
+  createEffect(() => `${access() ? "Access" : insights() ? "Insights" : simulations() ? "Simulations" : storage() ? "Storage" : pipelines() ? "Pipelines" : sources() ? "Sources" : triggers() ? "Triggers" : cluster() ? "Cluster" : current()?.id || "Runs"} · Nebula`,
+    title => { document.title = title })
+  onSettled(() => {
     const narrow = matchMedia("(max-width: 760px)")
     const resize = () => setOpen(!narrow.matches)
     narrow.addEventListener("change", resize)
-    onCleanup(() => narrow.removeEventListener("change", resize))
     const navigate = () => setHash(location.hash.slice(1))
     window.addEventListener("hashchange", navigate)
     const active = (r: Run) => r.status === "running" || r.status === "waiting"
     const clock = setInterval(() => {
       if (data.next || data.runs.some(active) || (data.selected && active(data.selected))) setNow(Date.now() * 1000)
     }, 200)
-    onCleanup(() => {
+    return () => {
+      narrow.removeEventListener("change", resize)
       window.removeEventListener("hashchange", navigate)
       clearInterval(clock)
-    })
+    }
   })
   return <>
     <Show when={open()}>
@@ -414,7 +417,7 @@ function App(p: { me?: Me }) {
           <Show when={data.ready && !data.runner}>
             <a href="#@insights" aria-current={insights() ? "page" : undefined}>Insights</a>
             <Show when={canSimulate()}><a href="#@simulations" aria-current={simulations() ? "page" : undefined}>Simulations</a></Show>
-            <Show when={data.coordinator}>
+            <Show when={admin()}>
               <a href="#@triggers" aria-current={triggers() ? "page" : undefined}>Triggers</a>
               <a href="#@cluster" aria-current={cluster() ? "page" : undefined}>Cluster</a>
             </Show>
@@ -425,51 +428,51 @@ function App(p: { me?: Me }) {
         <Show when={current()}>{run => <>
           <ChevronRight /><code title={run().id}>{run().id}</code><CopyButton what="run ID" value={run().id} />
         </>}</Show>
-        <span class="connection" classList={{ offline: !data.connected }}>{data.connected ? "Live" : "Connecting…"}</span>
+        <span class={data.connected ? "connection" : "connection offline"}>{data.connected ? "Live" : "Connecting…"}</span>
         <button class="icon" title={dark() ? "Light theme" : "Dark theme"} onClick={() => setDark(!dark())}>
           <Show when={dark()} fallback={<Moon />}><Sun /></Show>
         </button>
       </header>
       <Switch fallback={<div class="blank">Waiting for run history… <a href="#@runs">View all runs</a></div>}>
         <Match when={access() && p.me}>{me =>
-          <Suspense fallback={<div class="blank">Loading access…</div>}>
-            <Access me={me()} hash={hash()} catalog={catalog.error ? undefined : catalog()} />
-          </Suspense>
+          <Loading fallback={<div class="blank">Loading access…</div>}>
+            <Access me={me()} hash={hash()} catalog={catalog.error ? undefined : catalog.data} />
+          </Loading>
         }</Match>
         <Match when={!data.ready}><div class="blank">Connecting to run history…</div></Match>
         <Match when={insights()}>
           <Show when={!data.runner} fallback={<div class="blank">Insights require administrator access. <a class="link" href="#@runs">View runs</a></div>}>
-            <Suspense fallback={<div class="blank">Loading insights…</div>}>
+            <Loading fallback={<div class="blank">Loading insights…</div>}>
               <Insights hash={hash()} runs={data.runs} coordinator={data.coordinator} />
-            </Suspense>
+            </Loading>
           </Show>
         </Match>
         <Match when={simulations()}>
           <Show when={canSimulate()} fallback={<div class="blank">Simulations require administrator access. <a class="link" href="#@runs">View runs</a></div>}>
-            <Suspense fallback={<div class="blank">Loading simulations…</div>}>
+            <Loading fallback={<div class="blank">Loading simulations…</div>}>
               <Simulations hash={hash()} runs={data.runs} user={p.me?.name} />
-            </Suspense>
+            </Loading>
           </Show>
         </Match>
         <Match when={storage()}>
           <Show when={!data.runner} fallback={<div class="blank">Storage requires administrator access. <a class="link" href="#@runs">View runs</a></div>}>
-            <Suspense fallback={<div class="blank">Loading storage…</div>}><Storage /></Suspense>
+            <Loading fallback={<div class="blank">Loading storage…</div>}><Storage /></Loading>
           </Show>
         </Match>
         <Match when={pipelines() || triggers()}>
-          <ErrorBoundary fallback={(err,reset) => <div class="error">{err.message} <button onClick={() => {void refetch();reset()}}>Retry</button></div>}>
-            <Show when={catalog()} fallback={<div class="blank">Loading pipelines…</div>}>{result =>
+          <Errored fallback={(err,reset) => <div class="error">{String(err())} <button onClick={() => {void catalog.refetch();reset()}}>Retry</button></div>}>
+            <Show when={catalog.data} fallback={<div class="blank">Loading pipelines…</div>}>{result =>
               <Pipelines catalog={result()} runs={data.runs} hasMore={!!data.next} now={now()} hash={hash()} admin={!!admin()}
-                managed={p.me?.managed} refresh={() => void refetch()} />
+                managed={p.me?.managed} refresh={() => void catalog.refetch()} />
             }</Show>
-          </ErrorBoundary>
+          </Errored>
         </Match>
         <Match when={cluster()}>
-          <Suspense fallback={<div class="blank">Loading cluster…</div>}><Cluster /></Suspense>
+          <Loading fallback={<div class="blank">Loading cluster…</div>}><Cluster /></Loading>
         </Match>
         <Match when={current()?.id} keyed>{id =>
           <RunView id={id} run={current()!} invocation={invocation()} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}
-            catalog={catalog.error ? undefined : catalog()} />
+            catalog={catalog.error ? undefined : catalog.data} />
         }</Match>
         <Match when={!hash() || hash() === "@runs"}><Empty db={data.database} coordinator={data.coordinator} /></Match>
         <Match when={watch() && data.connected}><div class="blank">No history available for this run. <a class="link" href="#@runs">View all runs</a></div></Match>
@@ -485,10 +488,10 @@ function Dashboard() {
     <Match when={session.error}>{error =>
       <main class="blank"><p role="alert">Could not check your session. {error().message}</p><button class="link" onClick={checkSession}>Retry</button></main>
     }</Match>
-    <Match when={session()?.oidc !== undefined}>
-      <Suspense><Login oidc={!!session()?.oidc} /></Suspense>
+    <Match when={session.data?.oidc !== undefined}>
+      <Loading><Login oidc={!!session.data?.oidc} /></Loading>
     </Match>
-    <Match when={session() && (session()?.me?.name || "standalone")} keyed>{_name => <App me={session()?.me} />}</Match>
+    <Match when={session.data && (session.data?.me?.name || "standalone")} keyed>{_name => <App me={session.data?.me} />}</Match>
   </Switch>
 }
 
