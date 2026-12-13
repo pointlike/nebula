@@ -1,103 +1,248 @@
-.catalog { flex: 1; background: var(--side); padding: 32px var(--pad) 56px; container-type: inline-size }
+/* Shared catalog surfaces and controls */
+.catalog { flex: 1; background: var(--paper); padding: 24px var(--pad) 48px; container-type: inline-size }
 .catalog-body { margin: auto; max-width: 1180px; overflow-wrap: anywhere }
-.catalog-title, .catalog h2, .catalog-tools, .subnav, .form-end, .run-actions, .command, .current {
+.catalog-title, .catalog h2, .catalog-tools, .subnav, .form-end, .command {
   display: flex; align-items: center; gap: 12px;
 }
 .catalog-title, .catalog-tools, .command { justify-content: space-between }
 .catalog-title { position: relative; flex-wrap: wrap; margin-bottom: 8px }
-.catalog h2 { font-size: 16px; margin: 30px 0 12px; letter-spacing: -.3px; gap: 9px }
-.catalog h2 a:last-child { margin-left: auto; font-size: 13px; font-weight: 500; display: flex; gap: 6px }
-.catalog h2 svg, .eyebrow, .subnav a[aria-current], .hash svg, .run-actions a:first-child, .catalog summary, .catalog h2 a:last-child { color: var(--accent) }
+.catalog h2 { font-size: 15px; font-weight: 630; margin: 24px 0 12px; letter-spacing: -.025em; gap: 8px }
+.catalog h2 > a:last-child { margin-left: auto; font-size: 13px; font-weight: 500; display: flex; gap: 6px }
+.catalog h2 svg, .eyebrow, .subnav a[aria-current], .catalog summary, .catalog h2 > a:last-child { color: var(--accent) }
 .catalog p, .catalog time, .catalog .hint { line-height: 1.55; color: var(--secondary); font-size: 13px; font-weight: 400 }
-.catalog .hint { font-size: 12px }
+.catalog .hint { font-size: 12px; color: var(--mute) }
 .catalog summary { cursor: pointer; font-size: 13px; font-weight: 550 }
 .eyebrow { font-size: 13px; margin-bottom: 10px; font-weight: 550 }
-.catalog .sheet { background: var(--paper); border: 1px solid var(--edge); border-radius: 12px; padding: 22px; box-shadow: 0 2px 3px #11102a03 }
-.catalog .howto .sheet { position: absolute; z-index: 1; top: calc(100% + 10px); right: 0; width: min(100%, 430px); box-shadow: var(--shadow) }
-.howto p { margin-top: 6px }
-.command { margin: 14px 0; font-size: 12px; padding: 6px 6px 6px 12px; border-radius: 6px; background: var(--side) }
-.catalog-tools { margin-top: 22px }
-.catalog-tools .search { max-width: 440px; font-size: 14px }
-.catalog select, .catalog-tools .search { height: 38px; padding: 0 10px }
+.catalog .sheet { background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius-lg); padding: 20px; box-shadow: var(--shadow) }
+.command { margin: 14px 0; font-size: 12px; padding: 6px 6px 6px 12px; border-radius: var(--radius); background: var(--side) }
+.catalog-tools { margin-top: 20px }
+.catalog-tools .search { max-width: 440px; font-size: 13px }
+.catalog select, .catalog-tools .search { height: 36px; padding: 0 10px }
 .catalog .rows { padding: 0; overflow: hidden }
 .rows > * + * { border-top: 1px solid var(--edge) }
-.pipeline-row, .run-row, .revision-row { display: grid; align-items: center; gap: 16px; padding: 17px 20px; font-size: 13px }
-.pipeline-row { grid-template-columns: minmax(160px, 1fr) 135px 185px 86px }
-.pipeline-row > :last-child { justify-self: end }
-.pipeline-access { margin-top: 6px }
-.pipeline-access a { margin-left: 8px; font-weight: 550 }
-.pipe-label, .hash, .primary, .launch-link, .run-actions a { display: inline-flex; gap: 8px; align-items: center }
-.pipe-label { gap: 14px; min-width: 0 }
-.pipe-label strong { font-size: 15px; letter-spacing: -.3px }
-.pipe-label p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 3px }
-.glyph { background: var(--tint); color: var(--accent); display: grid; place-items: center; border-radius: 10px; width: 40px; height: 40px; flex: none }
-.glyph svg { width: 21px; height: 21px }
-.hash { color: var(--secondary); font: 12px var(--mono); gap: 6px }
-.last-run { display: grid; gap: 5px; justify-items: start }
-.last-run time, .run-row time { color: var(--mute); font-size: 12px }
-.catalog .primary, .launch-link { width: fit-content; color: var(--accent); padding: 0 13px; border-radius: 8px; border: 1px solid var(--ring); height: 34px; font-weight: 550; white-space: nowrap }
-.launch-link:hover { background: var(--tint) }
-.catalog .primary { color: #fff; background: #6747e8; border-color: #5836dc; height: 38px; padding-inline: 16px }
-.catalog .primary:hover { color: white; background: #5735d2 }
-.primary svg, .launch-link svg { width: 14px; height: 14px; fill: currentColor }
-.run-actions { margin-top: 14px; flex-wrap: wrap; font-size: 13px; font-weight: 500; gap: 10px 20px }
-.run-actions code { color: var(--secondary); margin-left: -10px }
-.run-actions svg { width: 14px; height: 14px }
-.subnav { margin: 14px 0 24px; border-bottom: 1px solid var(--edge); gap: 24px; overflow-x: auto }
-.subnav a { font-size: 13px; font-weight: 560; padding-block: 16px; border-bottom: 2px solid transparent; white-space: nowrap }
-.subnav a[aria-current] { border-color: var(--accent) }
-.stats { display: grid; grid-template-columns: repeat(4,1fr); gap: 24px }
-.stats strong, .stats .hash { display: block; font-size: 20px; margin-top: 5px }
-.stats .hash { font-size: 17px; padding-top: 3px }
-.run-row { grid-template-columns: 108px minmax(120px,1fr) 100px 175px 76px 17px }
-.run-row:hover { background: var(--side) }
-.run-row code { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
 .rows .state { width: fit-content }
-.revision-row { display: flex; flex-wrap: wrap }
-.revision-row > div { margin-right: auto }
-.current { gap: 6px; color: var(--green-ink); font-weight: 550 }
-.form-shell { width: min(100%,640px); margin: 0 auto }
-.form-shell > h1 { margin-bottom: 8px; white-space: normal; font-size: 26px }
-.form-shell form { margin-top: 22px }
-.form-shell > p[role="status"] { background: var(--tint); border-radius: 7px; padding: 10px 12px; margin-top: 12px }
-.form-shell > p[role="status"] a { font-weight: 600; color: var(--accent) }
-.catalog form, .catalog form label { display: grid; gap: 18px; font-weight: 520; font-size: 13px }
-.catalog form { grid-template-columns: minmax(0,1fr) }
-.catalog form label { gap: 7px; grid-template-columns: minmax(0,1fr) }
-.catalog form h3 { font-size: 15px; border-top: 1px solid var(--edge); padding-top: 18px; letter-spacing: -.2px }
-.catalog form h3:first-child { border-top: 0; padding-top: 0 }
-.form-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-width: 0 }
-.form-pair > * { min-width: 0 }
-.catalog form input:not([type="checkbox"]), .catalog form textarea, .catalog form select {
-  background: var(--paper); color: var(--text); border-radius: 7px; border: 1px solid var(--edge);
-  font: 400 14px Inter,sans-serif; padding: 10px; width: 100%; height: auto; min-width: 0;
+.pipe-label, .hash, .primary, .launch-link { display: inline-flex; gap: 7px; align-items: center }
+.pipe-label { gap: 12px; min-width: 0 }
+.pipe-label strong { font-size: 14px; letter-spacing: -.015em }
+.pipe-label p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 3px }
+.glyph { background: var(--tint); color: var(--accent); display: grid; place-items: center; border-radius: var(--radius); width: 34px; height: 34px; flex: none }
+.glyph svg { width: 18px; height: 18px }
+.hash { color: var(--secondary); font: 12px var(--mono); gap: 6px }
+.hash > svg { color: var(--mute) }
+.catalog .primary, .run-actions .primary, .launch-link {
+  width: fit-content; color: var(--secondary); background: var(--paper); border: 1px solid var(--edge); box-shadow: var(--shadow);
+  padding: 0 12px; border-radius: var(--radius); height: 34px; font-size: 12.5px; font-weight: 560; white-space: nowrap;
 }
-.catalog form input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px; margin: 0 }
-.catalog form .inline, .catalog form label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.launch-link:hover { color: var(--accent); background: var(--tint); border-color: var(--ring) }
+.catalog .primary, .run-actions .primary {
+  color: #fff; background: var(--button); border-color: #0001; box-shadow: inset 0 1px 0 #ffffff25, 0 1px 2px #10102012;
+}
+:is(.catalog, .run-actions) .primary:hover:not(:disabled) { background: color-mix(in srgb, var(--button) 88%, black) }
+:is(.catalog, .run-actions) .primary:focus-visible { outline-color: white; outline-offset: -4px }
+.primary svg, .launch-link svg { width: 14px; height: 14px }
+.primary .lucide-play, .launch-link .lucide-play { fill: currentColor }
+.subnav { margin: 12px 0 22px; border-bottom: 1px solid var(--edge); gap: 24px; overflow-x: auto }
+.subnav a { font-size: 13px; color: var(--secondary); font-weight: 540; padding-block: 13px; border-bottom: 2px solid transparent; white-space: nowrap }
+.subnav a:hover { color: var(--accent) }
+.subnav a[aria-current] { border-color: var(--accent) }
+
+/* Projects and pipelines */
+.pipeline-title h1 { white-space: normal }
+.pipeline-path, .pipeline-path a, .project-link, .pipeline-access, .revision-tools, .revision-row, .revision-row .current {
+  display: flex; align-items: center; gap: 8px;
+}
+.pipeline-path { margin-bottom: 12px; font-size: 12.5px; flex-wrap: wrap; color: var(--mute) }
+.pipeline-path a, .project-link { gap: 4px; font-weight: 540 }
+/* The shell already links to the project on wide screens. */
+@media (min-width: 1001px) { .pipeline-path.detail-path { display: none } }
+.pipeline-path svg, .project-heading .project-link svg { width: 14px; height: 14px; color: var(--mute) }
+.publish-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg) }
+.howto { font-size: 13px; margin-top: 16px }
+.howto .command { width: fit-content; max-width: 100% }
+.howto p { margin-top: 6px }
+.pipeline-tools { gap: 10px }
+.pipeline-tools .search { margin-right: auto }
+.pipeline-tools select { min-width: 0; max-width: 24%; text-overflow: ellipsis }
+.project-group, .pipeline-empty, .pipeline-more { margin-top: 18px }
+.pipeline-empty { display: grid; justify-items: center; gap: 8px; text-align: center; font-size: 13px }
+.pipeline-more { display: flex; margin-inline: auto }
+.project-heading, .pipeline-row, .run-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 132px 182px 86px; align-items: center;
+  gap: 16px; padding: 13px 18px; font-size: 13px;
+}
+.project-heading, .run-row.row-labels {
+  background: var(--side); color: var(--mute); font-size: 12px; font-weight: 500; padding-block: 10px;
+}
+.project-heading h2 { margin: 0; min-width: 0; flex-wrap: wrap; color: var(--text); font-size: 14px }
+.project-link { font-weight: 620 }
+.project-heading h2 > a.project-boundary { margin-left: 4px; font-size: 12px; letter-spacing: normal }
+.pipeline-row:hover, a.run-row:hover { background: var(--canvas) }
+.pipeline-row > :last-child { justify-self: end }
+.pipeline-row .launch-link, .revision-row .launch-link { height: 31px; color: var(--accent); border-color: var(--ring) }
+.pipeline-row .pipe-label p, .pipeline-row > p, .last-run time, .run-row time, .revision-entry p {
+  color: var(--mute); font-size: 12px;
+}
+.last-run { display: grid; justify-items: start; gap: 3px }
+.last-run:hover time { color: var(--accent) }
+
+/* Pipeline detail, history and source comparison */
+.pipeline-access { margin-top: 8px; gap: 14px; font-size: 12px; align-items: baseline; flex-wrap: wrap }
+.pipeline-access summary, .pipeline-access p { font-size: 12px; color: var(--mute) }
+.pipeline-access summary:hover { color: var(--accent) }
+.pipeline-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px }
+.pipeline-stats > div + div { border-left: 1px solid var(--edge); padding-left: 20px }
+.pipeline-stats dd { font-size: 20px; letter-spacing: -.03em; font-weight: 620; min-height: 25px }
+.pipeline-stats .hash { font-size: 14px; color: var(--accent); letter-spacing: normal }
+.pipeline-stats .hash:hover { text-decoration: underline }
+.pipeline-tabs + .pipeline-section { margin-top: 0 }
+.run-row { grid-template-columns: 113px minmax(0, 1fr) 100px 176px 86px 16px; padding-block: 11px }
+.run-row code { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 12.5px }
+.run-timing { display: contents }
+.run-row > svg { color: var(--mute); width: 15px }
+.revision-tools { gap: 16px; margin-bottom: 14px; justify-content: space-between; flex-wrap: wrap }
+.revision-tools h2 { margin: 0 }
+.revision-tools .search { max-width: 300px; font-size: 13px }
+.revision-row { flex-wrap: wrap; gap: 10px 18px; padding: 13px 18px; font-size: 13px }
+.revision-entry { margin-right: auto }
+.revision-entry p { margin-top: 3px }
+.revision-row .current { gap: 6px; color: var(--green-ink); font-weight: 550 }
+.revision-row > button { font-size: 12.5px; min-height: 31px }
+.revision-row > button[aria-expanded=true] { color: var(--accent) }
+.revision-compare { padding: 16px 18px; border-top: 1px solid var(--edge); background: var(--side); font-size: 13px }
+.revision-compare details, .revision-compare .form-pair { margin-top: 12px }
+.revision-compare pre { padding: 12px; background: var(--paper); font-size: 12px; line-height: 1.6; overflow: auto; max-height: 480px; margin-top: 6px }
+
+/* Launch and shared forms */
+.form-shell { width: min(100%, 660px); margin-inline: auto }
+.form-shell > h1 { margin-bottom: 6px; white-space: normal }
+.form-shell form { margin-top: 20px }
+.form-shell > p[role="status"] { background: var(--tint); border-radius: var(--radius); padding: 10px 12px; margin-top: 12px }
+.form-shell > p[role="status"] a { font-weight: 600; color: var(--accent) }
+.catalog form, .catalog form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; font-weight: 520; font-size: 13px }
+.catalog form label { gap: 7px }
+.catalog form h3 { font-size: 14px; border-top: 1px solid var(--edge); padding-top: 16px; letter-spacing: -.015em }
+.catalog form h3:first-child { border-top: 0; padding-top: 0 }
+.form-pair, .launch-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; min-width: 0 }
+.form-pair > *, .launch-fields > * { min-width: 0 }
+.catalog form input:not([type="checkbox"]), .catalog form textarea, .catalog form select {
+  background: var(--paper); color: var(--text); border-radius: var(--radius); border: 1px solid var(--edge);
+  font: 400 13px Inter, sans-serif; padding: 9px 10px; width: 100%; height: auto; min-width: 0;
+}
+.catalog form input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; flex: none }
+.catalog form .inline, .catalog form label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 9px; flex-wrap: wrap }
 .catalog form label:has(> input[type="checkbox"]) .hint { order: 2; width: 100% }
 .catalog form textarea { resize: vertical; font: 13px/1.5 var(--mono) }
 .catalog form details > * + * { margin-top: 14px }
-.form-end { justify-content: flex-end; gap: 20px; border-top: 1px solid var(--edge); padding-top: 18px }
-.catalog .compare, .compare details { margin-top: 18px }
-.compare pre { padding: 12px; background: var(--side); font-size: 12px; line-height: 1.6; overflow: auto; max-height: 480px; margin-top: 12px }
-.catalog .error { white-space: pre-wrap; margin: 0 0 20px }
+.form-end { justify-content: flex-end; gap: 18px; border-top: 1px solid var(--edge); padding-top: 16px }
+.catalog .error { white-space: pre-wrap; margin: 0 0 18px }
+.launch-form .error, .revision-compare .error, .pipeline-tools + .error { margin: 12px 0 0 }
+.launch-form .error :is(button,a), .revision-compare .error button, .pipeline-tools + .error button { text-decoration: underline }
+.launch-form .revision-info { font-size: 12px; color: var(--mute); margin-top: -8px; font-weight: 400 }
+.revision-info p { margin-top: 8px }
+.launch-fields { align-items: start; gap: 16px }
+.launch-fields > :only-child { grid-column: 1/-1 }
+.launch-fields .hint { order: 1 }
+.launch-fields label:has(> input[type="checkbox"]) { align-self: center; justify-self: start; cursor: pointer }
+.launch-fields input[type="checkbox"] { order: -1 }
+.launch-form .form-end .hash { margin-right: auto }
+
+/* Run inspector: the split button repeats the recorded revision. */
+.run-context, .run-split { display: flex; align-items: center; min-width: 0 }
+.run-actions {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; max-width: 100%;
+  min-width: 0; font-size: 12.5px; font-weight: 510;
+}
+.run-context { color: var(--secondary); gap: 8px }
+.run-context > a:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 22ch }
+.run-context .hash { flex: none; color: var(--mute); gap: 4px }
+.run-context .hash:hover { color: var(--accent) }
+.run-context svg { width: 15px }
+.run-split .primary:first-child { border-radius: var(--radius) 0 0 var(--radius); border-right: 0 }
+.run-split .run-toggle { border-radius: 0 var(--radius) var(--radius) 0; border-left: 1px solid #fff4; padding-inline: 8px }
+.run-toggle svg { width: 15px; height: 15px }
+.run-actions .error { grid-column: 1/-1; margin: 0; font-weight: 400 }
+.run-options {
+  position: fixed; width: min(306px, 94vw); max-height: 85dvh; padding: 5px;
+  color: var(--text); background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow), 0 10px 30px #10152318; font-size: 13px; white-space: normal;
+}
+@supports (top: anchor(bottom)) {
+  .run-toggle { anchor-name: --run-toggle }
+  .run-options {
+    position-anchor: --run-toggle; margin: 0; position-try-fallbacks: flip-block;
+    inset: calc(anchor(bottom) + 6px) clamp(8px, anchor(right), 100vw - 314px) auto auto;
+  }
+}
+.run-options :is(a,button) {
+  display: flex; width: 100%; align-items: flex-start; justify-content: flex-start; gap: 10px;
+  border-radius: var(--radius); padding: 10px; text-align: left; font-weight: 580;
+}
+.run-options :is(a,button):hover { background: var(--side); color: var(--accent) }
+.run-options svg { margin-top: 1px; color: var(--accent) }
+.run-options p, .run-options span > span { display: block; font-size: 12px; font-weight: 420; line-height: 1.5; color: var(--mute) }
+.run-options p { padding: 8px 10px 10px; border-bottom: 1px solid var(--edge); margin-bottom: 4px }
+.run-options span > span { margin-top: 3px }
+.run-options strong, .run-options code { color: var(--secondary) }
+
+@container summary (max-width: 350px) {
+  .run-context .hash svg { display: none }
+  .run-actions .primary:first-child { padding-inline: 8px }
+}
 @container (max-width: 795px) {
-  .pipeline-row { grid-template-columns: minmax(150px,1fr) 150px 82px }
-  .pipeline-row .hash, .run-row .hash { display: none }
-  .run-row { grid-template-columns: 108px 1fr 150px 72px 17px }
-  .stats { grid-template-columns: 1fr 1fr }
+  .project-heading, .pipeline-row { grid-template-columns: minmax(0, 1fr) 98px 147px 74px; gap: 12px; padding-inline: 14px }
+  .pipeline-row .glyph { display: none }
+  .run-row { grid-template-columns: 110px minmax(0, 1fr) 83px 145px 72px 15px; gap: 10px; padding-inline: 14px }
+  .pipeline-stats { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .pipeline-stats > div:nth-child(odd) { border-left: 0; padding-left: 0 }
+  .revision-row { gap: 10px 12px; padding-inline: 14px }
+}
+@container (max-width: 660px) {
+  .project-heading { display: block }
+  .project-heading > span, .run-row.row-labels, .run-row > svg { display: none }
+  .pipeline-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px }
+  .pipeline-row > :last-child { grid-area: 1/2 }
+  .pipeline-row .hash { grid-area: 2/2; justify-self: end; font-size: 11.5px }
+  .last-run { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px }
+  .run-row { grid-template-columns: minmax(0,1fr) auto; gap: 8px 12px }
+  .run-row .state { grid-area: 1/2; justify-self: end }
+  .run-row .hash { grid-area: 2/2; justify-self: end }
+  .run-timing { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--mute) }
+  .revision-entry { flex: 1 1 55%; order: -1 }
+  .revision-row .launch-link { order: -1 }
+  .revision-row .hash { margin-right: auto }
+  .pipeline-tools { flex-wrap: wrap; justify-content: start }
+  .pipeline-tools .search { flex: 1 1 100%; max-width: none }
+  .pipeline-tools select { max-width: 100%; flex: 1 }
 }
 @container (max-width: 560px) {
-  .pipeline-row, .run-row { grid-template-columns: 1fr auto; gap: 12px; padding: 16px }
-  .run-row svg:last-child, .pipeline-row > p, .last-run time { display: none }
-  .pipeline-row > :last-child { grid-column: 2; grid-row: 1 }
-  .last-run { grid-column: 1/-1 }
-  .pipe-label { gap: 8px }
-  .pipe-label .glyph { display: none }
   .subnav { gap: 15px }
-  .form-pair { grid-template-columns: 1fr }
+  .pipeline-tabs {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px;
+    border: 1px solid var(--edge); border-radius: var(--radius); background: var(--side);
+  }
+  .pipeline-tabs:has(> a:nth-child(4):last-child) { grid-template-columns: 1fr 1fr }
+  .pipeline-tabs a { padding-block: 9px; text-align: center; border: 0; border-radius: 6px }
+  .pipeline-tabs a[aria-current] { background: var(--paper); box-shadow: var(--shadow) }
+  .form-pair, .launch-fields { grid-template-columns: minmax(0, 1fr) }
   .catalog-tools { flex-direction: column; align-items: stretch }
   .catalog-tools .search { flex: auto; max-width: initial }
-  .catalog form { padding: 16px }
-  .run-row code { max-width: 42cqw }
+  .pipeline-tools { flex-direction: row }
+  .pipeline-tools .search { flex: 1 1 100%; margin: 0 }
+  .pipeline-tools select { flex-basis: 0 }
+  .pipeline-tools select + select { flex: none }
+  .catalog form, .catalog .pipeline-stats { padding: 16px }
+  .pipeline-stats > div:nth-child(even) { padding-left: 12px }
+  .pipeline-stats .hash { font-size: 12px }
+  .pipeline-stats .hash svg { display: none }
+  .revision-tools { gap: 12px }
+  .revision-tools .search { min-width: 100% }
+  .project-heading h2 > a.project-boundary { margin-left: auto }
+}
+@container (max-width: 395px) {
+  .pipeline-row { padding-inline: 12px }
+  .pipeline-row .last-run { grid-column: 1/-1 }
+  .pipeline-row .hash { grid-area: 3/1/4/-1; justify-self: start }
+  .pipeline-row > p { grid-column: 1/-1 }
+  .launch-form .form-end { flex-wrap: wrap; gap: 12px }
+  .launch-form .form-end .hash { flex-basis: 100% }
 }

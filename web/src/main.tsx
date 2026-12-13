@@ -4,15 +4,16 @@ import { createQuery } from "./query"
 import { CopyButton, request, type Run } from "./model"
 import { RunView } from "./RunView"
 import { watchRuns } from "./history"
-import { Pipelines } from "./Pipelines"
 import { Insights } from "./insightRoutes"
 import { type Catalog } from "./catalog"
 import { checkSession, createSession, type Me } from "./session"
 import { destinations, Navigation, preference } from "./Navigation"
+import "./pipelines.css"
 import "./style.css"
 import "./shell.css"
 
 const Overview = lazy(() => import("./Overview"))
+const Pipelines = lazy(() => import("./Pipelines"))
 const Cluster = lazy(() => import("./Cluster"))
 const Simulations = lazy(() => import("./Simulations"))
 const Storage = lazy(() => import("./Storage"))
