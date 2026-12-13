@@ -7,7 +7,7 @@ import { watchRuns } from "./history"
 import { Insights } from "./insightRoutes"
 import { type Catalog } from "./catalog"
 import { checkSession, createSession, type Me } from "./session"
-import { destinations, Navigation, preference } from "./Navigation"
+import { currentDestination, destinations, Navigation, preference } from "./Navigation"
 import "./pipelines.css"
 import "./style.css"
 import "./shell.css"
@@ -15,10 +15,12 @@ import "./shell.css"
 const Overview = lazy(() => import("./Overview"))
 const Pipelines = lazy(() => import("./Pipelines"))
 const Cluster = lazy(() => import("./Cluster"))
+const Resources = lazy(() => import("./Resources"))
 const Simulations = lazy(() => import("./Simulations"))
 const Storage = lazy(() => import("./Storage"))
 const Access = lazy(() => import("./Access"))
 const Login = lazy(() => import("./Login"))
+const Setup = lazy(() => import("./Setup"))
 
 function Empty(p: { db: string; coordinator?: boolean }) {
   const command = () => p.coordinator ? `nebula run --remote --server ${location.origin} examples/scheduling.ts`
@@ -43,14 +45,17 @@ function App(p: { me?: Me }) {
     if (Number.isSafeInteger(n) && n > 0) return n
   })
   const data = watchRuns(() => new URLSearchParams(watch() ? `watch=${watch()}` : ""), () => { if (p.me) checkSession() })
-  const catalog = createQuery(() => data.coordinator && [data.catalog, p.me], () => request<Catalog>("/api/pipelines"))
+  // Only scoped catalogs vary with the caller's grants. Admin sessions
+  // reconnect too when another user's credentials or access change.
+  const audience = createMemo(() => p.me?.admin || p.me)
+  const catalog = createQuery(() => data.coordinator && [data.catalog, audience()], () => request<Catalog>("/api/pipelines"))
   const admin = () => data.coordinator && !data.runner && (p.me?.admin ?? true)
-  const pages = createMemo(() => destinations(data, !!admin(), !!p.me))
+  const pages = createMemo(() => destinations(data, !!admin(), p.me))
   const section = createMemo(() => {
     if (hash().startsWith("@")) return hash().split(/[/?]/, 1)[0]
     return !hash() && data.coordinator ? "@overview" : "@runs"
   })
-  const page = createMemo(() => pages().find(item => item.path === section()))
+  const page = createMemo(() => currentDestination(pages(), hash(), section()))
   const [now, setNow] = createSignal(Date.now() * 1000)
   const current = createMemo<Run | undefined>(() => {
     if (section() !== "@runs") return
@@ -76,14 +81,24 @@ function App(p: { me?: Me }) {
   return <Navigation feed={data} pages={pages()} page={page()} hash={hash()} me={p.me} current={current()}
     catalog={catalog.error ? undefined : catalog.data} now={now()}>
     <Switch fallback={<div class="blank">Waiting for run history… <a class="link" href="#@runs">View runs</a></div>}>
+      <Match when={!data.ready}><div class="blank">Connecting to run history…</div></Match>
+      <Match when={page()?.path === "@access/setup"}>
+        <Loading fallback={<div class="blank">Loading setup…</div>}>
+          <Setup local cancel={() => location.hash = "@access/settings"} />
+        </Loading>
+      </Match>
+      <Match when={!page()}>
+        <div class="blank">This page is unavailable in your workspace. <a class="link" href="#@runs">View runs</a></div>
+      </Match>
       <Match when={section() === "@access" && p.me}>{me =>
-        <Loading fallback={<div class="blank">Loading access…</div>}>
+        <Loading fallback={<div class="blank">Loading account…</div>}>
           <Access me={me()} hash={hash()} catalog={catalog.error ? undefined : catalog.data} />
         </Loading>
       }</Match>
-      <Match when={!data.ready}><div class="blank">Connecting to run history…</div></Match>
-      <Match when={!page()}>
-        <div class="blank">This page is unavailable in your workspace. <a class="link" href="#@runs">View runs</a></div>
+      <Match when={section() === "@resources" && admin()}>
+        <Loading fallback={<div class="blank">Loading resources…</div>}>
+          <Resources page />
+        </Loading>
       </Match>
       <Match when={section() === "@insights"}>
         <Loading fallback={<div class="blank">Loading insights…</div>}>
@@ -106,14 +121,14 @@ function App(p: { me?: Me }) {
                 <Pipelines catalog={result()} runs={data.runs} hasMore={!!data.next} now={now()} hash={hash()} admin={!!admin()}
                   managed={p.me?.managed} refresh={() => void catalog.refetch()} />
               }>
-                <Overview catalog={result()} runs={data.runs} hasMore={!!data.next} now={now()} admin={!!admin()} />
+                <Overview catalog={result()} runs={data.runs} hasMore={!!data.next} now={now()} admin={!!admin()} local={p.me?.managed === false} />
               </Show>
             </Loading>
           }</Show>
         </Errored>
       </Match>
       <Match when={section() === "@cluster"}>
-        <Loading fallback={<div class="blank">Loading cluster…</div>}><Cluster /></Loading>
+        <Loading fallback={<div class="blank">Loading cluster…</div>}><Cluster queues={page()?.path === "@cluster/queues"} /></Loading>
       </Match>
       <Match when={current()?.id} keyed>{id =>
         <RunView id={id} run={current()!} invocation={invocation()} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}

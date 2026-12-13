@@ -1,38 +1,78 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import {
-  Box, ChartSpline, ChevronDown, ChevronRight, Command, Database, FlaskConical, HardDrive, History,
-  LayoutDashboard, Menu, Moon, PanelLeft, Radio, Search, Server, ShieldCheck, Sun, Workflow, X, Zap,
+  Bot, Box, ChartSpline, ChevronDown, ChevronRight, ChevronsUpDown, CircleUserRound, Command,
+  Database, FlaskConical, HardDrive, History, KeyRound, LayoutDashboard, ListOrdered, LockKeyhole,
+  LogOut, Menu, MonitorSmartphone, Moon, PanelLeft, Radio, ScrollText, Search, Server, Settings,
+  ShieldCheck, ShieldHouse, ShieldUser, SquareDashed, Sun, UserRound, UsersRound, Workflow, X, Zap,
 } from "@lucide/solid"
 import { href, key, type Catalog } from "./catalog"
-import { CopyButton, dateTime, label, runHref, Status, type Run } from "./model"
+import { CopyButton, createAction, dateTime, label, runHref, Status, type Run } from "./model"
 import type { Feed } from "./history"
-import type { Me } from "./session"
+import { signOut, type Me } from "./session"
 import { ownsKeyboard } from "./keyboard"
 import { Finder } from "./Finder"
 
-const workspace = [
-  { path: "@overview", name: "Overview", icon: LayoutDashboard, needs: "coordinator" },
-  { path: "@pipelines", name: "Pipelines", icon: Workflow, needs: "coordinator" },
-  { path: "@runs", name: "Runs", icon: History, needs: "history" },
-  { path: "@insights", name: "Insights", icon: ChartSpline, needs: "reports" },
-  { path: "@simulations", name: "Simulations", icon: FlaskConical, needs: "simulate" },
-  { path: "@triggers", name: "Triggers", icon: Zap, needs: "admin" },
-  { path: "@sources", name: "Sources", icon: Radio, needs: "admin" },
-  { path: "@cluster", name: "Cluster", icon: Server, needs: "admin" },
-  { path: "@storage", name: "Storage", icon: HardDrive, needs: "reports" },
-  { path: "@access", name: "Access", icon: ShieldCheck, needs: "account" },
-] as const
-export type Destination = typeof workspace[number]
+const routes = [
+  { group: "Workspace", path: "@overview", name: "Overview", icon: LayoutDashboard, needs: "coordinator" },
+  { group: "Workspace", path: "@pipelines", name: "Pipelines", icon: Workflow, needs: "coordinator" },
+  { group: "Workspace", path: "@runs", name: "Runs", icon: History, needs: "history" },
+  { group: "Workspace", path: "@insights", name: "Insights", icon: ChartSpline, needs: "reports" },
+  { group: "Workspace", path: "@simulations", name: "Simulations", icon: FlaskConical, needs: "simulate" },
 
-// Route guards, workspace links and palette commands use the same grants.
-export function destinations(feed: Feed, admin: boolean, account: boolean) {
+  { group: "Automation", path: "@triggers", name: "Triggers", icon: Zap, needs: "admin" },
+  { group: "Automation", path: "@sources", name: "Sources", icon: Radio, needs: "admin" },
+
+  { group: "Infrastructure", path: "@cluster", name: "Agents", icon: Server, needs: "admin" },
+  { group: "Infrastructure", path: "@access/agents", name: "Agents", icon: Server, needs: "scoped" },
+  { group: "Infrastructure", path: "@cluster/queues", name: "Queues", icon: ListOrdered, needs: "admin" },
+  { group: "Infrastructure", path: "@storage", name: "Storage", icon: HardDrive, needs: "reports" },
+
+  { group: "Administration", path: "@access/accounts", name: "Users", icon: UserRound, needs: "manage" },
+  { group: "Administration", path: "@access/teams", name: "Teams", icon: UsersRound, needs: "manage" },
+  { group: "Administration", path: "@access/grants", name: "Permissions", icon: ShieldCheck, needs: "manage" },
+  { group: "Administration", path: "@access/boundaries", name: "Execution boundaries", icon: SquareDashed, needs: "manage", parent: "@access/grants" },
+  { group: "Administration", path: "@access/services", name: "Service accounts", icon: Bot, needs: "manage" },
+  { group: "Administration", path: "@access/tokens?all", name: "All tokens and sessions", icon: KeyRound, needs: "manage", parent: "@access/accounts" },
+  { group: "Administration", path: "@resources", name: "Secrets & resources", icon: LockKeyhole, needs: "admin" },
+  { group: "Administration", path: "@access/audit", name: "Audit log", icon: ScrollText, needs: "admin" },
+  { group: "Administration", path: "@access/settings", name: "Settings", icon: Settings, needs: "admin" },
+
+  { group: "Account", path: "@access", name: "My profile", icon: CircleUserRound, needs: "account" },
+  { group: "Account", path: "@access/password", name: "Change password", icon: LockKeyhole, needs: "password" },
+  { group: "Account", path: "@access/sessions", name: "Sessions", icon: MonitorSmartphone, needs: "personal" },
+  { group: "Account", path: "@access/tokens", name: "API tokens", icon: KeyRound, needs: "personal" },
+  { group: "Account", path: "@access/setup", name: "Enable sign-in", icon: ShieldUser, needs: "local" },
+] as const
+export type Destination = typeof routes[number] & { parent?: string }
+const groups = [...new Set(routes.map(item => item.group))].filter(name => name !== "Account")
+
+// The sidebar, account menu and palette share the same permitted route objects.
+export function destinations(feed: Feed, admin: boolean, me?: Me): Destination[] {
   const reports = feed.ready && !feed.runner
+  const personal = me?.managed && !!me.name && !me.name.startsWith("system:")
   const allowed = {
     history: true, coordinator: feed.coordinator, reports,
-    simulate: reports && (!feed.coordinator || admin), admin, account,
+    simulate: reports && (!feed.coordinator || admin), admin, manage: admin && me?.managed,
+    scoped: feed.coordinator && !admin && !!me, account: !!me, local: me && !me.managed,
+    personal, password: personal && me.hasPassword && me.session,
   }
-  return workspace.filter(item => allowed[item.needs])
+  return routes.filter(item => allowed[item.needs])
+}
+
+export function currentDestination(pages: Destination[], hash: string, section: string): Destination | undefined {
+  // Run IDs and pipeline detail paths belong to their section. Only these
+  // two sections have separately permissioned destinations below the root.
+  let path = section
+  if (section === "@access" || section === "@cluster") {
+    const [route, query] = hash.split("?", 2)
+    const child = route.split("/", 2)[1]
+    if (child) path += "/" + child
+    if (path === "@access/me") path = "@access"
+    if (path === "@access/agents") return pages.find(item => item.path === path || item.path === "@cluster")
+    if (path === "@access/tokens" && query && new URLSearchParams(query).has("all")) path += "?all"
+  }
+  return pages.find(item => item.path === path)
 }
 
 export function preference(key: string) {
@@ -51,6 +91,86 @@ type Panel = "drawer" | "runs" | "commands"
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" })
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"
 
+function NavGroup(p: { name: string; compact?: boolean; active?: string; children: JSX.Element }) {
+  const id = createUniqueId()
+  const key = "sidebar." + p.name
+  const initial = preference(key) ?? (p.name === "Administration" ? "closed" : "open")
+  const [open, setOpen] = createSignal(initial === "open")
+  let nav!: HTMLElement
+  // Reveal deep links and palette selections without changing the saved layout.
+  createEffect(() => p.active, active => { if (active) setOpen(true) })
+  createEffect(() => (p.compact || open()) && p.active, active => {
+    if (active && active !== "@runs") nav.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" })
+  })
+  function toggle() {
+    remember(key, open() ? "closed" : "open")
+    setOpen(!open())
+  }
+  return <div class="shell-group">
+    <h2>
+      <button aria-controls={id} aria-expanded={open() ? "true" : "false"} data-current={p.active && !open() ? "" : undefined} onClick={toggle}>
+        {p.name}<ChevronDown />
+      </button>
+    </h2>
+    <nav ref={nav} id={id} aria-label={p.name} class={p.name === "Recent runs" ? "shell-recent" : undefined} hidden={!p.compact && !open()}>
+      {p.children}
+    </nav>
+  </div>
+}
+
+function Account(p: { me: Me; context: string; pages: Destination[]; page?: Destination; hash: string; close: () => void }) {
+  const id = createUniqueId()
+  const action = createAction()
+  const [open, setOpen] = createSignal(false)
+  const name = () => p.me.managed ? p.me.name : "Trusted local"
+  const status = () => !p.me.managed ? "Sign-in disabled" : p.me.admin ? "Administrator" : "Member"
+  const links = createMemo(() => p.pages.filter(item => item.group === "Account"))
+  let menu!: HTMLElement
+
+  function select() {
+    menu.hidePopover()
+    p.close()
+  }
+  function move(e: KeyboardEvent) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return
+    e.preventDefault()
+    const items = [...menu.querySelectorAll<HTMLElement>("a, button:enabled")]
+    const i = items.indexOf(e.target as HTMLElement)
+    items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus()
+  }
+  createEffect(() => p.hash, () => { if (open()) menu.hidePopover() })
+  return <div class="shell-account" onFocusOut={e => {
+    if (open() && e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) menu.hidePopover()
+  }}>
+    <button class="shell-profile" popovertarget={id} aria-controls={id} aria-expanded={open() ? "true" : "false"}
+      data-label={`Account menu: ${name()}`}
+      title={`${name()} · ${p.context}`} data-current={p.page?.group === "Account" ? "" : undefined}>
+      <span class="shell-avatar" aria-hidden="true">
+        <Show when={p.me.managed} fallback={<ShieldHouse />}>{name().split(":").at(-1)?.[0]?.toUpperCase()}</Show>
+      </span>
+      <span class="shell-identity"><strong>{name()}</strong>
+        <span>{status()}</span>
+      </span>
+      <ChevronsUpDown />
+    </button>
+    <nav ref={menu} id={id} class="shell-menu" popover="auto" aria-label="Account" onKeyDown={move}
+      onBeforeToggle={e => setOpen(e.newState === "open")}>
+      <div class="shell-identity"><strong>{name()}</strong><span title={p.context}>{p.context}</span></div>
+      <For each={links()}>{item =>
+        <a href={"#" + item.path} autofocus={item.path === "@access"} aria-current={p.page === item ? "page" : undefined} onClick={select}>
+          <item.icon />{item.name}
+        </a>
+      }</For>
+      <Show when={p.me.session}>
+        <button aria-disabled={action.busy() ? "true" : undefined} onClick={() => action.run(signOut)}>
+          <LogOut />{action.busy() ? "Signing out…" : "Sign out"}
+        </button>
+        <Show when={action.error()}><p role="alert" class="error">{action.error()}</p></Show>
+      </Show>
+    </nav>
+  </div>
+}
+
 function Sidebar(p: Props & { compact: boolean; mobile: boolean; toggle: () => void; find: () => void; close: () => void }) {
   const toggleLabel = () => p.mobile ? "Close navigation" : p.compact ? "Expand sidebar" : "Collapse sidebar"
   const context = () => p.feed.database || (p.feed.coordinator ? "Coordinator" : "Local history")
@@ -64,39 +184,48 @@ function Sidebar(p: Props & { compact: boolean; mobile: boolean; toggle: () => v
     <button class="shell-find" title="Find a run (/)" aria-label="Find a run" aria-keyshortcuts="/" aria-haspopup="dialog" onClick={p.find}>
       <Search /><span>Find a run</span><kbd>/</kbd>
     </button>
-    <h2>Workspace</h2>
-    <nav aria-label="Workspace">
-      <For each={p.pages}>{item =>
-        <a href={"#" + item.path} title={item.path === "@runs" ? "Runs · Follow newest" : item.name}
-          aria-label={item.name} aria-current={p.page === item ? "page" : undefined} onClick={p.close}>
-          <item.icon /><span>{item.name}</span>
-        </a>
-      }</For>
-    </nav>
-    <Show when={!p.compact}>
-      <nav class="shell-recent" aria-label="Recent runs">
-        <h2>Recent runs</h2>
-        <For each={p.feed.runs.slice(0, 6)} fallback={<p>{p.feed.ready ? "No runs yet" : "Loading runs…"}</p>}>{run =>
-          <a href={runHref(run.id)} aria-current={p.current?.id === run.id ? "page" : undefined}
-            title={[run.name, run.id, label(run.status), run.startedAt && dateTime(run.startedAt)].filter(Boolean).join(" · ")}
-            aria-label={`${run.name} #${run.id}, ${label(run.status)}`} onClick={p.close}>
-            <Status value={run.status} /><span>#{run.id}</span>
-            <time>{run.startedAt ? clock.format(run.startedAt / 1000) : ""}</time>
-          </a>
-        }</For>
-        <button aria-haspopup="dialog" onClick={p.find}>All runs <ChevronRight /></button>
-      </nav>
-    </Show>
-    <div class="shell-profile" title={p.me ? `${p.me.name} · ${context()}` : context()}>
-      <span class="shell-avatar"><Show when={p.me} fallback={<Database />}>{p.me?.name[0]?.toUpperCase()}</Show></span>
-      <div><strong>{p.me?.name || (p.feed.coordinator ? "Coordinator" : "Local history")}</strong>
-        <Show when={p.me || p.feed.database}><span>{context()}</span></Show>
-      </div>
+    <div class="shell-links">
+      <For each={groups}>{group => {
+        const links = createMemo(() => p.pages.filter(item => item.group === group && !item.parent))
+        return <Show when={links().length}>
+          <NavGroup name={group} compact={p.compact} active={p.page?.group === group ? p.page.path : undefined}>
+            <For each={links()}>{item =>
+              <a href={"#" + item.path} title={item.path === "@runs" ? "Runs · Follow newest" : item.name}
+                aria-label={item.name} aria-current={p.page === item ? "page" : p.page?.parent === item.path ? "location" : undefined}
+                onClick={p.close}>
+                <item.icon /><span>{item.name}</span>
+              </a>
+            }</For>
+          </NavGroup>
+        </Show>
+      }}</For>
+      <Show when={!p.compact}>
+        <NavGroup name="Recent runs">
+          <For each={p.feed.runs.slice(0, 6)} fallback={<p>{p.feed.ready ? "No runs yet" : "Loading runs…"}</p>}>{run =>
+            <a href={runHref(run.id)} aria-current={p.current?.id === run.id ? "page" : undefined}
+              title={[run.name, run.id, label(run.status), run.startedAt && dateTime(run.startedAt)].filter(Boolean).join(" · ")}
+              aria-label={`${run.name} #${run.id}, ${label(run.status)}`} onClick={p.close}>
+              <Status value={run.status} /><span>#{run.id}</span>
+              <time>{run.startedAt ? clock.format(run.startedAt / 1000) : ""}</time>
+            </a>
+          }</For>
+          <button aria-haspopup="dialog" onClick={p.find}>All runs <ChevronRight /></button>
+        </NavGroup>
+      </Show>
     </div>
+    <Show when={p.me} fallback={
+      <div class="shell-profile" title={context()}>
+        <span class="shell-avatar"><Database /></span>
+        <span class="shell-identity"><strong>Local history</strong><Show when={p.feed.database}><span>{p.feed.database}</span></Show></span>
+      </div>
+    }>{me =>
+      <Account me={me()} context={context()} pages={p.pages} page={p.page} hash={p.hash} close={p.close} />
+    }</Show>
   </aside>
 }
 
 function Breadcrumbs(p: Props & { find: () => void }) {
+  const parent = createMemo(() => p.pages.find(item => item.group === p.page?.group))
   const pipeline = createMemo(() => {
     const run = p.current
     const path = run?.project ? key(run) : p.page?.path === "@pipelines" ? p.hash.split("/").slice(1, 3).join("/") : ""
@@ -104,7 +233,7 @@ function Breadcrumbs(p: Props & { find: () => void }) {
   })
   return <nav class="shell-crumbs" aria-label="Breadcrumb">
     <Show when={pipeline()} fallback={<>
-      <a class="shell-parent" href={p.feed.coordinator ? "#@overview" : "#@runs"}><Box />{p.feed.coordinator ? "Workspace" : "Local history"}</a>
+      <a class="shell-parent" href={"#" + (parent()?.path || "@runs")}><Box />{p.feed.coordinator ? parent()?.group || "Workspace" : "Local history"}</a>
       <ChevronRight />
       <a href={"#" + (p.page?.path || "@runs")}>{p.page?.name || "Runs"}</a>
     </>}>{pipe => <>
@@ -195,9 +324,9 @@ export function Navigation(p: Props) {
         <span class="shell-connection" data-offline={!p.feed.connected ? "" : undefined} role="status" title={p.feed.connected ? "Live" : "Connecting…"}>
           <span>{p.feed.connected ? "Live" : "Connecting…"}</span>
         </span>
-        <button class="shell-find" aria-label="Command palette" title={`Command palette (${shortcut})`}
+        <button class="shell-find" title={`Command palette (${shortcut})`}
           aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog" onClick={() => show("commands")}>
-          <Command /><span>Commands</span><kbd>{shortcut}</kbd>
+          <Command /><span>Commands</span><kbd aria-hidden="true">{shortcut}</kbd>
         </button>
         <button class="icon" title={theme()} aria-label={theme()} onClick={toggleTheme}>
           <Show when={dark()} fallback={<Moon />}><Sun /></Show>

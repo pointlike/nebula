@@ -21,26 +21,34 @@ export function Finder(p: Props) {
   let input!: HTMLInputElement
   let list!: HTMLDivElement
 
-  // Commands only search the permitted catalog and the live run window.
-  // Switching to All runs carries the same query into server-side history.
-  const results = createMemo(() => {
+  // Keep the permission-filtered commands and catalog independent of live run updates.
+  const term = createMemo(() => query().trim().toLowerCase())
+  const commands = createMemo(() => {
     const rows: Result[] = []
-    const q = query().trim().toLowerCase()
-    const matches = (text: string) => text.toLowerCase().includes(q)
-    if (!all()) {
-      for (const page of p.pages) {
-        if (matches(page.name)) rows.push({ group: "Workspace", href: "#" + page.path, name: page.name, icon: page.icon })
-      }
-      let shown = 0
-      for (const pipe of p.catalog?.pipelines || []) {
-        if (!matches(`${key(pipe)} ${title(pipe)}`)) continue
-        rows.push({ group: "Pipelines", href: href(pipe), name: title(pipe), detail: key(pipe), icon: Workflow })
-        if (++shown === 6) break
-      }
+    if (all()) return rows
+    const q = term()
+    for (const page of p.pages) {
+      // Filtered admin views are deep links, not separate page commands.
+      if (page.path.includes("?")) continue
+      if (q && !`${page.name} ${page.group} ${page.path}`.toLowerCase().includes(q)) continue
+      rows.push({ group: page.group, href: "#" + page.path, name: page.name, icon: page.icon })
     }
     let shown = 0
+    for (const pipe of p.catalog?.pipelines || []) {
+      const name = title(pipe), detail = key(pipe)
+      if (q && !`${detail} ${name}`.toLowerCase().includes(q)) continue
+      rows.push({ group: "Pipelines", href: href(pipe), name, detail, icon: Workflow })
+      if (++shown === 6) break
+    }
+    return rows
+  })
+  // Switching to All runs carries the same query into server-side history.
+  const results = createMemo(() => {
+    const rows = commands().slice()
+    const q = term()
+    let shown = 0
     for (const run of all() ? history.runs : p.feed.runs) {
-      if (!all() && !matches(`#${run.id} ${run.name} ${run.project ? key(run) : ""}`)) continue
+      if (!all() && q && !`#${run.id} ${run.name} ${run.project ? key(run) : ""}`.toLowerCase().includes(q)) continue
       rows.push({ group: all() ? "" : "Recent runs", href: runHref(run.id),
         name: run.name || run.id, detail: run.name ? run.id : undefined, run })
       if (!all() && ++shown === 6) break

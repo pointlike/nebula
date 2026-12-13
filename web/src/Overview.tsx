@@ -1,11 +1,11 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js"
-import { ArrowRight, ChevronRight, Clock3, Folder, Server, Workflow } from "@lucide/solid"
+import { ArrowRight, ChevronRight, Clock3, Folder, Server, ShieldCheck, Workflow } from "@lucide/solid"
 import { type Catalog } from "./catalog"
 import { dateTime, elapsed, request, type Run, runHref, Status, time } from "./model"
 import { createQuery } from "./query"
 import "./overview.css"
 
-type Props = { catalog: Catalog; runs: Run[]; hasMore: boolean; now: number; admin: boolean }
+type Props = { catalog: Catalog; runs: Run[]; hasMore: boolean; now: number; admin: boolean; local: boolean }
 type System = {
   live?: { agents: number; running: number; ready: number; at: number }
   alerts?: { message: string }[]
@@ -25,7 +25,7 @@ function Fleet() {
     return () => clearInterval(id)
   })
   return <section class="sheet fleet-summary">
-    <h2><Server />Fleet<a href="#@cluster">Cluster <ArrowRight /></a></h2>
+    <h2><Server />Fleet<a href="#@cluster">Agents <ArrowRight /></a></h2>
     <Show when={!snapshot.error && snapshot.data?.live} fallback={
       <Show when={!snapshot.loading} fallback={<p>Loading fleet…</p>}>
         <p>Fleet unavailable. <button class="link" onClick={() => void snapshot.refetch()}>Retry</button></p>
@@ -71,6 +71,28 @@ const filters = [
   { label: "Issues", match: (r: Run) => r.status === "failed" || r.status === "interrupted" },
 ]
 
+function LocalAccess() {
+  const key = "nebula.keepLocal"
+  const [hidden, hide] = createSignal(() => {
+    try { return localStorage.getItem(key) === "yes" } catch { return false }
+  })
+  function dismiss() {
+    hide(true)
+    try { localStorage.setItem(key, "yes") } catch { /* Optional preference. */ }
+  }
+  return <Show when={!hidden()}>
+    <section class="sheet local-access">
+      <span class="glyph"><ShieldCheck /></span>
+      <div>
+        <h2>Trusted local mode</h2>
+        <p>Anyone who can reach this coordinator has administrator access. Set up sign-in to manage users and teams.</p>
+      </div>
+      <button onClick={dismiss}>Keep local</button>
+      <a class="launch-link" href="#@access/setup">Enable sign-in <ArrowRight /></a>
+    </section>
+  </Show>
+}
+
 export default function Overview(p: Props) {
   const [filter, choose] = createSignal(filters[0])
   const [expanded, expand] = createSignal(false)
@@ -82,6 +104,7 @@ export default function Overview(p: Props) {
         <h1>Overview</h1>
         <a class="primary" href="#@pipelines"><Workflow />Browse pipelines</a>
       </div>
+      <Show when={p.local}><LocalAccess /></Show>
       <For each={p.catalog.diagnostics}>{message => <div role="alert" class="error">{message}</div>}</For>
       <div class="home-grid">
         <section class="sheet activity-list">

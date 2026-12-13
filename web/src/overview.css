@@ -1,3 +1,13 @@
+.catalog .local-access { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; margin-top: 22px; padding: 16px 18px }
+.local-access > div { flex: 1 1 290px }
+.catalog .local-access h2 { margin: 0 0 4px; font-size: 14px }
+.local-access button { color: var(--secondary); font-size: 13px; min-height: 34px }
+.local-access button:hover { color: var(--accent) }
+@container (max-width: 470px) {
+  .local-access .glyph { display: none }
+  .local-access > div { flex-basis: 100% }
+}
+
 .home-grid, .home-side { display: grid; gap: 20px; align-items: start; min-width: 0 }
 .home-grid { grid-template-columns: minmax(0, 1fr) clamp(254px, 28%, 340px); margin-top: 24px }
 .home .home-grid .sheet { min-width: 0; padding: 0 }

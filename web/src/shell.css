@@ -2,7 +2,8 @@
 .shell-skip:not(:focus), .shell-target { clip-path: inset(50%); position: absolute; width: 1px; height: 1px; overflow: hidden; padding: 0 }
 
 .shell-sidebar {
-  width: 220px; flex: none; overflow: auto; overscroll-behavior: contain; padding: 0 13px 15px;
+  --inset: 12px;
+  width: 220px; flex: none; padding: 0 var(--inset) calc(9px + env(safe-area-inset-bottom));
   border-right: 1px solid var(--edge); background: var(--side); color: var(--secondary); font-size: 13px;
 }
 .shell-sidebar > * { flex: none }
@@ -18,35 +19,65 @@
 }
 .shell-find svg { width: 16px; height: 16px }
 .shell-find kbd { font: 11px/16px var(--mono); color: var(--mute); padding-inline: 4px; background: var(--paper); border: 1px solid var(--edge); border-radius: 4px; margin-left: auto }
-.shell-sidebar .shell-find { margin: 4px 3px 0 }
-.shell-sidebar h2, .finder-group { margin: 25px 11px 9px; color: var(--mute); font-size: 10.5px; line-height: 16px; font-weight: 630; text-transform: uppercase; letter-spacing: .085em }
-.shell-sidebar nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px }
+.shell-sidebar .shell-find { margin: 4px 3px 8px }
+.shell-links {
+  flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  margin-inline: calc(-1 * var(--inset)); padding: 0 var(--inset) 14px; scroll-padding-block: 8px;
+}
+.shell-group h2, .finder-group { color: var(--mute); font-size: 10.5px; line-height: 16px; font-weight: 630; text-transform: uppercase; letter-spacing: .085em }
+.shell-group h2 { margin: 12px 0 3px }
+.shell-group h2 button {
+  width: 100%; justify-content: space-between; min-height: 30px; border-radius: 6px;
+  padding-inline: 11px; font-weight: inherit; letter-spacing: inherit; text-transform: inherit;
+}
+.shell-group h2 svg { width: 14px; height: 14px }
+.shell-group [aria-expanded=false] svg { transform: rotate(-90deg) }
+.shell-group nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px }
 .shell-sidebar nav :is(a,button) {
-  display: flex; align-items: center; justify-content: start; gap: 11px; padding: 8px 11px;
+  display: flex; align-items: center; justify-content: start; gap: 10px; padding: 8px 11px;
   min-height: 36px; border-radius: 6px; font-weight: 510;
 }
-.shell-sidebar nav :is(a,button):hover, .shell-find:hover { background: var(--hover); color: var(--text) }
-.shell-sidebar nav a[aria-current] { color: var(--accent); background: var(--tint); font-weight: 610 }
-.shell-sidebar .shell-recent { gap: 1px; font-size: 12.5px; margin-bottom: 20px }
+.shell-sidebar nav :is(a,button):hover, .shell-group h2 button:hover, button.shell-profile:hover,
+.shell-profile[aria-expanded=true], .shell-find:hover { background: var(--hover); color: var(--text) }
+.shell-sidebar nav a[aria-current], .shell-sidebar button[data-current] { color: var(--accent); background: var(--tint); font-weight: 610 }
+.shell-sidebar .shell-recent { gap: 1px; font-size: 12.5px }
 .shell-recent .state svg { width: 14px; height: 14px }
-.shell-recent a > span + span, .shell-profile :is(strong,div span), .shell-run span,
+.shell-recent a > span + span, .shell-identity > *, .shell-run span,
 .finder-list :is(strong,div > span), .finder-time time { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .shell-recent time { margin-left: auto; font-size: 11px; color: var(--mute); font-weight: 460 }
 .shell-recent p { color: var(--mute); padding: 8px 11px }
 .shell-recent button { color: var(--mute); font-size: 12px; margin-top: 4px }
 .shell-recent button svg { margin-left: auto; width: 15px }
-.shell-profile { margin-top: auto; padding: 11px 7px 4px; gap: 10px }
-.shell-avatar { display: grid; place-items: center; flex: none; width: 30px; height: 30px; color: var(--accent); background: var(--tint); border-radius: var(--radius); font-weight: 650 }
-.shell-profile div { display: grid; min-width: 0; gap: 2px }
-.shell-profile div span { font-size: 11px; color: var(--mute); font-weight: 450 }
 
-.shell-sidebar[data-compact] { width: 66px; padding-inline: 9px }
-.shell-sidebar[data-compact] :is(img,strong,h2,.shell-find span,kbd,nav span,.shell-profile div) { display: none }
-.shell-sidebar[data-compact] :is(.shell-brand,.shell-find,nav a,.shell-profile) { justify-content: center; padding-inline: 0 }
+.shell-account { border-top: 1px solid var(--edge); padding-top: 7px; margin-top: 6px }
+.shell-profile { height: 52px; width: 100%; padding: 7px 8px; border-radius: var(--radius); justify-content: start; text-align: left }
+.shell-profile > svg { margin-left: auto; color: var(--mute); width: 15px }
+.shell-avatar { display: grid; place-items: center; flex: none; width: 30px; height: 30px; color: var(--accent); background: var(--tint); border-radius: var(--radius); font-weight: 650 }
+.shell-identity { display: grid; min-width: 0; gap: 2px }
+.shell-identity span { font-size: 11px; color: var(--mute); font-weight: 450 }
+.shell-menu {
+  position: fixed; inset: auto auto calc(69px + env(safe-area-inset-bottom)) var(--inset); margin: 0;
+  width: min(232px, 88vw - 24px); max-height: calc(100dvh - 80px - env(safe-area-inset-bottom)); overflow: auto; overscroll-behavior: contain;
+  padding: 5px; border: 1px solid var(--edge); border-radius: var(--radius-lg); box-shadow: var(--shadow), 0 8px 28px #10152324;
+  background: var(--paper); color: var(--secondary);
+}
+.shell-menu .shell-identity { padding: 8px 11px 11px; margin-bottom: 4px; border-bottom: 1px solid var(--edge); color: var(--text) }
+.shell-menu button { width: 100%; margin-top: 4px; color: var(--red) }
+.shell-menu .error { margin: 4px 0 0; padding: 8px 11px; font-size: 12px }
+.shell-sidebar[data-compact] { --inset: 9px; width: 66px }
+.shell-sidebar[data-compact] :is(.shell-brand img,.shell-brand strong,h2,.shell-find span,kbd,.shell-group nav span,.shell-profile > svg) { display: none }
+.shell-sidebar[data-compact] .shell-profile .shell-identity { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+.shell-sidebar[data-compact] :is(.shell-brand,.shell-find,.shell-group nav a,.shell-profile) { justify-content: center; padding-inline: 0 }
 .shell-sidebar[data-compact] .shell-brand button { margin: 0 }
-.shell-sidebar[data-compact] .shell-find { margin-bottom: 20px }
+.shell-sidebar[data-compact] .shell-links { padding-block: 6px }
+.shell-sidebar[data-compact] .shell-group + .shell-group { padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--edge) }
+.shell-sidebar[data-compact] :is(.shell-group a,button.shell-profile):focus-visible::after {
+  content: attr(aria-label); position: fixed; z-index: 20; left: 70px; padding: 6px 9px; border-radius: 6px;
+  font-size: 12px; color: var(--paper); background: var(--text); pointer-events: none;
+}
 
 .shell-header { padding: 0 var(--pad); height: 59px; flex: none; border-bottom: 1px solid var(--edge); gap: 14px; color: var(--mute); font-size: 13px }
+.shell-sidebar[data-compact] button.shell-profile:focus-visible::after { content: attr(data-label) }
 .shell-header .shell-find { flex: none; gap: 9px }
 .shell-crumbs { min-width: 0; gap: 10px }
 .shell-crumbs > svg { width: 13px; opacity: .7 }
@@ -68,7 +99,8 @@
 .shell-dialog::backdrop { background: #10152360; backdrop-filter: blur(3px) }
 .shell-dialog.shell-drawer { margin: 0; height: 100dvh; max-height: none; width: min(284px, 88vw); border-radius: 0; border: 0 }
 .shell-drawer .shell-sidebar { width: 100%; height: 100%; border: 0 }
-.shell-drawer .shell-sidebar nav :is(a,button), .shell-drawer .shell-find { min-height: 42px }
+.shell-drawer .shell-menu { width: min(260px, 88vw - 24px) }
+.shell-drawer .shell-sidebar nav :is(a,button), .shell-drawer .shell-find, .shell-drawer .shell-group h2 button { min-height: 42px }
 .shell-finder { display: flex; flex-direction: column; padding: 16px 20px; max-height: calc(85dvh - 2px) }
 .finder-head { justify-content: space-between; margin-bottom: 12px }
 .finder-head h2 { font-size: 18px; font-weight: 650; letter-spacing: -.025em }
@@ -100,9 +132,8 @@
 .shell-welcome code { font-size: 12px; overflow-wrap: anywhere; line-height: 1.7; color: var(--text); text-align: left }
 
 @media (min-width: 761px) and (max-height: 930px) {
-  .shell-sidebar h2 { margin-block: 18px 6px }
-  .shell-sidebar nav :is(a,button) { min-height: 33px; padding-block: 6px }
-  .shell-sidebar .shell-recent { margin-bottom: 8px }
+  .shell-group h2 { margin-block: 8px 2px }
+  .shell-group nav :is(a,button) { min-height: 33px; padding-block: 6px }
 }
 @media (min-width: 761px) and (max-height: 820px) {
   .shell-header { height: 47px }
@@ -115,12 +146,14 @@
 }
 @media (max-width: 860px) {
   .shell-header .shell-find { width: 33px; padding: 0; justify-content: center }
-  .shell-header .shell-find :is(kbd,span) { display: none }
+  .shell-header .shell-find kbd { display: none }
+  .shell-header .shell-find span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
 }
 @media (max-width: 760px) {
   .shell-header { height: 52px; padding: 0 12px; gap: 8px }
   .shell-crumbs { gap: 6px }
   .shell-header .icon { width: 34px; height: 34px }
+  .shell-group h2 { margin-block: 6px 0 }
   .shell-sidebar .icon { width: 40px; height: 40px }
 }
 @media (max-width: 520px) {
