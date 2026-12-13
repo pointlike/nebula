@@ -2549,6 +2549,47 @@ including Playwright interaction but excluding the initial download.
 Uncompressed assets grew from 745,781 to 807,219 bytes. The stripped binary
 grew from 32,522,503 to 32,620,807 bytes (+96 KiB).
 
+### Milestone 27.2: Distributed playground
+
+The [playground](examples/playground/README.md) runs the ordinary binary
+in separate coordinator and agent processes. Node owns process lifetime
+and provisioning. A private Unix socket doubles as the launcher lock.
+The launcher binds only to loopback, uses per-worker credentials and
+issues grants before publishing the four self-contained TypeScript
+projects. It launches eight runs through the public API on first install.
+Timers, completion triggers, typed events and manual launches then build
+real history. The portable simulation input stays outside that history.
+
+On Linux, two one-minute windows starting half a second after the first
+launch gave these counts. The initial eight launches are excluded from
+arrivals, but their completions count when they fall inside the window.
+Terminal counts include controlled failures. These are short local
+observations of the example, not engine throughput limits.
+
+| Profile | Initial agents | New runs by minute | Terminal runs by minute |
+| --- | ---: | --- | --- |
+| Quick | 4 | 19, 23 | 23, 23 |
+| Standard | 8 | 16, 20 | 15, 19 |
+| Busy | 16 | 72, 77 | 66, 79 |
+| Chaos | 8 | 15, 20 | 15, 19 |
+
+Standard transcodes arrived 119.95 seconds apart. The first command held
+`media-01` for 180.07 seconds. A second worker took the queued attempt
+before the first finished. In quick mode the first four attempts waited
+0, 6.1, 12.1 and 18.2 seconds. Scaling from one encoder to two at 69
+seconds cleared two queued attempts while arrivals continued; by 126
+seconds one encoder was idle. In busy mode running commands at three
+times normal speed kept the two-run background queue from becoming
+the main bottleneck during the sample.
+
+Live checks covered scoped logins and denials, approval by a release
+operator, canary rollback, artifact downloads, backup checksums, retries,
+command timeouts, critical priority, a 500-partition run, worker loss
+and repeat, queue holds across restart and simulations from recorded
+history. Chromium exercised the embedded dashboard and downloaded the
+sales report. The opt-in smoke test uses a separate temporary checkout
+of the example so it can run alongside an existing playground.
+
 ### Acceptance scenarios
 
 Use these five scenarios as acceptance criteria:

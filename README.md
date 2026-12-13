@@ -84,6 +84,24 @@ The [Linux build](examples/linux/README.md) compiles two real x86-64 kernels
 in one workspace. [Nebula's own build](examples/self.ts) runs the Go and
 TypeScript suites before packaging the CLI and SDK.
 
+### Try the distributed playground
+
+On Linux with Go 1.26+, Node.js 22.18+ and GNU coreutils, run:
+
+```sh
+./examples/playground/start.sh
+```
+
+Open [the dashboard](http://127.0.0.1:7331) and sign in as `admin` with
+the printed password. Eight agents run 16 pipelines across four projects.
+Watch **Queues → media**: a three-minute command arrives every two minutes.
+Run `./examples/playground/scale.sh media 2` in a second terminal to
+clear the backlog. For an 18-second version, start with `--profile quick`.
+
+Ctrl+C stops the fleet. `./examples/playground/reset.sh` deletes its private
+state. The [guided tour](examples/playground/README.md) covers approvals,
+worker loss, reports, permissions and simulations using your run history.
+
 ### Debug without running steps
 
 Start with a scenario or answer each request at the prompt. No registration,
