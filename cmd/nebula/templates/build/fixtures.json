@@ -1,0 +1,7 @@
+{
+  "steps": {
+    "snapshot": { "output": { "kind": "tree", "digest": "source", "size": 100 } },
+    "compile": { "output": { "kind": "tree", "digest": "binary", "size": 1024 } },
+    "smoke-test": { "output": null }
+  }
+}

@@ -51,6 +51,10 @@ function smoke(dir, release, env) {
   assert.equal(manifest.version, version, "CLI and SDK versions differ")
   run(dir, [cli, "init", "starter"], bare)
   run(project, [cli, "check"], bare)
+  const [pipeline] = JSON.parse(run(project, [cli, "describe", "--json"], bare, "pipe"))
+  assert.equal(pipeline.entry, "build.ts")
+  const preview = JSON.parse(run(project, [cli, "dev", "build.ts", "--fixtures", "fixtures.json", "--json"], bare, "pipe"))
+  assert.equal(preview.output.lines, 2)
   const result = run(project, [cli, "run", "build.ts"], bare, "pipe")
   assert.deepEqual(JSON.parse(result), { lines: 1, digest: sha256("Hello, Nebula!") })
 

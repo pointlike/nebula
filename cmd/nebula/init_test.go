@@ -42,6 +42,10 @@ func TestInitStarters(t *testing.T) {
 			}
 			next := invoke(append([]string{"init"}, tt.args...)...)
 			t.Chdir(tt.dir)
+			if !strings.Contains(next, "nebula describe") || !strings.Contains(next, "nebula dev build.ts --fixtures fixtures.json --once") {
+				t.Fatalf("missing preview instructions: %s", next)
+			}
+			invoke("dev", "build.ts", "--fixtures", "fixtures.json", "--once")
 			if err := initProject(nil, io.Discard, io.Discard); err == nil {
 				t.Fatal("reinitialized an existing project")
 			}
@@ -122,7 +126,7 @@ func TestInitArguments(t *testing.T) {
 
 func TestInitExistingDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, path := range []string{"build.test.ts", "nebula.ts", "tsconfig.json"} {
+	for _, path := range []string{"build.test.ts", "fixtures.json", "nebula.ts", "tsconfig.json"} {
 		if err := os.WriteFile(path, []byte("keep me"), 0600); err != nil {
 			t.Fatal(err)
 		}

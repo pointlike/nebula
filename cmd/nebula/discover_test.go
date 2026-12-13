@@ -1,0 +1,112 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"strings"
+	"testing"
+)
+
+func describeLocal(t *testing.T, args ...string) string {
+	t.Helper()
+	var out, logs strings.Builder
+	if err := describeCommand(t.Context(), args, &out, &logs); err != nil || logs.Len() > 0 {
+		t.Fatalf("describe %v: %v, %s", args, err, logs.String())
+	}
+	return out.String()
+}
+
+func TestDescribeProject(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("demo/jobs", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		"nebula.json":     `{"name":"shop","pipelines":{"raw":"raw.js","plan":"jobs/release.ts"}}`,
+		"raw.js":          `export default () => { throw Error("body was called") }`,
+		"ignored.ts":      `import "node:fs"`,
+		"jobs/release.ts": `export {default} from "../shared.ts"`,
+		"shared.ts": `import {input, pipeline} from "@nebula/sdk"
+			export default pipeline("stage", () => { throw Error("body was called") }, {
+				title: "Plan rollout", description: "Estimate cost",
+				inputs: {
+					arch: input.enum(["arm64","x86_64"]), debug: input.boolean({default:false}),
+					label: input.string({optional:true}), revision: input.string({description:"Git ref"}),
+					minimum: input.number({min: 2, max: 10}), delta: input.number({max: -1}),
+					publish: input.boolean(), count: input.number({default: 0}),
+				}
+			})`,
+	} {
+		if err := os.WriteFile("demo/"+path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const input = `{"arch":"arm64","delta":-1,"minimum":2,"publish":false,"revision":"example"}`
+	const example = `nebula run --module-root demo --input '` + input + `' demo/jobs/release.ts`
+	if text := describeLocal(t, "demo/jobs/release.ts", "--module-root", "demo"); !strings.Contains(text, example) {
+		t.Fatalf("missing root in example: %s", text)
+	}
+	text := describeLocal(t, "demo")
+	for _, want := range []string{
+		"shop/plan (stage) — Plan rollout", "Estimate cost", `arch: enum ["arm64","x86_64"] (required)`,
+		"count: number (default: 0)", "debug: boolean (default: false)", "label: string (optional)",
+		"revision: string (required) — Git ref", "min: 2, max: 10", example,
+		"shop/raw", "any JSON", "nebula run demo/raw.js",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q:\n%s", want, text)
+		}
+	}
+	data := describeLocal(t, "demo/nebula.json", "--json")
+	var got []localPipeline
+	if err := json.Unmarshal([]byte(data), &got); err != nil || len(got) != 2 ||
+		got[0].Project != "shop" || got[0].Pipeline != "plan" || got[0].Metadata.Name != "stage" ||
+		got[0].Entry != "jobs/release.ts" || got[0].Example != example || got[1].Pipeline != "raw" ||
+		strings.Contains(data, "body was called") {
+		t.Fatalf("unexpected JSON: %s (%v)", data, err)
+	}
+	if _, err := got[0].Metadata.Validate(json.RawMessage(input)); err != nil {
+		t.Fatalf("invalid example: %v", err)
+	}
+}
+
+func TestDescribeFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "-it's mine.ts"
+	const source = `import {input, pipeline} from "@nebula/sdk"
+		export default pipeline("job", args => args, {inputs: {flavor:input.enum(["chef's choice"])}})`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const example = `nebula run --input '{"flavor":"chef'\''s choice"}' -- '-it'\''s mine.ts'`
+	if text := describeLocal(t, "--", path); !strings.Contains(text, example) {
+		t.Fatalf("bad shell quoting: %s", text)
+	}
+	if files, err := os.ReadDir("."); err != nil || len(files) != 1 {
+		t.Fatalf("unexpected writes: %v (%v)", files, err)
+	}
+}
+
+func TestDescribeCurrentProject(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{nil, {""}, {"a", "b"}, {"missing.ts"}, {"--allow-exec"}} {
+		if err := describeCommand(t.Context(), args, io.Discard, io.Discard); err == nil {
+			t.Fatalf("accepted %q", args)
+		}
+	}
+	var logs strings.Builder
+	if err := describeCommand(t.Context(), []string{"--help"}, io.Discard, &logs); !errors.Is(err, flag.ErrHelp) || !strings.Contains(logs.String(), "nebula describe") {
+		t.Fatalf("help: %v %s", err, logs.String())
+	}
+	if err := initProject([]string{"--template", "automation"}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	text := describeLocal(t)
+	if !strings.Contains(text, `message: string (default: "Time to stretch!")`) || !strings.Contains(text, "nebula run build.ts") ||
+		strings.Contains(text, "--input") || text != describeLocal(t, "nebula.ts") {
+		t.Fatal(text)
+	}
+}

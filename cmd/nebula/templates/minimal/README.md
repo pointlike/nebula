@@ -1,10 +1,20 @@
 # Fingerprint text
 
-`build.ts` counts lines and hashes the same text in parallel. The Nebula CLI
-includes the runtime and both steps. Try the default text, then supply your own:
+`build.ts` counts lines and hashes the same text in parallel. Inspect the
+inputs and try the two-line example in `fixtures.json`:
 
 ```sh
+nebula describe
 nebula check
+nebula dev build.ts --fixtures fixtures.json --once
+```
+
+Look for `lineCount` and `sha256` in the preview. Drop `--once` to watch
+for edits, then change `input.text` in `fixtures.json` and save.
+
+Run with the default text or supply your own:
+
+```sh
 nebula run build.ts
 nebula run --input '{"text":"one\ntwo"}' build.ts
 ```

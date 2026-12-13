@@ -1,9 +1,20 @@
 # Schedule reminders
 
-Check the project, run a reminder once, then start the scheduler:
+Inspect the inputs and check the weekday schedule without starting a server:
 
 ```sh
-nebula check
+nebula describe
+nebula check --trigger weekdays --event '{}'
+nebula dev build.ts --fixtures fixtures.json --once
+```
+
+`check` validates the trigger's input mapping. `dev` previews the same
+message using `fixtures.json`. Drop `--once` and edit the fixture to try
+different reminders.
+
+Run the default reminder once, then start the scheduler:
+
+```sh
 nebula run build.ts
 nebula serve --project .
 ```

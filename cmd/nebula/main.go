@@ -116,6 +116,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		switch args[0] {
 		case "dev":
 			return devCommand(ctx, args[1:], os.Stdin, out, logs)
+		case "describe":
+			return describeCommand(ctx, args[1:], out, logs)
 		case "init":
 			return initProject(args[1:], out, logs)
 		case "check":
@@ -168,7 +170,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula init [DIR] [--template minimal|build|automation]")
 		fmt.Fprintln(logs, "       nebula dev pipeline.ts [--from RUN --db PATH] [--fixtures FILE] [--once]")
-		fmt.Fprintln(logs, "       nebula check [--json] [--input JSON] [DIR|pipeline.ts]")
+		fmt.Fprintln(logs, "       nebula describe [FILE|DIR] [--json]")
+		fmt.Fprintln(logs, "       nebula check [--json | --format human|plain|github|json] [--input JSON] [DIR|pipeline.ts]")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID [--tree [--after INVOCATION]]")
@@ -193,7 +196,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula maintenance enter|exit ID [--wait] | maintenance plan [--pool POOL] [--batch-size N]")
 		fmt.Fprintln(logs, "       nebula quarantine|unquarantine|drain|undrain ID | --pool POOL")
 		fmt.Fprintln(logs, "       nebula version [--json] | upgrade check|plan|start|status|advance|abort [flags]")
-		fmt.Fprintln(logs, "       nebula cluster | explain RUN | priority RUN LEVEL | drain AGENT | pause QUEUE")
+		fmt.Fprintln(logs, "       nebula cluster | explain RUN [--json] | priority RUN LEVEL | drain AGENT | pause QUEUE")
 		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT] [--artifacts DIR] [--config FILE]")
 		fmt.Fprintln(logs, "       nebula export --artifacts DIR DIGEST DEST")
 		fmt.Fprintln(logs, "       nebula storage [--db PATH] [--config FILE] [--older-than 30d] [--artifacts DIR] [--json]")

@@ -10,4 +10,4 @@ export default pipeline("build", async () => {
 
   await exec("smoke-test", { input: binary, argv: ["./hello"] })
   return binary
-})
+}, { title: "Compile and smoke-test hello.c" })

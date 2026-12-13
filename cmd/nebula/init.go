@@ -59,9 +59,15 @@ func initProject(args []string, out, logs io.Writer) error {
 
 	var cd string
 	if filepath.Clean(dest) != "." {
-		cd = "  cd '" + strings.ReplaceAll(dir, "'", `'\''`) + "'\n"
+		cd = "  cd " + shellQuote(dir) + "\n"
 	}
-	_, err = fmt.Fprintf(out, "Created %s project %q. Try:\n\n%s  nebula check%s\n  nebula run%s build.ts\n", *kind, name, cd, buildFlags, buildFlags)
+	_, err = fmt.Fprintf(out, `Created %s project %q. Try:
+
+%s  nebula describe
+  nebula check%s
+  nebula dev build.ts --fixtures fixtures.json --once
+  nebula run%s build.ts
+`, *kind, name, cd, buildFlags, buildFlags)
 	return err
 }
 
@@ -124,7 +130,7 @@ func writeStarter(dir, name, kind string) (err error) {
 	}
 	files := []string{
 		".gitignore", "package.json", "tsconfig.json",
-		kind + "/README.md", kind + "/build.ts", kind + "/build.test.ts",
+		kind + "/README.md", kind + "/build.ts", kind + "/build.test.ts", kind + "/fixtures.json",
 	}
 	if kind == "build" {
 		// Never include pre-existing files in the tree granted to snapshot().
