@@ -16,8 +16,10 @@ function Metric(p: { samples: Observation[] }) {
   values.sort((a,b) => a - b)
   const percentile = (q: number) => number(values[Math.ceil(q * values.length) - 1])
   return <>
-    <p>{first.description}</p>
-    <Show when={first.labels}><p class="metric-labels">{JSON.stringify(first.labels)}</p></Show>
+    <Show when={first.description}><p>{first.description}</p></Show>
+    <Show when={first.labels}><p class="metric-labels">
+      <For each={Object.entries(first.labels || {})}>{([key,value]) => <code>{key}={value}</code>}</For>
+    </p></Show>
     <Measures items={first.kind === "histogram" ? [
       ["Samples", values.length], ["P50", percentile(.5)], ["P95", percentile(.95)], ["P99", percentile(.99)],
     ] : [
@@ -27,8 +29,8 @@ function Metric(p: { samples: Observation[] }) {
     <Trend title={first.name || label(first.kind)} rows={p.samples}
       lines={[[first.kind === "counter" ? "Increment" : "Value", "accent", s => s.value]]} />
     <h2>Measurements</h2>
-    <DataTable rows={p.samples} columns={["Time", "Value"]} limit={10}>{s => <>
-      <td title={dateTime(s.at)}>{stamp(s.at)}</td><td>{s.value}</td>
+    <DataTable label="Measurements" rows={p.samples} columns={["Time", first.kind === "counter" ? "Increment" : "Value"]} limit={10}>{s => <>
+      <th scope="row" title={dateTime(s.at)}>{stamp(s.at)}</th><td>{s.value}</td>
     </>}</DataTable>
   </>
 }
@@ -45,7 +47,7 @@ export function AppMetrics(p: { entries: Observation[] }) {
   const series = [...groups.values()]
   return <Show when={series.length} fallback={<p class="missing">No application metrics recorded for this run.</p>}>
     <div class="section-tools">
-      <h2>App metrics</h2>
+      <h2>App metrics <small>{number(series.length)} series</small></h2>
       <select aria-label="Metric and labels" onChange={e => select(Number(e.currentTarget.value))}>
         <For each={series}>{([s],i) =>
           <option value={i()}>{s.name} · {label(s.kind)} {Object.entries(s.labels || {}).map(([k,v]) => `${k}=${v}`).join(", ")}</option>
@@ -78,7 +80,7 @@ export function StructuredLogs(p: { entries: Observation[] }) {
   })
   function clear() { search(""); setLevel(""); setField("") }
   return <Show when={entries.length} fallback={<p class="missing">No structured logs recorded for this run.</p>}>
-    <div class="section-tools log-tools">
+    <div class="section-tools log-tools" role="group" aria-label="Filter structured logs">
       <label class="search"><Search /><input type="search" aria-label="Search structured logs" placeholder="Search messages and fields…"
         value={query()} onInput={e => search(e.currentTarget.value)} /></label>
       <select aria-label="Log level" value={level()} onChange={e => setLevel(e.currentTarget.value)}>
@@ -91,12 +93,13 @@ export function StructuredLogs(p: { entries: Observation[] }) {
           <For each={[...fields].sort()}>{name => <option>{name}</option>}</For>
         </select>
       </Show>
+      <span role="status">{number(visible().length)} of {number(entries.length)}</span>
       <Show when={level() || query() || field()}>
-        <button class="link" onClick={clear} title="Clear log filters">{visible().length} {visible().length === 1 ? "match" : "matches"} <X /></button>
+        <button class="link" onClick={clear} title="Clear log filters">Clear filters <X /></button>
       </Show>
     </div>
     <div class="sheet rows structured">
-      <For each={visible().slice(0,count())} fallback={<p class="missing">No matching logs.</p>}>{entry =>
+      <For each={visible().slice(0,count())} fallback={<p class="missing">No matching logs. Try another search or clear the filters.</p>}>{entry =>
         <article>
           <time title={dateTime(entry.log.at)}>{stamp(entry.log.at)}</time>
           <small data-level={entry.level.toLowerCase()}>{entry.level}</small>

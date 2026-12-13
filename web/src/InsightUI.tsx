@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web"
 import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js"
-import { Radio, RefreshCw } from "@lucide/solid"
+import { Folder, Radio, RefreshCw, Workflow } from "@lucide/solid"
 import { dateTime, duration, request, time, type Run } from "./model"
 
 export { runHref } from "./model"
@@ -30,11 +30,11 @@ export function HistoryFilters(p: {
       <For each={periods}>{([key, name]) => <option value={key} selected={key === p.range}>{name}</option>}</For>
     </select>
     <Show when={p.runs}>
-      <label class="search"><input type="search" aria-label="Project" placeholder="All projects" value={p.project}
+      <label class="search"><Folder aria-hidden="true" /><input type="search" aria-label="Project" placeholder="All projects" value={p.project}
         list="insight-projects" title="Choose a recent project or enter a project name"
         onChange={e => location.hash = p.link(p.range, e.currentTarget.value, "")} /></label>
       <datalist id="insight-projects"><For each={filters().projects}>{name => <option value={name} />}</For></datalist>
-      <label class="search"><input type="search" aria-label="Pipeline" placeholder="All pipelines" value={p.pipeline}
+      <label class="search"><Workflow aria-hidden="true" /><input type="search" aria-label="Pipeline" placeholder="All pipelines" value={p.pipeline}
         list="insight-pipelines" title="Choose a recent pipeline or enter a pipeline name"
         onChange={e => location.hash = p.link(p.range, p.project, e.currentTarget.value)} /></label>
       <datalist id="insight-pipelines"><For each={filters().pipelines}>{name => <option value={name} />}</For></datalist>
@@ -78,7 +78,9 @@ export function Report<T>(p: {
         <RefreshCw class={loading() ? "spin" : ""} />
       </button>
     </div>
-    <Show when={error()}><div role="alert" class="error">{error()} <button onClick={refresh}>Retry</button></div></Show>
+    <Show when={error()}><div role="alert" class="error">
+      {error()} <Show when={data()}>Showing the previous result. </Show><button disabled={loading()} onClick={refresh}>Retry</button>
+    </div></Show>
     <Show when={data()} keyed fallback={<Show when={loading()}><p role="status">{p.loadingText || "Loading insights…"}</p></Show>}>
       {result => p.children(result)}
     </Show>
@@ -88,7 +90,7 @@ export function Report<T>(p: {
 export function Measures(p: { items: [string, JSX.Element, JSX.Element?][] }) {
   return <dl class="sheet measures">
     <For each={p.items}>{([name, value, hint]) => <div>
-      <dt>{name}</dt><dd>{value}</dd><Show when={hint}><p class="hint">{hint}</p></Show>
+      <dt>{name}</dt><dd>{value}</dd><Show when={hint}><dd class="hint">{hint}</dd></Show>
     </div>}</For>
   </dl>
 }
@@ -116,7 +118,7 @@ export function DataTable<T>(p: {
   const [count, setCount] = createSignal(limit)
   return <div class="sheet rows">
     <Show when={p.rows.length} fallback={<p class="missing">{p.empty || "No data recorded."}</p>}>
-      <div class="scroll">
+      <div class="scroll" tabindex={0} role="group" aria-label={p.label}>
         <table aria-label={p.label}>
           <thead><tr><For each={p.columns}>{name => <th scope="col">{name}</th>}</For></tr></thead>
           <tbody><For each={p.rows.slice(0, count())}>{row => <tr>{p.children(row)}</tr>}</For></tbody>
@@ -129,14 +131,22 @@ export function DataTable<T>(p: {
   </div>
 }
 
+// Keep bars on the same scale even when a table is filtered or paged.
+export function TimingBar(p: { us: number; max: number; muted?: boolean }) {
+  return <span aria-hidden="true" class="timing-bar">
+    <i class={p.muted ? "muted" : ""} style={{ width: `${p.max ? p.us / p.max * 100 : 0}%` }} />
+  </span>
+}
+
 type Line<T> = [label: string, color: string, value: (row: T) => number]
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
+const interval = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 
 // One SVG path per series, including stacked bars. Empty buckets break a line
 // rather than implying a measured zero.
 export function Trend<T extends { at: number }>(p: {
   title: string; rows: T[]; lines: Line<T>[]; format?: (n: number) => string; stacked?: boolean
-  defined?: (row: T) => boolean
+  defined?: (row: T) => boolean; bucketEnd?: number
 }) {
   const [cursor, setCursor] = createSignal<number>()
   const format = (n: number) => (p.format || number)(n)
@@ -181,9 +191,17 @@ export function Trend<T extends { at: number }>(p: {
     })
     return { rows, last, latest, defined, min, max, x, y, paths, span }
   })
-  const index = () => Math.min(cursor() ?? chart().latest, chart().last)
+  const index = createMemo(() => Math.min(cursor() ?? chart().latest, chart().last))
   const row = () => chart().rows[index()]
   const value = (read: (row: T) => number) => chart().defined[index()] ? format(read(row())) : "—"
+  const selectedTime = createMemo(() => {
+    if (!row()) return ""
+    if (p.bucketEnd) {
+      const end = chart().rows[index()+1]?.at ?? p.bucketEnd
+      return interval.formatRange(row().at / 1000, end / 1000)
+    }
+    return chart().span < 1e6 ? `${day.format(row().at / 1000)}, ${stamp(row().at)}` : dateTime(row().at)
+  })
   const axis = (at: number) => chart().span >= 86400e6 ? day.format(at / 1000) : chart().span < 1e6 ? stamp(at) : time(at)
   function point(e: PointerEvent & {currentTarget: HTMLDivElement}) {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -199,15 +217,15 @@ export function Trend<T extends { at: number }>(p: {
   }
   function key(e: KeyboardEvent) {
     const last = chart().last
-    if (e.key === "ArrowLeft") setCursor(Math.max(0, index()-1))
-    else if (e.key === "ArrowRight") setCursor(Math.min(last, index()+1))
+    if (e.key === "ArrowLeft" || e.key === "ArrowDown") setCursor(Math.max(0, index()-1))
+    else if (e.key === "ArrowRight" || e.key === "ArrowUp") setCursor(Math.min(last, index()+1))
     else if (e.key === "Home") setCursor(0)
     else if (e.key === "End") setCursor(last)
     else return
     e.preventDefault()
   }
   return <section class="sheet trend">
-    <div class="trend-title"><h3>{p.title}</h3><Show when={row()}><time>{dateTime(row().at)}</time></Show></div>
+    <div class="trend-title"><h3>{p.title}</h3><Show when={row()}><time>{selectedTime()}</time></Show></div>
     <Show when={row()} fallback={<p class="missing">No samples in this period.</p>}>
       <div class="trend-key">
         <For each={chart().paths}>{line => <span>
@@ -217,7 +235,8 @@ export function Trend<T extends { at: number }>(p: {
       <div class="trend-grid">
         <div class="y-axis"><span>{format(chart().max)}</span><span>{format(chart().min)}</span></div>
         <div class="plot" role="slider" tabindex={0} aria-label={p.title} aria-valuemin={0} aria-valuemax={chart().last}
-          aria-valuenow={index()} aria-valuetext={`${dateTime(row().at)} ${chart().paths.map(l => `${l.label}: ${value(l.read)}`).join(", ")}`}
+          title="Use the arrow keys to inspect samples. Home and End go to the first and last samples."
+          aria-valuenow={index()} aria-valuetext={`${selectedTime()} ${chart().defined[index()] ? chart().paths.map(l => `${l.label}: ${value(l.read)}`).join(", ") : "No samples"}`}
           onPointerDown={point} onPointerMove={point} onPointerLeave={e => { if (e.pointerType === "mouse") setCursor() }}
           onKeyDown={key} onBlur={() => setCursor()}>
           <svg viewBox="0 0 600 140" preserveAspectRatio="none" aria-hidden="true">

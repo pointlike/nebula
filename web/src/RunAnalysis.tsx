@@ -1,11 +1,11 @@
 import { createQuery } from "./query"
-import { createSignal, For, Show } from "solid-js"
+import { createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "./Tabs"
-import { ArrowLeft, ArrowLeftRight, ArrowRight, ChartSpline, GitCompare, Layers3, Route, SquareTerminal } from "@lucide/solid"
+import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, ChartSpline, CircleAlert, Clock3, GitCommitHorizontal, GitCompare, Layers3, Route, SquareTerminal, Timer } from "@lucide/solid"
 import { href, short, type Identity } from "./catalog"
-import { dateTime, duration, recoveryCount, request, size, Status, type Run, type Usage } from "./model"
+import { dateTime, duration, label, recoveryCount, request, size, Status, type Run, type Usage } from "./model"
 import { analysisHref } from "./insightRoutes"
-import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary, type Work } from "./InsightUI"
+import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary, TimingBar, type Work } from "./InsightUI"
 import { AppMetrics, type Observation, StructuredLogs } from "./AppTelemetry"
 
 type Step = Usage & Work & {
@@ -21,55 +21,99 @@ type Comparison = {
 }
 const compareHref = (first: string, second: string) => `#@insights/compare?${new URLSearchParams({first, second})}`
 const pipeName = (a: Analysis) => [a.project, a.pipeline].filter(Boolean).join("/")
-const pathSteps = (a: Analysis) => {
-  const steps = new Map(a.steps?.map(s => [s.id,s]))
-  return (a.criticalPath || []).map(id => steps.get(id)).filter((s): s is Step => !!s)
+const wallTime = (a: Analysis) => ["running", "waiting", "interrupted"].includes(a.status) ? undefined : a.durationUs
+const indexSteps = (a: Analysis) => {
+  const byId = new Map<number, Step>()
+  for (const step of a.steps || []) byId.set(step.id,step)
+  const path = (a.criticalPath || []).map(id => byId.get(id)).filter((s): s is Step => !!s)
+  return { byId, path, pathTime: path.reduce((sum,s) => sum + s.durationUs, 0) }
 }
-const pathTime = (steps: Step[]) => steps.reduce((sum,s) => sum + s.durationUs, 0)
+
+function PathSteps(p: { id: string; path: Step[] }) {
+  const [count, setCount] = createSignal(12)
+  return <ol class="critical-path">
+    <For each={p.path.slice(0, count())}>{s => <li>
+      <a href={runHref(p.id,s.id)} title={`Inspect #${s.id} ${s.name}`} data-status={s.status}
+        aria-label={`Step ${s.id}, ${s.name}, ${label(s.status)}, ${duration(s.durationUs)}`}>
+        <Status value={s.status} /><strong>{s.name}</strong><span>{duration(s.durationUs)}</span>
+      </a>
+    </li>}</For>
+    <Show when={p.path.length > count()}><li>
+      <button class="link" onClick={() => setCount(n => n + 12)}>Show more · {count()} of {p.path.length}</button>
+    </li></Show>
+  </ol>
+}
 
 function Performance(p: { run: Analysis }) {
-  const a = p.run
-  const path = pathSteps(a), critical = new Set(a.criticalPath)
+  const a = p.run, steps = a.steps || []
+  const { path, pathTime } = indexSteps(a), critical = new Set(a.criticalPath)
+  const failed: Step[] = []
+  let slowest: Step | undefined, peak = 0
+  for (const step of steps) {
+    if (step.status === "failed") failed.push(step)
+    if (step.status === "passed" && step.durationUs > (slowest?.durationUs || 0)) slowest = step
+    peak = Math.max(peak, step.durationUs, step.queueUs)
+  }
+  const repeats = a.retries || a.recoveries
   const [onlyPath, setOnlyPath] = createSignal(false)
   const [resources, setResources] = createSignal(false)
-  const [expanded, setExpanded] = createSignal(false)
-  return <>
-    <h2><Route />Critical path <Show when={path.length}><small>{duration(pathTime(path))}</small></Show></h2>
-    <Show when={path.length} fallback={<p>No timed dependency chain recorded.</p>}>
-      <div class="sheet critical-path">
-        <p>Longest chain by execution time, excluding queue and backoff.</p>
-        <ol>
-          <For each={expanded() ? path : path.slice(0,20)}>{s =>
-            <li title={`#${s.id} ${s.name}`}>
-              <Status value={s.status} /><strong>{s.name}</strong><span>{duration(s.durationUs)}</span>
-            </li>
-          }</For>
-          <Show when={!expanded() && path.length > 20}><li><button class="link" onClick={() => setExpanded(true)}>Show {path.length-20} more</button></li></Show>
-        </ol>
+  const [order, setOrder] = createSignal("default")
+  const rows = createMemo(() => {
+    const list = onlyPath() ? path : steps
+    switch (order()) {
+      case "failed": return onlyPath() ? path.filter(s => s.status === "failed") : failed
+      case "duration": return [...list].sort((a,b) => b.durationUs - a.durationUs)
+      case "queue": return [...list].sort((a,b) => b.queueUs - a.queueUs)
+      default: return list
+    }
+  })
+  return <Show when={steps.length} fallback={<p class="missing">No worker steps recorded for this run.</p>}>
+    <Show when={failed.length || slowest}>
+      <div class="step-focus">
+        <Show when={failed[0]}>{s => <a href={runHref(a.id,s().id)} class="failure-count">
+          <CircleAlert />{failed.length === 1 ? "Failed step" : `First of ${number(failed.length)} failed steps`}
+          <strong>{s().name} · {duration(s().durationUs)}</strong><ArrowUpRight />
+        </a>}</Show>
+        <Show when={slowest}>{s => <a href={runHref(a.id,s().id)}>
+          <Timer />Slowest successful step <strong>{s().name} · {duration(s().durationUs)}</strong><ArrowUpRight />
+        </a>}</Show>
       </div>
     </Show>
+    <h2><Route />Critical path <Show when={path.length}><small>{duration(pathTime)}</small></Show></h2>
+    <Show when={path.length} fallback={<p>No timed dependency chain recorded.</p>}>
+      <p class="hint">Longest chain by execution time, excluding queue and backoff. Select a step to inspect it.</p>
+      <PathSteps id={a.id} path={path} />
+    </Show>
     <div class="section-tools">
-      <h2><Layers3 />Steps <small>{a.steps?.length || 0}</small></h2>
-      <Show when={path.length}><label><input type="checkbox" checked={onlyPath()} onChange={e => setOnlyPath(e.currentTarget.checked)} /> Critical path only</label></Show>
+      <h2><Layers3 />Steps <small>{number(rows().length)} of {number(steps.length)}</small></h2>
+      <Show when={path.length}><label><input type="checkbox" checked={onlyPath()} onChange={e => setOnlyPath(e.currentTarget.checked)} />Critical path only</label></Show>
+      <select aria-label="Order or filter steps" onChange={e => setOrder(e.currentTarget.value)}>
+        <option value="default">{onlyPath() ? "Path order" : "Step order"}</option>
+        <option value="duration">Longest execution</option><option value="queue">Longest queue</option>
+        <Show when={failed.length}><option value="failed">Failed only</option></Show>
+      </select>
       <select aria-label="Step statistics" onChange={e => setResources(e.currentTarget.value === "Resources")}>
         <option>Timing</option><option>Resources</option>
       </select>
     </div>
-    <DataTable rows={onlyPath() ? path : a.steps || []} columns={resources()
+    <p class="hint table-note">{resources() ? "Peak memory is the largest measured attempt peak. A dash means no measurement."
+      : "Execution and queue times are summed across recorded attempts, including parallel work."}</p>
+    <DataTable label="Run steps" rows={rows()} empty="No failed steps on the critical path. Clear the path filter to see all failures." columns={resources()
       ? ["Step", "CPU time", "Peak memory", "Read", "Written", "Throttled"]
-      : ["Step", "Execution", "Queue", "Attempts", ...a.recoveries ? ["Retries", "Recoveries"] : [], "Agent"]}>{s => <>
-      <td><div class="report-run"><Status value={s.status} /><span>{s.name}</span></div>
-        <p class="hint">#{s.id} <Show when={critical.has(s.id)}><Route aria-label="On critical path" /></Show></p></td>
+      : ["Step", "Execution", "Queue", "Attempts", ...repeats ? ["Retries", "Recoveries"] : [], "Agent"]}>{s => <>
+      <th scope="row"><a class="report-run" href={runHref(a.id,s.id)}><Status value={s.status} /><span>{s.name}</span></a>
+        <p class="hint">#{s.id} · {label(s.status)} <Show when={critical.has(s.id)}> · Critical path</Show></p></th>
       <Show when={resources()} fallback={<>
-        <td>{duration(s.durationUs)}</td><td>{duration(s.queueUs)}</td><td>{s.attempts}</td>
-        <Show when={a.recoveries}><td>{s.retries}</td><td>{s.recoveries ?? 0}</td></Show>
+        <td>{duration(s.durationUs)}<TimingBar us={s.durationUs} max={peak} /></td>
+        <td>{duration(s.queueUs)}<TimingBar us={s.queueUs} max={peak} muted /></td><td>{s.attempts}</td>
+        <Show when={repeats}><td>{s.retries}</td><td>{s.recoveries ?? 0}</td></Show>
         <td>{s.agent || "—"}</td>
       </>}>
         <td>{duration(s.cpuUs)}</td><td>{size(s.peakMemoryBytes)}</td><td>{size(s.readBytes)}</td>
         <td>{size(s.writtenBytes)}</td><td>{duration(s.throttledUs)}</td>
       </Show>
     </>}</DataTable>
-  </>
+  </Show>
 }
 
 function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; select: (value: string) => void }) {
@@ -87,11 +131,11 @@ function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; se
     <div class="analysis-title">
       <Status value={a.status} badge />
       <Show when={a.pipeline}><a class="link" href={pipeline}>{pipeName(a)}</a></Show>
-      <Show when={a.revision}><code title={a.revision}>{short(a.revision)}</code></Show>
-      <Show when={a.startedAt}><time>{dateTime(a.startedAt)}</time></Show>
+      <Show when={a.revision}><span class="hash"><GitCommitHorizontal /><code title={a.revision}>{short(a.revision)}</code></span></Show>
+      <Show when={a.startedAt}><time><Clock3 />{dateTime(a.startedAt)}</time></Show>
     </div>
     <Measures items={[
-      ["Duration", duration(["running", "waiting", "interrupted"].includes(a.status) ? undefined : a.durationUs), counts.filter(Boolean).join(" · ")],
+      ["Run duration", duration(wallTime(a)), counts.filter(Boolean).join(" · ")],
       ["Total execution", duration(a.executionUs), `${duration(a.queueUs)} queued`],
       ["CPU time", duration(a.cpuUs), a.throttledUs != null ? `${duration(a.throttledUs)} throttled` : ""],
       ["Peak memory", size(a.peakMemoryBytes), a.readBytes != null || a.writtenBytes != null ? `${size(a.readBytes)} read · ${size(a.writtenBytes)} written` : ""],
@@ -101,7 +145,7 @@ function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; se
     </Show>
     <SignalSummary stats={a} />
     <Tabs.Root class="analysis-tabs" value={p.tab} onValueChange={e => p.select(e.value)}>
-      <Tabs.List>
+      <Tabs.List aria-label="Run analysis">
         <Tabs.Trigger value="performance"><Route />Performance</Tabs.Trigger>
         <Tabs.Trigger value="metrics"><ChartSpline />App metrics <small>{metrics.length}</small></Tabs.Trigger>
         <Tabs.Trigger value="logs"><SquareTerminal />Structured logs <small>{logs.length}</small></Tabs.Trigger>
@@ -129,12 +173,13 @@ export function RunAnalysis(p: { id: string; runs: Run[]; coordinator?: boolean 
     return older.runs.find(matches)?.id
   })
   const baseline = () => previous.loading || previous.error ? "" : previous.data || ""
+  if (!p.id) return <div class="sheet empty-report"><strong>No run selected</strong><a class="link" href="#@insights">Choose a recent run</a></div>
   return <>
     <div class="eyebrow"><a href="#@insights"><ArrowLeft /> Insights</a></div>
-    <h1>Run analysis</h1>
     <Report<Analysis> url={() => `/api/insights/run?${new URLSearchParams({ id: p.id })}`} tools={<>
+      <h1>Run analysis</h1>
       <a class="report-id" href={runHref(p.id)}><code>{p.id}</code> View run <ArrowRight /></a>
-      <a class="launch-link" href={compareHref(baseline(),p.id)}><GitCompare />Compare runs</a>
+      <a class="primary" href={compareHref(baseline(),p.id)}><GitCompare />Compare runs</a>
     </>}>{run => <AnalysisView run={run} coordinator={p.coordinator} tab={tab()} select={select} />}</Report>
   </>
 }
@@ -147,78 +192,110 @@ function Change(p: { a?: number; b?: number; format: Format }) {
   const sign = delta > 0 ? "+" : "−"
   return <span class={delta > 0 ? "increase" : "decrease"}>
     {sign}{p.format(Math.abs(delta))}
-    <Show when={p.a}> ({sign}{+(Math.abs(delta / p.a) * 100).toFixed(1)}%)</Show>
+    <Show when={p.a}> <span>({sign}{+(Math.abs(delta / p.a) * 100).toFixed(1)}%)</span></Show>
   </span>
+}
+
+function ComparedStep(p: { run: string; side: string; step?: Step; us: number; max: number }) {
+  const s = p.step
+  if (!s) return "—"
+  return <>
+    <a class="compare-value" href={runHref(p.run,s.id)} title={`Inspect ${p.side.toLowerCase()} step #${s.id}`}
+      aria-label={`${p.side} ${s.name}, step ${s.id}, ${label(s.status)}, ${duration(p.us)}`}>
+      <Status value={s.status} />{duration(p.us)}
+    </a>
+    <TimingBar us={p.us} max={p.max} muted={p.side === "Baseline"} />
+  </>
 }
 
 function Differences(p: { data: Comparison }) {
   const { baseline: a, candidate: b, steps } = p.data
+  const baseline = indexSteps(a), candidate = indexSteps(b)
   const rows: [string, number | undefined, number | undefined, Format][] = [
-    ["Duration", a.durationUs, b.durationUs, duration], ["Total execution", a.executionUs, b.executionUs, duration],
+    ["Run duration", wallTime(a), wallTime(b), duration], ["Total execution", a.executionUs, b.executionUs, duration],
     ["Total queue", a.queueUs, b.queueUs, duration], ["CPU time", a.cpuUs, b.cpuUs, duration],
     ["Peak memory", a.peakMemoryBytes, b.peakMemoryBytes, size], ["Retries", a.retries, b.retries, number],
     ["Recoveries", a.recoveries ?? 0, b.recoveries ?? 0, number],
     ["Preemptions", a.preemptions, b.preemptions, number],
   ]
   const ordered = [...steps || []].sort((x,y) => Math.abs(y.candidateUs - y.baselineUs) - Math.abs(x.candidateUs - x.baselineUs))
-  const longest = ordered.reduce((n,s) => Math.max(n,s.baselineUs,s.candidateUs),1)
-  return <>
+  const longest = ordered.reduce((n,s) => Math.max(n,s.baselineUs,s.candidateUs),0)
+  const [filter, setFilter] = createSignal("all")
+  const visible = createMemo(() => {
+    switch (filter()) {
+      case "failed": return ordered.filter(s => s.candidateId && candidate.byId.get(s.candidateId)?.status === "failed")
+      case "longer": return ordered.filter(s => s.baselineId && s.candidateId && s.candidateUs > s.baselineUs)
+      case "unmatched": return ordered.filter(s => !s.baselineId || !s.candidateId)
+      default: return ordered
+    }
+  })
+  return <div class="comparison-data">
     <div class="trend-pair">
-      <For each={[a,b]}>{(r,i) => {
-        const path = pathSteps(r)
-        return <div class="sheet comparison-run">
-          <div class="analysis-title"><strong>{i() ? "Candidate" : "Baseline"}</strong><Status value={r.status} badge /></div>
-          <a class="link" href={runHref(r.id)}><code>{r.id}</code></a>
+      <For each={[[a,baseline,"Baseline"], [b,candidate,"Candidate"]] as const}>{([r,index,side]) =>
+        <div class="sheet comparison-run">
+          <div class="analysis-title"><strong>{side}</strong><Status value={r.status} badge />
+            <strong>{duration(wallTime(r))}</strong></div>
+          <a class="link" href={runHref(r.id)}><code>{r.id}</code> <ArrowUpRight /></a>
           <p>{pipeName(r)} <code title={r.revision}>{r.revision && short(r.revision)}</code></p>
-          <time>{r.startedAt && dateTime(r.startedAt)}</time>
-          <Show when={path.length}><details><summary>Critical path · {duration(pathTime(path))}</summary>
-            <p>{path.map(s => s.name).join(" → ")}</p>
+          <Show when={r.startedAt}><time>{dateTime(r.startedAt)}</time></Show>
+          <Show when={index.path.length}><details><summary>Critical path · {duration(index.pathTime)}</summary>
+            <PathSteps id={r.id} path={index.path} />
           </details></Show>
-          <a class="link analyze" href={analysisHref(r.id)}><ChartSpline />Run analysis</a>
+          <a class="link analyze" aria-label={`Run analysis for ${r.id}`} href={analysisHref(r.id)}><ChartSpline />Run analysis</a>
         </div>
-      }}</For>
+      }</For>
     </div>
     <h2><GitCompare />Run differences</h2>
-    <DataTable rows={rows} columns={["Metric","Baseline","Candidate","Change"]}>{([name,x,y,format]) => <>
-      <td>{name}</td><td>{x == null ? "—" : format(x)}</td><td>{y == null ? "—" : format(y)}</td>
+    <p class="hint table-note">Duration is elapsed time for a completed run. Execution and queue totals include parallel attempts. A dash means unavailable.</p>
+    <DataTable label="Run differences" rows={rows} columns={["Metric","Baseline","Candidate","Change"]}>{([name,x,y,format]) => <>
+      <th scope="row">{name}</th><td>{x == null ? "—" : format(x)}</td><td>{y == null ? "—" : format(y)}</td>
       <td><Change a={x} b={y} format={format} /></td>
     </>}</DataTable>
-    <h2><Layers3 />Step duration</h2>
-    <DataTable rows={ordered} columns={["Step","Baseline","Candidate","Change"]}>{s => {
-      const added = s.candidateId && !s.baselineId, removed = s.baselineId && !s.candidateId
-      return <>
-        <td>{s.name} {s.occurrence && s.occurrence > 1 ? `#${s.occurrence}` : ""}</td>
-        <td>{added ? "—" : duration(s.baselineUs)}<i class="duration-bar" style={{width: `${100 * s.baselineUs / longest}%`}} /></td>
-        <td>{removed ? "—" : duration(s.candidateUs)}<i class="duration-bar" style={{width: `${100 * s.candidateUs / longest}%`}} /></td>
-        <td>{added ? "Added" : removed ? "Removed" : <Change a={s.baselineUs} b={s.candidateUs} format={duration} />}</td>
-      </>
-    }}</DataTable>
-  </>
+    <div class="section-tools">
+      <h2><Layers3 />Step duration <small>{number(visible().length)} of {number(ordered.length)}</small></h2>
+      <select aria-label="Filter step differences" onChange={e => setFilter(e.currentTarget.value)}>
+        <option value="all">All steps</option><option value="longer">Longer in candidate</option>
+        <option value="failed">Failed in candidate</option><option value="unmatched">Added or removed</option>
+      </select>
+    </div>
+    <p class="hint table-note">Matched by name and occurrence, largest execution changes first. Select a duration to inspect that step.</p>
+    <DataTable label="Step duration differences" rows={visible()} columns={["Step","Baseline","Candidate","Change"]}
+      empty={ordered.length ? "No steps match this filter." : "Neither run recorded worker steps."}>{s => <>
+      <th scope="row">{s.name} {s.occurrence && s.occurrence > 1 ? `#${s.occurrence}` : ""}</th>
+      <td><ComparedStep side="Baseline" run={a.id} step={s.baselineId ? baseline.byId.get(s.baselineId) : undefined} us={s.baselineUs} max={longest} /></td>
+      <td><ComparedStep side="Candidate" run={b.id} step={s.candidateId ? candidate.byId.get(s.candidateId) : undefined} us={s.candidateUs} max={longest} /></td>
+      <td>{!s.baselineId ? "Added" : !s.candidateId ? "Removed" : <Change a={s.baselineUs} b={s.candidateUs} format={duration} />}</td>
+    </>}</DataTable>
+  </div>
 }
 
 export function Comparison(p: { runs: Run[]; first: string; second: string }) {
   const [first, setFirst] = createSignal(() => p.first)
   const [second, setSecond] = createSignal(() => p.second)
   const valid = () => first() && second() && first() !== second()
+  const dirty = () => first() !== p.first || second() !== p.second
   function swap() {
     const before = first()
     setFirst(second())
     setSecond(before)
   }
   return <>
-    <form class="sheet compare-form" onSubmit={e => { e.preventDefault(); if (valid()) location.hash = compareHref(first(),second()) }}>
+    <form class="sheet compare-form" aria-label="Compare runs" onSubmit={e => { e.preventDefault(); if (valid()) location.hash = compareHref(first(),second()) }}>
       <datalist id="run-options"><For each={p.runs}>{r =>
-        <option value={r.id}>{r.name || r.pipeline} · {r.status}</option>
+        <option value={r.id}>{r.name || r.pipeline} · {r.status}{r.startedAt ? ` · ${dateTime(r.startedAt)}` : ""}</option>
       }</For></datalist>
-      <label>Baseline<input list="run-options" placeholder="Choose a recent run or enter an ID" required value={first()} onInput={e => setFirst(e.currentTarget.value)} /></label>
-      <button type="button" class="icon" title="Swap runs" onClick={swap}><ArrowLeftRight /></button>
-      <label>Candidate<input list="run-options" placeholder="Choose a recent run or enter an ID" required value={second()} onInput={e => setSecond(e.currentTarget.value)} /></label>
-      <button type="submit" class="primary" disabled={!valid()}>Compare</button>
+      <label>Baseline<input list="run-options" placeholder="Select or enter a run ID" required value={first()} onInput={e => setFirst(e.currentTarget.value)} /></label>
+      <button type="button" class="icon" aria-label="Swap runs" title="Swap runs" onClick={swap}><ArrowLeftRight /></button>
+      <label>Candidate<input list="run-options" placeholder="Select or enter a run ID" required value={second()} onInput={e => setSecond(e.currentTarget.value)} /></label>
+      <button type="submit" class="primary" disabled={!valid() || !dirty()}><GitCompare />Compare</button>
     </form>
-    <Show when={first() && first() === second()}><p role="status">Choose two different runs.</p></Show>
+    <Show when={first() && first() === second()}><p class="comparison-note" role="status">Choose two different runs.</p></Show>
+    <Show when={!p.first || !p.second}>
+      <p class="comparison-note">Select two recent runs or enter their IDs to compare timing, resource use and individual steps.</p>
+    </Show>
     <Show when={p.first && p.second && p.first !== p.second}>
       <Report<Comparison> url={() => `/api/insights/compare?${new URLSearchParams({first:p.first,second:p.second})}`}
-        tools={<p>Changes are relative to the baseline.</p>}>{data => <Differences data={data} />}</Report>
+        tools={<p role="status">{dirty() ? "Showing the last comparison. Select Compare to apply your changes." : "Change = candidate − baseline. Percentages are relative to the baseline."}</p>}>{data => <Differences data={data} />}</Report>
     </Show>
   </>
 }
