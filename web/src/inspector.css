@@ -1,41 +1,94 @@
+/* A single split shared by graph, timeline and steps. The handle sits over
+   the divider so the title and trace keep their full vertical space. */
+.workspace > .inspector {
+  position: relative; flex: none; height: var(--inspector-height); container: inspector / size;
+  border-top: 1px solid var(--edge); background: var(--paper);
+}
+.workspace > .inspector.expanded { flex: 1; height: auto }
+.workspace:has(> .inspector.expanded) > [data-part=content] { display: none }
+.workspace > .inspector.collapsed { height: 50px }
+.inspector-grip {
+  position: absolute; z-index: 1; inset: -6px 0 auto; height: 13px;
+  cursor: row-resize; touch-action: none; user-select: none; display: grid; place-items: center;
+}
+.inspector-grip::before { content: ""; width: 52px; height: 4px; background: var(--line); border-radius: 4px }
+.inspector-grip:is(:focus-visible,:hover,:active)::before { background: var(--accent) }
+.inspector-grip:is(:focus-visible,:hover,:active) { background: linear-gradient(transparent 5px, var(--ring) 5px 7px, transparent 7px) }
+.inspector-body { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: auto }
+.inspector-body > [data-part=content] { flex: 1; min-height: 76px }
+.inspector .inspector-head {
+  min-height: 54px; flex: none; gap: 20px; padding: 0 calc(var(--pad) - 6px) 0 var(--pad);
+  box-shadow: inset 0 -1px var(--edge);
+}
+.inspector .step-title { gap: 10px; min-width: 0; flex: 1 }
+.step-title strong { letter-spacing: -.025em; font-size: 15px }
+.step-title .elapsed { color: var(--mute); font-size: 12px; white-space: nowrap }
+.inspector .step-title .badge { padding: 4px 8px; font-size: 11.5px }
+.inspector [data-part=list] { gap: 18px; align-self: stretch; min-width: 0; overflow-x: auto }
+.inspector [data-part=trigger] { font-size: 12.5px; gap: 6px; padding-inline: 2px }
+.inspector [data-part=trigger][data-selected]::after { bottom: 0 }
+.inspector [data-selected] small { color: var(--accent); background: var(--tint) }
+.inspector-actions { display: flex; align-items: center; flex: none; gap: 1px }
+.inspector.collapsed .inspector-head { min-height: 100% }
+.inspector.collapsed :is([data-part=list],[data-part=content]) { display: none }
+
+.step-logs { display: grid; grid-template-columns: minmax(0, 1fr) clamp(244px, 30%, 355px) }
+.step-output { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: auto }
+.step-output .logs { flex: 1; min-height: 82px }
+.step-context { max-height: 40%; flex: none }
+.step-error, .step-command, .payload-hash {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 3px var(--pad);
+  font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; border-bottom: 1px solid var(--edge);
+}
+.step-error { background: var(--red-bg); color: var(--red); white-space: pre-wrap }
+.step-error .icon { color: currentColor }
+.step-blocked { background: var(--side); color: var(--secondary); padding: 14px var(--pad); font-size: 13px; overflow-wrap: anywhere }
+.step-blocked button { margin-left: 8px; text-align: left }
+.step-command, .payload-hash { color: var(--secondary); background: var(--side) }
+.step-command code { white-space: pre-wrap }
+.step-command code::before { content: "$ "; color: var(--accent) }
+.inspector .step-facts {
+  grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr)); gap: 16px 24px;
+  padding: 18px var(--pad); align-content: start; line-height: 1.45;
+}
+.step-facts > div, .step-facts dd > * { min-width: 0 }
+.step-facts dt { margin-bottom: 4px }
+.step-facts dd { font-size: 12.5px }
+.step-facts .icon { height: 24px; width: 24px; margin-block: -3px }
+.step-facts .link { text-align: left; gap: 4px }
+.step-facts .link svg { width: 14px; height: 14px }
+.step-facts code { white-space: pre-wrap }
+.step-details .step-facts + .step-facts { border-top: 1px solid var(--edge) }
+.child-id { grid-column: 1 / -1 }
+.child-id dd { flex-wrap: nowrap }
+.log-facts { border-left: 1px solid var(--edge) }
+.log-facts .step-facts { display: flex; flex-direction: column; gap: 11px; padding: 16px min(2vw, 24px) }
+.log-facts .step-facts > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px }
+.log-facts dt { margin: 0; flex: none }
+.log-facts dd { text-align: right; justify-content: flex-end; max-width: 63% }
+.log-facts .link { text-align: right }
+
 .deadline, .attempts > li {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px var(--pad);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px var(--pad);
   font-size: 13px; overflow-wrap: anywhere; border-bottom: 1px solid var(--edge);
 }
 .deadline svg { width: 15px }
 .recovery {
-  padding: 11px var(--pad); background: var(--side); color: var(--secondary); border-bottom: 1px solid var(--edge);
-  font-size: 13px; line-height: 1.5; overflow-wrap: anywhere;
+  padding: 12px var(--pad); background: var(--side); color: var(--secondary); border-bottom: 1px solid var(--edge);
+  font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
 }
 .recovery > div { display: flex; flex-wrap: wrap; gap: 3px 18px; color: var(--text); font-size: 12px }
 .recovery p { margin-top: 5px }
 .attempts { margin: 0; padding: 0; color: var(--secondary) }
-.attempts > li { font-size: 12px }
+.attempts > li { font-size: 12.5px }
 .attempts strong { color: var(--text) }
-.attempts > li > span:last-child:not(:first-child) { margin-left: auto }
 .attempts details { margin-left: auto }
 .attempts details[open] { width: 100% }
 .attempts summary { cursor: pointer; color: var(--accent) }
-.inspector [data-part=content] > .usage-details { margin: 14px var(--pad) 0; padding: 12px; background: var(--side); border-radius: 8px }
-.attempts .usage-details { margin-top: 8px }
-.inspector { height: clamp(208px, 30vh, 360px); max-height: 52%; flex: none; border-top: 1px solid var(--edge) }
-.inspector.expanded { max-height: none; height: calc(100% - 48px) }
-.history-pager ~ .inspector.expanded { height: calc(100% - 96px) }
-.inspector-head { min-height: 55px; border-bottom: 1px solid var(--edge); padding: 0 20px 0 var(--pad); gap: 24px }
-.step-title { gap: 10px; flex: 1; min-width: 0 }
-.step-title .step-icon { width: 27px; height: 27px; border-radius: 6px }
-.step-title svg { width: 16px; height: 16px }
-.step-title .elapsed { color: var(--mute); font-size: 12px; white-space: nowrap }
-.inspector [data-part="list"] { align-self: stretch; gap: 21px }
-.inspector [data-part="trigger"] { font-size: 13px }
-.inspector .error { margin: 12px var(--pad) 0 }
-.run-wait code { white-space: pre-wrap }
-.child-id { grid-column: span 2; min-width: 0 }
-.child-id dd { flex-wrap: nowrap }
-.command { display: flex; padding: 3px 8px 3px 14px; align-items: center; gap: 12px; background: var(--side); border: 1px solid var(--edge); border-radius: 7px; margin: 14px var(--pad) 0 }
-.command code { font-size: 13px; overflow-wrap: anywhere; flex: 1; line-height: 1.6 }
-.command code::before { content: "$ "; color: var(--mute) }
-.environment { margin: 14px var(--pad) 0; line-height: 1.5 }
+.inspector .step-details > .usage-details, .inspector .environment { padding: 14px var(--pad); border-top: 1px solid var(--edge) }
+.inspector .usage-details { background: var(--side); line-height: 1.5 }
+.attempts .usage-details { margin-top: 8px; padding: 10px; border-radius: var(--radius) }
+.inspector .environment { line-height: 1.5; overflow-wrap: anywhere }
 .environment dt { flex: none }
 .environment small { color: var(--accent); background: var(--tint) }
 .image-ref { flex-basis: 100%; min-width: 0 }
@@ -44,63 +97,130 @@
 .image-ref .icon { height: 30px; margin-block: -6px }
 .payload { padding: 16px var(--pad); display: flex; align-items: flex-start; gap: 8px; justify-content: space-between }
 .payload pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--secondary); font-size: 13px; line-height: 1.65 }
-.payload .icon { position: sticky; top: 10px }
-.logs, .artifacts { height: 100% }
-.logs { container-type: inline-size }
-.tools { padding: 12px var(--pad); border-bottom: 1px solid var(--edge); flex-wrap: wrap }
-.tools .search { max-width: 350px; flex-basis: 145px }
-.tools select { padding: 0 8px; max-width: min(200px, 30%) }
-.tools .link { font-size: 12px }
-.tools .link svg { width: 13px }
-.tools .icon { margin-left: auto }
-.inspector .tools { padding-block: 6px }
-@container (max-width: 640px) {
-  .tools { gap: 6px; padding-block: 8px }
-  .tools .search { order: -2; max-width: none; flex-basis: calc(100% - 40px) }
-  .tools .icon { order: -1 }
-  .tools select { flex: 1; min-width: 0; max-width: none; padding: 0 3px; font-size: 12px }
-  .tools .link { flex-basis: 100%; justify-content: flex-start }
+.payload > div { position: sticky; top: 10px; display: flex }
+.payload a.icon { display: grid; place-items: center }
+.catalog.signal-form { padding: 14px var(--pad); border-block: 1px solid var(--edge) }
+.catalog.signal-form form { display: flex; flex-wrap: wrap; align-items: flex-end }
+.signal-form form label { flex: 1 1 170px }
+.catalog.signal-form .error { margin: 8px 0 0 }
+
+.logs, .artifacts { height: 100%; container-type: inline-size }
+.logs { position: relative; overflow: auto; --log-pad: var(--pad) }
+.log-tools, .log-filters {
+  display: flex; flex: none; align-items: center; gap: 7px; padding: 10px var(--log-pad);
+  border-bottom: 1px solid var(--edge); font-size: 12px; color: var(--mute);
 }
-.console { padding: 13px 0 }
-.line { padding: 2px var(--pad); display: flex; gap: 15px; align-items: baseline; font: 12.5px/1.65 var(--mono) }
-.line:hover { background: var(--side) }
-.line time { color: var(--mute); font-size: 12px }
-.line b { color: var(--accent); width: 136px; overflow-wrap: anywhere; font-weight: 550; flex: none }
-.line span { color: var(--green-ink); min-width: 47px; font-size: 12px }
-.line span.attempt { color: var(--mute); min-width: 2ch }
-.line span.stderr, .line span.system { color: var(--red) }
-.line code { white-space: pre-wrap; overflow-wrap: anywhere }
-.artifacts { padding: 10px var(--pad) }
-.artifacts article { border-bottom: 1px solid var(--edge); display: flex; align-items: center; padding: 20px 0; gap: 15px }
-.artifacts article div { flex: 1 }
-.artifacts small { margin-left: 12px }
-.artifacts code { display: block; margin-top: 8px; color: var(--secondary); overflow-wrap: anywhere; font-size: 12px }
-.artifacts .link { display: inline-flex; gap: 7px; align-items: center; font-size: 13px }
-.artifacts .history-pager { padding-inline: 0 }
-@media (max-width: 550px) {
-  .artifacts article:has(.link) { flex-wrap: wrap }
-  .artifacts article:has(.link) div { flex-basis: calc(100% - 72px) }
+.log-tools .search { height: 32px; max-width: 380px; margin-right: auto; font-size: 12.5px }
+.log-toggle { gap: 5px; height: 30px; border-radius: 6px; padding: 0 8px }
+.log-toggle:hover { background: var(--hover) }
+.log-toggle:is([aria-expanded=true],[aria-pressed=true],[data-active=true]) { color: var(--accent); background: var(--tint) }
+.log-tools svg { width: 15px; height: 15px }
+.inspector .log-tools { padding-block: 6px }
+.inspector .log-tools .search { height: 30px; max-width: 285px }
+.log-filters { padding-block: 6px; flex-wrap: wrap }
+.log-filters select, .log-filters input {
+  flex: 1 1 106px; height: 32px; padding: 0 7px; min-width: 0; max-width: 260px; font-size: 12px;
+  background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius);
 }
-@media (max-width: 1110px) {
-  .inspector:not(.run-wait) .inspector-head { flex-wrap: wrap; gap: 0; padding-top: 7px; min-height: 78px }
-  .inspector [data-part=list] { order: 1; width: 100%; height: 40px }
-  .inspector { height: 32vh }
-  .line { gap: 9px }
+.log-range { display: flex; align-items: center; flex: none; font-size: 11.5px }
+.log-range > span { margin-right: auto; padding-right: 6px }
+.log-range svg { width: 14px }
+.logs .console { padding: 7px 0; min-height: 36px; overflow-anchor: none; font: 12px/1.65 var(--mono) }
+.console .blank { font: 13px Inter, sans-serif; padding: 6px }
+.log-row { position: relative; display: flex; gap: 13px; padding: 2px var(--log-pad); align-items: baseline }
+.log-row:hover { background: var(--side) }
+.log-row time, .log-row .attempt, .log-number { color: var(--mute); flex: none; font-size: 11.5px }
+.log-number { user-select: none; text-align: right; min-width: 3ch }
+.log-row .attempt { min-width: 2ch }
+.log-row b, .log-row .link { width: min(18%, 165px); flex: none; justify-content: start; text-align: left; overflow-wrap: anywhere; font-weight: 550 }
+.log-row .link { display: block }
+.log-stream { color: var(--green-ink); min-width: 6ch; font-size: 11.5px }
+.log-row code { white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; font-size: 12.5px }
+.log-row:is([data-stream=stderr],[data-stream=system]) { background: var(--red-bg) }
+.log-row:is([data-stream=stderr],[data-stream=system]) :is(.log-stream,code) { color: var(--red) }
+.log-row mark { color: var(--text); background: var(--ring); border-radius: 2px }
+.artifacts { padding: 12px var(--pad) }
+.artifacts > .search { max-width: 400px }
+.artifacts article {
+  display: flex; align-items: center; border-bottom: 1px solid var(--edge);
+  padding: 16px 0; gap: 14px; font-size: 13px;
 }
-@media (max-height: 820px) {
-  .inspector { height: 245px }
+.artifact-ref { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.artifacts article[data-current=true] .step-icon { background: var(--button); color: white }
+.artifact-ref > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px }
+.artifact-ref code { display: block; margin-top: 7px; color: var(--secondary); font-size: 12px; line-height: 1.45 }
+.artifacts .link { display: inline-flex; gap: 7px; align-items: center; text-align: left; min-height: 26px; font-weight: 540 }
+.artifacts a.link { flex: none }
+.artifacts .history-pager { padding: 0 0 12px; border-bottom: 1px solid var(--edge); gap: 6px 14px; flex-wrap: wrap }
+.artifacts .history-pager span { color: var(--secondary) }
+.artifacts .history-pager .search { margin-right: auto; max-width: 280px; flex-basis: 160px }
+
+@container inspector (max-width: 870px) {
+  .inspector .inspector-head { gap: 0; flex-wrap: wrap; padding-top: 5px; min-height: 78px }
+  .inspector [data-part=list] { width: 100%; order: 1; height: 38px; gap: 16px }
+  .inspector.collapsed .inspector-head { padding-top: 0 }
 }
-@media (max-width: 760px) {
+@container inspector (max-width: 720px) {
+  .step-logs { grid-template-columns: minmax(0, 1fr) }
+  .log-facts { display: none }
+}
+@container inspector (max-width: 500px) {
+  .inspector .step-title { gap: 6px }
+  .step-title strong { font-size: 14px }
   .step-title .elapsed { display: none }
-  .inspector { height: 34vh }
-  .inspector-head { padding-right: 10px }
-  .line { flex-wrap: wrap; gap: 0 12px; margin-bottom: 6px }
-  .line code { width: 100% }
-  .child-id { order: -1 }
-}
-@media (max-width: 450px) {
+  .inspector [data-part=list] { gap: 13px }
+  .inspector [data-part=trigger] { font-size: 12px }
+  .inspector [data-part=trigger] small { display: none }
+  .inspector .step-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px }
   .environment .image-ref { display: block }
 }
-.catalog.signal-form { padding: 14px var(--pad); border-top: 1px solid var(--edge) }
-.signal-form form { display: flex; flex-wrap: wrap; align-items: flex-end }
-.signal-form form label { flex: 1 1 170px }
+@container inspector (max-width: 370px) {
+  .inspector [data-part=list] { gap: 10px }
+  .inspector [data-part=trigger] { font-size: 11.5px; padding-inline: 0 }
+  .inspector .inspector-head { padding-inline: 12px 6px }
+}
+@container inspector (max-height: 268px) {
+  .step-context:has(.step-error) .step-command { display: none }
+}
+@container inspector (max-height: 216px) {
+  .inspector:not(.collapsed) .inspector-head { min-height: 43px }
+  .inspector-body > .step-logs { min-height: 112px }
+  .inspector [data-part=list] { height: 32px; align-self: center }
+  .inspector .step-error, .inspector .step-command { padding-block: 0 }
+  .step-output .log-tools { padding-block: 3px }
+  .step-output .logs { min-height: 72px }
+}
+@container (max-width: 720px) {
+  .log-row { gap: 8px }
+  .log-tools { padding-block: 6px; gap: 4px }
+  .log-toggle { padding: 0; width: 30px; flex: none }
+  .log-toggle span { display: none }
+  .artifacts article { flex-wrap: wrap; gap: 8px }
+  .artifact-ref { flex-basis: calc(100% - 84px) }
+  .artifacts a.link { margin-left: 41px }
+}
+@container (max-width: 510px) {
+  .log-row:has(.link,b) { flex-wrap: wrap; gap: 0 10px; padding-block: 4px }
+  .log-row b, .log-row .link { width: auto; max-width: 100% }
+  .log-row:has(.link,b) code { flex: 1 1 100% }
+  .log-number { min-width: 0 }
+  .log-tools { flex-wrap: wrap; row-gap: 0 }
+  .log-range { flex-basis: 100%; order: 1 }
+  .log-tools .search { padding-inline: 7px; gap: 4px }
+  .log-tools, .log-filters { padding-inline: 12px }
+  .log-tools .search input { font-size: 12px }
+  .artifacts .history-pager .search { max-width: none }
+}
+@container (max-width: 440px) {
+  .step-output .log-row time { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
+}
+@container inspector (max-height: 216px) and (max-width: 510px) {
+  .step-output .log-range[data-filtered=false] { order: 0; flex-basis: auto }
+  .step-output .log-range[data-filtered=false] > span { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
+  .step-output .log-row { gap: 5px; padding-inline: 10px }
+  .step-output .log-row code { font-size: 12px }
+}
+@media (pointer: coarse) {
+  .inspector-grip { inset-block-start: -10px; height: 20px }
+  .inspector .icon, .log-tools button { min-height: 34px; min-width: 34px }
+}

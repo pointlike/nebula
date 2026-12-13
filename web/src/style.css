@@ -81,7 +81,7 @@ svg { width: 17px; height: 17px; stroke-width: 1.8; flex: none }
 .missing { overflow-wrap: anywhere; color: var(--mute); padding: 24px; line-height: 1.7 }
 #app { display: flex; height: 100dvh; overflow: hidden; isolation: isolate }
 aside, main, .workspace, .inspector, .logs { display: flex; min-width: 0; flex-direction: column; min-height: 0 }
-main, .workspace, .workspace > [data-part="content"], .inspector > [data-part="content"], .console { flex: 1 }
+main, .workspace, .workspace > [data-part="content"], .console { flex: 1 }
 small { font: 550 11px Inter, sans-serif; color: var(--secondary); border-radius: 6px; padding: 2px 6px; background: var(--hover) }
 .search, .filter, select, .cancel, .clear {
   background: var(--paper); height: 35px; display: flex; align-items: center; border: 1px solid var(--edge);

@@ -8,6 +8,7 @@ import { href, key, type Catalog } from "./catalog"
 import { CopyButton, dateTime, label, runHref, Status, type Run } from "./model"
 import type { Feed } from "./history"
 import type { Me } from "./session"
+import { ownsKeyboard } from "./keyboard"
 import { Finder } from "./Finder"
 
 const workspace = [
@@ -164,8 +165,7 @@ export function Navigation(p: Props) {
     if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey || panel()) return
     const commands = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k"
     if (!commands && (e.metaKey || e.ctrlKey || e.key !== "/")) return
-    if (e.target instanceof Element && e.target.closest("input,textarea,select,form,[contenteditable],dialog,[popover],[role=dialog],[role=menu],[role=listbox],[role=combobox],[role=textbox]")) return
-    if (document.querySelector("dialog[open],[aria-modal=true]:not([hidden]),[role=menu]:not([hidden]),[role=dialog]:not([hidden]),:is(:popover-open)")) return
+    if (ownsKeyboard(e)) return
     e.preventDefault()
     show(commands ? "commands" : "runs")
   }

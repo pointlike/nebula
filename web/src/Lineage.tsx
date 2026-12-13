@@ -51,6 +51,14 @@ export function createLineage(id: string) {
   const owned = () => !!parent() || total() > 0
   const visible = () => owned() || !!page.related?.length
   const refresh = () => load(cursors)
+  function clear() {
+    pending?.abort()
+    cursors = []
+    setIndex(0)
+    setLoading(false)
+    setError(false)
+    setPage(reconcile({}))
+  }
 
   // Child completions need not advance the parent's journal. Poll only while
   // there is outstanding work and never overlap an in-flight page request.
@@ -60,7 +68,7 @@ export function createLineage(id: string) {
     return () => clearInterval(timer)
   })
   return {
-    page, parent, total, visible, refresh, loading, error,
+    page, parent, total, visible, refresh, clear, loading, error,
     relatedOnly: () => !owned() && !!page.related?.length,
     index,
     previous: () => load(cursors.slice(0, -1)),
