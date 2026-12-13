@@ -217,6 +217,7 @@ func (c *coordinator) accessRoutes(mux *http.ServeMux, admin bool) {
 		catalogResponse(w, 200, c.agentViews(principal(r)), nil)
 	})
 	mux.HandleFunc("GET /api/run-artifact", c.runArtifact)
+	mux.HandleFunc("GET /api/explain", c.explain)
 	if !admin {
 		return
 	}
@@ -318,47 +319,46 @@ func (c *coordinator) agentViews(u access.Principal) []agentView {
 	return out
 }
 
-// An explanation for one visible run need not disclose cluster-wide load,
-// other projects' queues or an inaccessible agent's identity.
+// Both roles have the same run-only API. The restricted /api/cluster?run=
+// route also comes here for older clients.
 func (c *coordinator) explain(w http.ResponseWriter, r *http.Request) {
 	u := principal(r)
 	id := r.URL.Query().Get("run")
-	if id == "" || !c.canRunAction(r.Context(), u, id, "view") {
+	if id == "" || len(id) > 256 || !c.canRunAction(r.Context(), u, id, "view") {
 		http.NotFound(w, r)
 		return
 	}
-	snap := c.scheduler.Inspect(id, 100)
-	type explanation struct {
-		Invocation int    `json:"invocation"`
-		State      string `json:"state"`
-		Reason     string `json:"reason,omitempty"`
-		Agent      string `json:"agent,omitempty"`
+	// Ready is journaled before enqueue. Read live work first, then join
+	// invocation names by ID. A terminal record wins over a stale offer.
+	c.mu.Lock()
+	var live string
+	if run := c.live[id]; run != nil {
+		live = run.Status
 	}
-	work := []explanation{}
-	for _, batch := range [][]scheduler.Work{snap.Waiting, snap.Active} {
-		for _, t := range batch {
-			if t.Run != id {
-				continue
-			}
-			agent := t.Agent
-			if !u.Agent(u.Name, "view", agent, c.agentPool(agent)) {
-				agent = ""
-			}
-			reason := t.Reason
-			if strings.HasPrefix(reason, "collecting capacity on ") {
-				reason = "collecting capacity"
-			}
-			work = append(work, explanation{t.Invocation, t.State, reason, agent})
+	c.mu.Unlock()
+	var snap scheduler.Snapshot
+	if live == "running" {
+		snap = c.scheduler.Inspect(id, explainLimit)
+	}
+	d, err := (runs.Service{Store: c.store}).Inspect(r.Context(), id, false)
+	if errors.Is(err, runs.ErrNotFound) {
+		if live == "" {
+			http.NotFound(w, r)
+			return
 		}
+		d.Status = live // accepted, possibly queued behind a run group
+	} else if err != nil {
+		http.Error(w, "run history unavailable", http.StatusServiceUnavailable)
+		return
+	} else if d.Status == "interrupted" && live != "" {
+		d.Status = live // an expired heartbeat is only a display hint
 	}
-	reason := ""
-	if len(work) == 0 {
-		d, err := (runs.Service{Store: c.store}).Inspect(r.Context(), id, false)
-		if err == nil && d.Failure != nil && d.Failure.Kind == "agent_access" {
-			reason = scheduler.ErrAccess.Error()
-		}
+	report := c.explainRun(u, id, d, snap)
+	if !u.Valid() {
+		http.NotFound(w, r)
+		return
 	}
-	catalogResponse(w, 200, map[string]any{"run": id, "work": work, "reason": reason}, nil)
+	catalogResponse(w, 200, report, nil)
 }
 
 // Only successful outputs of actual tree producers confer download access.

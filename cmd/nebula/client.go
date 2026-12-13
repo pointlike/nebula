@@ -231,15 +231,28 @@ func control(ctx context.Context, args []string, out, logs io.Writer) error {
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	f.SetOutput(logs)
 	server := f.String("server", defaultServer(), "coordinator URL")
-	if err := f.Parse(args[1:]); err != nil {
-		return err
-	}
-	if args[0] == "cluster" || args[0] == "explain" {
-		if args[0] == "explain" && f.NArg() != 1 {
-			return errors.New("usage: nebula explain RUN")
+	var path string
+	if args[0] == "explain" {
+		asJSON := f.Bool("json", false, "write compact JSON")
+		pos, err := parseArgs(f, args[1:])
+		if err != nil {
+			return err
 		}
+		if len(pos) != 1 || pos[0] == "" {
+			return errors.New("usage: nebula explain RUN [--json] [--server URL]")
+		}
+		path = "/api/explain?run=" + url.QueryEscape(pos[0])
+		if *asJSON {
+			return client(ctx, *server, path, nil, out)
+		}
+	} else if err := f.Parse(args[1:]); err != nil {
+		return err
+	} else if args[0] == "cluster" {
+		path = "/api/cluster?run=" + url.QueryEscape(f.Arg(0))
+	}
+	if path != "" {
 		var buf bytes.Buffer
-		if err := client(ctx, *server, "/api/cluster?run="+url.QueryEscape(f.Arg(0)), nil, &buf); err != nil {
+		if err := client(ctx, *server, path, nil, &buf); err != nil {
 			return err
 		}
 		var snapshot json.RawMessage
