@@ -15,6 +15,17 @@ run the same [recipe](recipe.ts):
    effective config flags, x86 boot signatures and different image bytes.
    This checks the build products; it does not boot a VM.
 
+To check the orchestration without downloading Linux or running Make:
+
+```sh
+nebula dev examples/linux.ts --fixtures examples/linux/fixtures.json --once
+```
+
+The [fixture](fixtures.json) supplies both snapshots in order, all workspace
+commands by handler, and the final check by name. To try a failure, add
+`"bzImage-printk": { "error": "compiler failed" }` to `steps`. This tests
+the control flow; only a real build checks the kernel images.
+
 Use an x86-64 Linux worker with the standard kernel build tools on `PATH`:
 GNU Make, GCC, binutils, bash, bc, bison, flex, Perl, libelf and OpenSSL
 development files, GNU tar, xz, gzip, coreutils, grep, sed, awk and diffutils.

@@ -11,6 +11,18 @@ shop=examples/workflows/shop
 node --test examples/workflows.test.ts
 ```
 
+## Try a release without publishing
+
+```sh
+nebula dev examples/release.ts --fixtures examples/workflows/release.json
+```
+
+The [scenario](release.json) supplies an approved review. Change `"approve"`
+to `"reject"` and save. The publish call disappears. Replace the review
+reply with `{ "missing": true }` to stop there, then type `advance 10m`
+to expire the review. The [Node test](../workflows.test.ts) shares the step
+replies and delivers the approval after two virtual minutes.
+
 ## Local
 
 [CI](../ci.ts) reads the package → dependencies map at run time, snapshots

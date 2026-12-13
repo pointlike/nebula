@@ -1,0 +1,10 @@
+{
+  "steps": {
+    "snapshot": [
+      { "output": { "kind": "tree", "digest": "linux-6.18-source", "size": 1 } },
+      { "output": { "kind": "tree", "digest": "two-images", "size": 2 } }
+    ],
+    "workspace.exec": { "output": null },
+    "verify-images": { "output": null }
+  }
+}

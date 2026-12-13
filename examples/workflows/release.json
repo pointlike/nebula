@@ -1,0 +1,10 @@
+{
+  "steps": {
+    "snapshot": { "output": { "kind": "tree", "digest": "source", "size": 10 } },
+    "package": { "output": { "kind": "tree", "digest": "sha256:abc", "size": 10 } },
+    "smoke-test": { "output": null },
+    "log": { "output": null },
+    "publish": { "output": { "kind": "tree", "digest": "publication", "size": 10 } }
+  },
+  "signals": { "release.reviewed": { "output": "approve" } }
+}

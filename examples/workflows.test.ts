@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import { exec, snapshot, type Artifact } from "@nebula/sdk/build"
 import { log, readText, sha256 } from "@nebula/sdk/steps"
-import { assertCalls, assertChildRuns, mock, mockChild, mockSequence, simulate, simulateEvent } from "@nebula/sdk/testing"
+import { assertCalls, assertChildRuns, fixtureMocks, mock, mockChild, mockSequence, simulate, simulateEvent } from "@nebula/sdk/testing"
 import ci, { checkPackage } from "./ci.ts"
 import events, { acknowledged } from "./events.ts"
 import partitions from "./partitions.ts"
@@ -99,9 +99,10 @@ const approve = { signal: reviewed, key: "stable", data: "approve" }
 const fixtures = [mock(snapshot, source), mock(log, undefined)]
 
 test("release smoke-tests the exact package it later publishes, only after approval", async () => {
+  const scenario = JSON.parse(readFileSync(new URL("./workflows/release.json", import.meta.url), "utf8"))
   const result = await simulate(release(), {
-    overrides: [...fixtures, mockSequence(exec, candidate, undefined, published)],
-    signals: [{ ...approve, after: "2m" }],
+    overrides: fixtureMocks(scenario),
+    signals: [{ signal: reviewed, key: "stable", data: scenario.signals[reviewed.signalName].output, after: "2m" }],
   })
   assert.equal(result.status, "passed")
   assert.deepEqual(result.output, { channel: "stable", outcome: "published", artifact: published })
