@@ -210,6 +210,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		flags.IntVar(&after, "after", 0, "continue --tree after this child invocation at the selected run")
 	}
 	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: GOMAXPROCS, minimum 2)")
+	progress := flags.Bool("progress", false, "show standalone step progress on stderr")
 	previews := flags.Bool("previews", false, "store small step inputs and outputs for the dashboard")
 	input := inputFlag(flags)
 	moduleRoot := flags.String("module-root", "", "root for local pipeline imports (default: pipeline directory)")
@@ -240,6 +241,9 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	}
 	if *jobs < 0 {
 		return fmt.Errorf("--jobs must be positive or zero for automatic sizing")
+	}
+	if *progress && (*remote || inspect) {
+		return errors.New("--progress requires a standalone run or resume")
 	}
 	if *remote {
 		if args[0] != "run" || *db != "" || host.file != "" || host.allowExec || host.source != "" || host.artifacts != "" || host.noCache ||
@@ -317,6 +321,9 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 				fmt.Fprintln(logs, "monitor:", err)
 			}
 		}()
+	}
+	if *progress {
+		enableProgress(&execution, logs)
 	}
 	var result json.RawMessage
 	if service.Store != nil {

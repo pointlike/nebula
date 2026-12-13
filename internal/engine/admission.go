@@ -372,7 +372,7 @@ func (s *execution) authorize(ctx context.Context, batch []proposal) error {
 			s.committed[id] = p.Committed
 		}
 		p.lease.Authorized()
-		w.ready = append(w.ready, job{Command: s.pending[id], handler: p.Start, release: p.release, lease: p.lease})
+		w.ready = append(w.ready, job{Command: s.pending[id], name: n.Name, handler: p.Start, release: p.release, lease: p.lease})
 		delete(s.pending, id)
 	}
 	w.start(len(batch))

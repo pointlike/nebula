@@ -390,7 +390,8 @@ func (s *execution) checkPoll(ctx context.Context, err error) error {
 func (s *execution) live(ctx context.Context, commands []Command) ([]Result, error) {
 	if s.run.Scheduler == nil && len(commands) == 1 && s.trace.pending == 1 && !s.trace.hasWaits() {
 		cmd := commands[0]
-		result := s.run.work(ctx, cmd, s.run.handler(&s.trace.Nodes[cmd.ID-1]))
+		n := &s.trace.Nodes[cmd.ID-1]
+		result := s.run.work(ctx, cmd, n.Name, s.run.handler(n))
 		if ctx.Err() != nil {
 			return nil, s.cancel(ctx, []Result{result})
 		}

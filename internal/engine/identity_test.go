@@ -24,7 +24,7 @@ func TestIdempotencyKey(t *testing.T) {
 	var logs bytes.Buffer
 	r := Run{ID: run}
 	for _, attempt := range []int{1, 2} {
-		r.work(ctx, Command{ID: 127, attempt: attempt}, func(ctx context.Context, _ json.RawMessage) (Result, error) {
+		r.work(ctx, Command{ID: 127, attempt: attempt}, "log", func(ctx context.Context, _ json.RawMessage) (Result, error) {
 			if got := IdempotencyKey(ctx); got != want {
 				t.Fatalf("attempt %d: unexpected key %q", attempt, got)
 			}

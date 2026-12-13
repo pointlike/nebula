@@ -162,6 +162,9 @@ type Run struct {
 	active      scopes
 	Parallelism int
 	Observe     func(Observation)
+	// OnAttempt is inherited by standalone children, unlike the run-local
+	// log recorder. Workers call it concurrently and report their own outcome.
+	OnAttempt func(name string, attempt int) func(status string)
 	// Verify checks recorded results that reference external state before replay.
 	Verify func(context.Context, string, json.RawMessage) error
 	// VerifyChild checks returned references by child ID, never by handler name.
@@ -422,7 +425,7 @@ func notStarted(id ID, err error) Result {
 	return Result{Invocation: id, Error: err.Error(), Failure: classify(err)}
 }
 
-func (r *Run) work(ctx context.Context, cmd Command, handler Handler) Result {
+func (r *Run) work(ctx context.Context, cmd Command, name string, handler Handler) Result {
 	if err := ctx.Err(); err != nil {
 		return notStarted(cmd.ID, err)
 	}
@@ -433,6 +436,10 @@ func (r *Run) work(ctx context.Context, cmd Command, handler Handler) Result {
 	}
 	if r.Observe != nil {
 		r.Observe(Observation{Attempt: attempt, ID: cmd.ID, At: timing.StartedAt, Status: "running"})
+	}
+	var finish func(string)
+	if r.OnAttempt != nil {
+		finish = r.OnAttempt(name, attempt)
 	}
 	// Named handlers need a stable invocation identity even without a
 	// progress recorder. Leave anonymous, unobserved calls allocation-free.
@@ -460,6 +467,13 @@ func (r *Run) work(ctx context.Context, cmd Command, handler Handler) Result {
 			status = "failed"
 		}
 		r.Observe(Observation{Attempt: attempt, ID: cmd.ID, At: timing.EndedAt, Status: status})
+	}
+	if finish != nil {
+		status := result.status()
+		if status == "passed" && result.Cache != nil && result.Cache.Status == "hit" {
+			status = "cached"
+		}
+		finish(status)
 	}
 	return result
 }

@@ -11,11 +11,12 @@ import (
 )
 
 // Workers share one FIFO across dispatches. They can keep claiming work while
-// the owner is writing history or running orchestration. Bind the handler on
-// submission so workers never read the owner's evolving trace.
+// the owner is writing history or running orchestration. Bind the step name
+// and handler on submission so workers never read the owner's evolving trace.
 type job struct {
 	lease *scheduler.Lease
 	Command
+	name    string
 	handler Handler
 	release func()
 }
@@ -53,7 +54,8 @@ func (w *workers) submit(commands []Command, nodes []Node) {
 	w.ready = slices.Grow(w.ready, len(commands))
 	w.done = slices.Grow(w.done, len(commands))
 	for _, cmd := range commands {
-		w.ready = append(w.ready, job{Command: cmd, handler: w.run.handler(&nodes[cmd.ID-1])})
+		n := &nodes[cmd.ID-1]
+		w.ready = append(w.ready, job{Command: cmd, name: n.Name, handler: w.run.handler(n)})
 	}
 	w.start(len(commands))
 }
@@ -78,7 +80,7 @@ func (w *workers) worker() {
 		if j.lease != nil {
 			ctx, stop = j.lease.Running(ctx)
 		}
-		result := w.run.work(ctx, j.Command, j.handler)
+		result := w.run.work(ctx, j.Command, j.name, j.handler)
 		if stop != nil {
 			// Cancellation alone is not proof of termination. In particular
 			// a lost remote connection returns indeterminate, never preempted.
