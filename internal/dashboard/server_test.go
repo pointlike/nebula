@@ -46,6 +46,7 @@ func TestHistoryWindow(t *testing.T) {
 			}
 		}
 	}
+	get("me", http.StatusNoContent, nil)
 	for _, path := range []string{"runs?limit=0", "runs?before=1", "run?id=build&limit=1&offset=-1", "run?id=build&limit=99999"} {
 		get(path, 400, nil)
 	}

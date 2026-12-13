@@ -46,6 +46,13 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 	}
 	files, _ := fs.Sub(assets, "dist")
 	mux.Handle("/", http.FileServerFS(files))
+	if catalogVersion == nil {
+		// The embedded app probes for a session before opening any streams.
+		// Standalone has no identity; the coordinator owns its own /api/me.
+		mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := pageQuery(w, r)
 		if !ok {
