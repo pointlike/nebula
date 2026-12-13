@@ -85,6 +85,10 @@ func Capture(ctx context.Context, store insights.Store, q insights.Query, fleet 
 		p := policies[m.id]
 		r := &w.Runs[i]
 		r.Policy, r.Parallelism, r.Scope = p.Policy, p.Parallelism, p.Scope
+		if p.Scope != nil && p.Scope.BindingUses != nil {
+			// Replay placement, never a principal's live authorization filter.
+			r.Scope = &scheduler.Scope{Agents: p.Scope.Agents}
+		}
 		r.AtUs, r.Pipeline = m.arrival-q.From, m.pipeline
 		if m.project != "" {
 			r.Pipeline = m.project + "/" + m.pipeline

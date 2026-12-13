@@ -18,7 +18,7 @@ func initialFleet(w *Workload) FleetChange {
 func fleetItems(c FleetChange) int {
 	n := 1 + len(c.Agents) + len(c.Config.Queues) + len(c.Drained) + len(c.Paused)
 	for _, a := range c.Agents {
-		n += len(a.Labels) + len(a.Handlers)
+		n += len(a.Labels) + len(a.Handlers) + len(a.Bindings)
 	}
 	return n
 }

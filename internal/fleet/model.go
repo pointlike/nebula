@@ -70,12 +70,9 @@ func (s Selector) Targets(agents []Agent) ([]Agent, error) {
 // Select intersects filters. An explicit identity list is an exact request:
 // fail instead of silently operating on a subset when the fleet changes.
 func (s Selector) Select(agents []Agent) ([]Agent, error) {
-	ids := make(map[string]bool, len(s.IDs))
-	for _, id := range s.IDs {
-		if id == "" || ids[id] {
-			return nil, fmt.Errorf("empty or duplicate agent ID %q", id)
-		}
-		ids[id] = true
+	ids, err := selectedIDs(s.IDs)
+	if err != nil {
+		return nil, err
 	}
 	for _, label := range s.Labels {
 		if label == "" {
@@ -99,6 +96,17 @@ func (s Selector) Select(agents []Agent) ([]Agent, error) {
 		}
 	}
 	return out, nil
+}
+
+func selectedIDs(ids []string) (map[string]bool, error) {
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || selected[id] {
+			return nil, fmt.Errorf("empty or duplicate agent ID %q", id)
+		}
+		selected[id] = true
+	}
+	return selected, nil
 }
 
 type Action struct {

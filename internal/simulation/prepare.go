@@ -66,7 +66,7 @@ func runItems(r *Run) int {
 		}
 		n += attempts + max(0, len(step.After)-1)
 		if step.Options != nil {
-			n += len(step.Options.Requires.Labels)
+			n += len(step.Options.Requires.Labels) + len(step.Options.Bindings)
 		}
 	}
 	return n

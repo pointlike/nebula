@@ -18,7 +18,7 @@ type fleetReplay struct {
 
 // Replay the same graphs, admissions, queue policy and pauses each time.
 // Historical topology must neither supply stale capacity nor restore lost
-// agents or handlers partway through the window.
+// agents or capabilities partway through the window.
 func prepareReplay(ctx context.Context, agents []Agent, history *simulation.Workload, trials int) (*fleetReplay, []string, error) {
 	var warnings []string
 	if history != nil {
@@ -104,7 +104,8 @@ func (p *Plan) project(ctx context.Context, agents []Agent, history *simulation.
 func fitsStudy(w *simulation.Workload, limit int) bool {
 	left := limit - len(w.Runs) - len(w.Agents) - len(w.Config.Queues) - len(w.Paused)
 	for i := range w.Agents {
-		left -= len(w.Agents[i].Handlers) + len(w.Agents[i].Labels)
+		a := &w.Agents[i]
+		left -= len(a.Handlers) + len(a.Labels) + len(a.Bindings)
 	}
 	for i := range w.Runs {
 		r := &w.Runs[i]
@@ -123,7 +124,7 @@ func fitsStudy(w *simulation.Workload, limit int) bool {
 			}
 			left -= len(step.After) + attempts
 			if step.Options != nil {
-				left -= len(step.Options.Requires.Labels)
+				left -= len(step.Options.Requires.Labels) + len(step.Options.Bindings)
 			}
 			if left < 0 {
 				return false

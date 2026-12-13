@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"nebula/internal/binding"
 	"nebula/internal/scheduler"
 )
 
@@ -95,6 +96,9 @@ func validateFleet(agents []scheduler.Agent, cfg scheduler.Config) error {
 		if a.ID == "" || len(a.ID) > 1024 || len(a.Pool) > 1024 || ids[a.ID] || a.MaxConcurrent < 0 || a.MaxConcurrent > 1000000 ||
 			(a.Capacity.CPUMillis == 0 && a.MaxConcurrent == 0) {
 			return fmt.Errorf("agent %q needs a unique ID and positive CPU capacity or concurrency", a.ID)
+		}
+		if err := binding.ValidateCapabilities(a.Bindings); err != nil {
+			return err
 		}
 		ids[a.ID] = true
 	}

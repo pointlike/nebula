@@ -194,7 +194,8 @@ func (s *simulator) resume(r *simRun, id int, status string) error {
 // dynamic flow a completion also establishes a control dependency: no issued
 // step could be ready before the turn that created it.
 func (s *simulator) issue(r *simRun, steps []Step, parent int) error {
-	if len(steps) > s.opt.itemLimit()-s.issued {
+	limit := s.opt.itemLimit()
+	if len(steps) > limit-s.issued {
 		return errors.New("simulation step limit exceeded")
 	}
 	s.issued += len(steps)
@@ -209,6 +210,13 @@ func (s *simulator) issue(r *simRun, steps []Step, parent int) error {
 			}
 		}
 		spec := &steps[i]
+		// Live flows can issue dependencies that were absent at preparation.
+		if spec.Options != nil {
+			s.issued += len(spec.Options.Bindings)
+			if s.issued > limit {
+				return errExpansion
+			}
+		}
 		if spec.DelayUs < 0 || spec.DelayUs > maxWindowUs || !validTiming(spec.DurationUs, spec.TransferUs) || !spec.Retry.Valid() {
 			return fmt.Errorf("invalid timing or retry for step %q", spec.Name)
 		}

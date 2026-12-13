@@ -228,6 +228,9 @@ func (c providers) add(a *Agent) {
 	for _, label := range a.Labels {
 		c[capability{"label", label}]++
 	}
+	for _, b := range a.Bindings {
+		c[capability{"binding", b.Name}]++
+	}
 	if a.Pool != "" {
 		c[capability{"pool", a.Pool}]++
 	}

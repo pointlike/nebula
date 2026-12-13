@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"nebula/internal/extension"
+	"nebula/internal/scheduler"
 	"nebula/internal/simulation"
 )
 
@@ -46,8 +47,14 @@ func InspectExtension(ctx context.Context, expected []extension.Descriptor, agen
 		return ExtensionImpact{}, err
 	}
 	if history != nil && len(history.Runs) != 0 {
-		if err := impact.usage(ctx, bundle.handlers, history.Runs); err != nil {
+		impact.Pipelines, err = pipelineUsers(ctx, history.Runs, func(step *simulation.Step) bool {
+			return bundle.handlers[cmp.Or(step.Handler, step.Name)] != nil
+		})
+		if err != nil {
 			return ExtensionImpact{}, err
+		}
+		if len(impact.Pipelines) == 0 {
+			impact.Warnings = append(impact.Warnings, "No uses observed in this window; other runs may still depend on these handlers.")
 		}
 	}
 	r, warnings, err := prepareReplay(ctx, agents, history, 1)
@@ -55,54 +62,31 @@ func InspectExtension(ctx context.Context, expected []extension.Descriptor, agen
 	if err != nil {
 		return ExtensionImpact{}, err
 	}
-	if r != nil {
-		if err := impact.project(ctx, r, bundle.handlers, removed); err != nil {
-			return ExtensionImpact{}, err
-		}
+	if r == nil {
+		return impact, ctx.Err()
 	}
-	return impact, ctx.Err()
-}
-
-func (impact *ExtensionImpact) project(ctx context.Context, r *fleetReplay, handlers map[string]*ExtensionInfo, removed map[string]bool) error {
 	impact.Baseline = new(r.baseline)
-	if len(removed) == 0 {
-		impact.Projected = new(r.baseline)
-	} else {
+	if len(removed) > 0 {
 		impact.Warnings = append(impact.Warnings, "Replay starts empty and removes every handler in the bundle on the selected providers for the entire window.")
-		trial := *r.prepared
-		trial.Agents = slices.Clone(trial.Agents)
-		for i := range trial.Agents {
-			a := &trial.Agents[i]
-			if removed[a.ID] {
-				a.Handlers = slices.DeleteFunc(slices.Clone(a.Handlers), func(name string) bool { return handlers[name] != nil })
-			}
-		}
-		result, err := simulation.Simulate(ctx, &trial, r.opt)
-		if err != nil {
-			return fmt.Errorf("extension projection: %w", err)
-		}
-		impact.Projected = new(result.Metrics)
-		for _, name := range stalled(result) {
-			if _, existing := slices.BinarySearch(r.stalled, name); !existing {
-				impact.Stalled = append(impact.Stalled, name)
-			}
-		}
+	}
+	impact.Projected, impact.Stalled, err = r.projectRemoval(ctx, removed, func(a *scheduler.Agent) {
+		a.Handlers = slices.DeleteFunc(slices.Clone(a.Handlers), func(name string) bool { return bundle.handlers[name] != nil })
+	})
+	if err != nil {
+		return ExtensionImpact{}, fmt.Errorf("extension projection: %w", err)
 	}
 	if impact.Baseline.Unfinished > 0 || impact.Projected.Unfinished > 0 {
 		impact.Warnings = append(impact.Warnings, "Duration percentiles exclude unfinished runs.")
 	}
-	return nil
+	return impact, ctx.Err()
 }
 
 // An agent may have only a subset of the bundle enabled. Losing any of
 // those handlers is a change, even if the requested one is disabled there.
 func (impact *ExtensionImpact) selectProviders(available map[string]bool, ids []string) (map[string]bool, error) {
-	selected := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if id == "" || selected[id] {
-			return nil, fmt.Errorf("empty or duplicate agent ID %q", id)
-		}
-		selected[id] = true
+	selected, err := selectedIDs(ids)
+	if err != nil {
+		return nil, err
 	}
 
 	if impact.Expected == nil {
@@ -138,33 +122,4 @@ func (impact *ExtensionImpact) selectProviders(available map[string]bool, ids []
 		impact.Warnings = append(impact.Warnings, "Removal leaves no available provider of this bundle.")
 	}
 	return removed, nil
-}
-
-func (impact *ExtensionImpact) usage(ctx context.Context, bundle map[string]*ExtensionInfo, runs []simulation.Run) error {
-	seen := make(map[string]bool)
-	for i := range runs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		run := &runs[i]
-		if seen[run.Pipeline] {
-			continue
-		}
-		for j := range run.Steps {
-			if j%1024 == 0 && ctx.Err() != nil {
-				return ctx.Err()
-			}
-			step := &run.Steps[j]
-			if !step.Wait && bundle[cmp.Or(step.Handler, step.Name)] != nil {
-				seen[run.Pipeline] = true
-				impact.Pipelines = append(impact.Pipelines, run.Pipeline)
-				break
-			}
-		}
-	}
-	slices.Sort(impact.Pipelines)
-	if len(impact.Pipelines) == 0 {
-		impact.Warnings = append(impact.Warnings, "No uses observed in this window; other runs may still depend on these handlers.")
-	}
-	return nil
 }
