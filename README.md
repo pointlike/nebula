@@ -248,8 +248,16 @@ process grants.
 The coordinator opens on **Overview**. Use **Active** to find work in
 progress or **Issues** to find failed and interrupted runs among the
 latest 50 you can see. Administrators also get a fleet summary with
-links to the cluster and system metrics. Press `Ctrl+K` (`⌘K` on Mac)
+links to the agents and system metrics. Press `Ctrl+K` (`⌘K` on Mac)
 to jump to a page, pipeline or recent run.
+
+The sidebar groups pages by purpose. **Workspace** contains pipelines,
+runs, insights and simulations. **Automation** contains triggers and sources.
+**Infrastructure** covers agents, queues and storage. **Administration**
+contains account management, permissions, secrets and resources, the audit
+log and coordinator settings. Expand a group to see the pages available
+to you. The browser remembers collapsed groups and opens the relevant
+group when you follow a link.
 
 ### Register a local project
 
@@ -354,11 +362,59 @@ For unregistered one-offs, `nebula run pipeline.ts` still needs no service.
 
 ## Users, teams and execution access
 
-Standalone `nebula run` needs no setup. A loopback-only coordinator without
-`NEBULA_TOKEN` trusts local clients. Set a private, random `NEBULA_TOKEN`
-on the coordinator to enable sign-in and use it as the bootstrap admin's
-bearer token on the CLI. Keep this value for recovery. A coordinator with
-managed accounts refuses to reopen anonymously.
+Standalone `nebula run` and `nebula ui` need no account. A fresh loopback
+coordinator without `NEBULA_TOKEN` starts in **Trusted local mode**. Anyone
+who can reach it has administrator access. Choose **Keep local** to dismiss
+the prompt, or set up accounts when you're ready.
+
+### Enable sign-in
+
+1. Choose **Enable sign-in** on **Overview**, in the sidebar profile menu
+   or under **Administration → Settings**.
+2. Choose a username and password for the first administrator. Review the
+   changes, confirm and select **Create admin and enable sign-in**.
+3. Sign in to the CLI with `nebula login http://127.0.0.1:7331 --user NAME`
+   and the password on stdin. Give scripts their own tokens. Triggers
+   without a service account now need an explicit machine grant, such as
+   `nebula grant system:automation use pool:general`.
+
+The wizard signs you in immediately. This database keeps requiring sign-in
+after a restart, even on loopback without a token. Keep at least one enabled
+user with a local password and the `admin` role, directly or through a team.
+
+If you start with a private `NEBULA_TOKEN`, the first visit opens setup
+and requires that token to create the administrator. Setup closes as soon
+as any user or service account exists. Keep the token for subsequent starts
+and CLI administration. Remote coordinators also require `--tls-cert` and
+`--tls-key`. OpenID Connect requires `NEBULA_TOKEN` even on loopback.
+
+**Recovery:** Start the coordinator against the same database with a private
+`NEBULA_TOKEN`. Set that value in the administration terminal, point
+`NEBULA_SERVER` at the coordinator and run
+`nebula user password NAME < new-password-file`. Unset the token in the
+terminal before testing the new login.
+
+### Manage your account
+
+Click your name at the bottom of the sidebar. **My profile** shows your
+teams, effective grants and pipeline access. **Sessions** lets you revoke
+one browser at a time. **API tokens** lists personal tokens and CLI logins.
+Copy a new token before selecting **Done**; its secret appears only once.
+**Change password** requires the current local password and signs you out
+everywhere, revoking all your tokens too. **Sign out** ends just this
+browser session.
+
+### Administer accounts
+
+In **Administration → Users**, choose **Create user**. Select a local
+password or supply the exact OpenID Connect issuer and subject. An optional
+initial role and scope are saved with the account. Open a user to see
+direct and inherited grants, manage teams and credentials, reset a password
+or disable access. **Service accounts** use tokens instead of passwords.
+
+Use **Permissions → Permission matrix** to compare roles. For example,
+give a team `runner` on a project and `use` on an eligible pool to let
+members launch its pipelines. The equivalent CLI workflow is:
 
 ```sh
 # Administration terminal, NEBULA_TOKEN set. Read passwords from stdin.
@@ -380,14 +436,13 @@ nebula launch backend/tests
 nebula logout
 ```
 
-In the browser, sign in with the account name and password. **Access** shows
-the current account's grants and teams. Administrators can inspect and edit
-access, manage credentials and search audit activity. `nebula access list`
-and `nebula audit --q alice` expose the same records. The audit log has its
-own `auditRetentionDays` setting (default 90, range 1–3650).
+Search **Administration → Audit log** for account and permission changes.
+`nebula access list` and `nebula audit --q alice` expose access and audit
+records on the CLI. The audit log has its own `auditRetentionDays` setting
+(default 90, range 1–3650).
 
 **Catalog grants** are additive through team membership and inherited from
-`'*'` to project to `project/pipeline`. New accounts have no grants.
+`'*'` to project to `project/pipeline`. New accounts have no grants by default.
 
 | Role | Grants |
 |---|---|
@@ -442,7 +497,7 @@ execution identity's rights, never expand them. A step's `requires.pool`,
 labels, resources and environment further narrow placement. Queues and
 labels confer no privileges. An explicitly forbidden pool fails immediately;
 an eligible but busy or offline worker waits within the run timeout.
-Administrators can use **Access → Grants → Check effective access** or
+Administrators can use **Administration → Permissions → Check effective access** or
 `nebula access check ACCOUNT PROJECT/PIPELINE` to see the account's teams,
 actions, execution identity and permitted machines for the current revision.
 `nebula explain RUN` returns JSON with reasons, codes and next steps for
@@ -1516,8 +1571,9 @@ Resource requests account for capacity; they do not sandbox a command.
 
 ### Inspect and control scheduling
 
-The **Cluster** tab shows agents, queue pressure, active runs and the reasons
-each agent is blocked. Run history records placement and physical attempts.
+Under **Infrastructure**, use **Agents** for fleet health and maintenance
+and **Queues** for admission, active runs and placement decisions.
+Run history records placement and physical attempts.
 The CLI exposes the same controls:
 
 ```sh
@@ -1553,7 +1609,7 @@ timeouts. Lost live workspaces still require a new run.
 
 ### Take an agent out of service
 
-Use **Cluster → Agents** or the CLI as a coordinator administrator. Set
+Use **Infrastructure → Agents** or the CLI as a coordinator administrator. Set
 `NEBULA_SERVER` or pass `--server URL`. A scoped operator with agent
 management rights can also `drain` or `undrain` a single agent.
 
@@ -1735,7 +1791,7 @@ nebula cluster
   effects still follow the step's [recovery policy](#recover-an-interrupted-step);
   mutable workspaces cannot move between sessions. Check the original ID
   after a disconnect. External effects still need idempotency.
-- **Operations.** Open **Cluster → Infrastructure** for the current leader,
+- **Operations.** Open **Infrastructure → Agents** for the current leader,
   epoch, recent replicas, recovery, storage traffic and failovers. Use
   [offline maintenance](deploy/README.md#offline-verification-and-cleanup)
   for shared objects. Preserving acknowledged commits across database
@@ -2264,7 +2320,7 @@ or unverifiable outcome. A refusal does not count as another attempt.
 
 The System view flags work with no eligible agent, ready work or pending
 deliveries older than five minutes, and uncertain outcomes or telemetry
-drops recorded since startup. Open **Cluster** for individual placement
+drops recorded since startup. Open **Infrastructure → Queues** for placement
 decisions and live process samples. CPU and memory reservations are scheduling
 requests; sampled and final usage measure consumption.
 

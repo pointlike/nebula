@@ -649,8 +649,14 @@ on loopback. Go embeds the application, lazy-loaded pages, icons and
 font. `GET /api/me` returns 204 for standalone history, which opens on
 the newest run. A coordinator supplies an identity or requires sign-in.
 Its overview uses the authorized history and catalog; administrators
-also see a fleet snapshot. Navigation and command search share the same
-page list. The server checks each request independently.
+also see a fleet snapshot. The sidebar, account menu, command search and
+deep links use the same [permission-filtered routes](web/src/Navigation.tsx).
+Personal credentials come from `GET /api/tokens`. Administration pages
+load the directory on demand with `GET /api/access` and reuse one snapshot
+as the administrator moves between directory views.
+The [directory controls](web/src/AdminUI.tsx) page that snapshot locally
+and bound the number of mounted rows and suggestions. The server checks
+each request independently.
 
 The [history stream](web/src/history.tsx) starts with up to 50 summaries and
 sends deltas until the window changes. SQLite's connection-local
@@ -828,17 +834,36 @@ matching execution profile and unchanged prefix. Unknown effects remain fenced.
 
 Standalone execution and local history inspection rely on OS file access.
 The [coordinator](cmd/nebula/server.go) adds an authenticated boundary around
-the same engine. Loopback can run unmanaged. With `NEBULA_TOKEN`, the public
-shell presents sign-in; API requests resolve to a named account, bootstrap
-administrator or optional shared runner. Agent, webhook and source endpoints
-each have their own credentials. Restricted accounts have an explicit route
+the same engine. A fresh loopback coordinator can trust local clients.
+With `NEBULA_TOKEN` or persistent local sign-in, API requests resolve to a
+named account, bootstrap administrator or optional shared runner.
+Agent, webhook and source endpoints each have their own credentials.
+Restricted accounts have an explicit route
 set; instance-wide diagnostics, trigger administration, project configuration
 and arbitrary submissions belong to administrators.
 
+[`POST /auth/setup`](cmd/nebula/access_http.go) requires the configured
+administrator token, or both a loopback connection and a loopback host
+when no token is configured. The [setup transaction](internal/access/auth.go)
+checks that no account exists, records the sign-in mode, creates the user,
+grants `admin` at `*`, issues a browser session and writes the audit events.
+The durable setup row prevents competing requests from winning. A later
+account creation and its optional first grant also commit together.
+
+The immutable policy snapshot includes the local sign-in flag. Publishing
+it ends trusted access and updates execution permissions, including those
+of `system:automation`. With local sign-in enabled, a policy edit must leave
+an enabled password-backed user with direct or inherited administration
+rights. This permits loopback restarts without a bootstrap token. Remote
+listeners still require a token and TLS; configured OIDC requires a token.
+
 [Accounts](internal/identity/) use independently salted PBKDF2-SHA256 hashes
-with 600,000 iterations. Password verification is concurrency-limited and
-hashing runs outside the writer. A credential is 32 random bytes;
-the database stores its SHA-256 digest, revocation ID, owner, purpose
+with 600,000 iterations. The coordinator admits two concurrent password
+operations separately from execution capacity. Hashing runs outside the
+write lock. Self-service changes require a browser session and the current
+password. The transaction rechecks the principal under the lock and revokes
+all of that user's credentials with the password update. A credential is
+32 random bytes; the database stores its SHA-256 digest, revocation ID, owner, purpose
 and expiry. Browser sessions use HttpOnly, SameSite cookies, Secure on TLS;
 bearer and cookie credentials are distinct. Mutations require an action
 header. [OpenID Connect](internal/oidclogin/) uses discovery, a reusable key
@@ -1771,6 +1796,10 @@ delegated runs on a named worker, scoped publication, trigger execution,
 group supersession and revocation across a restored signal wait.
 [Dashboard tests](internal/dashboard/access_test.go) exercise filtered
 pagination, live stream expiry and independent run-data permissions.
+[Account tests](internal/access/accounts_test.go) exercise competing
+setup requests, rollback, last-administrator protection on SQLite and
+PostgreSQL, and concurrent password changes. [HTTP tests](cmd/nebula/account_setup_test.go)
+cover the bootstrap token, local opt-in, restart and session revocation.
 [Protocol tests](internal/cluster/protocol_test.go) check that input stays
 on the coordinator until durable authorization.
 
@@ -2494,6 +2523,31 @@ bytes. Total uncompressed dashboard assets grew from 624,449 to 745,781
 bytes. The stripped binary grew from 32,399,623 to 32,522,503 bytes
 (120 KiB). The Go race suite, vet, module checks, 142 TypeScript tests
 and production dashboard build passed.
+
+### Milestone 27.1: Account and administration checks
+
+The stripped Linux amd64 executable served all 45 files byte for byte in
+standalone, local sign-in and token-protected modes. Chromium, Firefox
+and WebKit exercised setup, account navigation and administration on Linux.
+A local OpenID Connect test provider completed discovery, the PKCE exchange,
+signed ID token verification and browser sign-in. A separate recovery check
+reset the local administrator's password with the operator token, then
+verified CLI login, `whoami` and logout without the token.
+
+Live checks covered role assignment at creation, team inheritance, service
+tokens, pinned execution boundaries, password changes and credential
+revocation. Removing administration rights closed the active directory
+and removed its commands; disabling the account returned the browser to
+sign-in. Removing an agent grant cleared the scoped agent list.
+
+Chromium checked 16 views at 1,340, 390 and 320 pixels. Automated axe
+checks at the widest and narrowest sizes reported no WCAG 2.0/2.1 A or AA
+violations on the tested views. A synthetic directory of 20,000 accounts,
+credentials and grants rendered at most 20 rows per management table.
+Searching for the last account took 48 ms in one local Chromium trial,
+including Playwright interaction but excluding the initial download.
+Uncompressed assets grew from 745,781 to 807,219 bytes. The stripped binary
+grew from 32,522,503 to 32,620,807 bytes (+96 KiB).
 
 ### Acceptance scenarios
 
