@@ -176,16 +176,20 @@ function Grants(p: Editor) {
       </select></label>
       <label>Role<select name="role" onChange={e => setRole(e.currentTarget.value)}>
         <optgroup label="Pipelines"><For each={catalogRoles}>{r => <option>{r}</option>}</For></optgroup>
-        <optgroup label="Agents & pools"><For each={agentRoles}>{r => <option>{r}</option>}</For></optgroup>
+        <optgroup label="Agents, pools & bindings"><For each={agentRoles}>{r => <option>{r}</option>}</For></optgroup>
       </select></label>
       <label>Scope
         <Show when={role() !== "admin"} fallback={<input name="scope" value="*" readOnly />}>
-          <input name="scope" list="grant-scopes" required placeholder={agent() ? "pool:gpu or agent:gpu-01" : "*, project or project/pipeline"} />
+          <input name="scope" list="grant-scopes" required aria-describedby={role() === "use" ? "use-scope" : undefined}
+            placeholder={agent() ? "pool:gpu or agent:gpu-01" : "*, project or project/pipeline"} />
           <datalist id="grant-scopes"><For each={choices()}>{s => <option value={s} />}</For></datalist>
         </Show>
       </label>
       <button class="primary" type="submit" disabled={p.busy}>Grant access</button>
     </form>
+    <Show when={role() === "use"}>
+      <p class="hint" id="use-scope">For a binding, enter <code>secret:NAME</code> or <code>resource:NAME</code> as the scope.</p>
+    </Show>
     <DataTable rows={p.state.grants || []} columns={["Subject", "Role", "Scope", ""]} empty="No grants yet.">{g =>
       <><td>{g.subject}</td><td>{g.role}</td><td><code>{g.scope}</code></td>
         <td><button class="link" disabled={p.busy} onClick={() => revoke(g)}>Revoke</button></td></>

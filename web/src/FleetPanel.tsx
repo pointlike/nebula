@@ -8,6 +8,7 @@ import { FleetPager, pageSize } from "./FleetPager"
 import "./fleet.css"
 
 const Extensions = lazy(() => import("./Extensions"))
+const Resources = lazy(() => import("./Resources"))
 const at = (us?: number) => us ? dateTime(us) : "—"
 const cores = (n: number) => (n || 0) / 1000
 const capacity = (n: number) => n ? size(n) : "∞"
@@ -231,7 +232,8 @@ export default function FleetPanel(p: { registered: AgentState[] }) {
     extensionsTab.focus()
   }
   function refresh() {
-    if (tab().value === "extensions") setTab({ value: "extensions" })
+    const { value } = tab()
+    if (value === "extensions" || value === "resources") setTab({ value })
     void api.refresh()
   }
   return <section class="fleet" aria-labelledby="agents-title">
@@ -252,6 +254,7 @@ export default function FleetPanel(p: { registered: AgentState[] }) {
         <Tabs.Trigger value="plan">Planner</Tabs.Trigger>
         <Tabs.Trigger value="doctor">Doctor</Tabs.Trigger>
         <Tabs.Trigger value="extensions" ref={extensionsTab}>Extensions</Tabs.Trigger>
+        <Tabs.Trigger value="resources">Resources</Tabs.Trigger>
       </Tabs.List>
       <Tabs.Content value="inventory">
         <Inventory agents={agents()} api={api} pools={pools()} selected={selected()} select={select}
@@ -265,6 +268,13 @@ export default function FleetPanel(p: { registered: AgentState[] }) {
         <Show when={tab().value === "extensions" && tab()} keyed>{snapshot =>
           <Suspense fallback={<p role="status" class="fleet-pad">Loading extensions…</p>}>
             <Extensions handler={snapshot.handler} />
+          </Suspense>
+        }</Show>
+      </Tabs.Content>
+      <Tabs.Content value="resources">
+        <Show when={tab().value === "resources" && tab()} keyed>{_ =>
+          <Suspense fallback={<p role="status" class="fleet-pad">Loading resources…</p>}>
+            <Resources />
           </Suspense>
         }</Show>
       </Tabs.Content>

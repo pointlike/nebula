@@ -1,0 +1,17 @@
+.resource-list + .resource-list { border-top: 1px solid var(--edge) }
+.binding-provider {
+  display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 2px 12px;
+  padding: 12px 16px; border-top: 1px solid var(--edge);
+}
+.binding-provider p { grid-column: 1 / -1 }
+.fleet .binding-agents .fleet-filters { padding: 0 0 8px }
+.fleet .binding-agents label {
+  display: inline-flex; align-items: center; padding: 7px 10px; margin: 0 6px 6px 0; max-width: 100%;
+  border-radius: 7px; border: 1px solid var(--edge); background: var(--paper); cursor: pointer;
+}
+.binding-agents label:has(:checked), .binding-agents label:has(:enabled):hover { border-color: var(--accent) }
+.binding-agents input { flex: none }
+
+@container (max-width: 540px) {
+  .binding-provider { grid-template-columns: 1fr; padding: 12px }
+}

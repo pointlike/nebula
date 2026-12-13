@@ -7,7 +7,8 @@ type Descriptor = { name: string; version: string; protocol: number; digest: str
 type Provider = { agent: string; name: string; version: string; digest: string; state: string }
 export type ExtensionInfo = { handler: string; expected?: Descriptor | null; providers: Provider[] | null }
 export type ExtensionRequest = { handler: string; agents?: string[]; since?: string }
-export type ExtensionImpact = ExtensionInfo & {
+export type ExtensionImpact = ExtensionInfo & RemovalImpact
+export type RemovalImpact = {
   since: string; removed: string[] | null; pipelines: string[] | null; stalled: string[] | null
   baseline?: Metrics | null; projected?: Metrics | null; warnings?: string[] | null
 }
