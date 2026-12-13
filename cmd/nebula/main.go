@@ -114,6 +114,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			return checkCommand(ctx, args[1:], out, logs)
 		case "login", "logout", "whoami", "user", "team", "service-account", "token", "grant", "revoke", "access", "audit":
 			return accessCommand(ctx, args, out, logs)
+		case "extension":
+			return extensionCheck(ctx, args[1:], out, logs)
 		case "doctor":
 			return doctorCommand(ctx, args, out, logs)
 		case "storage", "prune", "pin", "unpin", "verify", "compact", "backup", "restore":
@@ -159,6 +161,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID [--tree [--after INVOCATION]]")
+		fmt.Fprintln(logs, "       nebula extension check|test DIR [--json]")
 		fmt.Fprintln(logs, "       nebula env list|check [flags] [file.ts] | env inspect NAME [file.ts]")
 		fmt.Fprintln(logs, "       nebula insights [--db PATH] [--since 24h] [--project NAME] [--pipeline NAME] [RUN]")
 		fmt.Fprintln(logs, "       nebula compare [--db PATH] BASELINE CANDIDATE")
