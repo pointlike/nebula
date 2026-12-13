@@ -1,0 +1,34 @@
+[
+  {
+    "name": "half-cent rounds up",
+    "input": {
+      "lines": [
+        {
+          "quantity": 2,
+          "cents": 25
+        }
+      ],
+      "taxBasisPoints": 100
+    },
+    "output": {
+      "subtotal": 50,
+      "tax": 1,
+      "total": 51
+    },
+    "handler": "billing.invoice"
+  },
+  {
+    "name": "reject fractional cents",
+    "input": {
+      "lines": [
+        {
+          "quantity": 2,
+          "cents": 9.5
+        }
+      ],
+      "taxBasisPoints": 0
+    },
+    "exitCode": 2,
+    "handler": "billing.invoice"
+  }
+]

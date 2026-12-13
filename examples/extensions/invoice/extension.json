@@ -1,0 +1,13 @@
+{
+  "name": "invoice",
+  "version": "1.0.0",
+  "protocol": 1,
+  "handlers": {
+    "billing.invoice": {
+      "command": [
+        "node",
+        "invoice.mjs"
+      ]
+    }
+  }
+}

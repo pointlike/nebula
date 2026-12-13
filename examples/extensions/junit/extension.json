@@ -1,0 +1,13 @@
+{
+  "name": "junit",
+  "version": "1.0.0",
+  "protocol": 1,
+  "handlers": {
+    "ci.junit": {
+      "command": [
+        "python3",
+        "summary.py"
+      ]
+    }
+  }
+}

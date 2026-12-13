@@ -1,0 +1,18 @@
+[
+  {
+    "name": "nested suites",
+    "input": "<testsuites><testsuite><testcase/><testcase><error/></testcase><testcase><skipped/></testcase></testsuite></testsuites>",
+    "output": {
+      "total": 3,
+      "failed": 1,
+      "skipped": 1
+    },
+    "handler": "ci.junit"
+  },
+  {
+    "name": "invalid report",
+    "input": "<invalid/>",
+    "exitCode": 2,
+    "handler": "ci.junit"
+  }
+]
