@@ -1,0 +1,15 @@
+{
+  "providers": {
+    "local-demo": { "extension": "demo", "env": ["DEMO_PROVIDER_TOKEN"] }
+  },
+  "secrets": {
+    "signing-key": { "provider": "local-demo", "ref": "token" }
+  },
+  "resources": {
+    "releases": {
+      "type": "hmac.signer/v1",
+      "config": { "label": "release" },
+      "secrets": { "key": "signing-key" }
+    }
+  }
+}
