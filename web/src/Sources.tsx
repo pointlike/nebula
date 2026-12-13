@@ -1,9 +1,9 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { ChevronLeft, ChevronRight, Radio, Search, Webhook } from "@lucide/solid"
+import { ChevronLeft, Clock3, Radio, Search, Webhook } from "@lucide/solid"
 import { key } from "./catalog"
 import { CopyButton, dateTime, label, size } from "./model"
 import { auth, endpoint, link, liveList, type Delivery, type SignalRoute, type Source, type TestResult, type Trigger } from "./trigger"
-import { Badge, Controls, EventPanels, RunLink, State, TestForm } from "./TriggerUI"
+import { Badge, Controls, EventHistory, EventPanels, ItemRow, ProjectRows, Received, RunLink, State, TestForm } from "./TriggerUI"
 
 type Receipt = {
   receiptId: string; id: string; type: string; version: number; receivedAt: number; duplicates: number
@@ -22,28 +22,21 @@ const pending = (s: Source) => `${s.pending} pending · ${size(s.pendingBytes)}`
 
 function Row(p: View) {
   const s = p.source
-  const url = () => link("#@sources", s.id)
   const routes = createMemo(() => Object.keys(s.signals ?? {}).length)
-  return <article class="trigger-row">
-    <a class="pipe-label" href={url()}>
-      <span class="glyph"><Show when={s.kind === "webhook"} fallback={<Radio />}><Webhook /></Show></span>
-      <div><strong>{s.name}</strong><p>{s.project} · {kind(s)}</p></div>
-    </a>
-    <div class="trigger-summary">
+  return <ItemRow item={s} base="#@sources" issue={issue(s)} refresh={p.refresh} subtitle={`${kind(s)} · ${pending(s)}`}
+    icon={<Show when={s.kind === "webhook"} fallback={<Radio />}><Webhook /></Show>}>
+    <strong>
       <Show when={s.subscriptions?.length || !routes()}>
-        <strong>{s.subscriptions?.length || 0} subscription{s.subscriptions?.length === 1 ? "" : "s"}</strong>
+        {s.subscriptions?.length || 0} subscription{s.subscriptions?.length === 1 ? "" : "s"}
       </Show>
       <Show when={routes()}>{count =>
-        <strong>{s.subscriptions?.length ? " · " : ""}{count()} signal route{count() === 1 ? "" : "s"}</strong>
+        <>{s.subscriptions?.length ? " · " : ""}{count()} signal route{count() === 1 ? "" : "s"}</>
       }</Show>
-      <p>{pending(s)}</p>
-      <Show when={s.lastReceivedAt} fallback={<p>No events yet</p>}>{at => <time>Last event: {dateTime(at())}</time>}</Show>
-    </div>
-    <State item={s} issue={issue(s)} />
-    <Controls item={s} refresh={p.refresh} />
-    <a class="icon" href={url()} aria-label={`View ${s.name} details`}><ChevronRight /></a>
-    <Show when={issue(s)}>{message => <div class="error">{message()}</div>}</Show>
-  </article>
+    </strong>
+    <Show when={s.lastReceivedAt} fallback={<p>No events yet</p>}>{at =>
+      <time title="Last event in local time"><Clock3 /> Last event: {dateTime(at())}</time>
+    }</Show>
+  </ItemRow>
 }
 
 function Configuration(p: Subscriptions) {
@@ -51,23 +44,29 @@ function Configuration(p: Subscriptions) {
   const routes = createMemo(() => Object.entries(s.signals ?? {}))
   const url = () => `${location.origin}/v1/sources/${encodeURIComponent(s.id)}/${s.kind === "external" ? "events" : "webhook"}`
   return <div class="trigger-config">
-    <div><strong>Endpoint</strong><div class="hook-url"><code>{url()}</code><CopyButton what="source endpoint" value={url()} /></div></div>
-    <dl>
-      <div><dt>Last received · local time</dt><dd>{s.lastReceivedAt ? dateTime(s.lastReceivedAt) : "No events yet"}</dd></div>
-      <div><dt>Backlog</dt><dd>{pending(s)}</dd></div>
-      <div><dt>Authentication</dt><dd>{s.authentication === "token" ? "Header token" : auth[s.authentication]}</dd></div>
-      <div><dt>Secret environment variable</dt><dd><code>{s.secretEnv}</code> <small>{s.secretReady ? "Set" : "Missing"}</small></dd></div>
-      <Show when={s.header}><div><dt>Authentication header</dt><dd><code>{s.header}</code></dd></div></Show>
-      <Show when={s.encoding}><div><dt>Signature</dt><dd>HMAC-SHA256 · {s.encoding}</dd></div></Show>
-      <Show when={s.prefix}><div><dt>Authentication prefix</dt><dd><code>{JSON.stringify(s.prefix)}</code></dd></div></Show>
-      <Show when={s.timestampHeader}><div><dt>Signed timestamp</dt><dd><code>{s.timestampHeader}</code> · ±{s.toleranceSeconds}s</dd></div></Show>
-      <Show when={s.deliveryHeader}><div><dt>Delivery ID header</dt><dd><code>{s.deliveryHeader}</code></dd></div></Show>
-      <Show when={s.eventHeader}><div><dt>Event header</dt><dd><code>{s.eventHeader}</code></dd></div></Show>
-      <Show when={s.headers?.length}><div><dt>Selected headers</dt><dd>{s.headers?.join(", ")}</dd></div></Show>
-      <Show when={s.events?.length}><div><dt>Event types</dt><dd>{s.events?.join(", ")}</dd></div></Show>
-    </dl>
-    <Show when={routes().length}><div>
-      <strong>Signal routes</strong>
+    <section>
+      <div><h3>Endpoint</h3><div class="hook-url"><code>{url()}</code><CopyButton what="source endpoint" value={url()} /></div></div>
+      <dl>
+        <div><dt>Last received · local time</dt><dd>{s.lastReceivedAt ? dateTime(s.lastReceivedAt) : "No events yet"}</dd></div>
+        <div><dt>Backlog</dt><dd>{pending(s)}</dd></div>
+      </dl>
+    </section>
+    <section>
+      <dl>
+        <div><dt>Authentication</dt><dd>{s.authentication === "token" ? "Header token" : auth[s.authentication]}</dd></div>
+        <div><dt>Secret environment variable</dt><dd><code>{s.secretEnv}</code> <small>{s.secretReady ? "Set" : "Missing"}</small></dd></div>
+        <Show when={s.header}><div><dt>Authentication header</dt><dd><code>{s.header}</code></dd></div></Show>
+        <Show when={s.encoding}><div><dt>Signature</dt><dd>HMAC-SHA256 · {s.encoding}</dd></div></Show>
+        <Show when={s.prefix}><div><dt>Authentication prefix</dt><dd><code>{JSON.stringify(s.prefix)}</code></dd></div></Show>
+        <Show when={s.timestampHeader}><div><dt>Signed timestamp</dt><dd><code>{s.timestampHeader}</code> · ±{s.toleranceSeconds}s</dd></div></Show>
+        <Show when={s.deliveryHeader}><div><dt>Delivery ID header</dt><dd><code>{s.deliveryHeader}</code></dd></div></Show>
+        <Show when={s.eventHeader}><div><dt>Event header</dt><dd><code>{s.eventHeader}</code></dd></div></Show>
+        <Show when={s.headers?.length}><div><dt>Selected headers</dt><dd>{s.headers?.join(", ")}</dd></div></Show>
+        <Show when={s.events?.length}><div><dt>Event types</dt><dd>{s.events?.join(", ")}</dd></div></Show>
+      </dl>
+    </section>
+    <Show when={routes().length}><section>
+      <h3>Signal routes</h3>
       <For each={routes()}>{([event, route]) =>
         <div class="source-line">
           <strong>{route.name}</strong>
@@ -77,9 +76,9 @@ function Configuration(p: Subscriptions) {
         </div>}
       </For>
       <p>Routes deliver to an existing run. The event supplies its run ID and correlation key.</p>
-    </div></Show>
-    <Show when={s.subscriptions?.length || !routes().length}><div>
-      <strong>Subscriptions</strong>
+    </section></Show>
+    <Show when={s.subscriptions?.length || !routes().length}><section>
+      <h3>Subscriptions</h3>
       <For each={s.subscriptions} fallback={<p>No subscriptions.</p>}>{id =>
         <div class="source-line">
           <a class="link" href={link("#@triggers", id)}>{p.triggers.get(id)?.name || id}</a>
@@ -90,48 +89,47 @@ function Configuration(p: Subscriptions) {
           </>}</Show>
         </div>}
       </For>
-    </div></Show>
+    </section></Show>
     <p>Manage sources, routes and subscriptions in <code>nebula.ts</code> and publish the project to update them.</p>
   </div>
 }
 
 function Events(p: Subscriptions) {
-  const list = liveList<Receipt>(() => endpoint(p.source, "events"))
-  return <div class="trigger-history">
-    <div class="trigger-line"><p>Last 100 events and their deliveries.</p><button onClick={list.refresh}>Refresh</button></div>
-    <Show when={list.error()}><div role="alert" class="error">{list.error()}</div></Show>
-    <For each={list.items} fallback={<Show when={!list.error()}><p>{list.loaded() ? "No events yet." : "Loading events…"}</p></Show>}>
-      {event => <article class="source-event">
-        <div>
-          <div class="trigger-line"><strong>{event.type || "No normalized event"}</strong><Badge status={event.status} /></div>
-          <time>{dateTime(event.receivedAt)}</time>
-          <p>Event ID: <code>{event.id}</code></p>
-          <details>
-            <summary>Receipt details</summary>
-            <p>ID: <code>{event.receiptId}</code> · Source v{event.version}</p>
-          </details>
-          <Show when={event.duplicates}><small>{event.duplicates} duplicate{event.duplicates === 1 ? "" : "s"}</small></Show>
-        </div>
-        <div>
-          <Show when={event.signal}>{route =>
-            <div class="source-line">
-              <strong>{route().name}</strong>
-              <p>Sent <code>{route().signal}</code> → {p.source.project}/{route().pipeline}</p>
-            </div>}
-          </Show>
-          <For each={event.deliveries} fallback={<Show when={!event.signal}><p>{event.status === "pending" ? "Awaiting processing." : "No deliveries."}</p></Show>}>
-            {d => <div class="source-line">
-              <a class="link" href={link("#@triggers", d.triggerId)}>{p.triggers.get(d.triggerId)?.name || d.triggerId}</a>
-              <small>v{d.version}</small>
-              <Badge status={d.status} />
-              <RunLink run={d.run} />
-              <Show when={d.error}><div class="error">{d.error}</div></Show>
-            </div>}
-          </For>
-        </div>
-      </article>}
-    </For>
-  </div>
+  function searchText(event: Receipt) {
+    return [event.id, event.type, event.receiptId, event.signal?.name, event.signal?.signal,
+      ...event.deliveries.flatMap(d => [d.id, p.triggers.get(d.triggerId)?.name, d.triggerId, d.run, d.status, d.error])].join(" ")
+  }
+  return <EventHistory<Receipt> url={endpoint(p.source, "events")} name="events"
+    statuses={["processed", "pending", "ignored"]} searchText={searchText}>
+    {event => <article class="source-event">
+      <div>
+        <Received at={event.receivedAt} duplicates={event.duplicates} />
+        <div class="trigger-line"><strong>{event.type || "No normalized event"}</strong><Badge status={event.status} /></div>
+        <p>Event ID: <code>{event.id}</code></p>
+        <details>
+          <summary>Receipt details</summary>
+          <p>ID: <code>{event.receiptId}</code> · Source v{event.version}</p>
+        </details>
+      </div>
+      <div>
+        <Show when={event.signal}>{route =>
+          <div class="source-line">
+            <strong>{route().name}</strong>
+            <p>Sent <code>{route().signal}</code> → {p.source.project}/{route().pipeline}</p>
+          </div>}
+        </Show>
+        <For each={event.deliveries} fallback={<Show when={!event.signal}><p>{event.status === "pending" ? "Awaiting processing." : "No deliveries."}</p></Show>}>
+          {d => <div class="source-line">
+            <a class="link" href={link("#@triggers", d.triggerId)}>{p.triggers.get(d.triggerId)?.name || d.triggerId}</a>
+            <small>v{d.version}</small>
+            <Badge status={d.status} />
+            <RunLink run={d.run} />
+            <Show when={d.error}><div class="error">{d.error}</div></Show>
+          </div>}
+        </For>
+      </div>
+    </article>}
+  </EventHistory>
 }
 
 function DryRun(p: Subscriptions) {
@@ -156,7 +154,7 @@ function DryRun(p: Subscriptions) {
     {result => <>
       <div class="trigger-line"><strong>Overall</strong><Badge status={result.status} /></div>
       <Show when={result.error}><div class="error">{result.error}</div></Show>
-      <Show when={result.event}><p>Normalized event</p><pre>{JSON.stringify(result.event, null, 2)}</pre></Show>
+      <Show when={result.event}><div><strong>Normalized event</strong><pre>{JSON.stringify(result.event, null, 2)}</pre></div></Show>
       <Show when={result.event && s.signals && Object.hasOwn(s.signals, result.event.type) && s.signals[result.event.type]}>{route =>
         <p>Signal <code>{route().signal}</code> → {s.project}/{route().pipeline}. The target run is checked on delivery.</p>
       }</Show>
@@ -184,6 +182,7 @@ function Details(p: View) {
       <Controls item={s} refresh={p.refresh} />
     </div>
     <p>{s.project} · {kind(s)} · Version {s.version}</p>
+    <Show when={s.paused}><p class="trigger-note">This source is paused. Existing deliveries continue, but new events are not accepted.</p></Show>
     <Show when={issue(s)}>{message => <div class="error">{message()}</div>}</Show>
     <Show when={list.error()}><div class="error" role="alert">{list.error()} <button onClick={list.refresh}>Retry</button></div></Show>
     <EventPanels configuration={<Configuration source={s} triggers={triggers()} />}
@@ -203,7 +202,7 @@ export default function Sources(p: { hash: string }) {
   const [limit, setLimit] = createSignal(100)
   const visible = createMemo(() => {
     const q = search().trim().toLowerCase()
-    return q ? list.items.filter(s => `${s.project}/${s.name} ${kind(s)} ${s.events?.join(" ") || ""}`.toLowerCase().includes(q)) : list.items
+    return q ? list.items.filter(s => `${s.project}/${s.name} ${kind(s)} ${s.events?.join(" ") || ""} ${Object.keys(s.signals ?? {}).join(" ")}`.toLowerCase().includes(q)) : list.items
   })
   let root!: HTMLDivElement
   createEffect(() => p.hash, hash => {
@@ -231,12 +230,10 @@ export default function Sources(p: { hash: string }) {
             <label class="search"><Search /><input type="search" aria-label="Search sources" placeholder="Search sources, projects and events…"
               value={search()} onInput={e => setSearch(e.currentTarget.value)} /></label>
           </div>
-          <div class="sheet rows">
-            <For each={visible().slice(0, limit())} fallback={<p class="missing">No matching sources. <button class="link"
-              onClick={() => setSearch("")}>Clear search</button></p>}>
-              {s => <Row source={s} refresh={list.refresh} />}
-            </For>
-          </div>
+          <ProjectRows items={visible().slice(0, limit())}
+            fallback={<p class="missing" role="status">No matching sources. <button class="link" onClick={() => setSearch("")}>Clear search</button></p>}>
+            {s => <Row source={s} refresh={list.refresh} />}
+          </ProjectRows>
           <Show when={visible().length > limit()}>
             <button class="launch-link" onClick={() => setLimit(n => n + 100)}>Show more ({visible().length - limit()} remaining)</button>
           </Show>

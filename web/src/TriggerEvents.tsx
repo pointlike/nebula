@@ -1,9 +1,9 @@
-import { createSignal, For, Show } from "solid-js"
+import { createSignal, Show } from "solid-js"
 import { RotateCcw } from "@lucide/solid"
 import { post, short } from "./catalog"
 import { createAction, dateTime } from "./model"
-import { endpoint, liveList, scheduled, type Delivery, type TestResult, type Trigger } from "./trigger"
-import { Badge, RunLink, TestForm } from "./TriggerUI"
+import { endpoint, scheduled, type Delivery, type TestResult, type Trigger } from "./trigger"
+import { Badge, EventHistory, Received, RunLink, TestForm } from "./TriggerUI"
 
 const explanations = {
   matched: "This event would launch a run.",
@@ -16,7 +16,7 @@ const explanations = {
 function Outcome(p: { result: TestResult | Delivery }) {
   return <div class="trigger-outcome">
     <Badge status={p.result.status} />
-    <p>{p.result.error || explanations[p.result.status]}</p>
+    <p class={p.result.error ? "error" : undefined}>{p.result.error || explanations[p.result.status]}</p>
   </div>
 }
 
@@ -44,7 +44,7 @@ export function DryRun(p: { trigger: Trigger }) {
     jsonLabel={scheduled(p.trigger.kind) ? undefined : p.trigger.kind === "webhook" ? "Webhook request body" : "Normalized event"}>
     {result => <>
       <Outcome result={result} />
-      <Show when={result.input !== undefined}><pre>{JSON.stringify(result.input, null, 2)}</pre></Show>
+      <Show when={result.input !== undefined}><div><strong>Pipeline input</strong><pre>{JSON.stringify(result.input, null, 2)}</pre></div></Show>
     </>}
   </TestForm>
 }
@@ -62,42 +62,35 @@ function Replay(p: { trigger: Trigger; delivery: Delivery; refresh: () => Promis
     })
   }
   return <div class="trigger-replay">
-    <button onClick={replay} disabled={p.trigger.paused || action.busy()}><RotateCcw /> {action.busy() ? "Replaying…" : "Replay"}</button>
+    <button class="trigger-action" onClick={replay} disabled={p.trigger.paused || action.busy()}><RotateCcw /> {action.busy() ? "Replaying…" : "Replay"}</button>
     <Show when={action.error()}><div role="alert" class="error">{action.error()}</div></Show>
     <Show when={replayed()}><p role="status">Replay requested: <code>{replayed()}</code></p></Show>
   </div>
 }
 
 export function Deliveries(p: { trigger: Trigger }) {
-  const list = liveList<Delivery>(() => endpoint(p.trigger, "deliveries"))
-  return <div class="trigger-history">
-    <div class="trigger-line">
-      <p>Last 100 deliveries. <Show when={!scheduled(p.trigger.kind)}>
-        Only events with stored payloads can be replayed.
-      </Show></p>
-      <button onClick={list.refresh}>Refresh</button>
-    </div>
-    <Show when={p.trigger.paused}><p>Resume this trigger to replay deliveries.</p></Show>
-    <Show when={list.error()}><div role="alert" class="error">{list.error()}</div></Show>
-    <For each={list.items} fallback={<Show when={!list.error()}><p>{list.loaded() ? "No deliveries yet." : "Loading deliveries…"}</p></Show>}>
-      {d => <article>
-        <div>
-          <time>{dateTime(d.receivedAt)}</time>
-          <Show when={d.scheduledAt}>{at => <p>Scheduled for {dateTime(at())}</p>}</Show>
-          <details>
-            <summary>Delivery details</summary>
-            <p>ID: <code>{d.id}</code> · Trigger v{d.version}</p>
-            <Show when={d.key}><p>Key: <code>{d.key}</code></p></Show>
-            <Show when={d.revision}><p>Revision: <code title={d.revision}>{short(d.revision)}</code></p></Show>
-          </details>
-          <Show when={d.duplicates}><small>{d.duplicates} duplicate{d.duplicates === 1 ? "" : "s"}</small></Show>
-        </div>
-        <Outcome result={d} />
-        <div>
-          <RunLink run={d.run} />
-          <Show when={d.replayable}><Replay trigger={p.trigger} delivery={d} refresh={list.refresh} /></Show>
-        </div>
-      </article>}
-    </For>
-  </div>
+  return <EventHistory<Delivery> url={endpoint(p.trigger, "deliveries")} name="deliveries"
+    statuses={["submitted", "pending", "filtered", "invalid"]}
+    searchText={d => [d.id, d.key, d.run, d.revision, d.error].join(" ")}
+    hint={<Show when={p.trigger.paused} fallback={
+      <Show when={!scheduled(p.trigger.kind)}><p>Only events with stored payloads can be replayed.</p></Show>
+    }><p>Resume this trigger to replay deliveries.</p></Show>}>
+    {(d, refresh) => <article>
+      <div>
+        <Received at={d.receivedAt} duplicates={d.duplicates} />
+        <Show when={d.scheduledAt}>{at => <p>Scheduled for {dateTime(at())}</p>}</Show>
+        <details>
+          <summary>Delivery details</summary>
+          <p>ID: <code>{d.id}</code> · Trigger v{d.version}</p>
+          <Show when={d.key}><p>Key: <code>{d.key}</code></p></Show>
+          <Show when={d.revision}><p>Revision: <code title={d.revision}>{short(d.revision)}</code></p></Show>
+        </details>
+      </div>
+      <Outcome result={d} />
+      <div class="delivery-actions">
+        <RunLink run={d.run} />
+        <Show when={d.replayable}><Replay trigger={p.trigger} delivery={d} refresh={refresh} /></Show>
+      </div>
+    </article>}
+  </EventHistory>
 }

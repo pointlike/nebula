@@ -1,6 +1,6 @@
 import { createQuery } from "./query"
-import { createMemo, createSignal, For, Match, Show, Switch, snapshot } from "solid-js"
-import { CalendarClock } from "@lucide/solid"
+import { createMemo, createSignal, For, Match, Show, Switch, snapshot, untrack } from "solid-js"
+import { CalendarClock, ChevronLeft } from "@lucide/solid"
 import { api, key, post, short, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { Parameters, parseInput } from "./Launch"
 import { createAction, dateTime, label, request } from "./model"
@@ -39,15 +39,14 @@ function ScheduleFields(p: { kind: Kind; original?: Trigger }) {
       </label>
     }>
       <div class="form-pair">
-        <label>Cron expression<input required name="cron" value={cron()} onInput={e => setCron(e.currentTarget.value)} />
+        <label>Cron expression<input required name="cron" spellcheck={false} value={cron()} onInput={e => setCron(e.currentTarget.value)} />
           <span class="hint">Minute, hour, day of month, month, weekday.</span>
         </label>
-        <label>Time zone<input required name="timezone" value={zone()} onInput={e => setZone(e.currentTarget.value)} />
+        <label>Time zone<input required name="timezone" spellcheck={false} value={zone()} onInput={e => setZone(e.currentTarget.value)} />
           <span class="hint">IANA name, such as America/New_York.</span>
         </label>
       </div>
     </Show>
-    <Show when={schedule()} keyed>{value => <SchedulePreview schedule={value} />}</Show>
     <div class="form-pair">
       <label>Missed runs
         <select name="missed" value={policy()} onChange={e => setPolicy(e.currentTarget.value)}>
@@ -55,9 +54,10 @@ function ScheduleFields(p: { kind: Kind; original?: Trigger }) {
         </select>
       </label>
       <Show when={policy() === "all"}>
-        <label>Catch-up limit<input required type="number" name="limit" min="1" max="100" value={p.original?.limit || 10} /></label>
+        <label>Catch-up limit<input required type="number" name="limit" min="1" max="100" defaultValue={p.original?.limit || 10} /></label>
       </Show>
     </div>
+    <Show when={schedule()} keyed>{value => <SchedulePreview schedule={value} />}</Show>
   </>
 }
 
@@ -77,13 +77,13 @@ function HookFields(p: { kind: Kind; original?: Trigger }) {
       </label>
       <label>Secret environment variable
         <input required name="secretEnv" maxlength={128} autocomplete="off" spellcheck={false} pattern="[A-Za-z_][A-Za-z0-9_]*"
-          placeholder="NEBULA_HOOK_SECRET" value={p.original?.secretEnv || ""} />
+          placeholder="NEBULA_HOOK_SECRET" defaultValue={p.original?.secretEnv || ""} />
         <span class="hint">Coordinator variable name only. Never enter the secret itself.</span>
       </label>
     </div>
     <Show when={p.kind !== "webhook"}>
       <div class="form-pair">
-        <label>Repository<input name="repository" placeholder="org/repository" value={git?.repository || ""} />
+        <label>Repository<input name="repository" placeholder="org/repository" defaultValue={git?.repository || ""} />
           <span class="hint">Leave blank for any repository.</span>
         </label>
         <label>Event
@@ -95,9 +95,9 @@ function HookFields(p: { kind: Kind; original?: Trigger }) {
       </div>
       <label>
         <Show when={event() === "tag"} fallback={<>{event() === "pull_request" ? "Target branch patterns" : "Branch patterns"}
-          <input name="branches" value={git?.branches?.join(", ") || ""} placeholder="main, release/*" />
+          <input name="branches" defaultValue={git?.branches?.join(", ") || ""} placeholder="main, release/*" />
         </>}>Tag patterns
-          <input name="tags" value={git?.tags?.join(", ") || ""} placeholder="v*" />
+          <input name="tags" defaultValue={git?.tags?.join(", ") || ""} placeholder="v*" />
         </Show>
         <span class="hint">Use * as a wildcard and separate patterns with commas. Leave blank to match all.</span>
       </label>
@@ -148,9 +148,12 @@ export function TriggerForm(p: {
 }) {
   // Capture the exact version and defaults being edited, independent of polling
   // or a new catalog publication via SSE.
-  const original = p.trigger && structuredClone(snapshot(p.trigger))
-  const pipelines = p.catalog.pipelines.filter(pipe => !original || pipe.project === original.project)
-  const initial = original || p.pipe || pipelines.find(pipe => pipe.state === "active") || pipelines[0]
+  const { original, pipelines, initial } = untrack(() => {
+    const original = p.trigger && structuredClone(snapshot(p.trigger))
+    const pipelines = p.catalog.pipelines.filter(pipe => !original || pipe.project === original.project)
+    const initial = original || p.pipe || pipelines.find(pipe => pipe.state === "active") || pipelines[0]
+    return { original, pipelines, initial }
+  })
   const [targetID, setTarget] = createSignal(initial ? key(initial) : "")
   const target = createMemo(() => pipelines.find(pipe => key(pipe) === targetID()))
   const [digest, setDigest] = createSignal(original?.revision || "")
@@ -180,64 +183,79 @@ export function TriggerForm(p: {
     })
   }
   return <div class="form-shell trigger-editor">
-    <div class="eyebrow"><a href={p.cancel}>Triggers / {original?.name || "New"}</a></div>
+    <a class="eyebrow trigger-back" href={p.cancel}><ChevronLeft /> {original?.name || "Triggers"}</a>
     <h1>{original ? "Edit trigger" : "New trigger"}</h1>
     <form class="sheet" onSubmit={submit}>
-      <div class="form-pair">
-        <label>Trigger name
-          <input name="name" required maxlength={100} pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{0,99}" value={original?.name || ""}
-            title="Start with a letter or digit. Use letters, digits, dots, underscores or hyphens." placeholder="weekday-build" />
-        </label>
-        <label>Type
-          <select name="kind" value={kind()} onChange={e => setKind(e.currentTarget.value as Kind)}>
-            <For each={Object.entries(dashboardKinds)}>{([value, text]) => <option value={value}>{text}</option>}</For>
-          </select>
-        </label>
-      </div>
-      <label>Target project / pipeline
-        <select name="target" disabled={!!p.pipe} required value={targetID()} onChange={e => { setTarget(e.currentTarget.value); setDigest("") }}>
-          <For each={pipelines}>{pipe =>
-            <option value={key(pipe)}>{key(pipe)}{pipe.state !== "active" ? ` · ${label(pipe.state)}` : ""}</option>
-          }</For>
-        </select>
-      </label>
-      <Switch>
-        <Match when={!target()}><p>No target available. <a class="link" href="#@pipelines">View pipelines</a></p></Match>
-        <Match when={entries.error}><div class="error" role="alert">{entries.error?.message} <button type="button" onClick={() => entries.refetch()}>Retry</button></div></Match>
-        <Match when={entries.loading}><p>Loading revisions…</p></Match>
-        <Match when={entries.data}>{list => <>
-          <label>Pipeline revision
-            <select name="revision" value={digest()} onChange={e => setDigest(e.currentTarget.value)}>
-              <option value="">Follow current · {short(target()!.current)}</option>
-              <For each={list()}>{rev => <option value={rev.digest}>Pin {short(rev.digest)} · {dateTime(rev.created)}</option>}</For>
+      <fieldset>
+        <legend>Trigger details</legend>
+        <div class="form-pair">
+          <label>Trigger name
+            <input name="name" required maxlength={100} pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{0,99}" defaultValue={original?.name || ""}
+              title="Start with a letter or digit. Use letters, digits, dots, underscores or hyphens." placeholder="weekday-build" />
+          </label>
+          <label>Type
+            <select name="kind" value={kind()} onChange={e => setKind(e.currentTarget.value as Kind)}>
+              <For each={Object.entries(dashboardKinds)}>{([value, text]) => <option value={value}>{text}</option>}</For>
             </select>
           </label>
-          <Show when={!revision()}><p role="alert">Revision unavailable. Choose another revision.</p></Show>
-          <Show when={republished()}><p role="alert">A new revision was published. Saving will validate these inputs against the new current revision.</p></Show>
-        </>}</Match>
-      </Switch>
-      <h3>{kinds[kind()]}</h3>
-      <Switch>
-        <Match when={scheduled(kind())}><ScheduleFields kind={kind()} original={original} /></Match>
-        <Match when={hook(kind())}><HookFields kind={kind()} original={original} /></Match>
-        <Match when={target()} keyed>{pipe => <CompletionFields target={pipe} pipelines={pipelines} original={original} />}</Match>
-      </Switch>
-      <h3>Pipeline input</h3>
-      <Show when={kind() === "webhook"}>
-        <label class="inline"><input type="checkbox" checked={override()} onChange={e => setOverride(e.currentTarget.checked)} />
-          Use static input instead of the webhook body
+        </div>
+        <div class="form-pair">
+          <label>Target project / pipeline
+            <select name="target" disabled={!!p.pipe} required value={targetID()} onChange={e => { setTarget(e.currentTarget.value); setDigest("") }}>
+              <For each={pipelines}>{pipe =>
+                <option value={key(pipe)}>{key(pipe)}{pipe.state !== "active" ? ` · ${label(pipe.state)}` : ""}</option>
+              }</For>
+            </select>
+          </label>
+          <Switch>
+            <Match when={!target()}><p>No target available. <a class="link" href="#@pipelines">View pipelines</a></p></Match>
+            <Match when={entries.error}><div class="error" role="alert">{entries.error?.message} <button type="button" onClick={() => entries.refetch()}>Retry</button></div></Match>
+            <Match when={entries.loading}><p>Loading revisions…</p></Match>
+            <Match when={entries.data}>{list =>
+              <label>Pipeline revision
+                <select name="revision" value={digest()} onChange={e => setDigest(e.currentTarget.value)}>
+                  <option value="">Follow current · {short(target()!.current)}</option>
+                  <For each={list()}>{rev => <option value={rev.digest}>Pin {short(rev.digest)} · {dateTime(rev.created)}</option>}</For>
+                </select>
+                <Show when={!revision()}><span role="alert">Revision unavailable. Choose another revision.</span></Show>
+                <Show when={republished()}><span role="alert">A new revision was published. Saving will validate these inputs against the new current revision.</span></Show>
+              </label>
+            }</Match>
+          </Switch>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>{kinds[kind()]}</legend>
+        <Switch>
+          <Match when={scheduled(kind())}><ScheduleFields kind={kind()} original={original} /></Match>
+          <Match when={hook(kind())}><HookFields kind={kind()} original={original} /></Match>
+          <Match when={target()} keyed>{pipe => <CompletionFields target={pipe} pipelines={pipelines} original={original} />}</Match>
+        </Switch>
+      </fieldset>
+      <fieldset>
+        <legend>Pipeline input</legend>
+        <Show when={kind() === "webhook"}>
+          <label class="inline"><input type="checkbox" checked={override()} onChange={e => setOverride(e.currentTarget.checked)} />
+            <span>Use static input instead of the webhook body</span>
+          </label>
+        </Show>
+        <Show when={useInput() && revision()} keyed>{rev =>
+          <Parameters fields={rev.metadata.inputs} input={targetID() === key(initial) ? original?.input : undefined} />
+        }</Show>
+      </fieldset>
+      <fieldset>
+        <legend>Options</legend>
+        <Show when={!scheduled(kind())}>
+          <label class="inline"><input name="keepPayload" type="checkbox" defaultChecked={original?.keepPayload} />
+            <span>Store event payloads for replay
+              <span class="hint">Retained events may include sensitive data. This only affects future deliveries.</span>
+            </span>
+          </label>
+        </Show>
+        <label class="inline"><input name="paused" type="checkbox" defaultChecked={original?.paused} />
+          <span>Paused<span class="hint">Prevent automatic launches until you resume this trigger.</span></span>
         </label>
-      </Show>
-      <Show when={useInput() && revision()} keyed>{rev =>
-        <Parameters fields={rev.metadata.inputs} input={targetID() === key(initial) ? original?.input : undefined} />
-      }</Show>
-      <h3>Options</h3>
-      <Show when={!scheduled(kind())}>
-        <label class="inline"><input name="keepPayload" type="checkbox" checked={original?.keepPayload} /> Store event payloads for replay
-          <span class="hint">Retained events may include sensitive data. This only affects future deliveries.</span>
-        </label>
-      </Show>
-      <label class="inline"><input name="paused" type="checkbox" checked={original?.paused} /> Paused</label>
+      </fieldset>
       <Show when={stale()}><div class="error" role="alert">This trigger changed while you were editing. <a href={p.cancel}>View the latest version</a></div></Show>
       <Show when={action.error()}><div class="error" role="alert">{action.error()}</div></Show>
       <div class="form-end"><a href={p.cancel}>Cancel</a>
