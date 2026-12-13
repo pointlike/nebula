@@ -16,6 +16,8 @@ type Grant struct {
 	Scope   string `json:"scope"`
 }
 
+func (g Grant) target() string { return g.Subject + " " + g.Role + " " + g.Scope }
+
 type Member struct {
 	Team string `json:"team"`
 	Name string `json:"name"`
@@ -40,6 +42,10 @@ type Policy struct {
 	byName  map[string]*principal // present but nil for a disabled account
 	byScope map[string]*boundaryRule
 	shared  map[string]bool // catalog settings for the optional shared runner
+
+	passwords  map[string]bool
+	needsSetup bool
+	localAuth  bool
 }
 
 type permission uint16
@@ -133,6 +139,7 @@ func (r *principal) indexVisible() {
 }
 
 func (p *Policy) compile(accounts map[string]bool) error {
+	p.needsSetup = len(accounts) == 0
 	p.byName = map[string]*principal{"system:admin": {}, "system:runner": {}, "system:automation": {}}
 	p.byName["system:admin"].add(Grant{"system:admin", "admin", "*"})
 	runner := p.byName["system:runner"]
@@ -194,6 +201,24 @@ func (p *Policy) compile(accounts map[string]bool) error {
 }
 
 func (p *Policy) Enabled(name string) bool { return p.byName[name] != nil }
+
+// NeedsSetup is true only before the first user or service account exists.
+func (p *Policy) NeedsSetup() bool { return p.needsSetup }
+
+// LocalAuth reports whether trusted loopback setup opted into persistent sign-in.
+func (p *Policy) LocalAuth() bool { return p.localAuth }
+
+// HasPassword reports whether the account has a local password, even if disabled.
+func (p *Policy) HasPassword(name string) bool { return p.passwords[name] }
+
+func (p *Policy) hasPasswordAdmin() bool {
+	for name := range p.passwords {
+		if p.Admin(name) {
+			return true
+		}
+	}
+	return false
+}
 
 func (p *Policy) Admin(name string) bool {
 	r := p.byName[name]

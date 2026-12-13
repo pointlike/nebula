@@ -9,6 +9,9 @@ import (
 )
 
 const PolicySchema string = `
+CREATE TABLE IF NOT EXISTS access_setup (
+	id INTEGER PRIMARY KEY CHECK(id=1), local_auth INTEGER NOT NULL CHECK(local_auth IN (0,1))
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS access_teams (
 	team TEXT PRIMARY KEY
 ) WITHOUT ROWID;
@@ -42,6 +45,9 @@ func policyRows(ctx context.Context, tx *sql.Tx, query string, scan func(*sql.Ro
 // The resulting snapshot retains neither the transaction nor the caller's map.
 func LoadPolicy(ctx context.Context, tx *sql.Tx, accounts map[string]bool) (*Policy, error) {
 	p := &Policy{Teams: []string{}, Members: []Member{}, Grants: []Grant{}, Boundaries: []Boundary{}}
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM access_setup WHERE local_auth=1)`).Scan(&p.localAuth); err != nil {
+		return nil, err
+	}
 	err := policyRows(ctx, tx, `SELECT team FROM access_teams`, func(rows *sql.Rows) error {
 		var team string
 		if err := rows.Scan(&team); err != nil {
@@ -113,6 +119,12 @@ func boundaryList(ids []string) string {
 	return string(data)
 }
 
+func insertGrant(ctx context.Context, tx *sql.Tx, g Grant) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO access_grants(subject,role,scope) VALUES(?,?,?) ON CONFLICT DO NOTHING`,
+		g.Subject, g.Role, g.Scope)
+	return err
+}
+
 // Change validates and writes a single edit without changing the live snapshot.
 // The caller loads the replacement in tx and publishes it only after commit.
 func (p *Policy) Change(ctx context.Context, tx *sql.Tx, op string, g Grant, m Member, b Boundary) error {
@@ -136,11 +148,10 @@ func (p *Policy) Change(ctx context.Context, tx *sql.Tx, op string, g Grant, m M
 		if err := p.validateGrant(g); err != nil {
 			return err
 		}
-		query := `INSERT INTO access_grants(subject,role,scope) VALUES(?,?,?) ON CONFLICT DO NOTHING`
-		if op == "revoke" {
-			query = `DELETE FROM access_grants WHERE subject=? AND role=? AND scope=?`
+		if op == "grant" {
+			return insertGrant(ctx, tx, g)
 		}
-		_, err = tx.ExecContext(ctx, query, g.Subject, g.Role, g.Scope)
+		_, err = tx.ExecContext(ctx, `DELETE FROM access_grants WHERE subject=? AND role=? AND scope=?`, g.Subject, g.Role, g.Scope)
 	case "boundary":
 		if err := p.validateBoundary(b); err != nil {
 			return err

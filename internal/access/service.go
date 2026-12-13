@@ -15,7 +15,10 @@ import (
 	"nebula/internal/postgres"
 )
 
-var ErrDenied = errors.New("access denied")
+var (
+	ErrDenied    = errors.New("access denied")
+	ErrLastAdmin = errors.New("local sign-in requires at least one enabled administrator with a password")
+)
 
 // The coordinator is the sole ACL writer. A read fence spans admission or
 // an authorization commit, never a worker's execution or a network roundtrip.
@@ -56,13 +59,18 @@ func load(ctx context.Context, tx *sql.Tx) (*version, error) {
 		return nil, err
 	}
 	enabled := make(map[string]bool, len(list))
+	passwords := make(map[string]bool)
 	for _, a := range list {
 		enabled[a.Name] = !a.Disabled
+		if a.HasPassword {
+			passwords[a.Name] = true
+		}
 	}
 	p, err := LoadPolicy(ctx, tx, enabled)
 	if err != nil {
 		return nil, err
 	}
+	p.passwords = passwords
 	p.shared = make(map[string]bool)
 	err = policyRows(ctx, tx, `SELECT project||'/'||pipeline FROM pipelines WHERE allow_run=1`, func(rows *sql.Rows) error {
 		var scope string
@@ -168,11 +176,17 @@ type Issued struct {
 // Policy writes, their audit record and revision pins share one transaction.
 // Publish the new immutable snapshot only after commit.
 func (s *Service) Apply(ctx context.Context, u Principal, c Change) (any, error) {
-	if !u.Valid() || !u.Admin() && c.Op != "issue" && c.Op != "revoke-token" {
+	if u.service != s || !u.Valid() || !u.Admin() && c.Op != "issue" && c.Op != "revoke-token" {
 		return nil, ErrDenied
 	}
+	return s.apply(ctx, u, c)
+}
+
+// The caller authorizes the operation. Recheck the principal under the gate
+// after any password verification and hashing.
+func (s *Service) apply(ctx context.Context, u Principal, c Change) (any, error) {
 	var password identity.PasswordHash
-	if (c.Op == "create" || c.Op == "password") && c.Password != "" {
+	if c.Op == "password" || c.Op == "create" && c.Password != "" {
 		var err error
 		password, err = identity.Hash(c.Password)
 		if err != nil {
@@ -193,7 +207,7 @@ func (s *Service) Apply(ctx context.Context, u Principal, c Change) (any, error)
 	var response any = true
 	switch c.Op {
 	case "create":
-		err = identity.Create(ctx, tx, identity.Account{Name: c.Name, Issuer: c.Issuer, Subject: c.Subject}, password)
+		err = createAccount(ctx, tx, u.Name, c, password)
 	case "password":
 		err = identity.Password(ctx, tx, c.Name, password)
 	case "disable", "enable":
@@ -230,7 +244,7 @@ func (s *Service) Apply(ctx context.Context, u Principal, c Change) (any, error)
 		case "add", "remove":
 			target = c.Team + " " + c.Name
 		case "grant", "revoke":
-			target = c.Subject + " " + c.Role + " " + c.Scope
+			target = g.target()
 		default:
 			target = strings.TrimSpace(c.Scope + " " + strings.Join(c.Pools, ",") + " " + strings.Join(c.Agents, ",") + " " + c.RunAs + " " + c.Revision)
 		}
@@ -244,26 +258,60 @@ func (s *Service) Apply(ctx context.Context, u Principal, c Change) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	v := s.current.Load()
-	switch c.Op {
-	case "issue":
-	case "revoke-token", "password":
-		// Invalidate outstanding stream/session snapshots, without rebuilding grants.
-		v = &version{v.Policy}
-	default:
-		v, err = load(ctx, tx)
-		if err != nil {
+	if c.Op != "create" {
+		if err := record(ctx, tx, u.Name, c.Op, target, "ok"); err != nil {
 			return nil, err
 		}
 	}
-	if err = record(ctx, tx, u.Name, c.Op, target, "ok"); err != nil {
+	if err := s.commit(ctx, tx, c); err != nil {
 		return nil, err
 	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
+	return response, nil
+}
+
+func createAccount(ctx context.Context, tx *sql.Tx, actor string, c Change, password identity.PasswordHash) error {
+	a := identity.Account{Name: c.Name, Issuer: c.Issuer, Subject: c.Subject}
+	if err := identity.Create(ctx, tx, a, password); err != nil {
+		return err
+	}
+	if err := record(ctx, tx, actor, c.Op, a.Name, "ok"); err != nil {
+		return err
+	}
+	if c.Role == "" && c.Scope == "" {
+		return nil
+	}
+	// Only the new account can receive this grant. The replacement policy
+	// validates it against that account before the transaction can commit.
+	g := Grant{Subject: a.Name, Role: c.Role, Scope: c.Scope}
+	if err := insertGrant(ctx, tx, g); err != nil {
+		return err
+	}
+	return record(ctx, tx, actor, "grant", g.target(), "ok")
+}
+
+func (s *Service) commit(ctx context.Context, tx *sql.Tx, c Change) error {
+	v := s.current.Load()
+	switch {
+	case c.Op == "issue":
+		return tx.Commit()
+	case c.Op == "revoke-token" || c.Op == "password" && v.HasPassword(c.Name):
+		// Invalidate outstanding snapshots without rebuilding unchanged grants.
+		v = &version{v.Policy}
+	default:
+		var err error
+		v, err = load(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if v.LocalAuth() && !v.hasPasswordAdmin() {
+			return ErrLastAdmin
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	s.current.Store(v)
-	return response, nil
+	return nil
 }
 
 func pin(ctx context.Context, tx *sql.Tx, b Boundary, set bool) error {

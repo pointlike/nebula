@@ -34,10 +34,11 @@ var (
 )
 
 type Account struct {
-	Name     string `json:"name"`
-	Disabled bool   `json:"disabled"`
-	Issuer   string `json:"issuer,omitempty"`
-	Subject  string `json:"subject,omitempty"`
+	Name        string `json:"name"`
+	Disabled    bool   `json:"disabled"`
+	Issuer      string `json:"issuer,omitempty"`
+	Subject     string `json:"subject,omitempty"`
+	HasPassword bool   `json:"-"` // Read-only policy metadata.
 }
 
 const passwordRounds = 600_000
@@ -80,7 +81,7 @@ func Create(ctx context.Context, tx *sql.Tx, a Account, password PasswordHash) e
 }
 
 func Accounts(ctx context.Context, tx *sql.Tx) ([]Account, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT name,disabled,COALESCE(issuer,''),COALESCE(subject,'')
+	rows, err := tx.QueryContext(ctx, `SELECT name,disabled,COALESCE(issuer,''),COALESCE(subject,''),password_hash IS NOT NULL
 		FROM identity_accounts ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -89,7 +90,7 @@ func Accounts(ctx context.Context, tx *sql.Tx) ([]Account, error) {
 	out := []Account{}
 	for rows.Next() {
 		var a Account
-		if err := rows.Scan(&a.Name, &a.Disabled, &a.Issuer, &a.Subject); err != nil {
+		if err := rows.Scan(&a.Name, &a.Disabled, &a.Issuer, &a.Subject, &a.HasPassword); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
