@@ -82,6 +82,23 @@ func TestLeaseLifetime(t *testing.T) {
 	}
 }
 
+func TestAcquireDeadlineWithLease(t *testing.T) {
+	s := load(t, providerConfig, bundle(t, "unused"))
+	g := s.providers["backup"]
+	var revoked bool
+	g.call = func(ctx context.Context, op string, _ provider.Selector, lease string) (provider.Result, error) {
+		if op == "acquire" {
+			return provider.Result{Lease: "late"}, context.DeadlineExceeded
+		}
+		revoked = op == "revoke" && lease == "late" && ctx.Err() == nil
+		return provider.Result{}, nil
+	}
+	s.providers["backup"] = g
+	if err := s.Test(t.Context(), "password"); !errors.Is(err, context.DeadlineExceeded) || !revoked {
+		t.Fatalf("late acquisition: %v, revoked: %v", err, revoked)
+	}
+}
+
 func TestReverseCleanupOnPartialFailureAndCancellation(t *testing.T) {
 	const config = `{"providers":{"p":{"extension":"demo"}},"secrets":{
 		"first":{"provider":"p","ref":"a","mode":"acquire"},

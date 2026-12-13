@@ -27,6 +27,7 @@ type request struct {
 
 // Call exchanges one private request with a fresh copy of the pinned provider.
 // Never expose process errors, output, or filesystem diagnostics to callers.
+// An acquire that races cancellation may return a lease for cleanup only.
 func (c Client) Call(ctx context.Context, operation string, secret Selector, lease string) (Result, error) {
 	if c.Timeout <= 0 {
 		c.Timeout = 5 * time.Second
@@ -71,7 +72,7 @@ func (c Client) Call(ctx context.Context, operation string, secret Selector, lea
 		result, err = decodeResponse(operation, out)
 	}
 	if ctx.Err() != nil {
-		return Result{}, ctx.Err()
+		return Result{Lease: result.Lease}, ctx.Err()
 	}
 	return result, err
 }

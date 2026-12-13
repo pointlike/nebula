@@ -33,16 +33,18 @@ func (s *Session) acquire(store *Store, name string) error {
 	default:
 		call := store.providers[src.Provider].call
 		result, err := call(s.ctx, src.Mode, src.Selector, "")
+		// If cancellation raced a valid reply, unwind the completed lease
+		// along with any earlier ones without using its value.
+		l := lease{call: call, secret: src.Selector, token: result.Lease}
+		if l.token != "" {
+			s.leases = append(s.leases, l)
+		}
 		if err != nil {
 			// Client.Call returns only public diagnostics. Preserve the typed
 			// provider code for workers without adding selectors or paths.
 			return err
 		}
 		data = result.Value
-		l := lease{call: call, secret: src.Selector, token: result.Lease}
-		if l.token != "" {
-			s.leases = append(s.leases, l)
-		}
 		if !result.ExpiresAt.IsZero() {
 			// Start immediately: a later acquisition may outlive this TTL.
 			s.watchers.Go(func() { s.watch(l, result.ExpiresAt) })
