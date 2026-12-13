@@ -1,5 +1,4 @@
 import { Show } from "solid-js"
-import { Orbit } from "@lucide/solid"
 import { post } from "./catalog"
 import { createAction } from "./model"
 import { checkSession } from "./session"
@@ -17,7 +16,7 @@ export default function Login(p: { oidc: boolean }) {
   }
   return <main class="catalog scroll login">
     <form class="sheet" onSubmit={signIn}>
-      <Orbit />
+      <img src="/nebula.svg" alt="" />
       <h1>Sign in to Nebula</h1>
       <label>Username<input name="name" autocomplete="username" autocapitalize="none" spellcheck={false} required /></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>

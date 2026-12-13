@@ -139,6 +139,7 @@ const noDeadline = Date.UTC(9999, 0, 1) * 1000
 export const deadline = (us?: number) => us != null && us > 0 && us < noDeadline ? us : undefined
 
 export function label(status: string) {
+  if (!status) return "Unknown"
   if (status === "ready" || status === "dispatched") return "Queued"
   if (status === "unknown") return "Outcome unknown"
   if (status === "timeout") return "Timed out"
@@ -179,7 +180,8 @@ export function stepTitle(node: Step, run: Times) {
 }
 
 export function Status(p: { value: string; badge?: boolean }) {
-  return <span class={`state ${p.value} ${p.badge ? "badge" : ""}`} title={label(p.value)}>
+  return <span class={`state ${p.value} ${p.badge ? "badge" : ""}`} title={label(p.value)}
+    role={p.badge ? undefined : "img"} aria-label={p.badge ? undefined : label(p.value)}>
     <Switch fallback={<Circle />}>
       <Match when={p.value === "passed" || p.value === "received"}><Check /></Match>
       <Match when={p.value === "unknown"}><CircleHelp /></Match>
@@ -230,7 +232,8 @@ export function CopyButton(p: { value: string; what: string }) {
       window.prompt(`Copy ${p.what}`, p.value)
     }
   }
-  return <button class="icon" title={copied() ? "Copied" : `Copy ${p.what}`} onClick={copy}>
+  const name = () => copied() ? "Copied" : `Copy ${p.what}`
+  return <button type="button" class="icon" title={name()} aria-label={name()} onClick={copy}>
     <Show when={copied()} fallback={<Copy />}><Check /></Show>
   </button>
 }

@@ -6,59 +6,63 @@
 }
 
 :root {
-  font: 14px Inter, sans-serif;
+  font: 14px Inter, system-ui, sans-serif;
   color-scheme: light;
   --paper: #fff;
-  --side: #f8f9fc;
-  --canvas: #f9faff;
-  --dot: #d7dbe8;
+  --side: #f7f8fb;
+  --canvas: #fafbfe;
+  --dot: #d8dce8;
   --edge: #e4e6ed;
-  --line: #a7aec2;
-  --text: #191c2b;
-  --secondary: #52596e;
-  --mute: #737b91;
-  --hover: #eff1f7;
-  --accent: #6747e8;
-  --tint: #eeebff;
+  --line: #acb3c3;
+  --text: #191c28;
+  --secondary: #424759;
+  --mute: #62697c;
+  --hover: #edf0f6;
+  --accent: #6740d9;
+  --button: #6a47db;
+  --tint: #eeebfc;
   --ring: #d9d2fa;
-  --green: #0c996d;
-  --green-ink: #05734d;
+  --green: #0c805c;
+  --green-ink: #116348;
   --green-bg: #e3f8ef;
-  --red: #d33f55;
+  --red: #c22e43;
   --red-bg: #fff0f1;
-  --blue: #387dea;
-  --shadow: 0 2px 4px #232b4909, 0 4px 12px #242b4610;
+  --blue: #2865c8;
+  --shadow: 0 1px 3px #1018290c, 0 2px 6px #10182905;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-  --pad: clamp(20px, 2.5vw, 42px);
+  --radius: 8px;
+  --radius-lg: 12px;
+  --pad: clamp(16px, 2.3vw, 42px);
 }
 [data-theme="dark"] {
   color-scheme: dark;
-  --paper: #1a1c26;
-  --side: #161821;
-  --canvas: #12141e;
-  --dot: #292d3c;
-  --edge: #303342;
-  --line: #646982;
-  --text: #f1f1f8;
-  --secondary: #bcc1d5;
-  --mute: #959db7;
-  --hover: #282b38;
-  --accent: #b19aff;
-  --tint: #30294e;
+  --paper: #1c1e25;
+  --side: #181a20;
+  --canvas: #14151a;
+  --dot: #343643;
+  --edge: #343742;
+  --line: #686e83;
+  --text: #f1f2f5;
+  --secondary: #c9cbd5;
+  --mute: #a0a5b6;
+  --hover: #2b2e39;
+  --accent: #b19afa;
+  --button: #704bd8;
+  --tint: #332a50;
   --ring: #4b3b76;
-  --green: #26b486;
-  --green-ink: #52d8a4;
+  --green: #4fc897;
+  --green-ink: #63deb0;
   --green-bg: #16392f;
-  --red: #fd7987;
-  --red-bg: #40232e;
-  --blue: #7eadff;
-  --shadow: 0 3px 8px #0002;
+  --red: #ff7b83;
+  --red-bg: #3d242d;
+  --blue: #84b3ff;
+  --shadow: 0 2px 4px #0001;
 }
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--dot) transparent }
 body, h1, h2, h3, p, pre, dl, dd { margin: 0 }
 body { background: var(--paper); color: var(--text); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased }
-button, select, input { color: inherit; font: inherit; background: none; padding: 0; border: 0 }
-button, select, a { cursor: pointer; -webkit-tap-highlight-color: transparent }
+button, select, input, textarea { color: inherit; font: inherit; background: none; padding: 0; border: 0 }
+button, select, a, summary { cursor: pointer; -webkit-tap-highlight-color: transparent }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-weight: 500 }
 button:disabled { opacity: .6; cursor: default }
 button:hover, a:hover { color: var(--accent) }
@@ -66,21 +70,22 @@ a { text-decoration: none; color: inherit }
 code, pre { font-family: var(--mono) }
 strong { font-weight: 600 }
 svg { width: 17px; height: 17px; stroke-width: 1.8; flex: none }
+::selection { color: white; background: var(--button) }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
-[hidden], .scrim { display: none !important }
+[hidden] { display: none !important }
 .scroll { overflow: auto; min-height: 0 }
 .icon { width: 30px; height: 30px; color: var(--mute); border-radius: 6px; flex: none }
 .icon:hover { background: var(--hover) }
 .icon svg { width: 16px; height: 16px }
-.blank { display: grid; height: 100%; place-content: center; justify-items: center; color: var(--mute); text-align: center; padding: 24px }
+.blank { display: grid; height: 100%; place-content: center; justify-items: center; color: var(--mute); text-align: center; padding: 24px; gap: 8px; overflow-wrap: anywhere }
 .missing { overflow-wrap: anywhere; color: var(--mute); padding: 24px; line-height: 1.7 }
-#app { display: flex; height: 100dvh; overflow: hidden }
+#app { display: flex; height: 100dvh; overflow: hidden; isolation: isolate }
 aside, main, .workspace, .inspector, .logs { display: flex; min-width: 0; flex-direction: column; min-height: 0 }
-main, nav, .workspace, .workspace > [data-part="content"], .inspector > [data-part="content"], .console { flex: 1 }
+main, .workspace, .workspace > [data-part="content"], .inspector > [data-part="content"], .console { flex: 1 }
 small { font: 550 11px Inter, sans-serif; color: var(--secondary); border-radius: 6px; padding: 2px 6px; background: var(--hover) }
 .search, .filter, select, .cancel, .clear {
   background: var(--paper); height: 35px; display: flex; align-items: center; border: 1px solid var(--edge);
-  border-radius: 8px; color: var(--secondary); box-shadow: 0 1px 2px #15183706; font-size: 13px;
+  border-radius: var(--radius); color: var(--secondary); box-shadow: 0 1px 2px #15183706; font-size: 13px;
 }
 .search { padding: 0 10px; gap: 8px; min-width: 0; flex: 1; color: var(--mute) }
 .search input { width: 100%; outline: none; min-width: 0; color: var(--text) }
@@ -93,41 +98,43 @@ small { font: 550 11px Inter, sans-serif; color: var(--secondary); border-radius
 .history-pager button:disabled { color: var(--mute) }
 .history-pager input { width: 8ch; text-align: center; padding: 3px; border: 1px solid var(--edge); border-radius: 5px; background: var(--paper); color: var(--text) }
 .history-pager input::-webkit-inner-spin-button { appearance: none }
-footer span, header code, h1, .node strong, .step-title strong, .track + span, .time-grid strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+h1, .node strong, .step-title strong, .track + span, .time-grid strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 
 .title, .metrics, .metrics span, .step-title, .actions, .inspector-head, .tools { display: flex; align-items: center }
-h1 { font-size: 29px; font-weight: 670; letter-spacing: -1.05px; line-height: 1.26 }
+h1 { font-size: 27px; font-weight: 660; letter-spacing: -.045em; line-height: 1.26 }
 .error { font-size: 13px; border-radius: 7px; padding: 11px 14px; margin: 14px 0 0; line-height: 1.5; background: var(--red-bg); color: var(--red); overflow-wrap: anywhere }
 .state { display: inline-flex; gap: 6px; align-items: center; flex: none; color: var(--mute) }
 .state.badge { padding: 5px 10px; background: var(--hover); border-radius: 20px; font-size: 12px; font-weight: 580 }
 .state svg { width: 16px; height: 16px; stroke-width: 2.3 }
 .state.badge svg { width: 14px; height: 14px }
-.state:is(.passed,.received,.failed) svg { stroke: white; stroke-width: 3; background: var(--green); padding: 2.5px; border-radius: 50% }
+.state:is(.passed,.received,.failed) svg { stroke: var(--paper); stroke-width: 3; background: var(--green); padding: 2.5px; border-radius: 50% }
 .state.failed svg { background: var(--red) }
 .state:is(.passed,.received).badge { color: var(--green-ink); background: var(--green-bg) }
 .state.timeout, .state.unknown { color: var(--secondary) }
 .state.failed.badge { color: var(--red); background: var(--red-bg) }
 .state.running { color: var(--blue) }
-.state.waiting, .deadline { color: var(--accent) }
+.state.ready, .state.preempted, .state.waiting, .deadline { color: var(--accent) }
 .state.waiting.badge { background: var(--tint) }
 .usage-details, .environment { display: flex; padding: 0; gap: 8px 20px; flex-wrap: wrap }
 .usage-details > div, .environment > div { display: flex; align-items: baseline; gap: 6px }
 .usage-details dt, .environment dt { margin: 0 }
 .usage-details dd { font-size: 12px; color: var(--text) }
-.spin { animation: spin 1s linear infinite }
+@media (prefers-reduced-motion: no-preference) {
+  .spin { animation: spin 1s linear infinite }
+}
 @keyframes spin { to { transform: rotate(360deg) } }
 [data-part="list"] { display: flex; align-items: stretch; gap: 28px }
-[data-part="trigger"] { position: relative; font-size: 13.5px; gap: 8px; color: var(--secondary); font-weight: 530; white-space: nowrap }
+[data-part="trigger"] { position: relative; font-size: 13px; gap: 8px; color: var(--secondary); font-weight: 530; white-space: nowrap }
 [data-part="trigger"]:hover, [data-part="trigger"][data-selected] { color: var(--accent) }
 [data-part="trigger"][data-selected]::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; bottom: -1px; border-radius: 2px 2px 0 0; background: var(--accent) }
 [data-part="content"] { min-height: 0 }
 
-.step-icon { width: 33px; height: 33px; display: inline-grid; place-items: center; flex: none; border-radius: 8px; background: var(--tint); color: var(--accent) }
+.step-icon { width: 33px; height: 33px; display: inline-grid; place-items: center; flex: none; border-radius: var(--radius); background: var(--tint); color: var(--accent) }
 .step-icon svg { width: 19px; height: 19px; stroke-width: 2 }
 .step-icon[data-type=snapshot], .step-icon[data-type=readText] { color: var(--blue); background: color-mix(in srgb, var(--blue) 11%, var(--paper)) }
 .step-icon[data-type=all] { color: var(--green-ink); background: var(--green-bg) }
 .step-icon[data-type=child] { background: var(--hover); color: var(--blue) }
-dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px 28px; padding: 20px var(--pad) }
+dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 28px; padding: 20px var(--pad) }
 dt { font-size: 12px; color: var(--mute); margin-bottom: 6px }
 dd { display: flex; gap: 6px; align-items: center; font-weight: 520; font-size: 13px; flex-wrap: wrap; overflow-wrap: anywhere }
 dd .icon { height: 16px }
@@ -138,14 +145,12 @@ dd .icon { height: 16px }
 }
 @media (max-width: 760px) {
   h1 { font-size: 23px }
-  dl { grid-template-columns: 1fr 1fr }
+  dl { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 }
-
-.state.ready, .state.preempted { color: var(--accent) }
 
 .catalog.login { padding: 24px }
 .catalog.login form { margin: auto; width: min(100%, 390px); padding: 30px; box-shadow: var(--shadow) }
-.login form > svg { width: 40px; height: 40px; color: var(--accent) }
+.login form > img { width: 40px; height: 40px }
 .login h1 { font-size: 24px; margin-bottom: 4px }
 .login form :is(.primary, .launch-link) { width: 100%; justify-content: center; height: 40px }
 .login form .error { margin: 0 }
