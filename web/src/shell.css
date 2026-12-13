@@ -1,0 +1,92 @@
+aside { background: var(--side); width: clamp(264px, 21vw, 320px); border-right: 1px solid var(--edge); flex: none }
+.brand, header { display: flex; align-items: center; height: 62px; flex: none; border-bottom: 1px solid var(--edge) }
+.brand { gap: 10px; padding: 0 16px 0 22px; font-size: 21px; letter-spacing: -.85px; font-weight: 720 }
+.brand img { width: 33px }
+.brand button { margin-left: auto }
+.brand svg { width: 18px; height: 18px }
+.filters { padding: 24px 18px 4px }
+.filters h2 { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 640; letter-spacing: -.3px; margin: 0 2px 16px }
+.filters > div, .tools { display: flex; gap: 8px; align-items: center }
+.filter { justify-content: center; width: 36px; position: relative }
+.filter select { position: absolute; inset: 0; width: 100%; opacity: 0 }
+.filter:hover, .filter.active, .clear { color: var(--accent); background: var(--tint) }
+nav { padding: 0 11px 20px }
+nav h3 { margin: 22px 10px 9px; font-size: 11px; font-weight: 610; color: var(--mute); text-transform: uppercase; letter-spacing: 1px }
+nav a { display: flex; align-items: flex-start; gap: 10px; padding: 13px 10px; margin-bottom: 3px; border-radius: 9px; border: 1px solid transparent }
+nav a:hover { background: var(--hover) }
+nav a[aria-current] { background: var(--tint); border-color: var(--ring); color: var(--accent) }
+nav a > div { display: grid; min-width: 0; gap: 6px; flex: 1; line-height: 18px }
+nav a > div > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+nav a strong { font-size: 13.5px; letter-spacing: -.2px }
+nav a > div:last-child { flex: none; text-align: right; font-size: 12px; color: var(--secondary) }
+nav a time, nav a > div:first-of-type span { font-size: 12px; color: var(--mute); line-height: 15px }
+nav a > div:first-of-type span { font-family: var(--mono) }
+nav a > .state { margin-top: 1px }
+footer { display: flex; gap: 10px; align-items: center; padding: 18px 22px; border-top: 1px solid var(--edge); color: var(--mute); font: 12px var(--mono) }
+header { padding: 0 var(--pad); gap: 10px; font-size: 13px; font-weight: 500; color: var(--secondary) }
+.topnav { display: flex; gap: 16px; overflow-x: auto; flex: none; max-width: 100% }
+.topnav a { padding-block: 10px }
+header a[aria-current="page"] { color: var(--accent) }
+header > svg { width: 14px; color: var(--line) }
+header code { color: var(--text) }
+header code + .icon { margin-left: -6px }
+header code + .icon svg { width: 14px }
+.connection { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: 12px; padding-right: 17px; border-right: 1px solid var(--edge) }
+.connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px var(--green-bg) }
+.connection.offline::before { background: var(--mute); box-shadow: none }
+.welcome {
+  background-color: var(--canvas);
+  background-image: radial-gradient(var(--dot) .9px, transparent .95px);
+  background-size: 18px 18px;
+}
+.welcome { gap: 16px; overflow: auto }
+.welcome img { width: 60px }
+.welcome h1 { color: var(--text) }
+.welcome p { line-height: 1.65; color: var(--secondary) }
+.welcome div { background: var(--paper); padding: 12px 14px 12px 20px; border: 1px solid var(--edge); border-radius: 10px; display: flex; gap: 8px; align-items: center; box-shadow: var(--shadow) }
+.welcome code { font-size: 12px; overflow-wrap: anywhere; line-height: 1.7; color: var(--text); text-align: left }
+
+@media (max-width: 920px) {
+  .topnav { gap: 10px }
+  header:has(a[href="#@cluster"]) > svg, header:has(a[href="#@cluster"]) code { display: none }
+}
+@media (min-width: 761px) and (max-width: 850px), (max-width: 550px) {
+  header:has(a[href="#@cluster"]) code + .icon { display: none }
+  .connection { font-size: 0; gap: 0; padding-right: 10px }
+}
+@media (max-width: 760px) {
+  aside { position: fixed; inset: 0 auto 0 0; z-index: 3; width: min(320px, 92vw) }
+  .scrim { display: block !important; background: #10122766; position: fixed; inset: 0; z-index: 2 }
+  .brand, header { height: 52px }
+  header { gap: 6px; padding: 0 12px }
+}
+@media (max-width: 450px) {
+  header > svg, header code { display: none }
+  header code + .icon { margin-left: 0 }
+  .connection { font-size: 0; gap: 0; padding-right: 12px }
+  .topnav { font-size: 12px; gap: 8px }
+}
+@media (max-width: 380px) {
+  header { gap: 5px; padding: 0 7px; font-size: 12px }
+  header code + .icon { display: none }
+  .connection { padding-right: 5px; border: 0 }
+  .topnav { font-size: 11.5px; gap: 6px; flex-shrink: 1 }
+}
+@media (max-width: 340px) {
+  header { gap: 3px; padding-inline: 5px }
+  header .icon { width: 26px }
+}
+@media (max-width: 480px) {
+  header:has(a[href="#@cluster"]) { height: 68px }
+  .topnav:has(a[href="#@cluster"]) { display: grid; grid-template-columns: repeat(3, auto); gap: 0 14px; font-size: 13px }
+  .topnav:has(a[href="#@cluster"]) a { padding-block: 8px }
+}
+.topnav:has(a[href="#@access"]) { flex-shrink: 1 }
+@media (min-width: 761px) and (max-width: 990px), (max-width: 650px) {
+  header:has(a[href="#@access"]):has(a[href="#@cluster"]) { height: 70px }
+  .topnav:has(a[href="#@access"]):has(a[href="#@cluster"]) { display: grid; grid-template-columns: repeat(4, auto); gap: 0 14px }
+  .topnav:has(a[href="#@access"]):has(a[href="#@cluster"]) a { padding-block: 8px }
+}
+@media (max-width: 400px) {
+  .topnav:has(a[href="#@access"]):has(a[href="#@cluster"]) { font-size: 11.5px; gap: 0 7px }
+}
