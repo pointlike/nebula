@@ -146,6 +146,10 @@ func (s *Store) Load(ctx context.Context, id string) ([]engine.Event, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	return loadEvents(ctx, tx, id)
+}
+
+func loadEvents(ctx context.Context, tx *sql.Tx, id string) ([]engine.Event, error) {
 	events, err := readEvents(ctx, tx, id)
 	if err != nil {
 		return nil, err
