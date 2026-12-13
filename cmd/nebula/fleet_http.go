@@ -81,27 +81,40 @@ func (c *coordinator) fleetPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *coordinator) buildPlan(ctx context.Context, req fleet.Request) (fleet.Plan, []fleet.Agent, error) {
+	var plan fleet.Plan
+	var agents []fleet.Agent
+	err := c.withFleet(ctx, req.Kind == "maintenance" || req.Since != "", req.Since, func(ctx context.Context, current []fleet.Agent, history *simulation.Workload) error {
+		agents = current
+		var err error
+		plan, err = fleet.BuildPlan(ctx, agents, req, history)
+		return err
+	})
+	return plan, agents, err
+}
+
+// Keep capture and replay under the same deadline and shared study budget.
+func (c *coordinator) withFleet(ctx context.Context, forecast bool, since string, plan func(context.Context, []fleet.Agent, *simulation.Workload) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var history *simulation.Workload
-	if req.Kind == "maintenance" || req.Since != "" {
+	if forecast {
 		window := 24 * time.Hour
-		if req.Since != "" {
-			d, err := time.ParseDuration(req.Since)
+		if since != "" {
+			d, err := time.ParseDuration(since)
 			if err != nil || d < time.Microsecond || d > 366*24*time.Hour {
-				return fleet.Plan{}, nil, errors.New("choose --since between 1us and 8784h")
+				return errors.New("choose --since between 1us and 8784h")
 			}
 			window = d
 		}
 		study := c.obs.studies
 		if study == nil {
-			return fleet.Plan{}, nil, errors.New("coordinator analytics unavailable")
+			return errors.New("coordinator analytics unavailable")
 		}
 		select {
 		case study.busy <- struct{}{}:
 			defer func() { <-study.busy }()
 		default:
-			return fleet.Plan{}, nil, errors.New("another study is running; retry shortly")
+			return errors.New("another study is running; retry shortly")
 		}
 		// Replay historical demand on today's fleet, including current queue
 		// policy. Avoid loading months of obsolete topology snapshots.
@@ -119,15 +132,14 @@ func (c *coordinator) buildPlan(ctx context.Context, req fleet.Request) (fleet.P
 		var err error
 		history, err = simulation.Capture(ctx, study.db, q, []simulation.FleetChange{initial}, 100000)
 		if err != nil {
-			return fleet.Plan{}, nil, err
+			return err
 		}
 	}
 	agents, err := c.hub.Fleet(ctx)
 	if err != nil {
-		return fleet.Plan{}, nil, err
+		return err
 	}
-	plan, err := fleet.BuildPlan(ctx, agents, req, history)
-	return plan, agents, err
+	return plan(ctx, agents, history)
 }
 
 func (c *coordinator) rollout(w http.ResponseWriter, r *http.Request) {

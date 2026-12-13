@@ -43,10 +43,39 @@ func (c *coordinator) doctor(w http.ResponseWriter, r *http.Request) {
 		d.add("agents", "error", "Fleet inventory unavailable.", "Check database connectivity and coordinator logs.")
 	} else {
 		d.agents(agents, c.cfg.Agents)
+		if len(c.hub.Extensions) > 0 {
+			d.extensions(fleet.Extensions(c.hub.Extensions, agents))
+		}
 	}
 	d.scheduling(c.scheduler.Stats())
 	d.artifacts(ctx, c)
 	catalogResponse(w, http.StatusOK, d.Diagnostics, nil)
+}
+
+// Report counts only. The administrator can inspect names and digests in
+// the dedicated inventory without sharing them in a diagnostic report.
+func (d *doctorReport) extensions(list []fleet.ExtensionInfo) {
+	granted, missing, mismatched := 0, 0, 0
+	for _, info := range list {
+		if info.Expected == nil {
+			continue
+		}
+		granted++
+		var available, mismatch bool
+		for _, p := range info.Providers {
+			available = available || p.State == "available"
+			mismatch = mismatch || p.State == "mismatch"
+		}
+		if !available {
+			missing++
+		}
+		if mismatch {
+			mismatched++
+		}
+	}
+	d.warnIf("extensions", missing+mismatched > 0,
+		fmt.Sprintf("%d granted handlers; %d without an available provider, %d with mismatched installations.", granted, missing, mismatched),
+		"Use nebula extensions and nebula extension inspect HANDLER to compare coordinator grants and agent bundles.")
 }
 
 func (d *doctorReport) history(ctx context.Context, c *coordinator) {

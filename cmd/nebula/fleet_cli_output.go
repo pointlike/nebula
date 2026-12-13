@@ -47,6 +47,9 @@ func printFleet(out io.Writer, value any) error {
 		if v.MaxConcurrent > 0 {
 			fmt.Fprintf(w, "Slots\t%d\n", v.MaxConcurrent)
 		}
+		for _, d := range v.Extensions {
+			fmt.Fprintf(w, "Installed\t%s@%s · %s\n", d.Name, d.Version, d.Digest)
+		}
 		fmt.Fprintf(w, "Fingerprint\t%s\n", v.Fingerprint)
 		if v.CertExpires != 0 {
 			fmt.Fprintf(w, "Certificate expires\t%s\n", fleetTime(v.CertExpires))

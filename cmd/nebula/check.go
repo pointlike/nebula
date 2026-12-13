@@ -22,8 +22,8 @@ import (
 )
 
 // check compiles the same closure as run/publish, but only evaluates
-// declarations and an explicitly requested sample mapping. It never opens a
-// journal, artifact store or handler, even when supplied with grant flags.
+// declarations and an explicitly requested sample mapping. It can inspect
+// a granted bundle, but never opens a journal or artifact store or runs a step.
 type checker struct {
 	grants
 	root, input, trigger, event string
@@ -57,6 +57,9 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 		target = pos[0]
 	}
 	if err := c.validateGrants(); err != nil {
+		return err
+	}
+	if err := c.extensions.load(io.Discard, false); err != nil {
 		return err
 	}
 	// Omission skips a sample; an explicitly empty value is not a sample.
@@ -198,6 +201,10 @@ func (c *checker) analyze(file, source string) {
 				}
 			} else if !c.allowExec && c.containerRuntime == "" {
 				missing = append(missing, "--allow-exec or --container-runtime")
+			}
+		default:
+			if strings.Contains(r.Handler, ".") && !strings.HasPrefix(r.Handler, "workspace.") && c.extensions.handlers[r.Handler] == nil {
+				missing = append(missing, "--extension DIR")
 			}
 		}
 		if len(missing) > 0 {

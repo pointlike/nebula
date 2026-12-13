@@ -36,11 +36,13 @@ func main() {
 // One host profile per process. Neither a pipeline nor a saved wake-up
 // can choose the service's filesystem paths or enable host commands.
 type grants struct {
-	file string
+	file       string
+	extensions extensionGrants
 	buildOptions
 }
 
 func (g *grants) flags(flags *flag.FlagSet) {
+	g.extensions.flag(flags)
 	flags.StringVar(&g.file, "file", "", "grant readText access to one UTF-8 file (up to 1 MiB)")
 	flags.StringVar(&g.artifacts, "artifacts", "", "directory for immutable build snapshots and workspaces")
 	flags.StringVar(&g.source, "source", "", "grant snapshot() access to a directory tree")
@@ -58,6 +60,9 @@ func (g grants) configureRun(execution *engine.Run, logs io.Writer, pipeline str
 	execution.Definition = "cli-v1:" + g.file
 	execution.Steps = registry(g.file, logs)
 	if err := g.configure(execution, logs, pipeline); err != nil {
+		return err
+	}
+	if err := g.extensions.register(execution); err != nil {
 		return err
 	}
 	if execution.Definition != "cli-v1:" {
@@ -114,10 +119,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			return checkCommand(ctx, args[1:], out, logs)
 		case "login", "logout", "whoami", "user", "team", "service-account", "token", "grant", "revoke", "access", "audit":
 			return accessCommand(ctx, args, out, logs)
-		case "extension":
-			return extensionCheck(ctx, args[1:], out, logs)
 		case "doctor":
 			return doctorCommand(ctx, args, out, logs)
+		case "extension", "extensions":
+			return extensionCommand(ctx, args, out, logs)
 		case "storage", "prune", "pin", "unpin", "verify", "compact", "backup", "restore":
 			return maintenanceCommand(ctx, args, out, logs)
 		case "env":
@@ -161,7 +166,6 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID [--tree [--after INVOCATION]]")
-		fmt.Fprintln(logs, "       nebula extension check|test DIR [--json]")
 		fmt.Fprintln(logs, "       nebula env list|check [flags] [file.ts] | env inspect NAME [file.ts]")
 		fmt.Fprintln(logs, "       nebula insights [--db PATH] [--since 24h] [--project NAME] [--pipeline NAME] [RUN]")
 		fmt.Fprintln(logs, "       nebula compare [--db PATH] BASELINE CANDIDATE")
@@ -176,6 +180,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula publish [DIR] | publish --project NAME pipeline.ts")
 		fmt.Fprintln(logs, "       nebula pipelines | launch [flags] PROJECT/PIPELINE")
 		fmt.Fprintln(logs, "       nebula agent --connect URL [--name NAME] [--allow-exec]")
+		fmt.Fprintln(logs, "       nebula extension check|test DIR | extensions | extension inspect HANDLER [--agent ID] [--since 24h]")
 		fmt.Fprintln(logs, "       nebula agents [--pool POOL] [--label LABEL] [--unhealthy] | agent inspect ID")
 		fmt.Fprintln(logs, "       nebula maintenance enter|exit ID [--wait] | maintenance plan [--pool POOL] [--batch-size N]")
 		fmt.Fprintln(logs, "       nebula quarantine|unquarantine|drain|undrain ID | --pool POOL")
@@ -219,11 +224,12 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		}
 		return fmt.Errorf("unknown command %q", args[0])
 	}
-	if err := flags.Parse(args[1:]); err != nil {
+	pos, err := parseArgs(flags, args[1:])
+	if err != nil {
 		return err
 	}
 	inspect := args[0] == "inspect"
-	if (inspect && flags.NArg() != 0) || (!inspect && flags.NArg() != 1) {
+	if (inspect && len(pos) != 0) || (!inspect && len(pos) != 1) {
 		flags.Usage()
 		return fmt.Errorf("invalid arguments for %s", args[0])
 	}
@@ -232,10 +238,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	}
 	if *remote {
 		if args[0] != "run" || *db != "" || host.file != "" || host.allowExec || host.source != "" || host.artifacts != "" || host.noCache ||
-			host.containerRuntime != "" || host.network || len(host.hostOverrides) != 0 {
+			host.containerRuntime != "" || host.network || len(host.hostOverrides) != 0 || len(host.extensions.dirs) != 0 {
 			return errors.New("remote runs use the coordinator's database and host grants")
 		}
-		return submit(ctx, *server, *id, flags.Arg(0), *moduleRoot, *input, *priority, *queue, *jobs, *timeout, *previews, *detach, out)
+		return submit(ctx, *server, *id, pos[0], *moduleRoot, *input, *priority, *queue, *jobs, *timeout, *previews, *detach, out)
 	}
 	if *detach || *priority != "" || *queue != "" {
 		return errors.New("queue, priority and detach require --remote")
@@ -244,6 +250,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		return errors.New("child run IDs are reserved; resume the owning parent instead")
 	}
 	execution := engine.Run{ID: *id, Resume: args[0] == "resume", Parallelism: *jobs, Private: !*previews}
+	logs = &lockedWriter{out: logs}
+	if err := host.extensions.load(logs, false); err != nil {
+		return err
+	}
 	var service runs.Service
 	if *db != "" || *id != "" || args[0] != "run" {
 		if *db == "" || *id == "" {
@@ -277,8 +287,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		}
 		defer release()
 	}
-	logs = &lockedWriter{out: logs}
-	if err := host.configureRun(&execution, logs, flags.Arg(0)); err != nil {
+	if err := host.configureRun(&execution, logs, pos[0]); err != nil {
 		return err
 	}
 	if host.artifacts != "" && execution.Verify != nil {
@@ -305,11 +314,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		}()
 	}
 	var result json.RawMessage
-	var err error
 	if service.Store != nil {
-		result, err = orchestration.ExecutePortableFile(ctx, flags.Arg(0), *moduleRoot, json.RawMessage(*input), execution, *timeout)
+		result, err = orchestration.ExecutePortableFile(ctx, pos[0], *moduleRoot, json.RawMessage(*input), execution, *timeout)
 	} else {
-		result, err = orchestration.ExecuteFile(ctx, flags.Arg(0), *moduleRoot, json.RawMessage(*input), execution)
+		result, err = orchestration.ExecuteFile(ctx, pos[0], *moduleRoot, json.RawMessage(*input), execution)
 	}
 	var waiting *engine.WaitingError
 	if errors.As(err, &waiting) {

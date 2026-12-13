@@ -139,7 +139,9 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	}
 	handlers := slices.DeleteFunc(slices.Clone(embedded.Handlers), func(name string) bool { return name == "readText" || name == "snapshot" })
 	if options.noLocal {
-		embedded.Handlers = slices.DeleteFunc(embedded.Handlers, func(name string) bool { return name == "exec" || strings.HasPrefix(name, "workspace.") })
+		embedded.Handlers = slices.DeleteFunc(embedded.Handlers, func(name string) bool {
+			return name == "exec" || strings.HasPrefix(name, "workspace.") || host.extensions.handlers[name] != nil
+		})
 		embedded.Container, embedded.Network, embedded.ContainerOnly = false, false, false
 	} else if embedded.Container {
 		if _, err := exec.LookPath(host.containerRuntime); err != nil {
@@ -184,6 +186,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	stopStartup := context.AfterFunc(parent, func() { cancel(engine.ErrShutdown) })
 	defer stopStartup()
 	hub := cluster.NewHub(sch, ledger, store)
+	hub.Extensions = host.extensions.descriptors
 	if options.term != nil {
 		hub.Epoch, hub.Authority = options.term.lease.Epoch, options.term.valid
 	}
@@ -275,6 +278,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	c.accessRoutes(restricted, false)
 	mux.HandleFunc("GET /api/cluster", c.snapshot)
 	mux.HandleFunc("GET /api/doctor", c.doctor)
+	mux.HandleFunc("GET /api/extensions", c.listExtensions)
+	mux.HandleFunc("POST /api/extensions/plan", c.planExtension)
 	mux.HandleFunc("GET /api/fleet", c.fleetView)
 	mux.HandleFunc("POST /api/fleet", c.fleetAction)
 	mux.HandleFunc("POST /api/fleet/plan", c.fleetPlan)

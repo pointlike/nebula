@@ -144,8 +144,9 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 	defaultName, _ := os.Hostname()
 	name := f.String("name", defaultName, "unique agent identity")
 	dir := f.String("dir", ".nebula-agent", "private agent state and object directory")
-	var build buildOptions
-	build.processFlags(f)
+	var host grants
+	host.processFlags(f)
+	host.extensions.flag(f)
 	var cap capacityFlags
 	cap.flags(f)
 	if err := f.Parse(args); err != nil {
@@ -159,6 +160,9 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 	if key == "" || f.NArg() != 0 || *name == "local" {
 		return errors.New("agent requires NEBULA_AGENT_TOKEN, --connect URL and a non-local name")
 	}
+	if err := host.extensions.load(io.Discard, false); err != nil {
+		return err
+	}
 	abs, err := filepath.Abs(*dir)
 	if err != nil {
 		return err
@@ -171,12 +175,12 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 		return err
 	}
 	var run engine.Run
-	build.artifacts, build.noCache = abs, true
-	if err := (grants{buildOptions: build}).configureRun(&run, io.Discard, ""); err != nil {
+	host.artifacts, host.noCache = abs, true
+	if err := host.configureRun(&run, io.Discard, ""); err != nil {
 		return err
 	}
 	if run.Container {
-		if _, err := exec.LookPath(build.containerRuntime); err != nil {
+		if _, err := exec.LookPath(host.containerRuntime); err != nil {
 			return err
 		}
 	}
@@ -185,6 +189,7 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 		return err
 	}
 	a := cluster.Agent{Server: endpoint, Key: key, Dir: abs, Info: info, Steps: run.Steps, Workspace: run.Scopes["workspace"], Store: store, Logs: &lockedWriter{out: logs}}
+	a.Extensions = host.extensions.descriptors
 	if *cert != "" || *keyFile != "" {
 		if *cert == "" || *keyFile == "" || !strings.HasPrefix(endpoint, "https://") {
 			return errors.New("agent mTLS requires HTTPS and both --tls-cert and --tls-key")
