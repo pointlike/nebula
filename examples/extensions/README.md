@@ -1,0 +1,202 @@
+# Write a process handler
+
+A handler can be any program that reads JSON on stdin and returns JSON on
+stdout. Start with [JUnit XML in Python](junit/summary.py) or
+[invoice arithmetic in JavaScript](invoice/invoice.mjs). Both use only
+their language's standard library. Run the following from the repository
+root with `nebula` on `PATH`.
+
+## Define the step
+
+The [JUnit pipeline](../junit.ts) calls `ci.junit` with an XML string. To
+expose the same step to other pipelines, export a typed reference:
+
+```ts
+import { extension } from "@nebula/sdk"
+
+export const summarize = extension("ci.junit", {
+  input(value) {
+    if (typeof value !== "string") throw TypeError("Expected XML")
+    return value
+  },
+  output(value) {
+    const { total, failed, skipped } = value as Record<string, number>
+    if (![total, failed, skipped].every(n => Number.isSafeInteger(n) && n >= 0)
+        || failed + skipped > total) throw TypeError("Invalid test counts")
+    return { total, failed, skipped }
+  },
+})
+```
+
+Call `await summarize(xml)` or pass the task to another step. Nothing
+executes until the result is needed. `input` receives the resolved argument
+and returns the value used for scheduling and dispatch. `output` receives
+the successful JSON response. A rejected input prevents dispatch. Throwing
+from `output` rejects the shared task after the successful effect is
+recorded. Both decoders must be synchronous and deterministic for replay.
+
+See the [SDK guide](../../sdk/README.md#publish-a-typed-extension-reference)
+for a package with a `nebula` export, mock and simulation fixture. If
+TypeScript annotations suffice, use `step<(order: Order) => Invoice>` as
+in [invoice.ts](../invoice.ts). The wire input is `null` for zero arguments,
+the argument itself for one and an array for several.
+
+## Install the program
+
+Keep the executable files in a dedicated directory with
+[`extension.json`](junit/extension.json) at its root:
+
+```json
+{
+  "name": "junit",
+  "version": "1.0.0",
+  "protocol": 1,
+  "handlers": {
+    "ci.junit": { "command": ["python3", "summary.py"] }
+  }
+}
+```
+
+The operator chooses the bundle with `--extension DIR`. This grants **host
+execution as the worker account** even on a host where `exec` is limited to
+containers. An extension gets a private working copy and clean environment,
+but can still use the worker's filesystem and network privileges. Review
+the bundle, validate incoming data in the handler itself and keep secrets
+out of the bundle, arguments, diagnostics and results. A caller can use
+`step()` directly and bypass an SDK decoder.
+
+- Bundle names are unique (up to 64 characters). Handler names are unique
+  across bundles, up to 128 characters and contain at least two dot-separated
+  segments. Each segment starts with an ASCII letter or digit and may also
+  contain `_` or `-`. `workspace.*` and `nebula.*` are reserved. Versions are
+  labels up to 64 characters: start with a letter or digit and use ASCII
+  letters, digits, `.`, `_`, `+` and `-`.
+- Each `command` is literal argv, without shell expansion. Start with a
+  program on `PATH` or a bundled executable such as `./bin/summarize`.
+  The working directory is the bundle root. Use at most 128 arguments
+  including the executable, 16 KiB per argument and 64 KiB for the manifest.
+- Install up to 64 bundles and 128 handlers per host. Use regular files and
+  directories only, with no symlinks. Each bundle is limited to 32 MiB and
+  2,048 entries; together they may use 64 MiB and 8,192 entries. Keep the
+  agent state, build products and source checkout outside these directories.
+
+## Exchange one request and result
+
+Each attempt starts a fresh process. Read stdin through EOF. For example,
+an anonymous run sends:
+
+```json
+{"protocol":1,"handler":"ci.junit","input":"<testsuite><testcase/></testsuite>","idempotencyKey":""}
+```
+
+The program exits successfully with one UTF-8 JSON value on stdout:
+
+```json
+{"total":1,"failed":0,"skipped":0}
+```
+
+- The environment contains `PATH`, private `HOME` and `TMPDIR` and, with
+  trace propagation enabled, `TRACEPARENT`. Files written in the working
+  directory are discarded. Keep any durable state in the external system.
+- Stdout is limited to 1 MiB including whitespace. Overflow stops the
+  process. Use stderr for logs; at most 1 MiB per attempt is forwarded,
+  with normal log delivery and retention limits. Invalid or oversized
+  results are non-retryable. A nonzero process exit can use the step's
+  ordinary retry policy.
+- A named run supplies a stable `idempotencyKey` across retries, recovery
+  and hosts for one logical step. Use it to deduplicate effects in the
+  receiving service. Only opt into [repeating an unknown outcome](../../README.md#recover-an-interrupted-step)
+  when that is safe. An anonymous run has no stable key.
+
+## Check it and run real fixtures
+
+```sh
+nebula extension check examples/extensions/junit --json
+nebula extension test examples/extensions/junit
+nebula check examples/junit.ts --extension examples/extensions/junit
+nebula run examples/junit.ts --extension examples/extensions/junit
+nebula extension test examples/extensions/invoice --json
+```
+
+`extension check` snapshots the directory, validates the manifest and
+optional fixtures, and checks the executable without invoking it. With an
+interpreter, it can find `python3` but cannot verify the script's behavior.
+`extension test` requires [`tests.json`](junit/tests.json) and runs the
+actual commands. Use test services for any external effects.
+
+```json
+[
+  {
+    "name": "one pass",
+    "handler": "ci.junit",
+    "input": "<testsuite><testcase/></testsuite>",
+    "output": { "total": 1, "failed": 0, "skipped": 0 }
+  },
+  {
+    "name": "reject an unrelated document",
+    "handler": "ci.junit",
+    "input": "<invalid/>",
+    "exitCode": 2
+  }
+]
+```
+
+Provide 1–128 uniquely named cases in a UTF-8 array up to 1 MiB. Each case
+requires `name`, `handler`, `input` and exactly one expectation: `output`
+(including `null`), a positive `exitCode`, `invalidResult: true` or
+`timeout: true`. Object key order and equivalent decimal spellings do not
+matter; array order does. Set `"limit": "500ms"` to override the 5-second
+case deadline (at least 1 ms and less than 30 s). The suite has a 30-second
+deadline. All cases are validated before execution. Reports omit payloads
+and handler logs; a failed test gives a nonzero CLI exit status.
+
+## Run on a worker
+
+Set the same `NEBULA_AGENT_TOKEN` in the coordinator and worker terminals
+for this loopback example. Use a fresh database and agent directory.
+
+```sh
+# Coordinator: authorize the bundle without running it here.
+nebula serve --listen 127.0.0.1:7331 --db junit.db \
+  --no-local-exec --extension examples/extensions/junit
+
+# Worker: install the bundle and Python 3 here.
+nebula agent --name reports --dir ./reports-state \
+  --connect http://127.0.0.1:7331 --extension examples/extensions/junit
+
+# Client: submit the same pipeline.
+nebula run --remote --id report-1 examples/junit.ts
+nebula extensions
+nebula extension inspect ci.junit --agent reports --since 24h
+```
+
+For other machines follow the [agent setup](../../README.md#add-an-agent).
+Neither the submitting client nor a published package can install a handler.
+The coordinator and worker each read their own copy at startup. A remote-only
+coordinator still needs the entire bundle to compute the pin, but does not
+need its interpreter. Only v6 agents with a matching name, version, protocol,
+handler list and digest can execute the step.
+
+**Preserve the exact directory for recovery.** The SHA-256 digest covers
+relative paths, directories, file bytes (including `extension.json` and
+`tests.json`) and file execute bits. Moving a bundle or reordering flags
+is safe. Editing files after startup does not change a running host's
+snapshot. Changing any grant changes the profile for all named runs using
+that set, even ones that never called the changed handler. Restore the
+original grants to resume them. The digest excludes host tools, libraries
+and the OS; provision those consistently.
+
+## Diagnose queued work and preview removal
+
+`nebula explain RUN` shows placement constraints. Check **Agents →
+Extensions** or `nebula extensions --json` for a missing grant, mismatched
+digest, unavailable provider or disabled handler. `nebula doctor --server URL`
+reports counts. These fleet diagnostics require administrator access.
+
+`nebula extension inspect HANDLER` replays recent demand on today's fleet
+and compares it with a replay that removes the **entire bundle** for the
+window. Other handlers and machine capacity stay available. Repeat `--agent`
+for a subset or omit it for all available providers. The default window is
+`24h`. A newly stalled pipeline had completions in the baseline and none
+in the projection. Check the warnings for missing history, incomplete
+samples and replay limits. A preview never runs a handler or changes a host.

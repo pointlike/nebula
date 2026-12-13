@@ -4,7 +4,8 @@
 pipelines with local or leased execution, host and container processes,
 filesystem or S3 artifacts and optional SQLite or PostgreSQL history. It uses
 [Sobek](https://github.com/grafana/sobek) for orchestration and a registry of
-Go handlers for work. Authors can import the same pipeline in a Node.js test
+Go and [external process handlers](#process-handlers-21) for work.
+Authors can import the same pipeline in a Node.js test
 and substitute handlers and environments in memory.
 
 Nebula should make a notification as simple as `await notify(message)` and let a
@@ -133,6 +134,39 @@ defines how to decode its payload; the scheduler doesn't interpret arity.
 `engine.Step` decodes one value and `engine.Step2` decodes an exact pair.
 Use a raw handler for other shapes. Fixed-arity step signatures keep the
 wire format and the position of mock metadata predictable.
+
+### Process handlers (21)
+
+The [process contract](examples/extensions/README.md) separates three
+decisions: the author names a step, the operator grants a bundle, and the
+scheduler chooses a matching executor. A package can publish a typed
+reference through its `nebula` export without granting access to a worker.
+The [SDK](internal/orchestration/durable.ts) resolves one lazy argument and
+runs the input decoder before deriving scheduling metadata. The output
+decoder runs after the successful effect is committed. A rejected response
+fails the consuming task without retrying the effect. Both decoders run
+in the VM on replay and in Node simulation.
+
+The [loader](internal/extension) snapshots a bounded directory at startup.
+The SHA-256 pin length-frames sorted relative paths and file content,
+including entry types and file execute bits. The [grants](cmd/nebula/extension_grants.go)
+append pins in bundle-name order to the execution definition before
+deriving the resume key. This covers the entire operator profile, separate
+from the application source digest. A changed implementation under the
+same version cannot silently take over waiting work. The snapshot lives
+in memory; recovery requires the operator to retain the bundle and its
+host dependencies.
+
+The [runner](internal/local/extension.go) starts a process per attempt.
+It restores a private working copy and reuses host process cancellation,
+resource controls, trace propagation and measurements. Literal argv comes
+from the manifest, while stdin carries protocol 1, the logical handler,
+JSON input and the invocation's idempotency key. Stderr is bounded logging.
+Only one bounded UTF-8 JSON result is valid on stdout. Bad stdout and
+cleanup failures after success become `invalid-result`, not ordinary exit
+failures. The [conformance command](cmd/nebula/extension_check.go) validates
+all cases before using the same runner. The protocol needs no persistent
+process, language runtime inside the binary or executable transfer.
 
 ### Checks and source locations
 
@@ -1020,6 +1054,30 @@ Receivers verify size and SHA-256 before atomic publication. The coordinator
 assigns pools and limits advertised handlers to its grants. Workers and
 publishers remain trusted within their execution domain. Neither Sobek nor
 a working directory is a sandbox.
+
+#### Remote process handlers
+
+The [registration filter](internal/cluster/extensions.go) intersects
+advertised names with coordinator grants. An extension requires v6 and an
+exact public descriptor: bundle name, version, process protocol, sorted
+handlers and digest. A remote-only coordinator retains descriptors and
+rejecting registry entries, and removes these handlers from local capacity.
+Only effective names enter scheduling. The offer pins a digest; the agent
+checks it before accepting, and input still travels only at authorized
+start. A reconnect cannot change the session fingerprint. Live adoption
+requires the original run profile, token and a compatible registration.
+An explicit invalid-result receipt is acknowledged after commit, so bad
+stdout cannot become a lost attempt eligible for recovery.
+
+The fleet record retains incompatible and ungranted installations for
+diagnosis. Administrator `GET /api/extensions` joins grants with provider
+state. `POST /api/extensions/plan` accepts `handler`, optional `agents`
+and `since` (default `24h`). It shares the fleet study budget and 30-second
+deadline. The [projection](internal/fleet/extension_impact.go) removes every
+handler of the selected bundle from the chosen providers for the window.
+It preserves their remaining capacity and replays all captured demand,
+including unrelated pipelines competing for the same resources. Usage is
+by logical handler name, not a reconstruction of past installed versions.
 
 #### Fleet membership and maintenance
 
@@ -1993,6 +2051,68 @@ TypeScript tests, the packed SDK consumer and the dashboard build passed.
 The [offline self-build](RELEASE.md) reproduced the 31,498,400-byte
 static Linux amd64 executable and 46,907-byte SDK tarball byte for byte.
 The starter ran with only the new binary on `PATH`.
+
+### Milestone 21: Process extensions
+
+The [integration tests](cmd/nebula/extension_integration_test.go) reject
+same-version code substitution, replay from a relocated copy without a
+second effect, and edit the installed source after registration. The
+[protocol tests](internal/cluster/extensions_test.go) cover v5 exclusion,
+wrong pins and handler lists, reconnects, live adoption, inventory restore
+and acknowledgments for invalid results. The [SDK tests](sdk/extension.test.ts)
+and [VM tests](internal/orchestration/extension_test.go) exercise lazy
+validation, sharing, mocks, imported packages, simulation and replay.
+
+An independent loopback trial used a coordinator with no interpreter on
+`PATH` and three real worker processes. A mismatched installation left a
+run queued until an exact provider arrived. A retry preserved its key;
+malformed and flooding stdout each produced one invocation. Twelve
+contending runs completed, and cancellation cleared the receipt spool.
+Removing both JUnit providers in a 24-hour replay reduced completions from
+18 to 17 and stalled `test-report`. Losing only one preserved all 18.
+Chromium verified the provider inventory, comparisons, validation and
+refresh at desktop and mobile widths (1440, 390 and 320 pixels).
+
+On SQLite, a signal did not wake a run under a changed bundle. Restoring
+the original directory in a reordered grant list resumed it without
+repeating the prior step. Killing the coordinator during another invocation
+and restarting both sides recovered one authorization, one effect and one
+acknowledged receipt. Mixed binaries in both directions ran built-ins
+against `c99769b` (v5) and `7bbad37` (v6 without extensions).
+
+A separate PostgreSQL 16 drill substituted a gated process handler for
+`exec` in the [HA fleet test](cmd/nebula/ha_fleet_test.go). After a leader
+crash and, separately, a pause and resumption of the stale leader, the
+successor adopted the live attempt before the gate opened. Its original
+authorization timestamp was unchanged. The active job and two queued jobs
+each wrote one start and one finish marker with no recovery repeat.
+
+On Linux amd64, Go 1.27.4 and tmpfs, three 320 ms samples at `GOMAXPROCS=2`
+gave these [native benchmark](benchmarks/README.md) medians:
+
+| Operation | Time | Go heap bytes/op |
+| --- | ---: | ---: |
+| Snapshot and hash a 1 MiB bundle | 1.14 ms | 1,063,514 |
+| Materialize, invoke a tiny shell handler and clean up | 1.13 ms | 17,055 |
+| Discover 128 handlers across 1,000 agents | 0.43 ms | 382,324 |
+| Compare two runs before and after bundle removal on that fleet | 2.12 ms | 2,525,699 |
+
+These are in-process measurements apart from the shell invocation.
+Budget separately for real interpreter startup, external I/O, historical
+capture and HTTP. Six 500 ms pairs compared ordinary work against
+`7bbad37`, pinning each binary to a separate core and swapping cores each
+pair with `GOMAXPROCS=1`. Median paired time changed by +2.68% for
+compilation, −0.83% for VM startup, −0.36% for 1,000 parallel steps and
++0.54%/+0.47% for one/ten loopback agents. All observed ranges crossed
+zero. Median single-agent allocations fell from 583 to 573 per run.
+The stripped native binary grew from 31,629,575 to 31,858,951 bytes
+(224 KiB) with `-trimpath -buildvcs=false`.
+
+The full Go race suite with PostgreSQL 16, vet, module checks, 126
+TypeScript tests, the packed SDK consumer and the dashboard build passed.
+The [offline self-build](RELEASE.md) reproduced the 31,727,776-byte static
+Linux amd64 CLI and 48,571-byte SDK tarball byte for byte. Both example
+pipelines and all four handler fixtures passed with the exported CLI.
 
 ### Milestones 24–25: Forecast and failure checks
 

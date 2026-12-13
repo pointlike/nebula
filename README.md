@@ -7,6 +7,7 @@ and dispatches named steps. Only the steps have access to host I/O.
 **Status: early implementation.** Run builds on the host or in
 [pinned containers](#pin-a-toolchain),
 [publish and launch pipelines from a browser](#manage-pipelines-from-the-dashboard),
+[add a step in another language](#add-a-process-handler),
 [split a workflow into child runs](#when-to-use-child-runs),
 resume workflows across restarts, schedule work across agents,
 [fail over between coordinators](#run-a-high-availability-coordinator),
@@ -61,8 +62,8 @@ export default pipeline("inspect", async () => {
 
 Calling a step or pipeline creates a lazy `Task<T>`. Pass it as an argument
 to declare a dependency, or `await` it to get the result. Consumers of the
-same handle share one invocation. A step references a [Go handler](cmd/nebula/main.go)
-by name.
+same handle share one invocation. A step names a built-in handler or an
+[operator-granted extension](#add-a-process-handler).
 
 The CLI provides `sha256`, `lineCount` and `log`. `--file` adds `readText`
 for one host-selected UTF-8 file up to 1 MiB. Without that flag the example
@@ -96,9 +97,9 @@ against the local schema. `check` evaluates declarations and the requested
 mapping in the restricted VM, without executing pipeline bodies or steps.
 
 The checker flags uses of unavailable globals and warns about discarded
-lazy tasks and missing local grants it can identify. Grant options only
-describe the intended execution profile: `check` never opens a granted
-file, creates an artifact store or starts a process. Warnings are advisory;
+lazy tasks and missing local grants it can identify. `check` reads supplied
+extension bundles and checks command availability. It never opens the
+`--file` input, creates an artifact store or runs a step. Warnings are advisory;
 errors cause a nonzero exit. `--json` writes an array of diagnostics to
 stdout (`[]` when clean). Paths are relative to the module root. Lines and
 UTF-16 columns start at one; zero means no position was available. For example:
@@ -732,7 +733,7 @@ export default pipeline("build", async () => {
 })
 ```
 
-For a step backed by a registered Go handler, declare its function signature:
+For a step backed by a registered handler, declare its function signature:
 
 ```ts
 import { step } from "@nebula/sdk"
@@ -918,6 +919,43 @@ for reproducible installs. Nebula reads the static dependency closure at
 compile time. A published revision carries the required sources, so the
 coordinator and workers need neither npm nor access to the registry.
 
+## Add a process handler
+
+Turn a command into a step without rebuilding Nebula. For example, the
+[JUnit pipeline](examples/junit.ts) sends XML to a Python 3 handler and
+computes the number of passing tests. From the repository root:
+
+```sh
+nebula extension check examples/extensions/junit
+nebula extension test examples/extensions/junit
+nebula run examples/junit.ts --extension examples/extensions/junit
+# {"total":2,"failed":1,"skipped":0,"passed":1}
+```
+
+`check` inspects the bundle without running it. `test` runs its fixtures.
+`--extension DIR` grants **trusted host code** independently of `--allow-exec`,
+`--artifacts` and container settings. Repeat the flag for more bundles.
+The [invoice example](examples/invoice.ts) uses Node.js instead:
+
+```sh
+nebula run examples/invoice.ts --extension examples/extensions/invoice
+# {"subtotal":597,"tax":49,"total":646}
+```
+
+In TypeScript, `extension("ci.junit", { input, output })` infers the argument
+and return types from two synchronous decoders. Use the result like any
+other step: `const counts = await summary(xml)`. A typed `step()` works
+too. Publish the reference as a [pure package](#distribute-a-pipeline-helper)
+and [test with typed mocks](sdk/README.md#publish-a-typed-extension-reference).
+The operator installs the executable separately on each execution host.
+
+For distributed runs grant the same bundles on `serve` and eligible agents.
+`--no-local-exec` keeps the coordinator from running them. Inspect provider
+versions and preview removal in **Agents → Extensions** or with
+`nebula extension inspect ci.junit --since 24h`. See the
+[handler guide](examples/extensions/README.md) for the JSON protocol,
+conformance tests, replay pins and a complete remote example.
+
 ## Wait and retry
 
 Use the SDK's `sleep` to wait without occupying a worker. For example, save
@@ -955,8 +993,8 @@ whose outcome is unknown.
 
 If a host crashes after starting an operation, the operation may have succeeded
 even though Nebula has no result. By default (`recovery: "stop"`), Nebula
-refuses to run it again. For work you can safely repeat, opt in on `step`
-or `exec`:
+refuses to run it again. For work you can safely repeat, opt in on `step`,
+`extension` or `exec`:
 
 ```ts
 const checksum = step<(text: string) => string>("sha256", { recovery: "repeat" })
@@ -978,8 +1016,9 @@ workspaces do not qualify. A second interruption exhausts the allowance.
 
 For an external effect, use a service that deduplicates requests and returns
 the original result. In a named run the handler can use
-`engine.IdempotencyKey(ctx)`; `exec` commands without a `cache` declaration
-receive the same value as `NEBULA_IDEMPOTENCY_KEY`. Pass it to the service,
+`engine.IdempotencyKey(ctx)`. Process handlers receive `idempotencyKey` in
+the request; `exec` commands without a `cache` declaration receive the
+same value as `NEBULA_IDEMPOTENCY_KEY`. Pass it to the service,
 for example in its `Idempotency-Key` header. Nebula doesn't deduplicate
 effects on that service's behalf.
 
@@ -1016,7 +1055,8 @@ run waits in the current process and its `--timeout` includes that wait.
 Each service handles **one exact set of grants**. For the report pipeline
 above, supply the same `--file path/to/report` to `run` and `serve`. For
 builds, match `--source`, `--artifacts`, host and container grants, network
-permission and any `--environment` overrides.
+permission and any `--environment` overrides. Supply all original
+`--extension` bundles, including their fixtures.
 With no grants, `serve` wakes only grant-free runs. It uses the saved module
 sources and input; editing a file cannot change a suspended workflow.
 Use `--allow-exec` only with a trusted database and trusted pipelines.
@@ -1408,7 +1448,8 @@ nebula doctor --server https://ci.example.org --json
 
 Checks include leadership, database reads, the most recent 32 runs,
 recovering attempts, agent availability, version skew, certificate
-expiry, scheduling pressure and artifact access. Artifact checks open
+expiry, missing or mismatched extension providers, scheduling pressure
+and artifact access. Artifact checks open
 the local directory and, for S3, verify the ownership marker. Warnings
 include suggested steps; errors also set a nonzero exit status. Use
 `nebula doctor` without `--server` for the offline database check.
@@ -2283,7 +2324,9 @@ code in a local helper can invalidate replay. Named standalone runs that
 import npm packages save those dependencies in a private, checksummed start
 checkpoint. `resume` uses those exact versions even after `node_modules`
 changes or disappears; it still reads the local pipeline and its local
-helpers. Resume also verifies recorded artifacts
+helpers. Operator-installed handlers are pinned separately. Supply the
+original [extension bundles](examples/extensions/README.md#run-on-a-worker)
+even for a completed run. Resume also verifies recorded artifacts
 and stops if one is missing or corrupt. Use a new ID to rerun the work.
 
 Independent branches can advance as soon as their inputs are ready and a

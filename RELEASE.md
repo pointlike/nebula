@@ -63,7 +63,7 @@ against `package.json`. For distinct experimental builds use, for example,
 `go build -ldflags '-X nebula/internal/release.version=0.1.1-rc.1' ./cmd/nebula`.
 Use an explicit output path with `-o` to keep multiple builds.
 
-Milestone 20 negotiates **protocol v6** with **v5** fallback. Compatible
+Nebula negotiates **protocol v6** with **v5** fallback. Compatible
 agents can roll independently. Legacy v5 agents report transport liveness
 only; check their local state and receipt spool before replacement. The
 manifest is a compatibility declaration. Verify binary checksums separately.
@@ -72,6 +72,18 @@ HA replicas: an older coordinator may ignore newer maintenance holds. Follow
 the [deployment runbook](deploy/README.md#maintenance) for quiescing,
 upgrades, credential rotation and a matched PostgreSQL, S3 and agent restore.
 Record the agent epoch files with receipts; an agent rejects older epochs.
+
+For [process handlers](examples/extensions/README.md), preserve an exact
+copy of every granted directory alongside the release, including file
+execute bits and fixtures. Retain the host tools needed to run it. Compare
+`nebula extension check DIR --json` digests on execution hosts before
+deployment. Run `nebula extension test DIR` with test dependencies.
+Remote work requires v6 and an exact installation match. Check
+`nebula extensions` and `nebula extension inspect HANDLER` after reconnect.
+Agent upgrades require a stable capability fingerprint. Treat bundle
+changes as a separate deployment: drain outstanding runs, including
+sleepers, before changing the coordinator's grant set. Every HA replica
+needs the same grants.
 
 The target for 1.0 is a versioned public SDK and CLI contract. Within a
 major version, preserve documented calls and commands, announce protocol

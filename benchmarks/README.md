@@ -23,6 +23,11 @@ GOMAXPROCS=2 go test -p 1 -run '^$' -benchmem -benchtime=250ms \
   -bench '^Benchmark(FleetThousandAgents|BuildPlan1000)$' \
   ./internal/cluster ./internal/fleet
 
+# Snapshot an extension, invoke a tiny handler, then inspect 1,000 providers.
+GOMAXPROCS=2 go test -p 1 -run '^$' -benchmem -benchtime=320ms -count=3 \
+  -bench '^Benchmark(Load|Extension|Extensions1000)$' \
+  ./internal/extension ./internal/local ./internal/fleet
+
 # Independent compiler fixture.
 GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkKernelBuild$' \
   -benchmem -benchtime=1x ./benchmarks
@@ -62,6 +67,14 @@ helps separate storage latency from CPU costs but is not a durability test.
   ten steps at once across many runs. Includes scheduler sessions, event
   processing and aggregate reporting. Excludes parsing, capture, comparison
   studies and trace retention. Checks attempt counts and completion.
+- [Extension loading](../internal/extension/bundle_test.go) reads and hashes
+  a 1 MiB bundle. [Execution](../internal/local/extension_test.go) measures
+  one Unix shell invocation, including workspace setup, JSON exchange and
+  cleanup, from an already loaded bundle. Real interpreter startup and
+  handler costs vary. [Discovery and replay](../internal/fleet/extension_benchmark_test.go)
+  distribute 64 two-handler bundles across 1,000 synthetic agents. The
+  two-run study removes one bundle and checks that unrelated work finishes.
+  Times exclude database reads, HTTP and UI rendering.
 - [Distributed loopback](../internal/cluster/benchmark_test.go): one tiny
   echo per connected single-slot agent. Times a new durable engine run
   through the terminal commit with real authenticated WebSockets, lease
