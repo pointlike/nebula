@@ -55,6 +55,9 @@ func extensionCheck(ctx context.Context, args []string, out, logs io.Writer) err
 	if err != nil {
 		return err
 	}
+	if len(b.Descriptor().Handlers) == 0 {
+		return errors.New("bundle has no handlers; use nebula provider check or test")
+	}
 	if err := b.Check(); err != nil {
 		return err
 	}

@@ -1,0 +1,12 @@
+{
+  "name": "demo",
+  "version": "1.0.0",
+  "protocol": 1,
+  "providers": {
+    "demo.token": {
+      "kind": "secrets",
+      "protocol": 1,
+      "command": ["python3", "-I", "provider.py"]
+    }
+  }
+}

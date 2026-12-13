@@ -1,0 +1,11 @@
+[
+  {"provider":"demo.token", "operation":"check",   "ref":"token",     "config":{"fixture":true}, "expect":"ok"},
+  {"provider":"demo.token", "operation":"resolve", "ref":"token",     "config":{"fixture":true}, "expect":"ok", "field":"token"},
+  {"provider":"demo.token", "operation":"acquire", "ref":"token",     "config":{"fixture":true}, "expect":"ok"},
+  {"provider":"demo.token", "operation":"resolve", "ref":"missing",   "config":{"fixture":true}, "expect":"not_found"},
+  {"provider":"demo.token", "operation":"resolve", "ref":"token",                                "expect":"denied"},
+  {"provider":"demo.token", "operation":"resolve", "ref":"expired",   "config":{"fixture":true}, "expect":"invalid_response"},
+  {"provider":"demo.token", "operation":"resolve", "ref":"malformed", "config":{"fixture":true}, "expect":"invalid_response"},
+  {"provider":"demo.token", "operation":"resolve", "ref":"oversize",  "config":{"fixture":true}, "expect":"invalid_response"},
+  {"provider":"demo.token", "operation":"resolve", "ref":"timeout",   "config":{"fixture":true}, "expect":"timeout", "limit":"200ms"}
+]
