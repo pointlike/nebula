@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, onSettled, Show, createStore, reconcile, snapshot, type StoreSetter } from "solid-js"
-import { Activity, ChevronRight, Cpu, FlaskConical, Play, Plus, Save, SlidersHorizontal, Trash2, X } from "@lucide/solid"
+import { Activity, ArrowLeft, ChevronRight, Cpu, FlaskConical, Play, Plus, RotateCcw, Save, Settings2, SlidersHorizontal, Trash2, X } from "@lucide/solid"
 import { post } from "./catalog"
 import { duration } from "./model"
 import { defaults, faultTargets, scenario, type Draft, type FaultType, type SimulationReport, type Target, type Workload } from "./simulation"
@@ -36,18 +36,36 @@ function Choice(p: { label: string; value: string; options: readonly string[]; c
   </label>
 }
 
-function Section(p: { title: string; icon: JSX.Element; hint: string; count?: number; children: JSX.Element }) {
+function Section(p: { title: string; icon: JSX.Element; description: string; hint: string; count: number; children: JSX.Element }) {
   return <details class="sim-section" open={!!p.count}>
-    <summary>{p.icon}<span>{p.title} <Show when={p.count}><small>{p.count}</small></Show></span><ChevronRight /></summary>
+    <summary>
+      {p.icon}<strong>{p.title}</strong>
+      <span class="hint">{p.description}</span>
+      <Show when={p.count}><small>{p.count} active</small></Show>
+      <ChevronRight />
+    </summary>
     <p>{p.hint}</p>
     {p.children}
   </details>
 }
 
 function Rule(p: { label: string; remove: () => void; children: JSX.Element }) {
-  return <div class="sim-rule">
+  let row!: HTMLDivElement
+  // The add buttons follow the rows. Move keyboard focus back to a newly
+  // inserted rule, but never steal it while restoring a saved scenario.
+  onSettled(() => {
+    const trigger = document.activeElement
+    if (trigger?.matches(".launch-link:focus-visible") && row.closest("details")?.contains(trigger)) {
+      row.querySelector<HTMLElement>("input, select")?.focus()
+    }
+  })
+  return <div ref={row} class="sim-rule" role="group" aria-label={p.label}>
     <div class="sim-fields">{p.children}</div>
-    <button class="icon" type="button" aria-label={`Remove ${p.label}`} title={`Remove ${p.label}`} onClick={p.remove}><X /></button>
+    <button class="icon" type="button" aria-label={`Remove ${p.label}`} title={`Remove ${p.label}`} onClick={() => {
+      const section = row.closest("details")
+      p.remove()
+      onSettled(() => { section?.querySelector("summary")?.focus() })
+    }}><X /></button>
   </div>
 }
 
@@ -58,7 +76,8 @@ function Faults(p: { d: Draft; edit: StoreSetter<Draft>; targets: Record<Target,
     return { type, scope, target: p.targets[scope][0] || "", value: type === "failure" || type === "timeout" ? 0.1 : 2 }
   }
   return <Section icon={<Activity />} title="Fault injection" count={p.d.faults.length}
-    hint="Start times are relative to the beginning of the window. Leave duration blank to continue through the end.">
+    description="Schedule outages, slowdowns and traffic bursts"
+    hint="Enter a time from the start of the simulation. Leave duration blank to continue through the end.">
     <For each={p.d.faults}>{(f, i) => <Rule label={`fault ${i() + 1}`} remove={() => p.edit(d => { d.faults.splice(i(), 1) })}>
       <label>Fault type<select value={f.type} onChange={e => p.edit(d => { Object.assign(d.faults[i()], newFault(e.currentTarget.value as FaultType)) })}>
         <For each={Object.keys(faultTargets) as FaultType[]}>{t => <option value={t} disabled={!scopes(t).length}>{title(t)}</option>}</For>
@@ -113,8 +132,9 @@ function Fields(p: { d: Draft; edit: StoreSetter<Draft>; workload: Workload }) {
         value={d.seed} onChange={e => p.edit(d => { d.seed = e.currentTarget.valueAsNumber })} /></label>
       <label>Iterations<input required type="number" min="1" max="100" value={d.iterations} onChange={e => p.edit(d => { d.iterations = e.currentTarget.valueAsNumber })} /></label>
     </div>
-    <p class="hint">1× replays the original traffic. Duration defaults to the full window. Use times like 30s, 15m or 2h.</p>
+    <p class="hint">1× keeps the recorded traffic. Leave duration blank for the full window or enter a time like 30s, 15m or 2h.</p>
     <Section icon={<SlidersHorizontal />} title="Traffic & step speed" count={d.steps.length + d.workload.length + Number(d.transferSpeed !== 1)}
+      description="Adjust individual pipelines, steps and transfers"
       hint="Pipeline multipliers combine with global traffic. A duration of 0.5× halves the time spent on a step.">
       <For each={d.workload}>{(r, i) => <Rule label={`pipeline override ${i() + 1}`} remove={() => p.edit(d => { d.workload.splice(i(), 1) })}>
         <Choice label="Pipeline" value={r.name} options={targets().pipeline} change={s => p.edit(d => { d.workload[i()].name = s })} />
@@ -134,6 +154,7 @@ function Fields(p: { d: Draft; edit: StoreSetter<Draft>; workload: Workload }) {
       </div>
     </Section>
     <Section icon={<Cpu />} title="Fleet capacity" count={d.fleet.length + d.agents.length}
+      description="Resize pools, replace agents or remove them"
       hint="Set replicas to zero to remove a pool. Blank fields keep recorded capacity. Pool changes apply after agent changes.">
       <For each={d.fleet}>{(r, i) => <Rule label={`pool override ${i() + 1}`} remove={() => p.edit(d => { d.fleet.splice(i(), 1) })}>
         <Choice label="Pool" options={pools} value={r.name} change={s => p.edit(d => { d.fleet[i()].name = s })} />
@@ -162,13 +183,16 @@ function Fields(p: { d: Draft; edit: StoreSetter<Draft>; workload: Workload }) {
     <Faults d={d} edit={p.edit} targets={targets()} />
     <Section icon={<FlaskConical />} title="What-if analysis & thresholds"
       count={[d.sweep, d.nMinusOne, d.sensitivity].filter(Boolean).length + Object.values(d.expectations).filter(v => v != null).length}
-      hint="Try multiple traffic levels or simulate one change at a time. Set optional limits to measure how often your scenario meets them.">
+      description="Run a traffic sweep, test N−1 or set pass criteria"
+      hint="Enter up to 24 traffic multipliers separated by commas. N−1 and sensitivity tests change one agent, step or pool at a time.">
       <div class="sim-fields">
         <label>Traffic sweep ×<input value={d.sweep} placeholder="1, 1.5, 2, 3" onInput={e => p.edit(d => { d.sweep = e.currentTarget.value })} /></label>
         <label><input type="checkbox" checked={d.nMinusOne} onChange={e => p.edit(d => { d.nMinusOne = e.currentTarget.checked })} />N−1 · lose each agent</label>
         <label><input type="checkbox" checked={d.sensitivity} onChange={e => p.edit(d => { d.sensitivity = e.currentTarget.checked })} />Step & pool sensitivity</label>
       </div>
-      <div class="sim-fields">
+      <h3>Optional thresholds</h3>
+      <p>Set limits to measure how often the scenario meets them across iterations.</p>
+      <div class="sim-fields sim-thresholds">
         <label>Max P95 duration<input placeholder="10m" value={d.expectations.p95Duration || ""} onInput={e => p.edit(d => { d.expectations.p95Duration = e.currentTarget.value || undefined })} /></label>
         <label>Max recovery time<input placeholder="5m" value={d.expectations.recoveryTime || ""} onInput={e => p.edit(d => { d.expectations.recoveryTime = e.currentTarget.value || undefined })} /></label>
         <For each={[["maxBacklog", "Max backlog"], ["maxUnfinished", "Max unfinished"], ["indeterminateRuns", "Max indeterminate"], ["failedRuns", "Max failed"], ["minThroughput", "Min runs/hour"]] as const}>
@@ -220,7 +244,10 @@ export function ScenarioEditor(p: {
     d.name = d.name.trim()
     setSaveError("")
     notify("")
-    if (!d.name) return setSaveError("Name your scenario before saving.")
+    if (!d.name) {
+      form.querySelector<HTMLInputElement>(".sim-basics input")?.focus()
+      return setSaveError("Name your scenario before saving.")
+    }
     if (!remove && !form.reportValidity()) return
     const next = saved().filter(item => item.name !== d.name)
     if (!remove) next.unshift(d)
@@ -245,13 +272,16 @@ export function ScenarioEditor(p: {
       const result = await post<SimulationReport>(p.url, body, controller.signal)
       if (!controller.signal.aborted) p.finish(current, result)
     } catch (e) {
-      if (!controller.signal.aborted) fail((e as Error).message)
+      if (!controller.signal.aborted) {
+        fail((e as Error).message)
+        onSettled(() => { form.querySelector(".error")?.scrollIntoView({ block: "center" }) })
+      }
     } finally { if (pending() === controller) setPending() }
   }
   return <form class="sheet sim-editor" ref={form} onSubmit={run}>
     <fieldset disabled={!!pending()}>
       <div class="section-tools">
-        <h2>Scenario editor</h2>
+        <h2><Settings2 />Scenario editor</h2>
         <Show when={saved().length}>
           <select aria-label="Load saved scenario" onChange={e => {
             if (e.currentTarget.value) load(saved()[+e.currentTarget.value])
@@ -261,7 +291,7 @@ export function ScenarioEditor(p: {
             <For each={saved()}>{(entry, i) => <option value={i()}>{entry.name}</option>}</For>
           </select>
         </Show>
-        <button type="button" class="link" onClick={() => changeSaved(false)}><Save />{existing() ? "Update saved" : "Save scenario"}</button>
+        <button type="button" class="launch-link" title="Save in this tab" onClick={() => changeSaved(false)}><Save />{existing() ? "Update saved" : "Save scenario"}</button>
         <Show when={existing()}><button type="button" class="icon" title="Delete saved scenario" aria-label="Delete saved scenario"
           onClick={() => changeSaved(true)}><Trash2 /></button></Show>
       </div>
@@ -273,8 +303,8 @@ export function ScenarioEditor(p: {
     <div class="form-end">
       <Show when={pending()} fallback={<>
         <Show when={canceled()}><p role="status">Simulation canceled.</p></Show>
-        <Show when={p.back}><button type="button" onClick={p.back}>Back to results</button></Show>
-        <button type="button" onClick={() => load(defaults())}>Reset</button>
+        <Show when={p.back}><button type="button" class="link" onClick={() => p.back?.()}><ArrowLeft />Back to results</button></Show>
+        <button type="button" onClick={() => load(defaults())}><RotateCcw />Reset</button>
         <button class="primary" type="submit"><Play />Run simulation</button>
       </>}>{controller => <>
         <p role="status">Running simulation…</p>

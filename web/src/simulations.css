@@ -1,95 +1,166 @@
-.simulations .catalog-title .link, .sim-source, .sim-transport, .sim-fields, .sim-section summary,
-.sim-findings, .sim-notices, .sim-playback .trend-key label {
+.catalog.sim-catalog { padding-bottom: 0 }
+.simulations { padding-bottom: 40px }
+.simulations .launch-link svg { fill: none }
+.simulations .catalog-title .link, .sim-source, .sim-range, .sim-fields, .sim-transport,
+.sim-findings strong, .sim-notices, .sim-result-head p, .sim-playback .trend-key label {
   display: flex; align-items: center; gap: 8px; font-size: 13px;
 }
-.simulations .catalog-title .link { font-weight: 550 }
-.simulations .report-tools .search { height: 38px }
-.sim-source { flex-wrap: wrap; margin-top: 10px; gap: 6px 20px }
+.simulations .catalog-title .link { font-weight: 550; min-height: 34px }
+.simulations .report-tools {
+  display: grid; grid-template-columns: auto auto repeat(2, minmax(0,1fr)) auto;
+  margin: 22px 0 10px;
+}
+.simulations .report-tools h2 { margin: 0 12px 0 0; font-size: 15px }
+.simulations .report-tools select { height: 38px }
+.sim-source { flex-wrap: wrap; gap: 6px 16px; color: var(--secondary); line-height: 1.5 }
 .sim-source strong { color: var(--text) }
-.sim-panel { scroll-margin-block: 20px; outline: 0 }
-.sim-panel p + .rows, .sim-notices, .sim-panel .error { margin-top: 12px }
+.sim-range { margin-left: auto; font-size: 12px; color: var(--mute) }
+.sim-range svg, .sim-result-head svg { width: 15px; height: 15px }
+.sim-panel { margin-top: 20px; scroll-margin-block: 20px; outline: 0 }
+.sim-panel p + .rows, .sim-compare, .sim-notices, .sim-panel .error { margin-top: 12px }
 .sim-panel .error { margin-bottom: 0 }
-.sim-notices, .sim-findings { border-radius: 9px; padding: 10px 14px; line-height: 1.55 }
+.sim-notices, .sim-findings { border-radius: var(--radius); padding: 10px 14px; line-height: 1.55 }
 .sim-notices { align-items: flex-start; background: var(--hover) }
 .sim-notices svg { color: var(--accent); margin-top: 2px }
 .sim-notices details, .sim-notices details p { margin-top: 6px }
 .sim-findings { display: grid; background: var(--tint); margin: 14px 0; gap: 4px }
 .sim-findings strong { color: var(--accent) }
-.sim-findings p { color: var(--text) }
+.sim-findings p { color: var(--text); padding-left: 25px }
 
-.sim-editor { margin-top: 20px }
+/* Keep scenario actions in reach when several groups are expanded. */
+.simulations .sim-panel .sim-editor { padding: 16px clamp(14px, 2cqw, 22px) 0; gap: 0 }
 .sim-editor fieldset { border: 0; min-width: 0; padding: 0; margin: 0 }
-.sim-editor .section-tools { margin: 0 0 20px; gap: 12px }
+.sim-editor fieldset :is(input, select, button, summary) { scroll-margin-block: 36px 94px }
+.sim-editor .section-tools { margin: 0 0 16px }
 .sim-editor fieldset > [role] { margin-bottom: 15px }
 .sim-editor fieldset > [role=status] { color: var(--green-ink) }
-.sim-editor .section-tools select { width: auto; max-width: min(230px, 100%); font-size: 13px }
+.sim-editor .section-tools select { width: auto; max-width: min(230px, 100%); font-size: 13px; padding: 8px }
+.sim-editor .icon { width: 36px; height: 36px }
+.sim-editor .icon:hover { color: var(--red); background: var(--red-bg) }
 .sim-fields { flex-wrap: wrap; align-items: end; gap: 14px }
 .sim-fields > label { min-width: 0; flex: 1 1 128px }
-.sim-fields > label:has(> input[type=checkbox]) { min-height: 38px; flex-basis: auto }
+.sim-fields > label:has(> input[type=checkbox]) { min-height: 38px; flex-basis: auto; cursor: pointer }
 .sim-fields > p { flex: 1 0 100% }
 .sim-fields > .launch-link { height: 38px }
-.sim-editor .sim-basics { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)) }
-.sim-basics + .hint { margin: 10px 0 20px }
+.sim-basics { display: grid; grid-template-columns: minmax(0,2fr) repeat(4, minmax(0,1fr)) }
+.sim-basics + .hint { margin: 9px 0 16px }
 .sim-section { border-top: 1px solid var(--edge) }
-.simulations .sim-section summary { padding: 16px 0; color: var(--text); font-weight: 560; gap: 10px }
+.simulations .sim-section summary {
+  display: grid; grid-template-columns: auto minmax(205px, 24%) 1fr auto auto; align-items: center;
+  padding: 12px 0; color: var(--text); gap: 4px 10px; line-height: 1.45;
+}
 .sim-section summary::-webkit-details-marker { display: none }
-.sim-section summary svg:first-child { color: var(--accent) }
-.sim-section summary svg:last-child { margin-left: auto; color: var(--secondary) }
+.sim-section summary svg:first-child { width: 30px; height: 30px; padding: 6px; border-radius: var(--radius); background: var(--tint); color: var(--accent) }
+.sim-section summary small { white-space: nowrap; background: var(--tint); color: var(--accent) }
+.sim-section summary svg:last-child { grid-column: -2; color: var(--mute) }
 .sim-section[open] summary svg:last-child { transform: rotate(90deg) }
+.sim-section[open] summary strong, .sim-section summary:hover strong { color: var(--accent) }
 .sim-section[open] { padding-bottom: 18px }
 .sim-section summary + p { margin-top: 0 }
-.sim-rule { padding: 12px; background: var(--side); border-radius: 9px; display: grid; gap: 10px; grid-template-columns: minmax(0,1fr) auto; align-items: center }
+.sim-rule { padding: 12px; background: var(--side); border-radius: var(--radius); display: grid; gap: 10px; grid-template-columns: minmax(0,1fr) auto; align-items: start }
 .sim-rule .sim-fields > label:first-child { flex-basis: 185px }
-.sim-rule .icon { align-self: end; margin-bottom: 4px }
-.sim-editor .form-end { flex-wrap: wrap; gap: 12px 18px }
-.sim-editor .form-end p { margin-right: auto }
-.sim-editor .form-end .cancel { margin: 0 }
+.sim-rule .icon { margin-top: 24px }
+.sim-section h3 + p { margin-top: 5px }
+.sim-thresholds { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px,100%),1fr)) }
+.sim-editor .form-end { position: sticky; bottom: 0; padding-block: 14px; background: var(--paper); flex-wrap: wrap; gap: 8px 18px }
+.sim-editor .error + .form-end { margin-top: 14px }
+.sim-editor .form-end p, .sim-editor .form-end .link { margin-right: auto }
+.sim-editor .form-end button { min-height: 36px }
+.sim-editor .form-end .cancel { margin: 0; padding: 0 14px }
+.sim-editor .form-end svg { width: 15px; height: 15px }
+
+.sim-result-head { justify-content: space-between }
+.sim-result-head > div { min-width: 0 }
+.simulations .sim-result-head h2 { font-size: 20px; letter-spacing: -.035em }
+.sim-result-head p { margin-top: 5px; gap: 6px }
+.sim-baseline { display: block; width: 100% }
+.sim-baseline strong { display: inline-block; margin-left: 6px; color: var(--accent) }
+.sim-compare :is(th,td):nth-child(2) { background: color-mix(in srgb, var(--tint) 50%, var(--paper)); color: var(--accent) }
+.sim-compare td:last-child { color: var(--mute) }
 .sim-bar { display: block; min-width: 72px; background: var(--hover); border-radius: 3px; margin-top: 4px; overflow: hidden }
 .sim-bar i { display: block; height: 5px }
 .sim-outcomes { display: flex; overflow: hidden; height: 12px; background: var(--hover); border-radius: 6px }
 
 .simulations .sim-playback { margin: 18px 0 }
-.sim-playback .trend-title time { font: 13px var(--mono); color: var(--text) }
-.sim-playback .trend-key label { margin-left: auto; gap: 5px; font-size: 12px }
+.sim-playback time strong { display: inline-block; padding: 4px 8px; margin-left: 3px; border-radius: 6px; background: var(--tint); color: var(--accent); font: 13px var(--mono) }
+.sim-playback .trend-key label { margin-left: auto; gap: 6px; font-size: 12px; cursor: pointer }
+.sim-playback .trend-key :is(.sim-running,.sim-queued) { width: 18px; height: 0; border-top: 2px solid var(--accent); border-radius: 0 }
+.sim-playback .trend-key .sim-queued { border-top: 2px dashed var(--blue) }
 .sim-playback input { accent-color: var(--accent) }
-.sim-playback .plot input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize }
-.sim-playback .plot:focus-within { outline: 2px solid var(--accent); outline-offset: 3px }
+.sim-playback .plot input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y }
+.sim-playback .plot:focus-within { outline: 2px solid var(--accent); outline-offset: 4px }
 .sim-playback .plot .crosshair { border-left: 1px solid var(--text) }
-.sim-playback .crosshair::before { content: ""; display: block; width: 8px; height: 8px; border-radius: 100%; transform: translate(-55%,-50%); background: var(--text) }
-.sim-transport { flex-wrap: wrap; gap: 6px; margin-top: 14px }
-.sim-transport select { width: auto; min-width: 0; max-width: min(100%, 240px); text-overflow: ellipsis; height: 34px }
-.sim-transport .launch-link { width: 87px }
-.sim-transport .link { margin-left: auto; min-height: 34px }
+.sim-playback .crosshair::before { content: ""; display: block; width: 8px; height: 8px; border-radius: 50%; transform: translate(-55%,-50%); background: var(--text) }
+.sim-transport { flex-wrap: wrap; gap: 7px; margin-top: 14px }
+.sim-transport select { width: auto; min-width: 0; max-width: min(100%, 220px); text-overflow: ellipsis; height: 36px }
+.sim-transport .primary { width: 88px; height: 36px }
+.sim-transport .icon { width: 36px; height: 36px; border: 1px solid var(--edge); color: var(--secondary) }
+.sim-trace-toggle { margin-left: auto; min-height: 36px; padding: 0 9px; color: var(--accent); border-radius: var(--radius) }
+.sim-trace-toggle:hover, .sim-trace-toggle[aria-expanded=true] { background: var(--tint) }
+.sim-trace-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg) }
 .sim-transport + p, .sim-events { margin-top: 10px }
-.sim-filters { padding-top: 14px; border-top: 1px solid var(--edge) }
-.sim-filters .search { flex: 1 1 132px; max-width: 300px }
-.sim-events button { display: grid; width: 100%; grid-template-columns: 136px 96px 1fr; text-align: left; font-size: 12px; line-height: 1.5; padding: 10px; border-radius: 6px; color: var(--secondary) }
+.sim-filters { padding-top: 14px; border-top: 1px solid var(--edge); color: var(--mute) }
+.sim-filters .search { flex: 1 1 116px; max-width: 240px }
+.sim-filters .link { min-height: 36px }
+.sim-events button {
+  display: grid; width: 100%; grid-template-columns: 144px 96px 1fr; text-align: left;
+  font-size: 12px; line-height: 1.5; padding: 10px; border-radius: 6px; color: var(--secondary);
+}
 .sim-events button:hover { background: var(--hover) }
-.sim-events button[aria-current] { color: var(--accent); background: var(--tint) }
+.sim-events button[aria-current] { color: var(--accent); background: var(--tint); box-shadow: inset 3px 0 var(--accent) }
 .sim-events button span { min-width: 0; overflow-wrap: anywhere }
 
 @container (max-width: 760px) {
-  .sim-editor .sim-basics { grid-template-columns: repeat(4,minmax(0,1fr)) }
-  .sim-basics label:first-child { grid-column: 1/-1 }
+  .sim-range { margin-left: 0 }
   .sim-fields { gap: 12px }
-  .simulations .report-tools .search { flex-basis: 130px }
   .sim-fields > label { flex-basis: 150px }
-  .sim-transport .link { margin-left: 0 }
+  .sim-basics { grid-template-columns: repeat(4,minmax(0,1fr)) }
+  .sim-basics label:first-child { grid-column: 1/-1 }
+  .simulations .sim-section summary { grid-template-columns: auto 1fr auto auto; row-gap: 0 }
+  .sim-section summary .hint { grid-row: 2; grid-column: 2/-1 }
+  .sim-section summary svg:first-child { grid-row: 1/3 }
+  .sim-trace-toggle { margin-left: 0 }
 }
-@container (max-width: 510px) {
-  .simulations .report-tools select { flex-basis: calc(100% - 50px) }
-  .simulations .report-tools .search { order: 1; flex-basis: 40% }
-  .simulations .report-tools .icon { margin-left: 0 }
-  .sim-editor .sim-basics { grid-template-columns: 1fr 1fr }
+@container (max-width: 620px) {
+  .simulations .report-tools { grid-template-columns: 1fr minmax(124px, 1fr) auto }
+  .simulations .report-tools h2 { margin-right: 0 }
+  .simulations .report-tools .icon { grid-area: 1/3 }
+  .simulations .report-tools select { max-width: none }
+  .simulations .report-tools .search:last-of-type { grid-column: 2/-1 }
+  .sim-editor .section-tools h2 { width: 100% }
   .sim-editor .section-tools select { flex-basis: 100%; max-width: none }
-  .sim-editor .form-end .primary { width: 100%; justify-content: center }
-  .sim-fields > label { flex-basis: 112px }
   .sim-rule .sim-fields > label:first-child { flex-basis: 100% }
-  .sim-rule .icon { align-self: start; margin-top: 24px }
-  .sim-playback .trend-key label { margin-left: 0 }
-  .sim-playback .x-axis { font-family: var(--mono); font-size: 10px }
-  .sim-transport select { flex: 1 1 88px; padding: 0 6px }
+  .sim-seek { display: none }
   .sim-events button { grid-template-columns: 1fr auto; gap: 4px }
   .sim-events button span { grid-column: 1/-1 }
   .sim-panel .section-tools label { max-width: 100% }
+}
+@container (max-width: 510px) {
+  .sim-source { gap: 6px 12px; font-size: 12px }
+  .sim-editor .section-tools h2 { width: auto }
+  .sim-editor .form-end { gap: 6px 12px }
+  .sim-editor .form-end .link { width: 100%; justify-content: start }
+  .sim-editor fieldset :is(input, select, button, summary) { scroll-margin-bottom: 120px }
+  .sim-fields > label { flex-basis: 112px }
+  .sim-basics, .sim-thresholds { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .simulations .sim-section summary { column-gap: 7px }
+  .sim-section summary small { padding-inline: 4px }
+  .sim-result-head { display: grid; grid-template-columns: minmax(0,1fr) auto; row-gap: 0 }
+  .sim-result-head > div { display: contents }
+  .sim-result-head .launch-link { grid-area: 1/2 }
+  .sim-result-head p { grid-column: 1/-1 }
+  .sim-compare :is(th,td) { padding-inline: 8px }
+  .sim-playback .trend-key label { margin-left: 0 }
+  .sim-playback .x-axis { font-family: var(--mono); font-size: 10px }
+  .sim-transport select { flex: 1 1 88px; padding: 0 6px }
+}
+@container (max-width: 315px) {
+  .simulations .report-tools h2 { grid-column: 1/3 }
+  .simulations .report-tools select { grid-column: 1/-1 }
+}
+@media (pointer: coarse) {
+  .simulations :is(.icon,.launch-link,.primary,.sim-trace-toggle,.form-end button,select,.search,.sim-events button) { min-height: 42px }
+  .simulations .icon { width: 42px }
+  .sim-playback .trend-key label { min-height: 38px }
+  .simulations .sim-editor input:not([type=checkbox]) { min-height: 42px }
 }

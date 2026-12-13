@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "./Tabs"
-import { Activity, ChartColumn, Cpu, FlaskConical, Gauge, Layers3, Pencil, ShieldCheck, TriangleAlert } from "@lucide/solid"
+import { Activity, ChartColumn, Cpu, FlaskConical, Gauge, Layers3, Lightbulb, Pencil, ShieldCheck, Timer, TriangleAlert } from "@lucide/solid"
 import { duration } from "./model"
 import { DataTable, Measures, number } from "./InsightUI"
 import { Playback } from "./SimulationPlayback"
@@ -9,6 +9,12 @@ import type { Draft, Metrics, Previous, Result, SimulationReport, Workload } fro
 const percent = (ratio: number) => `${+(ratio * 100).toFixed(2)}%`
 const p95 = (m: Metrics) => duration(m.completed ? m.p95Us : undefined)
 const change = (a: number, b: number) => a ? `${b > a ? "+" : ""}${percent((b - a) / a)}` : b ? "—" : "0%"
+
+function Baseline(p: { value: string; delta?: string }) {
+  return <span class="sim-baseline">Baseline {p.value}
+    <Show when={p.delta && p.delta !== "—"}><strong>{p.delta}</strong></Show>
+  </span>
+}
 
 export function Notices(p: { items: string[] }) {
   return <Show when={p.items.length}>
@@ -65,30 +71,35 @@ function Compare(p: { report: SimulationReport; previous: Previous[]; history: W
       <h2><ChartColumn />Compare results</h2>
       <Show when={p.previous.length}>
         <label>Compare with
-          <select aria-label="Compare candidates" onChange={e => select(Number(e.currentTarget.value))}>
+          <select aria-label="Compare candidates" value={selected()} onChange={e => select(Number(e.currentTarget.value))}>
+            <option value="-1">Baseline</option>
             <For each={p.previous}>{(item, i) => <option value={i()}>{item.name}</option>}</For>
           </select>
         </label>
       </Show>
     </div>
-    <p>History covers {duration(p.history.to - p.history.from)}. Baseline replays the candidate window without changes.{" "}
-      <Show when={prior()} fallback="Edit and rerun to compare up to five previous candidates.">
+    <p>Observed values cover {duration(p.history.to - p.history.from)} of history. Baseline replays the candidate window without changes.{" "}
+      <Show when={prior()} fallback={!p.previous.length && "Edit and rerun to compare up to five previous candidates."}>
         {other => <>Previous: {other().name} · {duration(other().durationUs)} · seed {other().seed}.</>}
       </Show>
     </p>
-    <DataTable label="Simulation comparison" rows={rows} limit={observedMetrics.length}
-      columns={["Metric", "Observed", "Baseline", ...prior() ? ["Previous"] : [], "Candidate", `Δ vs ${prior() ? "previous" : "baseline"}`]}>
-      {row => <>
-        <td>{row.name}</td><td>{row.actual}</td><td>{row.display(baseline)}</td>
-        <Show when={prior()}><td>{row.display(reference())}</td></Show>
-        <td><strong>{row.display(c)}</strong></td><td>{row.delta()}</td>
-      </>}
-    </DataTable>
+    <div class="sim-compare">
+      <DataTable label="Simulation comparison" rows={rows} limit={observedMetrics.length}
+        columns={["Metric", "Candidate", prior() ? "Previous" : "Baseline", `Δ vs ${prior() ? "previous" : "baseline"}`,
+          ...prior() ? ["Baseline"] : [], "Observed"]}>
+        {row => <>
+          <th scope="row">{row.name}</th>
+          <td><strong>{row.display(c)}</strong></td><td>{row.display(reference())}</td><td>{row.delta()}</td>
+          <Show when={prior()}><td>{row.display(baseline)}</td></Show>
+          <td>{row.actual}</td>
+        </>}
+      </DataTable>
+    </div>
     <h2><Gauge />Calibration</h2>
     <p>Replay error against the original historical window. Relative error is undefined when the observed value is zero.</p>
     <DataTable label="Calibration error" rows={calibration || []} columns={["Metric", "Observed", "Replay", "Error"]}
       empty="No completed historical runs with measurements for calibration.">{row => <>
-      <td>{metricName(row.metric)}</td><td>{format(row.metric, row.actual)}</td><td>{format(row.metric, row.simulated)}</td>
+      <th scope="row">{metricName(row.metric)}</th><td>{format(row.metric, row.actual)}</td><td>{format(row.metric, row.simulated)}</td>
       <td>{row.errorPct == null ? "—" : `${row.errorPct > 0 ? "+" : ""}${+row.errorPct.toFixed(2)}%`}</td>
     </>}</DataTable>
   </>
@@ -227,24 +238,34 @@ export function SimulationResults(p: {
   const r = p.report, c = r.candidate, b = r.baseline
   const warnings = [...new Set([...(r.warnings || []), ...(c.warnings || [])])].filter(s => !p.history.warnings?.includes(s))
   return <>
-    <div class="section-tools">
-      <h2>{p.name}</h2>
-      <span>{p.draft.frequency}× traffic · {duration(r.durationUs)} · seed {r.seed}</span>
+    <div class="section-tools sim-result-head">
+      <div>
+        <h2>{p.name}</h2>
+        <p><Timer />{duration(r.durationUs)} · {p.draft.frequency}× traffic · seed {r.seed}
+          <Show when={p.draft.iterations > 1}> · {number(p.draft.iterations)} iterations</Show>
+        </p>
+      </div>
       <button class="launch-link" onClick={p.edit}><Pencil />Edit scenario</button>
     </div>
     <Notices items={warnings} />
     <For each={r.violations}>{v => <div role="alert" class="error">{v}</div>}</For>
     <Measures items={[
-      ["Runs / hour", number(c.throughput), `Baseline ${number(b.throughput)}`],
-      ["P95 duration", p95(c), `Baseline ${p95(b)}`],
-      ["Peak backlog", number(c.maxBacklog), `${number(c.backlog)} waiting at end${c.growingQueue ? " · Growing" : ""}`],
-      ["Completed", `${number(c.completed)} / ${number(c.arrivals)}`, `${number(c.failed)} failed · ${number(c.indeterminate)} indeterminate`],
+      ["Runs / hour", number(c.throughput), <Baseline value={number(b.throughput)} delta={change(b.throughput, c.throughput)} />],
+      ["P95 duration", p95(c), <Baseline value={p95(b)} delta={b.completed && c.completed ? change(b.p95Us, c.p95Us) : undefined} />],
+      ["Peak backlog", number(c.maxBacklog), <>
+        <Baseline value={number(b.maxBacklog)} />
+        {number(c.backlog)} waiting at end{c.growingQueue ? " · Growing" : ""}
+      </>],
+      ["Completed", `${number(c.completed)} / ${number(c.arrivals)}`, <>
+        <Baseline value={`${number(b.completed)} / ${number(b.arrivals)}`} />
+        {number(c.failed)} failed · {number(c.indeterminate)} indeterminate
+      </>],
     ]} />
     <Show when={r.findings?.length}>
-      <div class="sim-findings"><strong>Findings</strong><For each={r.findings}>{text => <p>{text}</p>}</For></div>
+      <div class="sim-findings"><strong><Lightbulb />Findings</strong><For each={r.findings}>{text => <p>{text}</p>}</For></div>
     </Show>
     <Tabs.Root class="analysis-tabs" defaultValue="overview" unmountOnExit>
-      <Tabs.List>
+      <Tabs.List aria-label="Simulation analysis">
         <Tabs.Trigger value="overview"><Activity />Overview</Tabs.Trigger>
         <Tabs.Trigger value="bottlenecks"><Cpu />Bottlenecks</Tabs.Trigger>
         <Show when={r.comparisons?.length}><Tabs.Trigger value="studies"><FlaskConical />What-if</Tabs.Trigger></Show>

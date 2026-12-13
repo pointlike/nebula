@@ -1,5 +1,5 @@
-import { createSignal, Errored, Show } from "solid-js"
-import { ArrowRight, History } from "@lucide/solid"
+import { createSignal, Errored, onSettled, Show } from "solid-js"
+import { ArrowRight, CalendarDays, History } from "@lucide/solid"
 import { dateTime, type Run } from "./model"
 import { HistoryFilters, number, periods, Report } from "./InsightUI"
 import { ScenarioEditor } from "./ScenarioEditor"
@@ -18,8 +18,10 @@ function Workspace(p: { workload: Workload; url: string; user?: string }) {
   let panel!: HTMLDivElement
   function switchView(editor: boolean) {
     edit(editor)
-    panel.focus({ preventScroll: true })
-    panel.scrollIntoView({ block: "start" })
+    onSettled(() => {
+      panel.focus({ preventScroll: true })
+      panel.scrollIntoView({ block: "start" })
+    })
   }
   function finish(draft: Draft, report: SimulationReport) {
     const prior = last()
@@ -32,7 +34,7 @@ function Workspace(p: { workload: Workload; url: string; user?: string }) {
     setLast({ draft, report, name: `#${++revision} · ${draft.name || "Candidate"}` })
     switchView(false)
   }
-  return <div ref={panel} tabindex={-1} class="sim-panel">
+  return <div ref={panel} tabindex={-1} class="sim-panel" role="region" aria-label={editing() ? "Scenario editor" : "Simulation results"}>
     <Show when={!editing() && last()} keyed fallback={
       <ScenarioEditor workload={p.workload} url={p.url} user={p.user} initial={last()?.draft}
         finish={finish} back={last() && (() => switchView(false))} />
@@ -65,16 +67,28 @@ function Page(p: Props) {
     const to = Date.now() * 1000
     return endpoint(to - period[2] * 3600e6, to)
   }
-  return <div class="catalog scroll"><div class="catalog-body insights simulations">
+  return <div class="catalog scroll sim-catalog"><div class="catalog-body insights simulations">
     <div class="catalog-title">
       <h1>Simulations</h1>
       <a class="link" href={link(period[0], project, pipeline, "#@insights")}>Insights <ArrowRight /></a>
     </div>
-    <p>Replay recorded work in virtual time. Test changes to traffic, capacity and reliability without running pipeline code.</p>
+    <p>Replay recorded runs in virtual time to test traffic, capacity and failures without executing pipeline code.</p>
     <Report<Workload> url={url} loadingText="Loading workload…" tools={
-      <HistoryFilters range={period[0]} project={project} pipeline={pipeline} runs={p.runs} link={link} />
+      <>
+        <h2><History />Run history</h2>
+        <HistoryFilters range={period[0]} project={project} pipeline={pipeline} runs={p.runs} link={link} />
+      </>
     }>{w => <>
-      <p class="hint">{dateTime(w.from)} – {dateTime(w.to)}</p>
+      <div class="sim-source">
+        <Show when={w.runs}>
+          <span><strong>{number(w.runs)}</strong> {w.runs === 1 ? "run" : "runs"}</span>
+          <span><strong>{number(w.steps)}</strong> {w.steps === 1 ? "step" : "steps"}</span>
+          <span><strong>{number(w.pipelines?.length || 0)}</strong> {w.pipelines?.length === 1 ? "pipeline" : "pipelines"}</span>
+          <span><strong>{number(w.agents?.length || 0)}</strong> {w.agents?.length === 1 ? "agent" : "agents"}</span>
+        </Show>
+        <span class="sim-range"><CalendarDays />{dateTime(w.from)} – {dateTime(w.to)}</span>
+        <Show when={project || pipeline}><a class="link" href={link(period[0], "", "")}>Clear filters</a></Show>
+      </div>
       <Show when={w.runs || w.rejected}>
         <Notices items={[...w.rejected ? [`${number(w.rejected)} runs excluded from this workload.`] : [], ...w.warnings || []]} />
       </Show>
@@ -82,10 +96,6 @@ function Page(p: Props) {
         <History /><strong>No runs to simulate in this period</strong>
         <p>Try a wider range, clear the filters or check <a class="link" href="#@runs">run history</a>.</p>
       </div>}>
-        <p class="sim-source">
-          <span>Runs <strong>{number(w.runs)}</strong></span><span>Steps <strong>{number(w.steps)}</strong></span>
-          <span>Pipelines <strong>{number(w.pipelines?.length || 0)}</strong></span><span>Agents <strong>{number(w.agents?.length || 0)}</strong></span>
-        </p>
         <Workspace workload={w} url={endpoint(w.from, w.to)} user={p.user} />
       </Show>
     </>}</Report>

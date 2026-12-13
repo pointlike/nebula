@@ -1,5 +1,5 @@
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js"
-import { Pause, Play, StepBack, StepForward } from "@lucide/solid"
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js"
+import { ChevronDown, ListTree, Pause, Play, StepBack, StepForward } from "@lucide/solid"
 import { duration } from "./model"
 import { number } from "./InsightUI"
 import type { Draft, Point, Result, TraceEvent } from "./simulation"
@@ -50,6 +50,15 @@ function describe(e: TraceEvent) {
   return [e.run && `Run #${e.run}`, e.pipeline, e.step, e.invocation && `#${e.invocation}`, e.agent, e.detail].filter(Boolean).join(" · ")
 }
 
+function agentOptions(trace: TraceEvent[]) {
+  const agents = new Set<string>()
+  for (const e of trace) {
+    if (e.agent) agents.add(e.agent)
+    if (agents.size === 100) break
+  }
+  return [...agents]
+}
+
 export function Playback(p: { result: Result; durationUs: number; faults: Draft["faults"] }) {
   const trace = p.result.trace || [], series = p.result.series || []
   const cutoff = trace.at(-1)?.atUs ?? -1
@@ -79,21 +88,18 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
   const [inspect, setInspect] = createSignal(false)
   const [run, setRun] = createSignal("")
   const [agent, setAgent] = createSignal("")
-  const agents = [...new Set(trace.map(e => e.agent).filter(Boolean))].slice(0, 100)
   const matches = createMemo(() => {
+    const id = run() ? Number(run()) : undefined, worker = agent()
     const indices: number[] = []
     trace.forEach((e,i) => {
-      if ((!run() || e.run === Number(run())) && (!agent() || e.agent === agent())) indices.push(i)
+      if ((id === undefined || e.run === id) && (!worker || e.agent === worker)) indices.push(i)
     })
     return indices
   })
   const at = () => cursor().us
   const index = createMemo(() => cursor().index ?? lastAt(trace.length, i => trace[i].atUs <= at()))
   const position = createMemo(() => lastAt(matches().length, i => matches()[i] <= index()))
-  const visible = createMemo(() => {
-    const from = Math.max(0, Math.min(matches().length - 7, position() - 3))
-    return matches().slice(from, from + 7)
-  })
+  const firstVisible = createMemo(() => Math.max(0, Math.min(matches().length - 7, position() - 3)))
   const current = createMemo(() => at() > cutoff ? points[lastAt(points.length, i => points[i].atUs <= at())] : trace[index()])
   const previous = () => position() - Number(matches()[position()] === index() && trace[index()]?.atUs === at())
   function seek(us: number, index?: number) {
@@ -107,7 +113,7 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
   function filter(run: string, agent: string) {
     setRun(run)
     setAgent(agent)
-    jump(trace.findIndex(e => (!run || e.run === Number(run)) && (!agent || e.agent === agent)))
+    onSettled(() => jump(matches()[0]))
   }
   function jumpFault(i: number) {
     const f = faults[i]
@@ -130,15 +136,15 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
     }, 40)
     return () => clearInterval(timer)
   })
-  return <section class="sheet trend sim-playback">
+  return <section class="sheet trend sim-playback" aria-label="Simulation playback">
     <div class="trend-title">
-      <h3>Virtual time · running & backlog</h3>
-      <time>{clock(at())}</time>
+      <h3>Playback</h3>
+      <time>Virtual time <strong>{clock(at())}</strong></time>
     </div>
     <Show when={points.length} fallback={<p>No timeline samples.</p>}>
       <div class="trend-key">
-        <span><i style={{ background: "var(--accent)" }} />Running <strong>{number(current()?.running || 0)}</strong></span>
-        <span><i style={{ background: "var(--blue)" }} />Queued <strong>{number(current()?.queued || 0)}</strong></span>
+        <span><i class="sim-running" />Running <strong>{number(current()?.running || 0)}</strong></span>
+        <span><i class="sim-queued" />Queued <strong>{number(current()?.queued || 0)}</strong></span>
         <Show when={faults.length}><span><i style={{ background: "var(--red)" }} />Fault start</span></Show>
         <Show when={canFit}><label><input type="checkbox" checked={fit()} onChange={e => {
           const fit = e.currentTarget.checked
@@ -153,11 +159,13 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
           <svg viewBox="0 0 1000 120" preserveAspectRatio="none" fill="none" aria-hidden="true">
             <path d="M0 0H1000 M0 30H1000 M0 60H1000 M0 90H1000 M0 120H1000" stroke="var(--edge)" vector-effect="non-scaling-stroke" />
             <path d={chart().running} stroke="var(--accent)" vector-effect="non-scaling-stroke" />
-            <path d={chart().queued} stroke="var(--blue)" vector-effect="non-scaling-stroke" />
-            <path d={faults.map(f => `M${(f.us - start()) * 1000 / span()} 0v120`).join("")} stroke="var(--red)" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" />
+            <path d={chart().queued} stroke="var(--blue)" stroke-dasharray="6 3" vector-effect="non-scaling-stroke" />
+            <path d={faults.filter(f => f.us >= start() && f.us <= end()).map(f => `M${(f.us - start()) * 1000 / span()} 0v120`).join("")}
+              stroke="var(--red)" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" />
           </svg>
           <div class="crosshair" style={{ left: `${100 * (at() - start()) / span()}%` }} />
           <input type="range" min={start()} max={end()} value={at()} aria-label="Virtual time"
+            title="Drag to seek. Use the left and right arrow keys to step through events."
             aria-valuetext={`${clock(at())}, ${current()?.running || 0} running, ${current()?.queued || 0} queued`}
             onKeyDown={e => {
               if (!matches().length || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return
@@ -169,11 +177,15 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
             }}
             onInput={e => seek(e.currentTarget.valueAsNumber)} />
         </div>
-        <div class="x-axis"><span>{clock(start())}</span><span>{clock(end())}</span></div>
+        <div class="x-axis">
+          <span>{clock(start())}</span>
+          <span class="sim-seek">Drag to seek<Show when={matches().length}> · ← → to step through events</Show></span>
+          <span>{clock(end())}</span>
+        </div>
       </div>
       <div class="sim-transport">
         <button class="icon" aria-label="Previous event" title="Previous event" disabled={previous() < 0} onClick={() => jump(matches()[previous()])}><StepBack /></button>
-        <button class="launch-link" onClick={() => {
+        <button class="primary" onClick={() => {
           if (at() === end()) seek(start())
           play(!playing())
         }}><Show when={playing()} fallback={<><Play />Play</>}><Pause />Pause</Show></button>
@@ -193,26 +205,29 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
           </select>
         </Show>
         <Show when={trace.length}>
-          <button class="link" aria-expanded={inspect() ? "true" : "false"} onClick={() => {
+          <button class="sim-trace-toggle" aria-expanded={inspect() ? "true" : "false"} onClick={() => {
             if (inspect()) { setRun(""); setAgent("") }
             setInspect(!inspect())
-          }}>{inspect() ? "Hide trace" : "Inspect trace"} · {number(trace.length)}</button>
+          }}><ListTree />{inspect() ? "Hide trace" : "Inspect trace"} <small>{number(trace.length)}</small><ChevronDown /></button>
         </Show>
       </div>
       <Show when={p.result.truncated}><p>Trace truncated at {duration(cutoff)}. Later values use sampled totals.</p></Show>
       <Show when={!trace.length}><p>Only sampled totals are available for this window.</p></Show>
       <Show when={inspect() && trace.length}>
-        <div class="sim-transport sim-filters">
+        <div class="sim-transport sim-filters" role="group" aria-label="Filter trace">
           <label class="search"><input aria-label="Inspect run number" type="number" min="1" placeholder="Run number"
             value={run()} onChange={e => filter(e.currentTarget.value, "")} /></label>
+          <span>or</span>
           <label class="search"><input aria-label="Inspect agent" type="search" placeholder="Agent ID" list="sim-agents" value={agent()}
             onChange={e => filter("", e.currentTarget.value)} /></label>
-          <datalist id="sim-agents"><For each={agents}>{id => <option value={id} />}</For></datalist>
+          <datalist id="sim-agents"><For each={agentOptions(trace)}>{id => <option value={id} />}</For></datalist>
           <Show when={run() || agent()}><button class="link" onClick={() => filter("", "")}>Clear filter</button></Show>
         </div>
-        <p class="hint">Event {number(position() + 1)} of {number(matches().length)} · Run numbers are local to this simulation.</p>
+        <p class="hint"><Show when={matches().length}>
+          <strong>{position() < 0 ? "Before first event" : `Event ${number(position() + 1)} of ${number(matches().length)}`}</strong> ·{" "}
+        </Show>Run numbers are local to this simulation.</p>
         <div class="sim-events">
-          <For each={visible()} fallback={<p>No matching events in the trace.</p>}>{i => {
+          <For each={matches().slice(firstVisible(), firstVisible() + 7)} fallback={<p role="status">No matching events in the trace.</p>}>{i => {
             const e = trace[i]
             return <button aria-current={matches()[position()] === i ? "step" : undefined} onClick={() => jump(i)}>
               <code>{clock(e.atUs)}</code><strong>{e.type}</strong><span>{describe(e)}</span>
