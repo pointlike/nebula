@@ -114,6 +114,8 @@ func parseArgs(f *flag.FlagSet, args []string) ([]string, error) {
 func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "dev":
+			return devCommand(ctx, args[1:], os.Stdin, out, logs)
 		case "init":
 			return initProject(args[1:], out, logs)
 		case "check":
@@ -165,6 +167,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	flags.Usage = func() {
 		fmt.Fprintln(logs, "usage: nebula run [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula init [DIR] [--template minimal|build|automation]")
+		fmt.Fprintln(logs, "       nebula dev pipeline.ts [--from RUN --db PATH] [--fixtures FILE] [--once]")
 		fmt.Fprintln(logs, "       nebula check [--json] [--input JSON] [DIR|pipeline.ts]")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
 		fmt.Fprintln(logs, "       nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
@@ -345,8 +348,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	return err
 }
 
-func registry(file string, logs io.Writer) engine.Registry {
-	steps := engine.Registry{
+func builtinSteps(logs io.Writer) engine.Registry {
+	return engine.Registry{
 		"sha256": engine.Step(func(_ context.Context, text string) (string, error) {
 			return fmt.Sprintf("%x", sha256.Sum256([]byte(text))), nil
 		}),
@@ -362,6 +365,10 @@ func registry(file string, logs io.Writer) engine.Registry {
 			return nil, err
 		}),
 	}
+}
+
+func registry(file string, logs io.Writer) engine.Registry {
+	steps := builtinSteps(logs)
 	if file != "" {
 		// The host supplies the path. Pipeline input never selects a host file.
 		steps["readText"] = engine.Step(func(_ context.Context, _ any) (string, error) {
