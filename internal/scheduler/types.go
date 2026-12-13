@@ -74,7 +74,7 @@ type Concurrency struct {
 	Limit int    `json:"limit,omitempty"`
 }
 
-func (o Options) Validate() error {
+func (o *Options) Validate() error {
 	if !o.Resources.valid() || o.PreferredCPUMillis < 0 {
 		return errors.New("resource requests must be nonnegative")
 	}
@@ -107,7 +107,7 @@ func SupportsEnvironment(handler string) bool {
 
 // ValidateFor checks a physical attempt. Unlike an authored request, it
 // must carry a complete pin before it can enter the queue or reach an agent.
-func (o Options) ValidateFor(handler string) error {
+func (o *Options) ValidateFor(handler string) error {
 	if len(o.Bindings) != 0 && !binding.Supports(handler) {
 		return errors.New("handler does not support bindings")
 	}
@@ -122,7 +122,7 @@ func (o Options) ValidateFor(handler string) error {
 	return o.Validate()
 }
 
-func (o Options) Equal(other Options) bool {
+func (o *Options) Equal(other Options) bool {
 	x, y := o.Requires, other.Requires
 	a, b := o.Environment, other.Environment
 	return o.Resources == other.Resources && o.PreferredCPUMillis == other.PreferredCPUMillis &&

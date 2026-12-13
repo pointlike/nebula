@@ -138,7 +138,8 @@ func (c *Session) Submit(requests []Request) error {
 		return ErrQueueFull
 	}
 	var groups map[string]int
-	for _, req := range requests {
+	for i := range requests {
+		req := &requests[i]
 		if err := req.Options.ValidateFor(req.Handler); err != nil {
 			return err
 		}
@@ -163,17 +164,26 @@ func (c *Session) Submit(requests []Request) error {
 	}
 	c.ready = slices.Grow(c.ready, len(requests))
 	var batch *readyBatch
-	for _, req := range requests {
-		if h := req.Affinity.held; h != nil {
+	// Keep a wide fan-out cheap without retaining a whole turn for one
+	// blocked ticket. Initialize the private copy directly in its batch.
+	var tickets []ticket
+	for i := range requests {
+		if len(tickets) == 0 {
+			tickets = make([]ticket, min(8, len(requests)-i))
+		}
+		t := &tickets[0]
+		tickets = tickets[1:]
+		t.Request = requests[i]
+		if h := t.Affinity.held; h != nil {
 			// A copied affinity outside its workspace's lifetime or session
 			// still names the registration, but cannot spend the hold.
 			if h.released || h.owner != c {
-				req.Affinity.held = nil
+				t.Affinity.held = nil
 			} else {
-				req.Affinity.runner.pinWaiters++
+				t.Affinity.runner.pinWaiters++
 			}
 		}
-		if p := req.Options.Concurrency; p.Group != "" {
+		if p := t.Options.Concurrency; p.Group != "" {
 			if s.groups[p.Group] == nil {
 				s.groups[p.Group] = &group{limit: p.Limit}
 			}
@@ -184,16 +194,17 @@ func (c *Session) Submit(requests []Request) error {
 			}
 			c.byPermit[g]++
 		}
-		req.Options = req.Options.Clone()
-		req.Options.Resources = req.Options.Resources.request()
-		req.QueuedAt = cmp.Or(req.QueuedAt, now)
-		if batch == nil || batch.queuedAt != req.QueuedAt {
-			batch = &readyBatch{owner: c, queuedAt: req.QueuedAt, after: s.grants}
+		t.Options = t.Options.Clone()
+		t.Options.Resources = t.Options.Resources.request()
+		t.QueuedAt = cmp.Or(t.QueuedAt, now)
+		if batch == nil || batch.queuedAt != t.QueuedAt {
+			batch = &readyBatch{owner: c, queuedAt: t.QueuedAt, after: s.grants}
 			heap.Push(&s.batches, batch)
 		}
 		batch.remaining++
 		s.sequence++
-		c.ready = append(c.ready, &ticket{Request: req, readyBatch: batch, seq: s.sequence, width: 1})
+		t.readyBatch, t.seq, t.width = batch, s.sequence, 1
+		c.ready = append(c.ready, t)
 	}
 	// Equivalent siblings become eligible together and are always served
 	// from the front. Skip the entire suffix in O(1) while the first is
