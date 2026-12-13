@@ -1,12 +1,13 @@
-.access .access-user, .access-actions, .token-secret div, .access .subnav > div {
+.access-actions, .token-secret div {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 13px;
 }
 .access h2 { flex-wrap: wrap }
-.access-user small { color: var(--accent); background: var(--tint) }
-.access-user svg { width: 15px }
 .access .subnav { flex-wrap: wrap; gap: 0 20px }
-.access .subnav > div { gap: 0 20px }
-.access .subnav > div + div::before { content: ""; height: 18px; border-left: 1px solid var(--edge) }
+.access-settings { display: grid; justify-items: start; gap: 10px; font-size: 13px }
+.access-settings .command { margin: 0; max-width: 100%; min-width: 0 }
+.access-settings .command code { min-width: 0 }
+.access .access-bar + p, .access .token-secret + p { margin-top: 12px }
+.access .report-tools .search { max-width: 100%; min-width: 0 }
 .access :is(p, form, .token-secret) + .sheet, .access form + :is(p,.error) { margin-top: 14px }
 .access > .error { position: sticky; top: 0; z-index: 1 }
 .access .report-tools h2 { margin: 0 }
@@ -19,7 +20,7 @@
 .access-check [role=status] { border-top: 1px solid var(--edge); padding-top: 14px; line-height: 1.6 }
 .access-check p { margin-top: 4px }
 
-.access table { text-align: left }
+.access table { position: relative; text-align: left }
 .access td { white-space: normal }
 .access table td:first-child { width: 23% }
 .access table :is(td,th):last-child { text-align: right }
@@ -37,8 +38,6 @@
 .token-secret .icon { color: var(--accent); background: var(--paper); width: 36px; height: 36px }
 
 @container (max-width: 700px) {
-  .access .subnav > div { width: 100%; gap: 0 16px }
-  .access .subnav > div + div::before { content: none }
   .access .subnav a { padding-block: 10px }
   .access :is(table,tbody) { display: block }
   .access thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
@@ -59,6 +58,6 @@
   .token-secret code { flex-basis: 100% }
 }
 @container (max-width: 330px) {
-  .access .subnav > div { gap: 0 10px }
+  .access .subnav { gap: 0 10px }
   .access .subnav a { font-size: 12px }
 }

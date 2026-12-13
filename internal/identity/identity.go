@@ -38,7 +38,7 @@ type Account struct {
 	Disabled    bool   `json:"disabled"`
 	Issuer      string `json:"issuer,omitempty"`
 	Subject     string `json:"subject,omitempty"`
-	HasPassword bool   `json:"-"` // Read-only policy metadata.
+	HasPassword bool   `json:"hasPassword,omitempty"` // Read-only sign-in metadata.
 }
 
 const passwordRounds = 600_000
