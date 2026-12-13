@@ -219,7 +219,8 @@ func (r executor) runProcess(ctx context.Context, spec Command, dir workdir, u *
 	if r.container != nil {
 		err = r.container.launch(ctx, spec, dir, r.streams(ctx), u)
 	} else {
-		err = r.launchHost(ctx, spec, dir, u)
+		p := hostProcess{argv: spec.Argv, env: spec.Env, streams: r.streams(ctx)}
+		_, err = p.run(ctx, dir, u)
 		if err != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -230,25 +231,33 @@ func (r executor) runProcess(ctx context.Context, spec Command, dir workdir, u *
 	return nil
 }
 
-func (r Runner) launchHost(ctx context.Context, spec Command, dir workdir, u *resource.Usage) error {
+type hostProcess struct {
+	argv  []string
+	env   map[string]string
+	stdin io.Reader
+	streams
+}
+
+// Return the started command even on error: a successful exit can be
+// followed by a pipe or governor cleanup failure.
+func (p hostProcess) run(ctx context.Context, dir workdir, u *resource.Usage) (*exec.Cmd, error) {
 	setup := time.Now()
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir.tmp, "TMPDIR=" + dir.tmp}
 	if parent := TraceParent(ctx); parent != "" {
 		env = append(env, "TRACEPARENT="+parent)
 	}
-	for _, key := range slices.Sorted(maps.Keys(spec.Env)) {
-		env = append(env, key+"="+spec.Env[key])
+	for _, key := range slices.Sorted(maps.Keys(p.env)) {
+		env = append(env, key+"="+p.env[key])
 	}
 	for delay := time.Millisecond; ; delay *= 2 {
-		cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
+		cmd := exec.CommandContext(ctx, p.argv[0], p.argv[1:]...)
 		cmd.Dir, cmd.Env = dir.work, env
-		output := r.streams(ctx)
-		cmd.Stdout, cmd.Stderr = output.stdout, output.stderr
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = p.stdin, p.stdout, p.stderr
 		cmd.WaitDelay = 2 * time.Second
 		configureProcess(cmd)
 		group, release, err := constrain(ctx, cmd)
 		if err != nil {
-			return engine.InvalidInput(err)
+			return nil, engine.InvalidInput(err)
 		}
 		start := time.Now()
 		err = cmd.Start()
@@ -266,24 +275,24 @@ func (r Runner) launchHost(ctx context.Context, spec Command, dir workdir, u *re
 				cleanup := release()
 				u.CleanupUs += time.Since(start).Microseconds()
 				if cleanup != nil {
-					return engine.InvalidInput(errors.Join(err, cleanup))
+					return cmd, engine.InvalidInput(errors.Join(err, cleanup))
 				}
 			}
-			return err
+			return cmd, err
 		}
 		if release != nil {
 			if cleanup := release(); cleanup != nil {
-				return errors.Join(err, cleanup)
+				return nil, errors.Join(err, cleanup)
 			}
 		}
 		// A parallel fork can briefly inherit a writable descriptor for a
 		// freshly extracted executable. Retry only a refused start, never Wait.
 		if !errors.Is(err, syscall.ETXTBSY) || delay > 8*time.Millisecond {
-			return err
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		case <-time.After(delay):
 		}
 	}

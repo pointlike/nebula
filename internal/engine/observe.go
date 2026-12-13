@@ -31,6 +31,10 @@ func (e protocolError) Unwrap() error { return e.error }
 // InvalidInput marks a handler's decoding or argument validation error.
 func InvalidInput(err error) error { return protocolError{"invalid-input", err} }
 
+// InvalidResult marks an unusable result after a handler may have performed
+// its side effects. Unlike an ordinary handler failure, it cannot be retried.
+func InvalidResult(err error) error { return protocolError{"invalid-result", err} }
+
 func IsInvalidInput(err error) bool {
 	var p protocolError
 	return errors.As(err, &p) && p.kind == "invalid-input"
