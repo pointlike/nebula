@@ -139,7 +139,7 @@ dt { font-size: 12px; color: var(--mute); margin-bottom: 6px }
 dd { display: flex; gap: 6px; align-items: center; font-weight: 520; font-size: 13px; flex-wrap: wrap; overflow-wrap: anywhere }
 dd .icon { height: 16px }
 .link { color: var(--accent) }
-.link:hover { text-decoration: underline }
+p a.link, .missing a.link, .link:hover { text-decoration: underline; text-underline-offset: 2px }
 @media (max-height: 820px) {
   dl { gap: 14px 24px; padding-block: 16px }
 }
@@ -147,10 +147,3 @@ dd .icon { height: 16px }
   h1 { font-size: 23px }
   dl { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 }
-
-.catalog.login { padding: 24px }
-.catalog.login form { margin: auto; width: min(100%, 390px); padding: 30px; box-shadow: var(--shadow) }
-.login form > img { width: 40px; height: 40px }
-.login h1 { font-size: 24px; margin-bottom: 4px }
-.login form :is(.primary, .launch-link) { width: 100%; justify-content: center; height: 40px }
-.login form .error { margin: 0 }

@@ -53,7 +53,7 @@ export const runHref = (id: string, invocation?: number) =>
 
 export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options)
-  if (res.status === 401 && url.startsWith("/api/")) checkSession()
+  if (res.status === 401 && (url.startsWith("/api/") || url === "/auth/password")) checkSession()
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).trim() || res.statusText}`)
   if (res.status === 204) return undefined as T
   return res.json()

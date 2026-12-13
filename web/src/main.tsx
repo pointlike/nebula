@@ -133,7 +133,7 @@ function Dashboard() {
       <main class="blank"><p role="alert">Could not check your session. {error().message}</p><button class="link" onClick={checkSession}>Retry</button></main>
     }</Match>
     <Match when={session.data?.oidc !== undefined}>
-      <Loading><Login oidc={!!session.data?.oidc} /></Loading>
+      <Loading><Login oidc={!!session.data?.oidc} setup={!!session.data?.setup} /></Loading>
     </Match>
     <Match when={session.data && (session.data?.me?.name || "standalone")} keyed>{_name => <App me={session.data?.me} />}</Match>
   </Switch>
