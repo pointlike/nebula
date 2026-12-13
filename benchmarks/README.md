@@ -33,6 +33,11 @@ GOMAXPROCS=2 go test -p 1 -run '^$' -benchmem -benchtime=400ms -count=5 \
   -bench '^Benchmark(Call|BoundExtension|Extension)$' \
   ./internal/provider ./internal/local
 
+# Analyze one module with 200 pipelines and poll a 1,024-file import graph.
+GOMAXPROCS=2 go test -p 1 -run '^$' -benchmem -benchtime=500ms -count=5 \
+  -bench '^Benchmark(AnalyzeLarge|PollLargeClosure)$' \
+  ./internal/lint ./internal/dev/watch
+
 # Independent compiler fixture.
 GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkKernelBuild$' \
   -benchmem -benchtime=1x ./benchmarks
@@ -48,6 +53,12 @@ helps separate storage latency from CPU costs but is not a durability test.
 
 - [Kernel-style build](kernel_test.go): see below for the native control,
   isolated configurations and exactly what the phase counters include.
+- [Static analysis](../internal/lint/lint_test.go) checks the same generated
+  module with (`check`) and without (`dev`) collecting grant requirements.
+  [Watch mode](../internal/dev/watch/watch_test.go) measures an idle file
+  scan, excluding initial compilation, the polling interval and debounce.
+  See [developer feedback](../ARCHITECTURE.md#milestone-23-developer-feedback)
+  for save-to-prompt latency and ordinary execution measurements.
 - [Orchestration](../internal/orchestration/benchmark_test.go): compile the
   same TypeScript module, start an empty run on a compiled program, then run
   integer increments sequentially, with `all`, or with `map` at concurrency

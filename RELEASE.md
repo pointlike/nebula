@@ -24,9 +24,10 @@ The bootstrap CLI runs [the self-build](examples/self.ts) with `--allow-exec`
 and only the staged source as `--source`. A private workspace builds the CLI,
 runs `go test ./...` and `npm test`, and packs the SDK. The script exports
 the results, checks both against the direct build by SHA-256, then exercises
-`init`, `check` and `run` with just the exported CLI on `PATH`. Finally it
-installs the local tarball in the starter, using the repository lockfile for
-the TypeScript tools, and runs the starter's type check and simulation test.
+`init`, `describe`, `check`, `dev --json` and `run` with just the exported
+CLI on `PATH`. Finally it installs the local tarball in the starter, using
+the repository lockfile for the TypeScript tools, and runs the starter's
+type check and simulation test.
 
 ## Install from the verified directory
 

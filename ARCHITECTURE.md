@@ -229,8 +229,10 @@ schemas, schedules and completion edges without opening the execution store.
 The [linter](internal/lint) visits each reachable source once for both
 diagnostics and potential grant requirements. It uses esbuild to strip types
 and Sobek's module parser to follow lexical bindings, SDK imports and immutable
-aliases. It does not infer demand through arbitrary functions. Only `check`
-pays for this analysis; editor and CI type checking use `tsc` separately.
+aliases. It does not infer demand through arbitrary functions. The `dev`
+loop uses the same diagnostics without collecting grant requirements.
+Editor and CI type checking use `tsc` separately. Normal execution skips
+this analysis.
 
 The compiler emits an in-memory source map without source contents. It
 ignores input map directives and decodes the generated map on the first
@@ -238,6 +240,44 @@ runtime failure with a stack. [Diagnostics](internal/orchestration/diagnostics.g
 translate native Sobek frames to original, one-based UTF-16 locations and
 omit SDK and generated frames. Mapping happens after the engine records or
 compares the error, so a change in line numbers cannot break replay.
+
+### Development replay (23)
+
+The [development adapter](internal/orchestration/dev.go) binds the same
+entry, promise pump and module loader as production. Its private SDK
+captures the authored stack at task construction, before `await` can
+discard the caller. First demand associates that site with an invocation
+ID. The normal bundle has no capture hook. [Watch mode](internal/dev/watch)
+polls only the entry, imported files, relevant package manifests and
+specified fixtures. A fresh VM per pass resets shared handles, cursors,
+virtual time and user state. Interactive commands reuse the compiled program.
+
+The [read-only loader](internal/history/readonly.go) reads journal events,
+private checkpoints and optional input in one SQLite transaction. It uses
+the recovery checkpoint verifier and validates any reconstructed input
+against the exact Sobek fingerprint. A live WAL needs its existing index.
+The [recording](internal/dev/recording) projects the validated trace into
+declarations, requests, turn boundaries and delivery batches. It folds
+joined completions together, skips physical retries and excludes sibling
+outcomes drained after the root failed. The tape stays local and private.
+
+The [driver](internal/dev/run.go) never calls `Run.Execute`. It compares
+the authored graph, command digests, wait parameters, retry and recovery
+policies and placement, excluding host-resolved environment pins. A batch
+is usable only if the corresponding requests are still pending. The
+journal stores steps, timers, signals and children in separate lists.
+A dispatch mixing kinds cannot prove the original interleaving, so it
+ends reuse. At the first difference the driver permanently switches to
+[fixture replies](internal/dev/fixtures.go) for that pass. There is no
+fallback to an agent, provider, filesystem handler or child supervisor.
+
+The [virtual clock](internal/dev/clock.go) orders ready replies by deadline
+then dispatch order and uses the engine's backoff calculation. It measures
+the simulated suffix, not historical wall time. It does not model worker
+capacity, run admission, concurrency permits or process duration. Use the
+production scheduler in a capacity study for those questions. Development
+comparison deliberately permits edited source, while recovery still checks
+the exact fingerprint and journal before authorizing effects.
 
 ### How the Go CLI executes a pipeline today
 
@@ -2258,6 +2298,54 @@ The [offline self-build](RELEASE.md) reproduced the 31,969,440-byte
 static Linux amd64 CLI and 51,050-byte SDK tarball byte for byte. All
 nine provider cases, the live resource check and signing example passed
 with the exported CLI.
+
+### Milestone 23: Developer feedback
+
+The [CLI tests](cmd/nebula/dev_test.go) replay a run after removing its
+input file, compare changed return values, change step arguments and
+invalidate a pending sibling. An injected signal leaves the original
+suspension intact. Durable resume still rejects the edited program.
+[Recording tests](internal/dev/recording/tape_test.go) cover retries, joined
+completions, child results, corrupt checkpoints and a live WAL. The
+[explanation tests](cmd/nebula/explain_test.go) exercise administrator
+and project-scoped views of stalled and failed work.
+
+The offline npm release matched all six recorded calls after moving its
+artifact store away. The CI parent reproduced its result with four
+recorded child completions. A PostgreSQL migration extension failed once
+and committed on its second attempt. Both credential paths disappeared.
+With the bundle removed, replay produced the same result. Changing the
+retry delay required two new fixture replies and advanced two virtual
+minutes. The table still contained one migration. The Linux scenario
+ran all 15 requests with fixtures, including both kernel configurations;
+this qualification exercised orchestration without recompiling Linux.
+
+A pseudo-terminal trial on Linux amd64 used a small entry importing one
+helper. Twelve atomic replacements of that helper took a median 131 ms
+from save to the next prompt. The trial also repaired a missing import
+and a syntax error, changed the fixture and injected a failure. Fifty
+resets took a median 0.23 ms each. Peak resident memory was about 38 MiB.
+A separate cold-process check of an entry plus 200 imports took 58 ms
+before and 59 ms after (seven samples each, warm filesystem).
+
+Five alternating pairs of [orchestration benchmarks](internal/orchestration/benchmark_test.go)
+compared the ordinary production path against `3860491`, with Go 1.27.4,
+`GOMAXPROCS=2`, 500 ms samples and SQLite on tmpfs. These are medians,
+not guarantees of small speedups or slowdowns.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Compile | 5.08 ms | 5.18 ms |
+| Start empty VM | 225 µs | 224 µs |
+| Execute 100 sequential steps with SQLite | 34.52 ms | 33.57 ms |
+| Replay the same history | 6.61 ms | 6.52 ms |
+
+The stripped native binary grew from 32,096,519 to 32,317,703 bytes
+(+216 KiB). The Go race suite with PostgreSQL 16, vet, module checks,
+142 TypeScript tests, the packed SDK consumer and the dashboard build
+passed. The offline self-build reproduced the 32,190,624-byte static
+CLI and 55,978-byte SDK package byte for byte. All three generated
+starters passed preview, type checking and Node tests with that package.
 
 ### Milestones 24–25: Forecast and failure checks
 

@@ -7,6 +7,7 @@ and dispatches named steps. Only the steps have access to host I/O.
 **Status: early implementation.** Run builds on the host or in
 [pinned containers](#pin-a-toolchain),
 [publish and launch pipelines from a browser](#manage-pipelines-from-the-dashboard),
+[debug against recorded results](#debug-without-running-steps),
 [add a step in another language](#add-a-process-handler),
 [supply worker-local credentials](#use-secrets-and-resources),
 [split a workflow into child runs](#when-to-use-child-runs),
@@ -30,7 +31,9 @@ With `nebula` on your PATH, create a working project and run it immediately:
 ```sh
 nebula init my-project
 cd my-project
+nebula describe
 nebula check
+nebula dev build.ts --fixtures fixtures.json --once
 nebula run build.ts
 ```
 
@@ -48,7 +51,9 @@ go test ./...
 
 The [manifest pipeline](examples/manifest.ts) reads the granted file once, computes
 its digest and line count in parallel, then decides whether to log a summary.
-The CLI writes the JSON result to stdout and logs to stderr. Node.js is optional.
+The CLI writes the JSON result to stdout and logs to stderr. For a long
+standalone build, add `--progress` to `run` or `resume` for step names,
+attempt numbers, timings and cache hits on stderr. Node.js is optional.
 
 ```ts
 import { all, pipeline } from "@nebula/sdk"
@@ -79,6 +84,104 @@ The [Linux build](examples/linux/README.md) compiles two real x86-64 kernels
 in one workspace. [Nebula's own build](examples/self.ts) runs the Go and
 TypeScript suites before packaging the CLI and SDK.
 
+### Debug without running steps
+
+Start with a scenario or answer each request at the prompt. No registration,
+Node installation or worker is needed.
+
+```sh
+nebula describe examples/release.ts
+nebula dev examples/release.ts --fixtures examples/workflows/release.json
+```
+
+The [release scenario](examples/workflows/release.json) simulates approval
+and publication. Type `signal 6 "reject"` to try rejection, `reset` to restore
+the scenario, or `fail 7 disk unavailable` to exercise the publish error path.
+Use the invocation numbers shown for your version of the file. `dev` watches
+the entry, imports and fixture for changes. Saving an edit starts a fresh
+pass and clears interactive overrides. Only the local orchestration
+runs: `sha256` and `lineCount` compute in memory and `log` discards messages.
+File reads requested by steps, commands, workspaces, extensions and child
+runs require replies. No grants, credentials or artifact store are needed.
+
+| At the prompt | Effect |
+| --- | --- |
+| `mock 2 "one\ntwo"` | Return JSON for a step or child, e.g. `readText` in `examples/manifest.ts`. |
+| `fail 2 busy` | Fail one attempt. A retry can take another reply. |
+| `signal 3 "sam"` | Deliver a local signal to the specified wait. |
+| `advance 1m` | Advance sleeps, retry backoff and signal deadlines. |
+| `input {"channel":"canary"}` | Restart with a new input and clear overrides. |
+| `reset`, `reload`, `quit` | Restore the scenario, recompile from disk, or exit. |
+
+For a timer example, run `nebula dev examples/events.ts`. Type `advance 1m`,
+`advance 5s`, then `signal 6 "sam"`. The second page gets an answer at
+65 seconds without waiting in real time.
+
+Use `--once` for a single pass or `--json` for a machine-readable pass.
+Both skip sleeps and retry delays, honor explicit signal timeouts, and
+exit nonzero on errors or missing replies. Each pass has a five-second
+wall-clock budget (`--timeout`) and a limit of 100,000 invocations.
+A pass tests orchestration decisions; use `nebula simulate` to study fleet
+capacity, placement and queueing.
+
+#### Debug a recorded run
+
+```sh
+# Record a real run once, then edit manifest.ts.
+nebula run examples/manifest.ts --file README.md --db runs.db --id manifest-1
+nebula dev examples/manifest.ts --from manifest-1 --db runs.db
+nebula dev --from manifest-1 --db runs.db --export-fixtures case.json
+```
+
+`--from` reads one local SQLite snapshot at startup (`--db` defaults to
+`runs.db`). It reuses matching deliveries, including failures, in their
+recorded order. Compare the output, or look for the first changed invocation,
+its source location and the reason. A changed input, new dependency,
+different request or ambiguous delivery boundary ends reuse **for the
+rest of that pass**, including outstanding siblings. Supply fixtures for the
+remaining work. Child results are replayed at the parent boundary. Signals
+sent in `dev` never wake a real run. For durable recovery use `nebula resume`
+with the original code and grants.
+
+Run this only with trusted local code and access to the private history.
+The edited pipeline receives recorded values. By default replay hides the
+returned JSON and original error text. Pass `--show-values` to see them
+and small call inputs and results (up to 16 KiB each). If the original
+input is unavailable, supply the original JSON bytes with `--input`.
+An explicitly different input starts with fixtures. `--input` takes
+precedence over fixture `input`, then the verified recording or defaults.
+
+#### Share a test scenario
+
+```json
+{
+  "steps": {
+    "db.migrate": [{ "error": "busy" }, { "output": 23 }],
+    "notify": { "output": null }
+  },
+  "signals": { "review": { "timeout": true } },
+  "children": { "checks": { "missing": true } }
+}
+```
+
+Use `--fixtures FILE` (up to 8 MiB). Each reply has one field: `output`,
+`error` with a nonempty message, `missing: true`, or `timeout: true` for a
+signal. A single reply repeats. An array supplies a finite sequence in
+dispatch order, including retries. Steps match by display name before
+handler. An explicit `missing` or exhausted sequence pauses even if a
+handler-level reply or built-in is available. Signals and children match
+by name. With `--from`, the sequence starts
+where the recording stops.
+
+`--export-fixtures` creates a new file without overwriting an existing
+one. It keeps public names in dispatch order within each sequence, uses
+generic failures, preserves successful `null` replies and signal timeouts,
+and marks other replies missing. It omits inputs, keys, logs and private
+payloads. Replace the placeholders with synthetic data; add retry attempts
+as needed. Use [fixtureMocks](sdk/README.md#reuse-a-regression-fixture-from-nebula-dev)
+to reuse step replies in Node. See the [Linux example](examples/linux/README.md)
+for two snapshots and a mutable workspace.
+
 ### Check a pipeline or project
 
 ```sh
@@ -87,7 +190,17 @@ nebula check examples/catalog/release.ts --input '{"rollout":25}'
 nebula check examples/automation --trigger publish \
   --event '{"body":{"action":"publish","revision":"v1.2.3"}}'
 nebula check --json examples/automation
+nebula check --format plain examples/release.ts
+nebula check --format github examples/ci.ts
 ```
+
+Use `nebula describe [FILE|DIR] [--json]` to find local pipelines, input
+types, bounds, defaults and example arguments. Use `--module-root DIR`
+for a single pipeline that imports above its directory. For editing,
+`check --format plain` prints clickable paths; `--format github` emits
+escaped GitHub Actions annotations. Diagnostics flag tasks accidentally
+used as values, unjoined maps, invalid bindings and missing host or
+container grants.
 
 With no path, `check` loads `nebula.ts` or `nebula.json` in the current
 directory. It checks the static import graph, declarations, declared
@@ -110,7 +223,7 @@ UTF-16 columns start at one; zero means no position was available. For example:
 build.ts:5:3  warning NB1001: Discarded lazy Task will never run
   5 │   log("ready")
     │   ^
-  Use await, return it, or pass it to another step, pipeline, or all().
+  Use await, return it, or pass it to a step, pipeline, child(), all(), or settled().
 ```
 
 The static checks follow SDK imports and local aliases. They can miss calls
@@ -323,7 +436,11 @@ an eligible but busy or offline worker waits within the run timeout.
 Administrators can use **Access → Grants → Check effective access** or
 `nebula access check ACCOUNT PROJECT/PIPELINE` to see the account's teams,
 actions, execution identity and permitted machines for the current revision.
-`nebula explain RUN` shows scheduling status for a visible run.
+`nebula explain RUN` returns JSON with reasons, codes and next steps for
+up to 100 invocations of a visible run. For example, check a failed data
+dependency before its blocked consumer. `--json` emits compact output.
+Administrators get more detail on placement mismatches. Use
+`nebula cluster RUN` for the scheduler snapshot.
 
 To let someone start a deployment without shell access to production, bind
 one **reviewed immutable revision** to a service account:
@@ -1759,7 +1876,10 @@ first fixture, including when tests run concurrently. Physical calls consume
 fixtures in dispatch order and repeat the final one. `assertCalls` accepts
 an expected count or argument tuples. `assertDependsOn` checks a direct edge;
 pass a particular call or trace row to distinguish repeated invocations.
-Both throw standard Node assertion errors.
+Both throw standard Node assertion errors. Argument mismatches show the
+first differing path and assertion location. See [testing a nested build](sdk/README.md#test-a-nested-build-directly)
+for reusable `Fixture<typeof stepRef>` callbacks, named `mockBuild` commands,
+`mockWorkspace` and direct tests of inner pipelines.
 
 Set `cancelAt: "500ms"` in this example to interrupt the retry backoff. The
 simulation returns a failed result with an `AbortError` before the second
