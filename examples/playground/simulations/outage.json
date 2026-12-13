@@ -1,0 +1,7 @@
+{
+  "name": "Lose the media pool for five minutes",
+  "duration": "30m",
+  "faults": [
+    { "type": "crash", "pool": "media", "at": "14m", "duration": "5m" }
+  ]
+}

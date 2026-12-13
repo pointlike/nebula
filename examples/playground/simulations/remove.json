@@ -1,0 +1,5 @@
+{
+  "name": "Retire the first encoder",
+  "duration": "30m",
+  "remove": ["media-01"]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Double capacity on existing media workers",
+  "fleet": {
+    "media": { "slots": 2, "capacity": { "cpuMillis": 2000 } }
+  }
+}

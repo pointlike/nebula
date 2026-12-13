@@ -1,0 +1,5 @@
+{
+  "name": "Double the arrival rate",
+  "duration": "30m",
+  "workload": { "media/transcode": { "frequency": 2 } }
+}

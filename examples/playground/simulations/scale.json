@@ -1,0 +1,6 @@
+{
+  "name": "Two video workers instead of one",
+  "duration": "30m",
+  "fleet": { "media": { "replicas": 2 } },
+  "expectations": { "maxBacklog": 0, "maxUnfinished": 1, "minThroughput": 28 }
+}

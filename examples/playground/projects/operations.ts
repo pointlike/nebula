@@ -23,7 +23,7 @@ export default project({
   pipelines: { health, backup, drill },
   sources: { alerts },
   triggers: {
-    health: interval(cadence(15), health),
+    health: interval(cadence(chaos ? 25 : 15), health),
     backup: interval(cadence(180), backup),
     // Independent schedules make both faults repeatable and easy to pause.
     busyReplica: interval(cadence(chaos ? 35 : 100), health, { input: { mode: "retry" } }),

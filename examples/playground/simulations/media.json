@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "durationUs": 120000000,
+  "config": { "queues": { "media": { "weight": 2, "maxConcurrentRuns": 4 } } },
+  "agents": [
+    { "id": "media-01", "pool": "media", "handlers": ["exec"], "maxConcurrent": 1 }
+  ],
+  "runs": [
+    {
+      "pipeline": "media/transcode", "atUs": 0, "policy": { "queue": "media" },
+      "steps": [
+        { "name": "encode-color-loop", "handler": "exec", "durationUs": 180000000, "recovery": "repeat",
+          "options": { "requires": { "pool": "media" } } }
+      ]
+    }
+  ]
+}
