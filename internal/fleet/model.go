@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"nebula/internal/extension"
 	"nebula/internal/release"
 	"nebula/internal/scheduler"
 	"nebula/internal/simulation"
@@ -19,23 +20,24 @@ type Event struct {
 
 type Agent struct {
 	scheduler.AgentState
-	Version     string            `json:"version"`
-	Build       *release.Manifest `json:"build,omitempty"`
-	Protocol    int               `json:"protocol"`
-	Fingerprint string            `json:"fingerprint"`
-	Connected   bool              `json:"connected"`
-	Healthy     bool              `json:"healthy"`
-	LastSeen    int64             `json:"lastSeen"`
-	Since       int64             `json:"since"`
-	CertExpires int64             `json:"certExpires,omitempty"`
-	Problem     string            `json:"problem,omitempty"`
-	State       string            `json:"state"`
-	Quarantined bool              `json:"quarantined,omitempty"`
-	ManualDrain bool              `json:"manualDrain,omitempty"`
-	Pending     int               `json:"pending"`
-	Receipts    int               `json:"receipts"`
-	Blockers    []string          `json:"blockers,omitempty"`
-	Events      []Event           `json:"events,omitempty"`
+	Extensions  []extension.Descriptor `json:"extensions,omitempty"`
+	Version     string                 `json:"version"`
+	Build       *release.Manifest      `json:"build,omitempty"`
+	Protocol    int                    `json:"protocol"`
+	Fingerprint string                 `json:"fingerprint"`
+	Connected   bool                   `json:"connected"`
+	Healthy     bool                   `json:"healthy"`
+	LastSeen    int64                  `json:"lastSeen"`
+	Since       int64                  `json:"since"`
+	CertExpires int64                  `json:"certExpires,omitempty"`
+	Problem     string                 `json:"problem,omitempty"`
+	State       string                 `json:"state"`
+	Quarantined bool                   `json:"quarantined,omitempty"`
+	ManualDrain bool                   `json:"manualDrain,omitempty"`
+	Pending     int                    `json:"pending"`
+	Receipts    int                    `json:"receipts"`
+	Blockers    []string               `json:"blockers,omitempty"`
+	Events      []Event                `json:"events,omitempty"`
 }
 
 // A label alone is insufficient if two builds report different contracts.
