@@ -50,13 +50,16 @@ const telemetryModule = "@nebula/sdk/telemetry"
 var eventsSource string
 
 const eventsModule = "@nebula/sdk/events"
+const runtimeModule = "../../sdk/runtime.ts"
 
 // Only child-enabled bundles supply the declaration table. Its one-based
 // positions are stable across VMs; callers look up targets by identity.
 const embeddedRuntime = `
 	export const hooks = globalThis
 	export const bindTasks = (_, create) => create()
+` + embeddedPipelines
 
+const embeddedPipelines = `
 	export const pipelines = typeof __nebulaEntries === "undefined" ? undefined : new Map()
 	export const registerPipeline = pipelines && ((invoke, name) => {
 		if (__nebulaEntries) pipelines.set(invoke, { name, target: __nebulaEntries.push(invoke) })
@@ -72,20 +75,20 @@ var sdkModules = map[string]string{
 		export { input } from "./inputs.ts"
 		export { secret, resource } from "./bindings.ts"
 		export { environment } from "./environment.ts"`,
-	"@nebula/sdk/build":    buildSource,
-	"@nebula/sdk/steps":    stepsSource,
-	"../../sdk/index.ts":   `export { defineStep as step } from "./durable.ts"`,
-	telemetryModule:        telemetrySource,
-	eventsModule:           `export { signal, run } from "./events.ts"`,
-	"./events.ts":          eventsSource,
-	"./bindings.ts":        bindingsSource,
-	"./environment.ts":     environmentSource,
-	"./inputs.ts":          inputsSource,
-	"./scheduling.ts":      schedulingSource,
-	"./durable.ts":         durableSource,
-	"./workspace.ts":       workspaceSource,
-	"./sdk.ts":             sdkSource,
-	"../../sdk/runtime.ts": embeddedRuntime,
+	"@nebula/sdk/build":  buildSource,
+	"@nebula/sdk/steps":  stepsSource,
+	"../../sdk/index.ts": `export { defineStep as step } from "./durable.ts"`,
+	telemetryModule:      telemetrySource,
+	eventsModule:         `export { signal, run } from "./events.ts"`,
+	"./events.ts":        eventsSource,
+	"./bindings.ts":      bindingsSource,
+	"./environment.ts":   environmentSource,
+	"./inputs.ts":        inputsSource,
+	"./scheduling.ts":    schedulingSource,
+	"./durable.ts":       durableSource,
+	"./workspace.ts":     workspaceSource,
+	"./sdk.ts":           sdkSource,
+	runtimeModule:        embeddedRuntime,
 }
 
 type moduleLoader struct {
@@ -174,8 +177,12 @@ func readModule(fsys fs.FS, name string) (string, error) {
 }
 
 func (m moduleLoader) load(a api.OnLoadArgs) (api.OnLoadResult, error) {
+	return m.loadWithSDK(a, sdkModules)
+}
+
+func (m moduleLoader) loadWithSDK(a api.OnLoadArgs, sdk map[string]string) (api.OnLoadResult, error) {
 	if a.Namespace == "sdk" {
-		if text, ok := sdkModules[a.Path]; ok {
+		if text, ok := sdk[a.Path]; ok {
 			return api.OnLoadResult{Contents: &text, Loader: api.LoaderTS}, nil
 		}
 	}

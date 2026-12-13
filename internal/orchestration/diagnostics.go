@@ -168,20 +168,31 @@ func (p *Program) diagnose(err error) error {
 	if !ok {
 		return err
 	}
-	if len(failure.stack) == 0 {
-		return failure.error
-	}
-	m, lines := p.locations.decode()
-	if m == nil {
-		return failure.error
-	}
 	var trace strings.Builder
-	var d DiagnosticError
+	d := p.locations.lookup(failure.stack, &trace)
+	if d == nil {
+		return failure.error
+	}
+	d.Message, d.trace = failure.Error(), trace.String()
+	return d
+}
+
+// lookup returns the first authored frame. Only failures need a full trace;
+// a task's creation site needs just the innermost mapped caller.
+func (s sourceMap) lookup(stack []sobek.StackFrame, trace *strings.Builder) *DiagnosticError {
+	if len(stack) == 0 {
+		return nil
+	}
+	m, lines := s.decode()
+	if m == nil {
+		return nil
+	}
+	var d *DiagnosticError
 	prologue := strings.Count(restrictedRuntime, "\n")
 	count := 0
-	for _, frame := range failure.stack {
+	for _, frame := range stack {
 		pos := frame.Position()
-		if pos.Filename != p.locations.filename || pos.Line <= prologue || pos.Line > len(lines) || pos.Column < 1 {
+		if pos.Filename != s.filename || pos.Line <= prologue || pos.Line > len(lines) || pos.Column < 1 {
 			continue // native, eval or a host script
 		}
 		column := utf16Column(lines[pos.Line-1], pos.Column-1)
@@ -190,20 +201,19 @@ func (p *Program) diagnose(err error) error {
 		if !found || name == "" {
 			continue
 		}
-		if count == 0 {
-			d.File, d.Line, d.Column = name, line, col+1
+		if d == nil {
+			d = &DiagnosticError{File: name, Line: line, Column: col + 1}
+			if trace == nil {
+				break
+			}
 		}
-		fmt.Fprintf(&trace, "\n    at %s:%d:%d", name, line, col+1)
+		fmt.Fprintf(trace, "\n    at %s:%d:%d", name, line, col+1)
 		count++
 		if count == 6 {
 			break
 		}
 	}
-	if count == 0 {
-		return failure.error
-	}
-	d.Message, d.trace = failure.Error(), trace.String()
-	return &d
+	return d
 }
 
 type rejections map[*sobek.Promise]uint64

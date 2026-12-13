@@ -59,17 +59,25 @@ func openEntry(filename, root string) (*os.Root, string, error) {
 }
 
 func compileFile(filename, root string) (*Program, error) {
+	return compileLocal(filename, root, sdkModules)
+}
+
+func compileLocal(filename, root string, sdk map[string]string) (*Program, error) {
 	dir, entry, err := openEntry(filename, root)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
-	return CompileFS(dir.FS(), entry)
+	return compileFS(dir.FS(), entry, sdk)
 }
 
 // CompileFS uses slash-separated names relative to the supplied filesystem.
 // Use os.Root.FS for mutable directories; fs.FS defines the trust boundary.
 func CompileFS(modules fs.FS, entry string) (*Program, error) {
+	return compileFS(modules, entry, sdkModules)
+}
+
+func compileFS(modules fs.FS, entry string, sdk map[string]string) (*Program, error) {
 	name, err := modulePath(".", entry)
 	if err != nil {
 		return nil, err
@@ -78,10 +86,14 @@ func CompileFS(modules fs.FS, entry string) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	return moduleLoader{fsys: modules, entry: name, source: source}.bundle()
+	return moduleLoader{fsys: modules, entry: name, source: source}.bundleWithSDK(sdk)
 }
 
 func (modules moduleLoader) bundle() (*Program, error) {
+	return modules.bundleWithSDK(sdkModules)
+}
+
+func (modules moduleLoader) bundleWithSDK(sdk map[string]string) (*Program, error) {
 	// esbuild can load transitive imports concurrently.
 	modules.imports = new(sync.Map)
 	var telemetry, events atomic.Bool
@@ -97,7 +109,7 @@ func (modules moduleLoader) bundle() (*Program, error) {
 					events.Store(true)
 				}
 			}
-			return modules.load(a)
+			return modules.loadWithSDK(a, sdk)
 		})
 	}}
 	p, err := buildBundle(modules, plugin, importErrors, "")
