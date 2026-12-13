@@ -44,6 +44,85 @@ references across the boundary. `settled([a, b])` and
 the parent, use `mockChild(build, "digest")` from `/testing`. Inspect
 `result.calls(build)` or check `assertChildRuns(result, build, 1)`.
 
+### Test a nested build directly
+
+Use the same fixtures for an inner pipeline and its caller. The command
+names in `mockBuild` and `mockWorkspace` belong to separate handlers.
+
+```ts
+import { pipeline } from "@nebula/sdk"
+import { exec, snapshot, workspace, type Artifact } from "@nebula/sdk/build"
+import {
+  artifact, assertCalls, assertDependsOn, mockBuild, mockSet, mockWorkspace, simulate, type Fixture,
+} from "@nebula/sdk/testing"
+
+const compile = pipeline("compile", (input: Artifact) =>
+  exec("build", { input, argv: ["make"], outputs: ["bin"] }))
+const release = pipeline("release", () => workspace(compile(snapshot()), async ws => {
+  await ws.exec("package", ["make", "package"])
+  return ws.snapshot(["dist"])
+}))
+
+const source = artifact("source", 100)
+const build: Fixture<typeof exec> = ({ input }) => artifact(`${input?.digest}:bin`)
+const overrides = mockSet(
+  mockBuild({ snapshot: source, exec: { build } }),
+  mockWorkspace({ exec: { package: undefined }, snapshot: artifact("dist") }),
+)
+const unit = await simulate(compile(source), { overrides })
+if (unit.status === "failed") throw unit.error
+assertCalls(unit, exec, [[{ input: source, argv: ["make"], outputs: ["bin"] }]])
+
+const result = await simulate(release(), { overrides })
+if (result.status === "failed") throw result.error
+assertDependsOn(result, compile, snapshot, "data")
+assertCalls(result, workspace.snapshot, [[{ input: unit.output, paths: ["dist"] }]])
+```
+
+`artifact(digest, size = 0)` creates a test reference without reading files.
+Use `undefined` for a successful command with no output. Unknown commands
+fail unless you supply `defaultExec` explicitly. For example,
+`mockBuild({ defaultExec: artifact("out") })` returns that tree only when
+`outputs` is declared. A command requesting outputs must receive a tree.
+`mockSet` lets you replace one named command while keeping the rest.
+
+`Fixture<typeof stepRef>` types a reusable value, error or callback for
+`mock` and `mockSequence`; `Fixture<typeof compile>` does the same for
+`mockChild`. `assertDependsOn` matches inline pipelines by name. Pass a
+trace row to select one invocation. When arguments differ, `assertCalls`
+and `assertChildRuns` report the first differing path (e.g. `args[0].argv[1]`)
+and the assertion site.
+
+### Reuse a regression fixture from `nebula dev`
+
+Pass the parsed file to `fixtureMocks`. Replace exported `{ "missing": true }`
+placeholders with test values before exercising those steps.
+
+```ts
+import { fixtureMocks, type FixtureFile } from "@nebula/sdk/testing"
+
+const data = {
+  steps: {
+    snapshot: [{ output: artifact("source") }, { output: artifact("dist") }],
+    build: { output: artifact("bin") },
+    package: { output: null },
+  },
+} satisfies FixtureFile
+const replay = await simulate(release(), { overrides: fixtureMocks(data) })
+if (replay.status === "failed") throw replay.error
+```
+
+`fixtureMocks` reads only `steps`. Pass `input` to the pipeline yourself;
+use `signals` in the simulation options and `mockChild` for child responses.
+Steps match by display name first, then handler (e.g. `workspace.exec`).
+Here both snapshots display as `snapshot`. Each reply has one field:
+`output` (including `null`), `error` (a nonempty message), or `missing: true`.
+A single reply repeats. A nonempty array is **finite**, unlike `mockSequence`:
+each dispatch, including retries, consumes a reply for that key. Each run
+starts fresh. Missing or exhausted replies fail the simulation.
+
+### Study a fleet
+
 For a fleet study, default-export a scenario in its own local module:
 
 ```ts

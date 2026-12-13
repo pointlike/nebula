@@ -93,6 +93,26 @@ test("failed assertions explain retries and blocked steps", async () => {
   assert.throws(() => assertCalls(blocked, send, 1), /"send" \(blocked\).*read: no tag/s)
 })
 
+test("argument diagnostics pinpoint the first differing leaf, with a bounded preview and assertion site", async () => {
+  const save = step<unknown>("save")
+  const prefix = "a".repeat(20_000)
+  const payload = { files: [{ "file.name": prefix + "main", count: 3 }] }
+  const result = await simulate(save(payload), { overrides: [mock(save, undefined)] })
+  const other = { files: [{ "file.name": prefix + "next", count: 4 }] }
+  assert.throws(() => assertCalls(result, save, [[other]]), error => {
+    assert.ok(error instanceof assert.AssertionError)
+    assert.ok(error.message.length < 1024)
+    assert.match(error.message, /args\[0\]\.files\[0\]\["file\.name"\] \(string offset 20000\)/)
+    assert.match(error.message, /Expected: .*next.*\nReceived: .*main/)
+    assert.match(error.message, /testing-helpers\.test\.ts:\d+:\d+/)
+    assert.deepEqual(error.actual, [[payload]])
+    assert.deepEqual(error.expected, [[other]])
+    return true
+  })
+  assert.throws(() => assertCalls(result, save, [[{ files: [] }]]), /args\[0\]\.files\[0\]\.\nExpected: <missing>/)
+  assert.throws(() => assertCalls(result, save, [[{ ...payload, tag: null }]]), /args\[0\]\.tag\.\nExpected: null\nReceived: <missing>/)
+})
+
 test("virtual cancellation cuts off backoff, sleeps and tied receipts outside pipeline catch", async () => {
   const events: string[] = []
   const ready = signal("ready", () => { events.push("decoded") })

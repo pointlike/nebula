@@ -1,19 +1,25 @@
 import { child } from "@nebula/sdk"
-import { exec, snapshot } from "@nebula/sdk/build"
+import { exec } from "@nebula/sdk/build"
 import { fakeConnector } from "@nebula/sdk/connector"
 import { lineCount, readText } from "@nebula/sdk/steps"
-import { assertChildRuns, mock, mockChild, simulate, simulateTrigger, type BindingRequest } from "@nebula/sdk/testing"
+import {
+  artifact, assertChildRuns, fixtureMocks, mock, mockBuild, mockChild, mockWorkspace, simulate, simulateTrigger,
+  type BindingRequest, type Fixture,
+} from "@nebula/sdk/testing"
 import { format, hourly, npm, peak, publish, registry, report, summary } from "./pipeline.js"
 
 if (peak.workload?.summary.priority !== "high") throw new Error("Scenario failed")
 if (simulateTrigger(hourly).status !== "matched") throw new Error("Trigger failed")
+const count: Fixture<typeof lineCount> = text => text.split("\n").length
+export const commands = mockBuild({ snapshot: artifact("source", 3), exec: { test: undefined } })
+export const workspaceFixtures = mockWorkspace({ exec: { build: ({ argv }) => { void argv[0] } } })
 const result = await simulate(summary(), {
   runId: "packed",
   overrides: [
-    mock(readText, "a\nb"),
-    mock(lineCount, text => text.split("\n").length),
+    ...fixtureMocks({ steps: { readText: { output: "a\nb" } } }),
+    mock(lineCount, count),
     mock(format, (id, lines) => `${id}:${lines}`),
-    mock(snapshot, { kind: "tree", digest: "source", size: 3 }),
+    ...commands,
   ],
 })
 if (result.status === "failed") throw result.error
@@ -51,6 +57,8 @@ function invalidCalls() {
   })
   // @ts-expect-error simulation accepts only opaque references
   void simulate(publish, { bindings: ["npm-config"] })
+  // @ts-expect-error build fixtures require artifacts or void
+  mockBuild({ exec: { test: "bad" } })
   // @ts-expect-error the mock must preserve the step result type
   mock(lineCount, "two")
   // @ts-expect-error mock output must match the extension decoder

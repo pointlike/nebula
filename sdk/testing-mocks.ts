@@ -29,10 +29,16 @@ export type ChildInfo = Info & {
   /** Dispatch time relative to the start of the parent run. */
   readonly elapsedMs: number
 }
-type Fixture<A extends unknown[], O, I = AttemptInfo> = O | Error | ((...args: [...A, info: I]) => O | PromiseLike<O>)
+type Response<A extends unknown[], O, I = AttemptInfo> = O | Error | ((...args: [...A, info: I]) => O | PromiseLike<O>)
+
+/** Give a reusable value or callback the same types it would get inside mock() or mockChild(). */
+export type Fixture<T> = T extends Reference<infer A, infer O> ? Response<A, O>
+  : T extends Pipeline<infer A, infer O> ? Response<A, O, ChildInfo> : never
 
 export type StepOverride = {
   readonly handler: string
+  /** Restrict a command mock to one display name. */
+  readonly name?: string
   /** The index is the zero-based dispatch position in this handler's call history. */
   readonly run: (args: unknown[], info: AttemptInfo, index?: number) => unknown
 }
@@ -42,7 +48,13 @@ export type ChildOverride = {
   readonly run: (args: unknown[], info: ChildInfo) => unknown
 }
 
-export type Override = StepOverride | ChildOverride
+export type FixtureStep = {
+  readonly handler: string
+  readonly replies: readonly (StepOverride["run"] | undefined)[]
+  readonly repeat: boolean
+}
+
+export type Override = StepOverride | ChildOverride | FixtureStep
 
 export function nameOf(target: Target | Function) {
   const name = typeof target === "string" ? target : target && handler in target && target[handler]
@@ -63,8 +75,8 @@ function runFixture(fixture: unknown, args: unknown[], info: AttemptInfo | Child
 }
 
 /** Replace a registered handler with a function, a JSON fixture or a failure. */
-export function mock<A extends unknown[], O>(target: Reference<A, O>, fixture: NoInfer<Fixture<A, O>>): StepOverride
-export function mock<I, O>(target: string, fixture: Fixture<[I], O>): StepOverride
+export function mock<A extends unknown[], O>(target: Reference<A, O>, fixture: NoInfer<Response<A, O>>): StepOverride
+export function mock<I, O>(target: string, fixture: Response<[I], O>): StepOverride
 export function mock<A extends unknown[], O>(target: string, fixture: (...args: A) => O): StepOverride
 export function mock(target: Target, fixture: unknown): StepOverride {
   return { handler: nameOf(target), run: (args, info) => runFixture(fixture, args, info) }
@@ -73,7 +85,7 @@ export function mock(target: Target, fixture: unknown): StepOverride {
 /** Replace child runs of this pipeline with a value, failure or function of
  * the resolved arguments and ChildInfo. Inline calls still execute the body. */
 export function mockChild<A extends unknown[], O>(
-  pipeline: Pipeline<A, O>, fixture: NoInfer<Fixture<A, O, ChildInfo>>,
+  pipeline: Pipeline<A, O>, fixture: NoInfer<Response<A, O, ChildInfo>>,
 ): ChildOverride {
   const { inputs } = pipelineMetadata(pipeline)
   return {
@@ -92,8 +104,8 @@ type Sequence<F> = [first: F, ...rest: F[]]
  * Each simulation starts at the first fixture. Retries and interrupted calls
  * consume entries too. For example, `mockSequence(read, Error("busy"), "ok")`.
  */
-export function mockSequence<A extends unknown[], O>(target: Reference<A, O>, ...fixtures: Sequence<NoInfer<Fixture<A, O>>>): StepOverride
-export function mockSequence<I, O>(target: string, ...fixtures: Sequence<Fixture<[I], O>>): StepOverride
+export function mockSequence<A extends unknown[], O>(target: Reference<A, O>, ...fixtures: Sequence<NoInfer<Response<A, O>>>): StepOverride
+export function mockSequence<I, O>(target: string, ...fixtures: Sequence<Response<[I], O>>): StepOverride
 export function mockSequence(target: string, ...fixtures: Sequence<unknown>): StepOverride
 export function mockSequence(target: Target, ...fixtures: unknown[]): StepOverride {
   if (!fixtures.length) throw new TypeError("Expected at least one mock fixture")
@@ -106,14 +118,53 @@ export function mockSequence(target: Target, ...fixtures: unknown[]): StepOverri
 }
 
 /**
- * Combine mocks or whole sets by handler name or pipeline identity. Later entries win, leaving
+ * Combine mocks or whole sets by handler, command name or pipeline identity. Later entries win, leaving
  * the originals intact: `overrides: mockSet(defaults, mock(read, "custom"))`.
  * Passing a plain array to simulate still rejects duplicate handlers.
  */
 export function mockSet(...parts: (Override | readonly Override[])[]): readonly Override[] {
   const mocks = new Map<string | Function, Override>()
   for (const entry of parts.flat()) {
-    mocks.set("pipeline" in entry ? entry.pipeline : entry.handler, entry)
+    const key = "pipeline" in entry ? entry.pipeline
+      : JSON.stringify([entry.handler, "name" in entry ? entry.name : undefined])
+    mocks.set(key, entry)
   }
   return Object.freeze([...mocks.values()])
+}
+
+// Immutable lookup tables are shared by all runs. Only recorded fixtures
+// match an arbitrary display name; ordinary mocks remain handler-specific.
+export function mockRegistry(overrides: readonly Override[] = []) {
+  const handlers = new Map<string, StepOverride | FixtureStep>()
+  const children = new Map<Function, ChildOverride["run"]>()
+  let named: Map<string, Map<string, StepOverride>> | undefined
+  let recorded: Map<string, FixtureStep> | undefined
+  for (const entry of overrides) {
+    if ("pipeline" in entry) {
+      if (children.has(entry.pipeline)) throw new Error(`Duplicate child mock for "${pipelineMetadata(entry.pipeline).name}"`)
+      children.set(entry.pipeline, entry.run)
+    } else if ("name" in entry && entry.name !== undefined) {
+      named ??= new Map()
+      let names = named.get(entry.handler)
+      if (!names) named.set(entry.handler, names = new Map())
+      if (names.has(entry.name)) throw new Error(`Duplicate mock for "${entry.handler}" (step "${entry.name}")`)
+      names.set(entry.name, entry)
+    } else {
+      if (handlers.has(entry.handler)) throw new Error(`Duplicate mock for "${entry.handler}"`)
+      handlers.set(entry.handler, entry)
+      if ("replies" in entry) (recorded ??= new Map()).set(entry.handler, entry)
+    }
+  }
+  return {
+    children,
+    step(handler: string, name: string) {
+      return named?.get(handler)?.get(name) ?? recorded?.get(name) ?? handlers.get(handler)
+    },
+    // At interruption setup a command's display name is not yet known.
+    has(handler: string) {
+      return handlers.has(handler) || !!named?.has(handler) || !!recorded && (
+        handler === "exec" || handler === "workspace.exec" ||
+        handler === "workspace.snapshot" && recorded.has("snapshot"))
+    },
+  }
 }

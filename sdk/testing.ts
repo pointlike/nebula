@@ -9,9 +9,10 @@ import type { Pipeline, Reference } from "./index.ts"
 import type { LogEntry, Measurement } from "./telemetry.ts"
 import { runtime, type Host } from "./runtime.ts"
 import { Clock } from "./testing-clock.ts"
+import { MissingFixture, missingReply } from "./testing-fixtures.ts"
 import {
-  nameOf, pipelineMetadata, type AttemptInfo, type ChildInfo, type ChildOverride, type EnvironmentInfo,
-  type Info, type Override, type StepOverride, type Target,
+  mockRegistry, nameOf, type AttemptInfo, type ChildInfo, type EnvironmentInfo,
+  type FixtureStep, type Info, type Override, type StepOverride, type Target,
 } from "./testing-mocks.ts"
 
 export type { LogEntry, Measurement } from "./telemetry.ts"
@@ -22,8 +23,10 @@ export {
 } from "../internal/orchestration/project.ts"
 export { previewSchedule } from "./preview.ts"
 export {
-  mock, mockChild, mockSequence, mockSet, type AttemptInfo, type ChildInfo, type ChildOverride, type Override, type StepOverride,
+  mock, mockChild, mockSequence, mockSet, type AttemptInfo, type ChildInfo, type ChildOverride, type Fixture, type Override, type StepOverride,
 } from "./testing-mocks.ts"
+export { artifact, mockBuild, mockWorkspace } from "./testing-build.ts"
+export { fixtureMocks, type FixtureFile } from "./testing-fixtures.ts"
 export { assertCalls, assertChildRuns, assertDependsOn } from "./testing-assertions.ts"
 
 export type SignalFixture = {
@@ -114,7 +117,7 @@ function signalInbox(fixtures: readonly SignalFixture[]) {
   return inbox
 }
 
-function interruptionPlan(fixtures: readonly InterruptionFixture[], handlers: Map<string, StepOverride["run"]>) {
+function interruptionPlan(fixtures: readonly InterruptionFixture[], mocks: ReturnType<typeof mockRegistry>) {
   if (!Array.isArray(fixtures)) throw new TypeError("Expected an array of interruption fixtures")
   const plan = new Map<string, Set<number>>()
   for (const fixture of fixtures) {
@@ -124,7 +127,7 @@ function interruptionPlan(fixtures: readonly InterruptionFixture[], handlers: Ma
     const { step, attempt = 1 } = fixture
     const name = nameOf(step)
     if (!Number.isSafeInteger(attempt) || attempt < 1) throw new RangeError("Expected a positive integer interruption attempt")
-    if (!handlers.has(name)) throw new Error(`No mock for interrupted handler "${name}"`)
+    if (!mocks.has(name)) throw new Error(`No mock for interrupted handler "${name}"`)
     let attempts = plan.get(name)
     if (!attempts) plan.set(name, attempts = new Set())
     if (attempts.has(attempt)) throw new Error(`Duplicate interruption for "${name}" attempt ${attempt}`)
@@ -188,6 +191,7 @@ runtime.current = () => context.getStore()?.host
 
 type Request = {
   row: Invocation
+  mock?: StepOverride | FixtureStep
   environment?: EnvironmentInfo
   attempt: number
   idempotencyKey: string
@@ -280,6 +284,10 @@ async function invoke(request: Request, run: StepOverride["run"], history: Histo
     resolve(result)
   } catch (error) {
     records[index] = { ...call, status: "failed", error }
+    if (error instanceof MissingFixture) {
+      row.status = "failed"
+      return error
+    }
     const canceled = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)
     const attempt = request.attempt - (request.recovered ? 1 : 0)
     if (eligible && !canceled && retry && attempt < retry.attempts) {
@@ -294,8 +302,7 @@ async function invoke(request: Request, run: StepOverride["run"], history: Histo
 type Simulation = {
   clock: Clock
   permits: Map<string, { used: number, limit: number, waiting: (() => void)[], head: number }>
-  handlers: Map<string, StepOverride["run"]>
-  children: Map<Function, ChildOverride["run"]>
+  mocks: ReturnType<typeof mockRegistry>
   bindings?: ReturnType<typeof bindingTable>
   environments?: ReturnType<typeof environmentOverrides>
   signals?: ReturnType<typeof signalInbox>
@@ -308,30 +315,21 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
   const { runId = "simulation" } = options
   checkSignalText(runId, "run ID")
   const cancelAt = options.cancelAt === undefined ? Infinity : milliseconds(options.cancelAt)
-  const handlers = new Map<string, StepOverride["run"]>()
-  const children = new Map<Function, ChildOverride["run"]>()
-  for (const entry of options.overrides ?? []) {
-    if ("pipeline" in entry) {
-      if (children.has(entry.pipeline)) throw new Error(`Duplicate child mock for "${pipelineMetadata(entry.pipeline).name}"`)
-      children.set(entry.pipeline, entry.run)
-    } else {
-      if (handlers.has(entry.handler)) throw new Error(`Duplicate mock for "${entry.handler}"`)
-      handlers.set(entry.handler, entry.run)
-    }
-  }
+  const mocks = mockRegistry(options.overrides)
   return simulateRun(() => root, runId, {
-    clock: new Clock(cancelAt), permits: new Map(), handlers, children,
+    clock: new Clock(cancelAt), permits: new Map(), mocks,
     bindings: options.bindings === undefined ? undefined : bindingTable(options.bindings),
     environments: options.environments === undefined ? undefined : environmentOverrides(options.environments),
     signals: options.signals === undefined ? undefined : signalInbox(options.signals),
-    interruptions: options.interruptions === undefined ? undefined : interruptionPlan(options.interruptions, handlers),
+    interruptions: options.interruptions === undefined ? undefined : interruptionPlan(options.interruptions, mocks),
   })
 }
 
 async function simulateRun<T>(
   root: () => Task<T>, runId: string, simulation: Simulation, depth = 0, parent?: AbortSignal,
 ): Promise<SimulationResult<T>> {
-  const { clock, handlers, permits, bindings } = simulation
+  const { clock, mocks, permits, bindings } = simulation
+  let positions: Map<FixtureStep, number> | undefined
   const start = clock.now
   let environments: Map<string, EnvironmentInfo> | undefined
   let workspaceEnvironments: Map<number, string> | undefined
@@ -455,14 +453,33 @@ async function simulateRun<T>(
         })
         return
       }
-      permit.used++
     }
+    // A permit can delay a command past another request or retry. Consume
+    // recorded replies at actual dispatch, independently of handler history.
+    const mock = request.mock!
+    let run: StepOverride["run"]
+    if ("replies" in mock) {
+      const index = positions?.get(mock) ?? 0
+      const reply = mock.replies[index]
+      if (!reply) {
+        outcome = { status: "failed", error: missingReply(mock, index, request.row.name) }
+        clock.schedule(advance)
+        return "stop"
+      }
+      if (!mock.repeat) (positions ??= new Map()).set(mock, index + 1)
+      run = reply
+    } else {
+      run = mock.run
+    }
+    if (permit) permit.used++
     active++
     clock.mocks++
-    void invoke(request, handlers.get(request.row.handler)!, history, clock.now - start).then(next => {
+    void invoke(request, run, history, clock.now - start).then(next => {
       active--
       clock.mocks--
-      if (next === "stop") {
+      if (next instanceof MissingFixture) {
+        outcome = { status: "failed", error: next }
+      } else if (next === "stop") {
         // Never reject the handler promise: orchestration cannot catch an
         // unknown result and dispatch follow-up effects.
         outcome = { status: "failed", error: new Error(`${request.row.name}: unknown result after interruption; refusing to repeat`) }
@@ -495,7 +512,7 @@ async function simulateRun<T>(
     const info = { id, name, runId: childId, parentRunId: runId, elapsedMs: clock.now - start }
     const args: unknown[] = JSON.parse(payload)
     const call = { ...info, args, input: args.length > 1 ? args : args.length ? args[0] : null }
-    const mock = simulation.children.get(pipeline)
+    const mock = mocks.children.get(pipeline)
     let result: SimulationResult | undefined
     active++
     if (mock) clock.mocks++
@@ -518,7 +535,10 @@ async function simulateRun<T>(
     } catch (error) {
       records[index] = { ...call, result, status: "failed", error }
       // Cancellation stops orchestration outside catch and settled joins.
-      if (result?.trace.some(item => item.status === "interrupted")) {
+      if (error instanceof MissingFixture) {
+        row.status = "failed"
+        outcome = { status: "failed", error }
+      } else if (result?.trace.some(item => item.status === "interrupted")) {
         // An unknown effect leaves its owner unresolved. A settled join
         // cannot turn this into permission to run follow-up work.
         row.status = "interrupted"
@@ -553,6 +573,7 @@ async function simulateRun<T>(
       // must not reach orchestration as ordinary step failures.
       const elapsedMs = clock.now - start
       let limits: Map<string, number> | undefined
+      let checked: Map<FixtureStep, number> | undefined
       for (const request of queue) {
         const { row } = request
         if ("pipeline" in request) {
@@ -623,10 +644,22 @@ async function simulateRun<T>(
           }
           limits.set(group.group, group.limit)
         }
-        if (!handlers.has(row.handler)) {
-          outcome = { status: "failed", error: new Error(`No mock for "${row.handler}" (step "${row.name}")`) }
+        const mock = mocks.step(row.handler, row.name)
+        if (!mock) {
+          outcome = { status: "failed", error: new MissingFixture(`No mock for "${row.handler}" (step "${row.name}")`) }
           break
         }
+        if ("replies" in mock) {
+          // Check that the entire turn has replies without reserving them.
+          // Permits and retries can still change their dispatch order.
+          const index = checked?.get(mock) ?? positions?.get(mock) ?? 0
+          if (!mock.replies[index]) {
+            outcome = { status: "failed", error: missingReply(mock, index, row.name) }
+            break
+          }
+          if (!mock.repeat && queue.length > 1) (checked ??= new Map()).set(mock, index + 1)
+        }
+        request.mock = mock
         // A caller may catch a workspace's rejection and request more
         // work before its last queued command reaches the host.
         if (row.handler === "workspace.exec" || row.handler === "workspace.snapshot") {
@@ -658,7 +691,7 @@ async function simulateRun<T>(
 
     for (const request of queue) {
       if ("pipeline" in request) void dispatchChild(request)
-      else if (request.row.kind === "step") dispatch(request)
+      else if (request.row.kind === "step" && dispatch(request) === "stop") break
     }
     queue.length = 0
   }
