@@ -2,6 +2,8 @@ import { defineConfig } from "vite"
 import solid from "@solidjs/vite-plugin"
 import { readFileSync } from "node:fs"
 
+const backend = "http://127.0.0.1:7331"
+
 export default defineConfig({
   plugins: [
     solid(),
@@ -21,5 +23,5 @@ export default defineConfig({
     emptyOutDir: true,
     license: { fileName: "licenses.md" },
   },
-  server: { proxy: { "/api": "http://127.0.0.1:7331" } },
+  server: { proxy: { "/api": backend, "/auth": backend } },
 })

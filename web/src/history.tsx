@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createStore, merge, reconcile, 
 import type { Run } from "./model"
 
 export type Cursor = { startedAt: number; id: string }
-type Feed = {
+export type Feed = {
   runs: Run[]; next?: Cursor; selected?: Run
   database: string; coordinator?: boolean; catalog?: number; runner?: boolean
   ready: boolean; connected: boolean
@@ -67,6 +67,34 @@ export function createPager() {
       const cursor = stack().at(-1)
       return new URLSearchParams(cursor && { before: String(cursor.startedAt), beforeID: cursor.id })
     },
+  }
+}
+
+// The first unfiltered page is already live in the shell. Only subscribe to
+// another window while the finder is open on a filter or an older page.
+export function createRunSearch(feed: Feed, query: () => string) {
+  const [search, setSearch] = createSignal("")
+  const [status, setStatus] = createSignal("")
+  const pager = createPager()
+  createEffect(() => [query(), search()] as const, ([value, previous]) => {
+    if (value === previous) return
+    const timer = setTimeout(() => { pager.reset(); setSearch(value) }, 200)
+    return () => clearTimeout(timer)
+  })
+  const filtered = () => !!(search() || status() || !pager.atStart())
+  const page = watchRuns(() => {
+    if (!filtered()) return
+    const q = pager.params()
+    if (search()) q.set("q", search())
+    if (status()) q.set("status", status())
+    return q
+  })
+  const loading = () => query() !== search() || (filtered() ? !page.connected : !feed.ready)
+  return {
+    pager, status, loading,
+    filter(value: string) { pager.reset(); setStatus(value) },
+    get runs() { return loading() ? [] : filtered() ? page.runs : feed.runs },
+    get next() { return loading() ? undefined : filtered() ? page.next : feed.next },
   }
 }
 

@@ -1,92 +1,138 @@
-aside { background: var(--side); width: clamp(264px, 21vw, 320px); border-right: 1px solid var(--edge); flex: none }
-.brand, header { display: flex; align-items: center; height: 62px; flex: none; border-bottom: 1px solid var(--edge) }
-.brand { gap: 10px; padding: 0 16px 0 22px; font-size: 21px; letter-spacing: -.85px; font-weight: 720 }
-.brand img { width: 33px }
-.brand button { margin-left: auto }
-.brand svg { width: 18px; height: 18px }
-.filters { padding: 24px 18px 4px }
-.filters h2 { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 640; letter-spacing: -.3px; margin: 0 2px 16px }
-.filters > div, .tools { display: flex; gap: 8px; align-items: center }
-.filter { justify-content: center; width: 36px; position: relative }
-.filter select { position: absolute; inset: 0; width: 100%; opacity: 0 }
-.filter:hover, .filter.active, .clear { color: var(--accent); background: var(--tint) }
-nav { padding: 0 11px 20px }
-nav h3 { margin: 22px 10px 9px; font-size: 11px; font-weight: 610; color: var(--mute); text-transform: uppercase; letter-spacing: 1px }
-nav a { display: flex; align-items: flex-start; gap: 10px; padding: 13px 10px; margin-bottom: 3px; border-radius: 9px; border: 1px solid transparent }
-nav a:hover { background: var(--hover) }
-nav a[aria-current] { background: var(--tint); border-color: var(--ring); color: var(--accent) }
-nav a > div { display: grid; min-width: 0; gap: 6px; flex: 1; line-height: 18px }
-nav a > div > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-nav a strong { font-size: 13.5px; letter-spacing: -.2px }
-nav a > div:last-child { flex: none; text-align: right; font-size: 12px; color: var(--secondary) }
-nav a time, nav a > div:first-of-type span { font-size: 12px; color: var(--mute); line-height: 15px }
-nav a > div:first-of-type span { font-family: var(--mono) }
-nav a > .state { margin-top: 1px }
-footer { display: flex; gap: 10px; align-items: center; padding: 18px 22px; border-top: 1px solid var(--edge); color: var(--mute); font: 12px var(--mono) }
-header { padding: 0 var(--pad); gap: 10px; font-size: 13px; font-weight: 500; color: var(--secondary) }
-.topnav { display: flex; gap: 16px; overflow-x: auto; flex: none; max-width: 100% }
-.topnav a { padding-block: 10px }
-header a[aria-current="page"] { color: var(--accent) }
-header > svg { width: 14px; color: var(--line) }
-header code { color: var(--text) }
-header code + .icon { margin-left: -6px }
-header code + .icon svg { width: 14px }
-.connection { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: 12px; padding-right: 17px; border-right: 1px solid var(--edge) }
-.connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px var(--green-bg) }
-.connection.offline::before { background: var(--mute); box-shadow: none }
-.welcome {
-  background-color: var(--canvas);
-  background-image: radial-gradient(var(--dot) .9px, transparent .95px);
-  background-size: 18px 18px;
-}
-.welcome { gap: 16px; overflow: auto }
-.welcome img { width: 60px }
-.welcome h1 { color: var(--text) }
-.welcome p { line-height: 1.65; color: var(--secondary) }
-.welcome div { background: var(--paper); padding: 12px 14px 12px 20px; border: 1px solid var(--edge); border-radius: 10px; display: flex; gap: 8px; align-items: center; box-shadow: var(--shadow) }
-.welcome code { font-size: 12px; overflow-wrap: anywhere; line-height: 1.7; color: var(--text); text-align: left }
+.shell-skip { position: fixed; top: 8px; left: 8px; z-index: 20; padding: 10px 16px; border-radius: var(--radius); background: var(--paper); color: var(--accent); box-shadow: var(--shadow) }
+.shell-skip:not(:focus), .shell-target { clip-path: inset(50%); position: absolute; width: 1px; height: 1px; overflow: hidden; padding: 0 }
 
-@media (max-width: 920px) {
-  .topnav { gap: 10px }
-  header:has(a[href="#@cluster"]) > svg, header:has(a[href="#@cluster"]) code { display: none }
+.shell-sidebar {
+  width: 220px; flex: none; overflow: auto; overscroll-behavior: contain; padding: 0 13px 15px;
+  border-right: 1px solid var(--edge); background: var(--side); color: var(--secondary); font-size: 13px;
 }
-@media (min-width: 761px) and (max-width: 850px), (max-width: 550px) {
-  header:has(a[href="#@cluster"]) code + .icon { display: none }
-  .connection { font-size: 0; gap: 0; padding-right: 10px }
+.shell-sidebar > * { flex: none }
+.shell-brand, .shell-profile, .shell-header, .shell-crumbs, .shell-crumbs a, .shell-connection,
+.finder-head, .finder-tools { display: flex; align-items: center; gap: 9px }
+.shell-brand { height: 66px; padding-left: 9px; color: var(--text); font-size: 19px; letter-spacing: -.045em }
+.shell-brand img { width: 26px; height: 26px }
+.shell-brand strong { font-weight: 680 }
+.shell-brand button { margin-left: auto }
+.shell-find {
+  height: 33px; border-radius: 6px; border: 1px solid var(--edge); background: var(--paper); box-shadow: var(--shadow);
+  justify-content: start; padding: 0 8px 0 10px; color: var(--mute); font-size: 12px; font-weight: 460;
+}
+.shell-find svg { width: 16px; height: 16px }
+.shell-find kbd { font: 11px/16px var(--mono); color: var(--mute); padding-inline: 4px; background: var(--paper); border: 1px solid var(--edge); border-radius: 4px; margin-left: auto }
+.shell-sidebar .shell-find { margin: 4px 3px 0 }
+.shell-sidebar h2, .finder-group { margin: 25px 11px 9px; color: var(--mute); font-size: 10.5px; line-height: 16px; font-weight: 630; text-transform: uppercase; letter-spacing: .085em }
+.shell-sidebar nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px }
+.shell-sidebar nav :is(a,button) {
+  display: flex; align-items: center; justify-content: start; gap: 11px; padding: 8px 11px;
+  min-height: 36px; border-radius: 6px; font-weight: 510;
+}
+.shell-sidebar nav :is(a,button):hover, .shell-find:hover { background: var(--hover); color: var(--text) }
+.shell-sidebar nav a[aria-current] { color: var(--accent); background: var(--tint); font-weight: 610 }
+.shell-sidebar .shell-recent { gap: 1px; font-size: 12.5px; margin-bottom: 20px }
+.shell-recent .state svg { width: 14px; height: 14px }
+.shell-recent a > span + span, .shell-profile :is(strong,div span), .shell-run span,
+.finder-list :is(strong,div > span), .finder-time time { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.shell-recent time { margin-left: auto; font-size: 11px; color: var(--mute); font-weight: 460 }
+.shell-recent p { color: var(--mute); padding: 8px 11px }
+.shell-recent button { color: var(--mute); font-size: 12px; margin-top: 4px }
+.shell-recent button svg { margin-left: auto; width: 15px }
+.shell-profile { margin-top: auto; padding: 11px 7px 4px; gap: 10px }
+.shell-avatar { display: grid; place-items: center; flex: none; width: 30px; height: 30px; color: var(--accent); background: var(--tint); border-radius: var(--radius); font-weight: 650 }
+.shell-profile div { display: grid; min-width: 0; gap: 2px }
+.shell-profile div span { font-size: 11px; color: var(--mute); font-weight: 450 }
+
+.shell-sidebar[data-compact] { width: 66px; padding-inline: 9px }
+.shell-sidebar[data-compact] :is(img,strong,h2,.shell-find span,kbd,nav span,.shell-profile div) { display: none }
+.shell-sidebar[data-compact] :is(.shell-brand,.shell-find,nav a,.shell-profile) { justify-content: center; padding-inline: 0 }
+.shell-sidebar[data-compact] .shell-brand button { margin: 0 }
+.shell-sidebar[data-compact] .shell-find { margin-bottom: 20px }
+
+.shell-header { padding: 0 var(--pad); height: 59px; flex: none; border-bottom: 1px solid var(--edge); gap: 14px; color: var(--mute); font-size: 13px }
+.shell-header .shell-find { flex: none; gap: 9px }
+.shell-crumbs { min-width: 0; gap: 10px }
+.shell-crumbs > svg { width: 13px; opacity: .7 }
+.shell-crumbs a, .shell-run { min-width: 0; padding-block: 6px; font-weight: 480; white-space: nowrap; overflow: hidden }
+.shell-crumbs a:last-child, .shell-run { color: var(--text); font-weight: 570 }
+.shell-crumbs :is(a,button):hover { color: var(--accent) }
+.shell-run svg { width: 13px }
+.shell-crumbs .icon { margin-left: -6px }
+.shell-crumbs .icon svg { width: 14px }
+.shell-connection { margin-left: auto; font-size: 12px; flex: none }
+.shell-connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px var(--green-bg) }
+.shell-connection[data-offline]::before { background: var(--mute); box-shadow: none }
+
+.shell-dialog {
+  margin: 7.5dvh auto auto; padding: 0; width: min(568px, 94vw); max-width: none; max-height: 85dvh; overscroll-behavior: contain;
+  color: var(--text); background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius-lg);
+  box-shadow: 0 20px 70px #08091530; font-size: 13px;
+}
+.shell-dialog::backdrop { background: #10152360; backdrop-filter: blur(3px) }
+.shell-dialog.shell-drawer { margin: 0; height: 100dvh; max-height: none; width: min(284px, 88vw); border-radius: 0; border: 0 }
+.shell-drawer .shell-sidebar { width: 100%; height: 100%; border: 0 }
+.shell-drawer .shell-sidebar nav :is(a,button), .shell-drawer .shell-find { min-height: 42px }
+.shell-finder { display: flex; flex-direction: column; padding: 16px 20px; max-height: calc(85dvh - 2px) }
+.finder-head { justify-content: space-between; margin-bottom: 12px }
+.finder-head h2 { font-size: 18px; font-weight: 650; letter-spacing: -.025em }
+.finder-tools { margin-bottom: 8px }
+.finder-tools .search { background: var(--side) }
+.finder-tools .search:focus-within { box-shadow: 0 0 0 2px var(--tint) }
+.finder-tools select { padding-inline: 8px }
+.finder-list { overflow: auto; min-height: 0; overscroll-behavior: contain; margin-inline: -4px; padding: 0 4px }
+.finder-group { margin: 16px 10px 5px }
+.finder-group:first-child { margin-top: 6px }
+.finder-list a { display: flex; align-items: center; min-height: 38px; gap: 12px; padding: 9px 10px; border-radius: 6px; color: var(--secondary) }
+.finder-list a[aria-selected="true"] { background: var(--tint); color: var(--accent) }
+.finder-list a[aria-current] { box-shadow: inset 3px 0 var(--accent) }
+.finder-list a > div { min-width: 0; display: grid; gap: 4px }
+.finder-list strong { font-weight: 530 }
+.finder-list div span, .finder-time time { font-size: 11.5px; color: var(--mute) }
+.finder-time { flex: none; text-align: right; margin-left: auto; font-size: 12px }
+.shell-finder p { margin: 20px auto; color: var(--mute) }
+.shell-finder .history-pager, .finder-all { margin-top: 8px; padding: 10px 8px 0; color: var(--accent); border-top: 1px solid var(--edge) }
+.finder-all { flex: none; min-height: 39px }
+.finder-all svg:last-child { margin-left: auto }
+.finder-all:hover { text-decoration: underline }
+
+.shell-welcome { background: radial-gradient(var(--dot) .9px, transparent .95px) center / 18px 18px, var(--canvas); gap: 16px; overflow: auto; min-height: 0 }
+.shell-welcome img { width: 60px }
+.shell-welcome h1 { color: var(--text); white-space: normal }
+.shell-welcome p { line-height: 1.65; color: var(--secondary) }
+.shell-welcome div { background: var(--paper); padding: 12px 14px 12px 20px; border: 1px solid var(--edge); border-radius: var(--radius-lg); display: flex; gap: 8px; align-items: center; box-shadow: var(--shadow); min-width: 0 }
+.shell-welcome code { font-size: 12px; overflow-wrap: anywhere; line-height: 1.7; color: var(--text); text-align: left }
+
+@media (min-width: 761px) and (max-height: 930px) {
+  .shell-sidebar h2 { margin-block: 18px 6px }
+  .shell-sidebar nav :is(a,button) { min-height: 33px; padding-block: 6px }
+  .shell-sidebar .shell-recent { margin-bottom: 8px }
+}
+@media (min-width: 761px) and (max-height: 820px) {
+  .shell-header { height: 47px }
+  .shell-brand { height: 52px }
+  .shell-recent a:nth-of-type(n+5) { display: none }
+}
+@media (max-width: 1000px) {
+  .shell-header { gap: 10px }
+  .shell-crumbs .shell-parent, .shell-parent + svg { display: none }
+}
+@media (max-width: 860px) {
+  .shell-header .shell-find { width: 33px; padding: 0; justify-content: center }
+  .shell-header .shell-find :is(kbd,span) { display: none }
 }
 @media (max-width: 760px) {
-  aside { position: fixed; inset: 0 auto 0 0; z-index: 3; width: min(320px, 92vw) }
-  .scrim { display: block !important; background: #10122766; position: fixed; inset: 0; z-index: 2 }
-  .brand, header { height: 52px }
-  header { gap: 6px; padding: 0 12px }
+  .shell-header { height: 52px; padding: 0 12px; gap: 8px }
+  .shell-crumbs { gap: 6px }
+  .shell-header .icon { width: 34px; height: 34px }
+  .shell-sidebar .icon { width: 40px; height: 40px }
 }
-@media (max-width: 450px) {
-  header > svg, header code { display: none }
-  header code + .icon { margin-left: 0 }
-  .connection { font-size: 0; gap: 0; padding-right: 12px }
-  .topnav { font-size: 12px; gap: 8px }
+@media (max-width: 520px) {
+  .shell-connection span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  .shell-connection { padding-inline: 4px }
+  .shell-crumbs:has(.shell-run) :is(a,a + svg) { display: none }
+  .shell-finder { padding: 12px }
+  .finder-tools select { padding-inline: 5px; font-size: 12px; max-width: 38% }
+  .finder-list a { gap: 8px; padding-inline: 7px }
+  .finder-time { max-width: 48%; font-size: 11px }
+  .finder-time time { font-size: 10.5px }
 }
-@media (max-width: 380px) {
-  header { gap: 5px; padding: 0 7px; font-size: 12px }
-  header code + .icon { display: none }
-  .connection { padding-right: 5px; border: 0 }
-  .topnav { font-size: 11.5px; gap: 6px; flex-shrink: 1 }
-}
-@media (max-width: 340px) {
-  header { gap: 3px; padding-inline: 5px }
-  header .icon { width: 26px }
-}
-@media (max-width: 480px) {
-  header:has(a[href="#@cluster"]) { height: 68px }
-  .topnav:has(a[href="#@cluster"]) { display: grid; grid-template-columns: repeat(3, auto); gap: 0 14px; font-size: 13px }
-  .topnav:has(a[href="#@cluster"]) a { padding-block: 8px }
-}
-.topnav:has(a[href="#@access"]) { flex-shrink: 1 }
-@media (min-width: 761px) and (max-width: 990px), (max-width: 650px) {
-  header:has(a[href="#@access"]):has(a[href="#@cluster"]) { height: 70px }
-  .topnav:has(a[href="#@access"]):has(a[href="#@cluster"]) { display: grid; grid-template-columns: repeat(4, auto); gap: 0 14px }
-  .topnav:has(a[href="#@access"]):has(a[href="#@cluster"]) a { padding-block: 8px }
-}
-@media (max-width: 400px) {
-  .topnav:has(a[href="#@access"]):has(a[href="#@cluster"]) { font-size: 11.5px; gap: 0 7px }
+@media (prefers-reduced-motion: reduce) {
+  :is(.shell-sidebar,.shell-dialog) .spin { animation: none }
 }
