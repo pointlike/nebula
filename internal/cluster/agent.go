@@ -19,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 	"nebula/internal/artifact"
+	"nebula/internal/binding"
 	"nebula/internal/engine"
 	"nebula/internal/environment"
 	"nebula/internal/extension"
@@ -84,6 +85,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	if err := extension.ValidateDescriptors(a.Extensions); err != nil {
+		return err
+	}
+	if err := binding.ValidateCapabilities(a.Info.Bindings); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(a.Dir, "receipts"), 0700); err != nil {
@@ -269,6 +273,9 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		// Keep the normal disconnected grace period and receipt replay.
 		return errors.New("live extensions require agent protocol v6")
 	}
+	if !a.compatibleBindings(welcome) {
+		return errors.New("incompatible coordinator binding grants")
+	}
 	if welcome.Epoch > a.epoch {
 		if err := spool(filepath.Join(a.Dir, "epoch"), []byte(strconv.FormatInt(welcome.Epoch, 10))); err != nil {
 			return fmt.Errorf("%w: %v", errEpochStore, err)
@@ -381,7 +388,7 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 		switch m.Type {
 		case "offer":
 			if j != nil || ready.Health != nil && !a.health.report().Ready ||
-				welcome.Version < 6 && m.ExtensionDigest != "" || !a.accept(m) {
+				welcome.Version < 6 && m.ExtensionDigest != "" || !welcome.BindingPins.covers(m.BindingPins) || !a.accept(m) {
 				l.send(frame{Type: "rejected", Token: m.Token})
 			} else {
 				a.jobs[m.Token] = &task{offer: m}
@@ -461,7 +468,7 @@ func (a *Agent) receiptFiles() ([]os.DirEntry, error) {
 }
 
 func (a *Agent) accept(m frame) bool {
-	if len(m.Input) != 0 || len(m.Extensions) != 0 || m.Run != "" && m.Invocation <= 0 {
+	if len(m.Input) != 0 || m.Agent != nil || len(m.Extensions) != 0 || m.Run != "" && m.Invocation <= 0 {
 		return false
 	}
 	if extensionHandler(m.Handler) {
@@ -472,8 +479,18 @@ func (a *Agent) accept(m frame) bool {
 	} else if m.ExtensionDigest != "" {
 		return false
 	}
-	if m.Options == nil || !a.Info.Fits(m.Handler, *m.Options) || m.Options.Resources.CPUMillis <= 0 {
+	// Check only the offered subset for feasibility. Independently derive
+	// its exact pins from the immutable local installation before accepting.
+	info := a.Info
+	info.Bindings = m.BindingPins
+	if m.Options == nil || !info.Fits(m.Handler, *m.Options) || m.Options.Resources.CPUMillis <= 0 {
 		return false
+	}
+	if len(m.Options.Bindings) != 0 || len(m.BindingPins) != 0 {
+		pins, ok := bindingPins(a.Info.Bindings, m.Options.Bindings)
+		if !ok || !slices.Equal(pins, m.BindingPins) || m.Run == "" || m.Scope != 0 {
+			return false
+		}
 	}
 	scoped := m.Handler == "workspace.exec" || m.Handler == "workspace.snapshot"
 	if scoped != (m.Scope != 0) || scoped && a.Workspace == nil || !scoped && a.Steps[m.Handler] == nil {
@@ -558,9 +575,9 @@ func (a *Agent) execute(ctx context.Context, job *task, input json.RawMessage) {
 		// No valid result to forward; never flatten this into a retryable
 		// handler error or report the execution token as lost.
 	case engine.IsInvalidResult(err):
-		// A pinned extension can definitively report unusable stdout.
-		// Built-ins retain their original indeterminate receipt semantics.
-		if m.ExtensionDigest != "" {
+		// A pinned handler can report a definitive failure after effects.
+		// Do not flatten it into a retryable process error.
+		if m.ExtensionDigest != "" || len(m.BindingPins) != 0 {
 			o.Error, o.InvalidResult = err.Error(), true
 		}
 	default:

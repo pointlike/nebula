@@ -124,6 +124,7 @@ func TestAgentRegistration(t *testing.T) {
 	}{
 		{"legacy", frame{Type: "welcome", Version: 5}, false},
 		{"current", frame{Type: "welcome", Version: 6, Build: &current}, false},
+		{"bindings", frame{Type: "welcome", Version: 6, Build: &current, BindingPins: testBindings()}, false},
 		{"downgrade", frame{Type: "welcome", Version: 5, Build: &current}, true},
 		{"rejected", frame{Type: "incompatible", Error: "private/key"}, true},
 	} {
@@ -145,8 +146,8 @@ func TestAgentRegistration(t *testing.T) {
 			defer server.Close()
 			d := testExtension()
 			a := &Agent{Server: server.URL, Dir: t.TempDir(), Logs: io.Discard, Extensions: extensionList{d},
-				Info:  scheduler.Agent{ID: "builder", Handlers: []string{"echo", "demo.echo"}, Capacity: scheduler.Resources{CPUMillis: 1000}},
-				Steps: engine.Registry{"echo": unexpectedStart, "demo.echo": unexpectedStart}}
+				Info:  scheduler.Agent{ID: "builder", Handlers: []string{"echo", "exec", "demo.echo"}, Capacity: scheduler.Resources{CPUMillis: 1000}, Bindings: testBindings()},
+				Steps: engine.Registry{"echo": unexpectedStart, "exec": unexpectedStart, "demo.echo": unexpectedStart}}
 			id := token()
 			if err := os.Mkdir(filepath.Dir(a.path(id)), 0700); err != nil {
 				t.Fatal(err)
@@ -251,6 +252,18 @@ func TestAgentRegistration(t *testing.T) {
 				}
 				send(frame{Type: "cancel", Token: id})
 			}
+			// Even a correctly pinned offer needs an explicit v6 grant.
+			opt, id := boundOptions(), token()
+			send(frame{Type: "offer", Run: "job", Invocation: 1, Handler: "exec", Token: id,
+				BindingPins: testBindings(), Options: &opt})
+			want := "rejected"
+			if len(tc.reply.BindingPins) != 0 {
+				want = "accepted"
+			}
+			if read(want).Token != id {
+				t.Fatal("wrong bound offer token")
+			}
+			send(frame{Type: "cancel", Token: id})
 			stop()
 			if err := <-done; err != nil {
 				t.Fatal(err)

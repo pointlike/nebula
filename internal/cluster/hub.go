@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"nebula/internal/binding"
 	"nebula/internal/engine"
 	"nebula/internal/extension"
 	"nebula/internal/fleet"
@@ -28,6 +29,7 @@ type Hub struct {
 	History    engine.History
 	Verify     func(context.Context, string, json.RawMessage) error
 	Extensions []extension.Descriptor // immutable coordinator grants, including remote-only bundles
+	Bindings   []binding.Capability   // immutable, name-sorted grants, including remote-only bindings
 	// Set together before serving. The epoch is immutable for this hub.
 	Epoch     int64
 	Authority func() bool
@@ -46,6 +48,7 @@ type peer struct {
 	conn         *link
 	generation   string
 	grants       map[string]string // effective handler -> extension digest, or "" for built-ins
+	bindings     bindingList
 	fingerprint  string
 	registered   bool
 	ready        bool
@@ -95,8 +98,8 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	}
 	l := connect(r.Context(), ws, h.Epoch, h.Authority)
 	defer l.stop()
-	hello, err := l.read()
-	if err != nil || hello.Type != "register" || hello.Agent == nil || !validToken(hello.Session) ||
+	hello, err := l.readHello()
+	if err != nil || hello.Type != "register" || hello.Agent == nil || len(hello.BindingPins) != 0 || !validToken(hello.Session) ||
 		hello.Epoch < 0 || hello.Epoch > h.Epoch || !h.current() {
 		return
 	}
@@ -116,6 +119,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	a.Pool = pool
 	handlers, grants := h.matchHandlers(a.Handlers, allowed, hello.Extensions, welcome.Version)
 	a.Handlers = handlers
+	a.Bindings = h.matchBindings(a.Bindings, welcome.Version)
 	if len(a.Handlers) == 0 && len(hello.Extensions) == 0 || a.Normalize() != nil {
 		return
 	}
@@ -131,7 +135,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	old := h.records[a.ID]
 	if p == nil {
 		p = &peer{generation: token(), id: a.ID, session: hello.Session, expired: make(chan struct{}), pending: make(map[string]*offer),
-			grants: grants, fingerprint: fp}
+			grants: grants, bindings: a.Bindings, fingerprint: fp}
 		h.peers[a.ID] = p
 	} else if p.session != hello.Session || p.conn != nil || p.fingerprint != fp {
 		// Resumed leases (including a lost adoption welcome) still refer
@@ -148,7 +152,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	}
 	h.mu.Unlock()
 	defer h.detach(p, l)
-	welcome.Resume, welcome.Pool = resume, a.Pool
+	welcome.Resume, welcome.Pool, welcome.BindingPins = resume, a.Pool, p.bindings
 	if h.Epoch > 0 && !resume && len(hello.Tokens) != 0 {
 		welcome.Tokens, err = h.adopt(l.ctx, p, hello.Tokens)
 		if err != nil {
@@ -375,7 +379,7 @@ func (h *Hub) request(ctx context.Context, p *peer, m frame) (*offer, error) {
 		h.mu.Unlock()
 		return nil, engine.ErrOfferLost
 	}
-	if l == nil || p.adopted > 0 || (h.Epoch > 0 || m.ExtensionDigest != "") && !p.ready || !l.send(m) {
+	if l == nil || p.adopted > 0 || (h.Epoch > 0 || m.ExtensionDigest != "" || len(m.BindingPins) != 0) && !p.ready || !l.send(m) {
 		if h.peers[p.id] == p {
 			h.Scheduler.Drain(p.id, true)
 		}
@@ -446,12 +450,22 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 	if !ok {
 		return engine.Reservation{}, engine.ErrOfferLost
 	}
+	var pins bindingList
+	if len(a.Options.Bindings) != 0 {
+		if a.Run == "" || a.Invocation <= 0 || a.Scope != 0 || a.Options.ValidateFor(a.Handler) != nil {
+			return engine.Reservation{}, errors.New("invalid binding assignment")
+		}
+		pins, ok = bindingPins(p.bindings, a.Options.Bindings)
+		if !ok {
+			return engine.Reservation{}, engine.ErrOfferLost
+		}
+	}
 	if !fitsStart(a.Input) {
 		return engine.Reservation{}, errors.New("agent input exceeds frame limit")
 	}
 	id := token()
 	o, err := h.request(ctx, p, frame{Type: "offer", Token: id, Run: a.Run, Invocation: a.Invocation, Handler: a.Handler,
-		ExtensionDigest: digest, Options: &a.Options, Scope: a.Scope})
+		ExtensionDigest: digest, BindingPins: pins, Options: &a.Options, Scope: a.Scope})
 	if err != nil {
 		return engine.Reservation{}, err
 	}
@@ -491,7 +505,9 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		if a.Scope != 0 {
 			h.owners[scopeKey{a.Run, a.Scope}] = p
 		}
-		o.log = func(stream, text string) { fmt.Fprint(engine.LogWriter(ctx, stream, io.Discard), text) }
+		if len(a.Options.Bindings) == 0 {
+			o.log = func(stream, text string) { fmt.Fprint(engine.LogWriter(ctx, stream, io.Discard), text) }
+		}
 		if a.Handler == "exec" || a.Handler == "workspace.exec" || digest != "" {
 			o.live = &LiveUsage{Agent: a.Agent, Run: a.Run, Invocation: int(a.Invocation), Attempt: a.Attempt}
 		}
@@ -534,7 +550,7 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 				return engine.Result{}, lostOutcome(ctx)
 			}
 		}
-		r, err := h.decodeReceipt(ctx, id, a.Handler, result)
+		r, err := h.decodeReceipt(ctx, id, a.Handler, result, a.Options.Bindings)
 		o.verified = !errors.Is(err, engine.ErrIndeterminate)
 		if err == nil {
 			h.Scheduler.Remember(a.Agent, archives.input)

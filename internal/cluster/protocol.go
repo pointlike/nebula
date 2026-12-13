@@ -24,7 +24,7 @@ import (
 )
 
 // The v5 registration envelope lets a previous coordinator ignore Build.
-// v6 adds negotiation, health and optional extension pins, retaining v5
+// v6 adds negotiation, health and optional extension and binding pins, retaining v5
 // fencing and live adoption.
 const protocol = 5
 const (
@@ -70,6 +70,8 @@ type frame struct {
 	// the digest of the one bundle authorized for the handler.
 	Extensions      extensionList `json:"extensions,omitempty"`
 	ExtensionDigest string        `json:"extensionDigest,omitempty"`
+	// All effective grants on welcome, only the requested pins on offer.
+	BindingPins bindingList `json:"bindingPins,omitempty"`
 }
 
 // Reject an unsendable start before the engine durably authorizes it. Reserve
@@ -97,7 +99,7 @@ type outcome struct {
 	Invalid     bool            `json:"invalid,omitempty"`
 	Canceled    bool            `json:"canceled,omitempty"`
 
-	InvalidResult bool `json:"invalidResult,omitempty"` // pinned extensions only
+	InvalidResult bool `json:"invalidResult,omitempty"` // pinned extensions and bound exec
 }
 
 // Only an explicit negative response to a start or probe confirms loss. An
@@ -223,11 +225,15 @@ func (l *link) writeLoop() {
 }
 
 func (l *link) read() (frame, error) {
+	var m frame
+	err := l.readInto(&m)
+	return m, err
+}
+
+func (l *link) readInto(v any) error {
 	ctx, cancel := context.WithTimeout(l.ctx, 3*heartbeat)
 	defer cancel()
-	var m frame
-	err := wsjson.Read(ctx, l.ws, &m)
-	return m, err
+	return wsjson.Read(ctx, l.ws, v)
 }
 
 func invalidFrame(err error) bool {
@@ -237,5 +243,6 @@ func invalidFrame(err error) bool {
 	case websocket.StatusProtocolError, websocket.StatusInvalidFramePayloadData, websocket.StatusMessageTooBig:
 		return true
 	}
-	return errors.As(err, &syntax) || errors.As(err, &field) || errors.Is(err, websocket.ErrMessageTooBig) || errors.Is(err, errExtensions)
+	return errors.As(err, &syntax) || errors.As(err, &field) || errors.Is(err, websocket.ErrMessageTooBig) ||
+		errors.Is(err, errExtensions) || errors.Is(err, errBindings)
 }

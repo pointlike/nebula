@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"nebula/internal/binding"
 	"nebula/internal/extension"
 	"nebula/internal/fleet"
 	"nebula/internal/release"
@@ -35,7 +36,7 @@ func fingerprint(a scheduler.Agent, installed ...extension.Descriptor) string {
 	a.ID = ""
 	a.Labels = slices.Compact(slices.Sorted(slices.Values(a.Labels)))
 	a.Handlers = slices.Compact(slices.Sorted(slices.Values(a.Handlers)))
-	// Bundle and handler lists are canonical at registration. Omitting
+	// Bundle, binding and handler lists are canonical at registration. Omitting
 	// an empty list preserves fingerprints from existing rollout plans.
 	data, _ := json.Marshal(struct {
 		scheduler.Agent
@@ -81,7 +82,8 @@ func (h *Hub) restoreFleet(ctx context.Context) error {
 		}
 		var a fleet.Agent
 		if err := json.Unmarshal(data, &a); err != nil || id == "" || a.ID != id || id == "local" || !boundedAgent(a.Agent) || len(a.Events) > 12 ||
-			extension.ValidateDescriptors(a.Extensions) != nil || len(a.Extensions) > 0 && a.Fingerprint != fingerprint(a.Agent, a.Extensions...) {
+			extension.ValidateDescriptors(a.Extensions) != nil || binding.ValidateCapabilities(a.Bindings) != nil || len(a.Bindings) > 0 && a.Protocol < 6 ||
+			(len(a.Extensions) > 0 || len(a.Bindings) > 0) && a.Fingerprint != fingerprint(a.Agent, a.Extensions...) {
 			return errors.New("invalid agent inventory record")
 		}
 		if a.Connected {
@@ -244,6 +246,7 @@ func (h *Hub) fleetLocked() []fleet.Agent {
 		if _, ok := index[id]; !ok {
 			a := ensure(id)
 			a.Labels, a.Handlers = slices.Clone(a.Labels), slices.Clone(a.Handlers)
+			a.Bindings = slices.Clone(a.Bindings)
 		}
 	}
 	for id, g := range h.holds {

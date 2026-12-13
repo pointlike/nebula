@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"nebula/internal/binding"
 	"nebula/internal/engine"
 	"nebula/internal/postgres"
 )
@@ -49,7 +50,8 @@ func (h *Hub) adopt(ctx context.Context, p *peer, active []string) ([]string, er
 			continue
 		}
 		digest, granted := p.grants[m.handler]
-		if !time.Now().Before(m.expires) || m.handler == "workspace.exec" || m.handler == "workspace.snapshot" || !granted {
+		if !time.Now().Before(m.expires) || m.handler == "workspace.exec" || m.handler == "workspace.snapshot" ||
+			!granted || !binding.Matches(p.bindings, m.bindings) {
 			// A live claim we cannot retain isn't proof of absence.
 			m.faulted = true
 			h.mu.Unlock()

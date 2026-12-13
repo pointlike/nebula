@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"nebula/internal/binding"
 	"nebula/internal/engine"
 )
 
@@ -19,6 +20,7 @@ type missing struct {
 	run        string
 	agent      string
 	handler    string
+	bindings   []binding.Request
 	invocation engine.ID
 	attempt    int
 	expires    time.Time
@@ -28,6 +30,13 @@ type missing struct {
 	received   bool
 	faulted    bool
 	release    func()
+}
+
+func nodeBindings(n engine.Node) []binding.Request {
+	if n.Options == nil {
+		return nil
+	}
+	return n.Options.Bindings
 }
 
 func (h *Hub) Expect(ctx context.Context, run string, trace engine.Trace) error {
@@ -50,6 +59,10 @@ func (h *Hub) Expect(ctx context.Context, run string, trace engine.Trace) error 
 		m := &missing{
 			run: run, agent: n.Agent, expires: expires,
 			handler: cmp.Or(n.Handler, n.Name), invocation: n.ID, attempt: n.Attempts,
+			bindings: slices.Clone(nodeBindings(n)),
+		}
+		if len(m.bindings) != 0 && n.Options.ValidateFor(m.handler) != nil {
+			m.faulted = true
 		}
 		if time.Now().Before(expires) {
 			m.result = make(chan outcome, 1)
@@ -122,7 +135,7 @@ func (h *Hub) Reconcile(ctx context.Context, run string, n engine.Node) (engine.
 	h.mu.Lock()
 	m := h.missing[id]
 	if m == nil || m.claimed || m.agent != n.Agent || m.run != run || m.invocation != n.ID ||
-		m.attempt != n.Attempts || m.handler != cmp.Or(n.Handler, n.Name) {
+		m.attempt != n.Attempts || m.handler != cmp.Or(n.Handler, n.Name) || !slices.Equal(m.bindings, nodeBindings(n)) {
 		h.mu.Unlock()
 		return engine.Receipt{}, engine.ErrIndeterminate
 	}
@@ -142,7 +155,7 @@ func (h *Hub) Reconcile(ctx context.Context, run string, n engine.Node) (engine.
 	if err != nil {
 		return engine.Receipt{}, err
 	}
-	result, err := h.decodeReceipt(ctx, id, m.handler, o)
+	result, err := h.decodeReceipt(ctx, id, m.handler, o, m.bindings)
 	if errors.Is(err, engine.ErrIndeterminate) {
 		return engine.Receipt{}, err
 	}
@@ -223,15 +236,15 @@ func lostOutcome(ctx context.Context) error {
 	return engine.ErrOutcomeLost
 }
 
-func (h *Hub) decodeReceipt(ctx context.Context, id, handler string, o outcome) (engine.Result, error) {
-	r, err := h.decode(ctx, handler, o)
+func (h *Hub) decodeReceipt(ctx context.Context, id, handler string, o outcome, bindings []binding.Request) (engine.Result, error) {
+	r, err := h.decode(ctx, handler, o, bindings...)
 	if errors.Is(err, engine.ErrIndeterminate) {
 		err = errors.Join(err, h.Ledger.invalidate(ctx, id))
 	}
 	return r, err
 }
 
-func (h *Hub) decode(ctx context.Context, handler string, result outcome) (engine.Result, error) {
+func (h *Hub) decode(ctx context.Context, handler string, result outcome, bindings ...binding.Request) (engine.Result, error) {
 	if result.Lost || result.Error != "" && len(result.Output) != 0 ||
 		result.Error == "" && (result.Canceled || result.Invalid || result.InvalidResult || result.Code != nil) {
 		return engine.Result{}, engine.ErrIndeterminate
@@ -240,17 +253,17 @@ func (h *Hub) decode(ctx context.Context, handler string, result outcome) (engin
 	if result.Usage != nil && result.Usage.Valid() {
 		r.Usage = result.Usage
 	}
-	if result.InvalidResult {
-		if result.Canceled || result.Invalid || result.Code != nil || result.CacheBypass != "" ||
-			!extensionHandler(handler) || descriptorFor(h.Extensions, handler) == nil {
-			return engine.Result{}, engine.ErrIndeterminate
-		}
-		return r, engine.InvalidResult(errors.New(result.Error))
-	}
 	// Agents have no shared build cache. Accept only the bounded reasons
 	// they can report, never a cache key or an asserted hit.
 	if handler == "exec" && (result.CacheBypass == "container execution" || result.CacheBypass == "disabled") {
 		r.Cache = &engine.CacheInfo{Status: "bypass", Reason: result.CacheBypass}
+	}
+	if result.InvalidResult {
+		pinned := handler == "exec" && len(bindings) != 0 || extensionHandler(handler) && descriptorFor(h.Extensions, handler) != nil
+		if !pinned || result.Canceled || result.Invalid || result.Code != nil || result.CacheBypass != "" && r.Cache == nil {
+			return engine.Result{}, engine.ErrIndeterminate
+		}
+		return r, engine.InvalidResult(errors.New(result.Error))
 	}
 	if result.Error != "" {
 		if result.Invalid {
