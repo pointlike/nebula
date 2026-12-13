@@ -3,7 +3,7 @@ import { snapshot } from "@nebula/sdk/build"
 import { fakeConnector } from "@nebula/sdk/connector"
 import { lineCount, readText } from "@nebula/sdk/steps"
 import { assertChildRuns, mock, mockChild, simulate, simulateTrigger } from "@nebula/sdk/testing"
-import { format, hourly, peak, summary } from "./pipeline.js"
+import { format, hourly, peak, report, summary } from "./pipeline.js"
 
 if (peak.workload?.summary.priority !== "high") throw new Error("Scenario failed")
 if (simulateTrigger(hourly).status !== "matched") throw new Error("Trigger failed")
@@ -19,6 +19,11 @@ const result = await simulate(summary(), {
 if (result.status === "failed") throw result.error
 if (result.output.label !== "packed:2" || result.measurements[0].value !== 1) throw new Error("Simulation failed")
 
+const sent = await simulate(report(` ${result.output.label} `), {
+  overrides: [mock(report, label => label.length)],
+})
+if (sent.status === "failed" || sent.output !== 8) throw new Error("Extension failed")
+
 const parent = await simulate(child(summary), { overrides: [mockChild(summary, result.output)] })
 assertChildRuns(parent, summary, 1)
 if (parent.calls(summary)[0].output?.label !== "packed:2") throw new Error("Child fixture failed")
@@ -30,6 +35,8 @@ if (receipt.status !== "accepted" || sink.events[0].data.digest !== "source") th
 function invalidCalls() {
   // @ts-expect-error the mock must preserve the step result type
   mock(lineCount, "two")
+  // @ts-expect-error mock output must match the extension decoder
+  mock(report, "8")
   // @ts-expect-error child fixtures must include the digest
   mockChild(summary, { label: "missing" })
   // @ts-expect-error the event payload must match its type

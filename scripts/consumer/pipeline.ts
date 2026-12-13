@@ -1,4 +1,4 @@
-import { pipeline, step, type Task } from "@nebula/sdk"
+import { extension, pipeline, step, type Task } from "@nebula/sdk"
 import { snapshot } from "@nebula/sdk/build"
 import { run } from "@nebula/sdk/events"
 import { interval } from "@nebula/sdk/project"
@@ -7,6 +7,16 @@ import { lineCount, readText } from "@nebula/sdk/steps"
 import { counter } from "@nebula/sdk/telemetry"
 
 export const format = step<(id: string, lines: number) => string>("format")
+export const report = extension("ci.report", {
+  input(value) {
+    if (typeof value !== "string") throw TypeError("expected a label")
+    return value.trim()
+  },
+  output(value) {
+    if (typeof value !== "number") throw TypeError("expected a report ID")
+    return value
+  },
+})
 export const summary = pipeline("summary", async () => {
   const lines: Task<number> = lineCount(readText())
   const label = await format(run.id, lines)
@@ -28,6 +38,8 @@ function invalidCalls() {
   scenario({ faults: [{ type: "retry" }] })
   // @ts-expect-error the positional step expects a number or a Task<number>
   format("id", readText())
+  // @ts-expect-error the extension accepts a string or a Task<string>
+  report(lineCount("text"))
   // @ts-expect-error the built-in returns a number, not a string
   const count: Task<string> = lineCount("text")
 }
