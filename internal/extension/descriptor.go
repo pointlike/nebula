@@ -29,6 +29,10 @@ func validHandler(name string) bool {
 // ValidateDescriptors checks a complete registration, without trusting the
 // sender to have used LoadAll. Handler lists must already be canonical.
 func ValidateDescriptors(descriptors []Descriptor) error {
+	return validateDescriptors(descriptors, false)
+}
+
+func validateDescriptors(descriptors []Descriptor, allowProviderOnly bool) error {
 	if len(descriptors) > maxBundles {
 		return fmt.Errorf("at most %d extension bundles are allowed", maxBundles)
 	}
@@ -50,7 +54,7 @@ func ValidateDescriptors(descriptors []Descriptor) error {
 		if !digest.MatchString(d.Digest) {
 			return fmt.Errorf("extension %q: invalid SHA-256 digest", d.Name)
 		}
-		if len(d.Handlers) == 0 || len(d.Handlers) > maxHandlers-len(handlers) {
+		if !allowProviderOnly && len(d.Handlers) == 0 || len(d.Handlers) > maxHandlers-len(handlers) {
 			return fmt.Errorf("extension %q: expected at least one handler and at most %d in total", d.Name, maxHandlers)
 		}
 		for i, name := range d.Handlers {

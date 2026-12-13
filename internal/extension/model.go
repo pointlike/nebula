@@ -1,4 +1,4 @@
-// Package extension loads explicitly granted, immutable handler bundles.
+// Package extension loads explicitly granted, immutable handler and provider bundles.
 package extension
 
 import "slices"

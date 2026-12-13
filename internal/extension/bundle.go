@@ -19,11 +19,13 @@ import (
 type Bundle struct {
 	descriptor Descriptor
 	handlers   map[string][]string
+	providers  map[string][]string
 	files      map[string]file
 	paths      []string
 }
 
-// Descriptor returns a detached copy suitable for a fleet advertisement.
+// Descriptor returns a detached handler contract. Only advertise bundles
+// with handlers; provider-only bundles still have a local identity and pin.
 func (b *Bundle) Descriptor() Descriptor {
 	return b.descriptor.Clone()
 }
@@ -33,15 +35,34 @@ func (b *Bundle) Command(handler string) []string {
 	return slices.Clone(b.handlers[handler])
 }
 
+// Providers lists the private, bundle-local providers in name order.
+func (b *Bundle) Providers() []string {
+	return slices.Sorted(maps.Keys(b.providers))
+}
+
+// Provider returns literal argv, or nil if name isn't a provider.
+func (b *Bundle) Provider(name string) []string {
+	return slices.Clone(b.providers[name])
+}
+
 // Fixtures returns the captured tests.json, or nil if it was absent. Its
 // contents are interpreted only by the CLI's conformance checks.
 func (b *Bundle) Fixtures() ([]byte, error) {
-	f, ok := b.files["tests.json"]
+	return b.fixtures("tests.json")
+}
+
+// ProviderFixtures returns the captured provider-tests.json, or nil if absent.
+func (b *Bundle) ProviderFixtures() ([]byte, error) {
+	return b.fixtures("provider-tests.json")
+}
+
+func (b *Bundle) fixtures(name string) ([]byte, error) {
+	f, ok := b.files[name]
 	if !ok {
 		return nil, nil
 	}
 	if f.mode.IsDir() || len(f.data) > 1<<20 {
-		return nil, errors.New("tests.json must be a regular file of at most 1 MiB")
+		return nil, fmt.Errorf("%s must be a regular file of at most 1 MiB", name)
 	}
 	return bytes.Clone(f.data), nil
 }
@@ -50,16 +71,27 @@ func (b *Bundle) Fixtures() ([]byte, error) {
 // anything. A coordinator loading an agent's bundle need not have its tools.
 func (b *Bundle) Check() error {
 	for _, name := range b.descriptor.Handlers {
-		program := b.handlers[name][0]
-		if path, local := strings.CutPrefix(program, "./"); local {
-			if b.files[path].mode&0100 == 0 {
-				return fmt.Errorf("handler %q: missing or non-executable bundle program %q", name, program)
-			}
-		} else if _, err := exec.LookPath(program); err != nil {
+		if err := b.checkProgram(b.handlers[name][0]); err != nil {
 			return fmt.Errorf("handler %q: %w", name, err)
 		}
 	}
+	for _, name := range b.Providers() {
+		if err := b.checkProgram(b.providers[name][0]); err != nil {
+			return fmt.Errorf("provider %q: command unavailable", name)
+		}
+	}
 	return nil
+}
+
+func (b *Bundle) checkProgram(program string) error {
+	if path, local := strings.CutPrefix(program, "./"); local {
+		if b.files[path].mode&0100 == 0 {
+			return fmt.Errorf("missing or non-executable bundle program %q", program)
+		}
+		return nil
+	}
+	_, err := exec.LookPath(program)
+	return err
 }
 
 // Load snapshots the entire operator-selected directory once.
@@ -93,7 +125,10 @@ func LoadAll(dirs []string) ([]*Bundle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("extension %q: %s: %w", dir, manifestName, err)
 		}
-		b := &Bundle{handlers: m.Handlers, files: files, paths: slices.Sorted(maps.Keys(files))}
+		if len(m.Handlers) == 0 && len(m.Providers) == 0 {
+			return nil, errors.New("extension must declare at least one handler or provider")
+		}
+		b := &Bundle{handlers: m.Handlers, providers: m.Providers, files: files, paths: slices.Sorted(maps.Keys(files))}
 		pin, size := b.pin()
 		remainingBytes -= size
 		remainingEntries -= len(files)
@@ -104,7 +139,7 @@ func LoadAll(dirs []string) ([]*Bundle, error) {
 		bundles = append(bundles, b)
 		descriptors = append(descriptors, b.descriptor)
 	}
-	if err := ValidateDescriptors(descriptors); err != nil {
+	if err := validateDescriptors(descriptors, true); err != nil {
 		return nil, err
 	}
 	slices.SortFunc(bundles, func(a, b *Bundle) int { return cmp.Compare(a.descriptor.Name, b.descriptor.Name) })

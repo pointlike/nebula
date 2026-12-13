@@ -13,6 +13,7 @@ import (
 const (
 	manifestName     = "extension.json"
 	maxManifestBytes = 64 << 10
+	maxProviders     = 128
 	maxArguments     = 128
 	maxArgumentBytes = 16 << 10
 )
@@ -23,6 +24,7 @@ type manifest struct {
 	Name, Version string
 	Protocol      int
 	Handlers      map[string][]string
+	Providers     map[string][]string
 }
 
 func parseManifest(data []byte) (manifest, error) {
@@ -48,11 +50,27 @@ func parseManifest(data []byte) (manifest, error) {
 				if !validHandler(name) {
 					return fmt.Errorf("invalid or reserved handler %.128q: expected a namespaced name such as acme.deploy", name)
 				}
-				cmd, err := readCommand(d)
+				cmd, err := readCommand(d, false)
 				if err != nil {
 					return fmt.Errorf("handler %q: %w", name, err)
 				}
 				m.Handlers[name] = cmd
+				return nil
+			})
+		case "providers":
+			m.Providers = make(map[string][]string)
+			return object(d, func(name string) error {
+				if len(m.Providers) >= maxProviders {
+					return fmt.Errorf("at most %d providers are allowed", maxProviders)
+				}
+				if len(name) > 64 || !publicName.MatchString(name) {
+					return errors.New("invalid provider name")
+				}
+				cmd, err := readCommand(d, true)
+				if err != nil {
+					return fmt.Errorf("provider %q: %w", name, err)
+				}
+				m.Providers[name] = cmd
 				return nil
 			})
 		default:
@@ -87,9 +105,19 @@ func object(d *json.Decoder, field func(string) error) error {
 	return err
 }
 
-func readCommand(d *json.Decoder) ([]string, error) {
+func readCommand(d *json.Decoder, provider bool) ([]string, error) {
 	var argv []string
+	var kind string
+	var protocol int
 	err := object(d, func(key string) error {
+		if provider {
+			switch key {
+			case "kind":
+				return d.Decode(&kind)
+			case "protocol":
+				return d.Decode(&protocol)
+			}
+		}
 		if key != "command" {
 			return fmt.Errorf("unknown field %.64q", key)
 		}
@@ -110,6 +138,9 @@ func readCommand(d *json.Decoder) ([]string, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if provider && (kind != "secrets" || protocol != 1) {
+		return nil, errors.New("expected kind secrets and protocol 1")
 	}
 	if len(argv) == 0 {
 		return nil, errors.New("expected a nonempty command")
