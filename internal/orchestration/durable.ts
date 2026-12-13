@@ -1,10 +1,11 @@
 import { hooks } from "../../sdk/runtime.ts"
 import { input, lazy, recoveryPolicy, request, step, type Inputs, type RecoveryOptions, type Task } from "./sdk.ts"
 import { configure, type Scheduling } from "./scheduling.ts"
+import { fileRequests, type FileBindings } from "./bindings.ts"
 
 /** Nonnegative whole milliseconds, or a duration such as `"250ms"`, `"1.5s"` or `"2h"`. */
 export type Duration = number | `${number}${"ms" | "s" | "m" | "h" | "d"}`
-export type StepOptions<A extends unknown[] = []> = Scheduling<A> & RecoveryOptions & {
+export type StepOptions<A extends unknown[] = []> = Scheduling<A> & RecoveryOptions & FileBindings & {
   environment?: never
   retry?: {
     /** Total attempts, including the first call but excluding recovery. */
@@ -54,14 +55,24 @@ function retryPolicy({ attempts, delay = 0, backoff = "constant", maxDelay = 315
   return { attempts, delayMs: milliseconds(delay), maxDelayMs: milliseconds(maxDelay), exponential: backoff === "exponential" }
 }
 
+function checkExtensionName(name: string) {
+  // Match validHandler in internal/extension, including reserved namespaces.
+  if (typeof name !== "string" || name.length > 128 || /^(workspace|nebula)\./i.test(name) ||
+      !/^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/.test(name)) {
+    throw new TypeError("Expected a namespaced extension handler, e.g. acme.deploy")
+  }
+}
+
 export function defineStep<A extends unknown[], O>(name: string, options?: StepOptions<A>) {
   if (!options) return step<A, O>(name)
   if (options.environment !== undefined) throw new TypeError("Only exec and workspace accept an environment")
+  const bindings = fileRequests(options)
+  if (bindings) checkExtensionName(name)
   const recovery = recoveryPolicy(options.recovery)
   const policy = options.retry && retryPolicy(options.retry)
   return (...args: Inputs<A>) => lazy<O>("step", name, args, async (id, values) => {
     const value = await input(id, values)
-    configure(id, options, (values.length > 1 ? value : values.length ? [value] : []) as A)
+    configure(id, options, (values.length > 1 ? value : values.length ? [value] : []) as A, undefined, bindings)
     if (policy) hooks.__nebulaRetry(id, policy.attempts, policy.delayMs, policy.maxDelayMs, policy.exponential)
     return request<O>(id, name, value, values.length, recovery)
   })
@@ -85,16 +96,13 @@ function decode<T>(decoder: Decoder<T>, raw: unknown): T {
 }
 
 export function extension<I, O>(name: string, options: ExtensionOptions<I, O>) {
-  // Match validHandler in internal/extension, including reserved namespaces.
-  if (typeof name !== "string" || name.length > 128 || /^(workspace|nebula)\./i.test(name) ||
-      !/^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/.test(name)) {
-    throw new TypeError("Expected a namespaced extension handler, e.g. acme.deploy")
-  }
+  checkExtensionName(name)
   if (typeof options?.input !== "function" || typeof options.output !== "function") {
     throw new TypeError("Expected extension input and output decoders")
   }
   const { input: decodeInput, output: decodeOutput } = options
   if (options.environment !== undefined) throw new TypeError("Only exec and workspace accept an environment")
+  const bindings = fileRequests(options)
   const recovery = recoveryPolicy(options.recovery)
   const policy = options.retry && retryPolicy(options.retry)
 
@@ -108,7 +116,7 @@ export function extension<I, O>(name: string, options: ExtensionOptions<I, O>) {
       hooks.__nebulaSettle(id, "failed")
       throw error
     }
-    configure(id, options, [value])
+    configure(id, options, [value], undefined, bindings)
     if (policy) hooks.__nebulaRetry(id, policy.attempts, policy.delayMs, policy.maxDelayMs, policy.exponential)
     // The host has already committed the effect. Reject only the shared
     // task on a bad response; settling the invocation again is invalid.

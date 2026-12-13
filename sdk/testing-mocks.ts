@@ -1,4 +1,5 @@
 import type { EnvironmentSpec, LocalEnvironment } from "../internal/orchestration/environment.ts"
+import type { BindingRequest } from "../internal/orchestration/bindings.ts"
 import type { Pipeline, Reference } from "./index.ts"
 import { handler } from "./runtime.ts"
 
@@ -16,6 +17,8 @@ export type AttemptInfo = Info & (EnvironmentInfo | {
 }) & {
   readonly attempt: number
   readonly elapsedMs: number
+  /** Requested file bindings, sorted by environment name. No values or paths. */
+  readonly bindings?: readonly BindingRequest[]
   /** Stable across physical attempts of the same invocation in this run. */
   readonly idempotencyKey: string
 }

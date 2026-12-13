@@ -4,6 +4,7 @@ import { createResolver, type Args, type Kind, type RecoveryPolicy, type Task } 
 import { milliseconds, type Duration, type Retry } from "../internal/orchestration/durable.ts"
 import { checkSignalName, checkSignalText, type Signal } from "../internal/orchestration/events.ts"
 import { checkEnvironment, local, type EnvironmentOverride, type EnvironmentSpec, type LocalEnvironment } from "../internal/orchestration/environment.ts"
+import { bindingOf, type BindingRequest, type Resource, type Secret } from "../internal/orchestration/bindings.ts"
 import type { Pipeline, Reference } from "./index.ts"
 import type { LogEntry, Measurement } from "./telemetry.ts"
 import { runtime, type Host } from "./runtime.ts"
@@ -14,6 +15,7 @@ import {
 } from "./testing-mocks.ts"
 
 export type { LogEntry, Measurement } from "./telemetry.ts"
+export type { BindingRequest }
 export { local, type EnvironmentOverride, type LocalEnvironment }
 export {
   simulateTrigger, simulateSource, simulateEvent, type TriggerResult, type SourceResult,
@@ -42,6 +44,8 @@ export type InterruptionFixture = {
 
 export type SimulationOptions = {
   overrides?: readonly Override[]
+  /** Available logical bindings. Omit to allow any request; [] grants none. */
+  bindings?: readonly (Secret | Resource)[]
   /** One replacement per environment name, e.g. [builder.replaceWith(local())]. */
   environments?: readonly EnvironmentOverride[]
   signals?: readonly SignalFixture[]
@@ -52,6 +56,18 @@ export type SimulationOptions = {
   cancelAt?: Duration
   /** The named run exposed as run.id. Defaults to "simulation". */
   runId?: string
+}
+
+function bindingTable(refs: readonly (Secret | Resource)[]) {
+  if (!Array.isArray(refs)) throw new TypeError("Expected an array of binding references")
+  const table = new Map<string, string | undefined>()
+  for (const ref of refs) {
+    const binding = bindingOf(ref)
+    if (!binding) throw new TypeError("Expected a binding created by secret() or resource()")
+    if (table.has(binding.name)) throw new Error(`Duplicate binding for "${binding.name}"`)
+    table.set(binding.name, binding.type)
+  }
+  return table
 }
 
 function environmentOverrides(overrides: readonly EnvironmentOverride[]) {
@@ -127,6 +143,7 @@ export type Invocation = Info & {
   status: "pending" | "passed" | "failed" | "blocked" | "interrupted"
   scheduling?: {
     environment?: EnvironmentSpec
+    bindings?: readonly BindingRequest[]
     resources: { cpuMillis: number, memory: number, disk: number }
     requires?: import("../internal/orchestration/scheduling.ts").Requirements
     concurrency?: { group: string, limit: number }
@@ -238,6 +255,7 @@ async function invoke(request: Request, run: StepOverride["run"], history: Histo
   const input = JSON.parse(payload)
   const info = { id, name, attempt: ++request.attempt, elapsedMs, idempotencyKey: request.idempotencyKey }
   if (request.environment) Object.assign(info, request.environment)
+  if (row.scheduling?.bindings) Object.assign(info, { bindings: row.scheduling.bindings })
   const call = { ...info, input, args: args(input) }
   const execute = () => run(args(JSON.parse(payload)), info, index)
   // Reserve the interruption in dispatch order. Neither a return value nor
@@ -278,6 +296,7 @@ type Simulation = {
   permits: Map<string, { used: number, limit: number, waiting: (() => void)[], head: number }>
   handlers: Map<string, StepOverride["run"]>
   children: Map<Function, ChildOverride["run"]>
+  bindings?: ReturnType<typeof bindingTable>
   environments?: ReturnType<typeof environmentOverrides>
   signals?: ReturnType<typeof signalInbox>
   interruptions?: ReturnType<typeof interruptionPlan>
@@ -302,6 +321,7 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
   }
   return simulateRun(() => root, runId, {
     clock: new Clock(cancelAt), permits: new Map(), handlers, children,
+    bindings: options.bindings === undefined ? undefined : bindingTable(options.bindings),
     environments: options.environments === undefined ? undefined : environmentOverrides(options.environments),
     signals: options.signals === undefined ? undefined : signalInbox(options.signals),
     interruptions: options.interruptions === undefined ? undefined : interruptionPlan(options.interruptions, handlers),
@@ -311,7 +331,7 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
 async function simulateRun<T>(
   root: () => Task<T>, runId: string, simulation: Simulation, depth = 0, parent?: AbortSignal,
 ): Promise<SimulationResult<T>> {
-  const { clock, handlers, permits } = simulation
+  const { clock, handlers, permits, bindings } = simulation
   const start = clock.now
   let environments: Map<string, EnvironmentInfo> | undefined
   let workspaceEnvironments: Map<number, string> | undefined
@@ -566,6 +586,16 @@ async function simulateRun<T>(
         if (request.recovery === "repeat" && row.handler.startsWith("workspace.")) {
           outcome = { status: "failed", error: new Error("recovery is unavailable in a mutable workspace") }
           break
+        }
+        const files = row.scheduling?.bindings
+        if (files) {
+          const missing = bindings && files.find(({ name, type }) => !bindings.has(name) || bindings.get(name) !== type)
+          if (missing) {
+            outcome = { status: "failed", error: new Error(`Missing ${missing.type ?? "secret"} binding "${missing.name}" for step "${row.name}"`) }
+            break
+          }
+          files.forEach(Object.freeze)
+          Object.freeze(files)
         }
         // As in the engine, bind a name on first demand for the whole run.
         // Substitutions are single-hop and never change the authored request.

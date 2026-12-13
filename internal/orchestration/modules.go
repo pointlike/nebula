@@ -38,6 +38,9 @@ var inputsSource string
 //go:embed environment.ts
 var environmentSource string
 
+//go:embed bindings.ts
+var bindingsSource string
+
 //go:embed telemetry.ts
 var telemetrySource string
 
@@ -67,6 +70,7 @@ var sdkModules = map[string]string{
 		export { pipeline, child, map, mapSettled } from "./scheduling.ts"
 		export { defineStep as step, extension, sleep } from "./durable.ts"
 		export { input } from "./inputs.ts"
+		export { secret, resource } from "./bindings.ts"
 		export { environment } from "./environment.ts"`,
 	"@nebula/sdk/build":    buildSource,
 	"@nebula/sdk/steps":    stepsSource,
@@ -74,6 +78,7 @@ var sdkModules = map[string]string{
 	telemetryModule:        telemetrySource,
 	eventsModule:           `export { signal, run } from "./events.ts"`,
 	"./events.ts":          eventsSource,
+	"./bindings.ts":        bindingsSource,
 	"./environment.ts":     environmentSource,
 	"./inputs.ts":          inputsSource,
 	"./scheduling.ts":      schedulingSource,

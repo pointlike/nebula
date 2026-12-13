@@ -1,9 +1,9 @@
 import { child } from "@nebula/sdk"
-import { snapshot } from "@nebula/sdk/build"
+import { exec, snapshot } from "@nebula/sdk/build"
 import { fakeConnector } from "@nebula/sdk/connector"
 import { lineCount, readText } from "@nebula/sdk/steps"
-import { assertChildRuns, mock, mockChild, simulate, simulateTrigger } from "@nebula/sdk/testing"
-import { format, hourly, peak, report, summary } from "./pipeline.js"
+import { assertChildRuns, mock, mockChild, simulate, simulateTrigger, type BindingRequest } from "@nebula/sdk/testing"
+import { format, hourly, npm, peak, publish, registry, report, summary } from "./pipeline.js"
 
 if (peak.workload?.summary.priority !== "high") throw new Error("Scenario failed")
 if (simulateTrigger(hourly).status !== "matched") throw new Error("Trigger failed")
@@ -24,6 +24,16 @@ const sent = await simulate(report(` ${result.output.label} `), {
 })
 if (sent.status === "failed" || sent.output !== 8) throw new Error("Extension failed")
 
+const published = await simulate(publish, {
+  bindings: [npm, registry],
+  overrides: [mock(exec, (command, info) => {
+    if ("secretFiles" in command || info.bindings?.[0].name !== "npm-config") throw Error("Missing secret request")
+  })],
+})
+if (published.status === "failed") throw published.error
+const requests: readonly BindingRequest[] | undefined = published.calls(exec)[0].bindings
+if (requests?.[1].type !== "oci.registry/v1") throw Error("Missing resource request")
+
 const parent = await simulate(child(summary), { overrides: [mockChild(summary, result.output)] })
 assertChildRuns(parent, summary, 1)
 if (parent.calls(summary)[0].output?.label !== "packed:2") throw new Error("Child fixture failed")
@@ -33,6 +43,14 @@ const receipt = await sink.emit({ id: "1", type: "done", data: result.output })
 if (receipt.status !== "accepted" || sink.events[0].data.digest !== "source") throw new Error("Connector failed")
 
 function invalidCalls() {
+  mock(exec, (command, info) => {
+    // @ts-expect-error binding metadata is not part of exec input
+    command.secretFiles
+    // @ts-expect-error file requests are immutable
+    info.bindings![0].name = "other"
+  })
+  // @ts-expect-error simulation accepts only opaque references
+  void simulate(publish, { bindings: ["npm-config"] })
   // @ts-expect-error the mock must preserve the step result type
   mock(lineCount, "two")
   // @ts-expect-error mock output must match the extension decoder

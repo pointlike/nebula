@@ -1,11 +1,12 @@
 import { snapshot as capture, exec as command, type Artifact, type Build } from "../internal/orchestration/build.ts"
 import { workspace as scoped, type WorkspaceExec, type WorkspaceSnapshot } from "../internal/orchestration/workspace.ts"
+import type { FileBindings } from "../internal/orchestration/bindings.ts"
 import type { Handler } from "./index.ts"
 import { handler } from "./runtime.ts"
 
 export type { Artifact }
 export type { Workspace, WorkspaceExec, WorkspaceOptions, WorkspaceSnapshot } from "../internal/orchestration/workspace.ts"
-export type ExecInput = Omit<Build, "input" | "outputs" | "recovery" | "environment"> & {
+export type ExecInput = Omit<Build, "input" | "outputs" | "recovery" | "environment" | keyof FileBindings> & {
   input?: Artifact
   outputs?: Build["outputs"]
 }

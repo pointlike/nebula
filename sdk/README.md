@@ -67,6 +67,36 @@ Use `/build` for artifacts and commands, `/events` for durable signals,
 `nebula.ts`. Keep `/testing` and `/connector` in Node programs. Pipeline
 code runs in a restricted VM with no Node APIs; only steps perform I/O.
 
+## Request secret and resource files
+
+Use logical names granted by the operator. Each environment variable below
+holds a path to a file supplied to the process for that attempt.
+
+```ts
+import { pipeline, resource, secret } from "@nebula/sdk"
+import { exec } from "@nebula/sdk/build"
+
+const config = secret("npm-config")
+const registry = resource("releases", "oci.registry/v1")
+export default pipeline("release", () => exec("publish", {
+  argv: ["npm", "publish"],
+  secretFiles: { NPM_CONFIG_USERCONFIG: config },
+  resourceFiles: { REGISTRY: registry },
+}))
+```
+
+The same options work with container `exec`, `extension` and namespaced
+`step` declarations such as `step("ci.publish", options)`. Mutable workspaces
+do not accept them. Keep references out of arguments and results: they
+cannot be serialized. A resource's type, including its version, must match
+the grant.
+
+In Node, `simulate` passes only logical requests to mocks. Inspect
+`info.bindings` in the mock or `result.calls(exec)[0].bindings` afterward.
+Each request has `env`, `name` and, for resources, `type`. To test missing
+grants, set `bindings: [config, registry]` in the simulation options and
+remove one reference. Omitting `bindings` allows all requests; `[]` allows none.
+
 ## Publish a typed extension reference
 
 Use `extension` when a handler takes one JSON value and you want runtime

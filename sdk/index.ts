@@ -7,6 +7,7 @@ import { handler } from "./runtime.ts"
 export { sleep, type Duration, type ExtensionOptions, type StepOptions } from "../internal/orchestration/durable.ts"
 export { all, settled, type Settled, type Task } from "../internal/orchestration/sdk.ts"
 export { input } from "../internal/orchestration/inputs.ts"
+export { secret, resource, type Secret, type Resource, type FileBindings } from "../internal/orchestration/bindings.ts"
 export { environment, type Environment, type EnvironmentOptions, type EnvironmentSpec } from "../internal/orchestration/environment.ts"
 export {
   pipeline, child, map, mapSettled,

@@ -1,13 +1,19 @@
-import { extension, pipeline, step, type Task } from "@nebula/sdk"
-import { snapshot } from "@nebula/sdk/build"
+import { extension, pipeline, resource, secret, step, type Resource, type Secret, type Task } from "@nebula/sdk"
+import { exec, snapshot, workspace } from "@nebula/sdk/build"
 import { run } from "@nebula/sdk/events"
 import { interval } from "@nebula/sdk/project"
 import { scenario } from "@nebula/sdk/simulation"
 import { lineCount, readText } from "@nebula/sdk/steps"
 import { counter } from "@nebula/sdk/telemetry"
 
-export const format = step<(id: string, lines: number) => string>("format")
+export const npm: Secret = secret("npm-config")
+export const registry = resource("releases", "oci.registry/v1")
+export const publish: Task<void> = exec("publish", {
+  argv: ["npm", "publish"], secretFiles: { NPM_CONFIG_USERCONFIG: npm }, resourceFiles: { REGISTRY: registry },
+})
+export const format = step<(id: string, lines: number) => string>("ci.format", { secretFiles: { CONFIG: npm } })
 export const report = extension("ci.report", {
+  resourceFiles: { REGISTRY: registry },
   input(value) {
     if (typeof value !== "string") throw TypeError("expected a label")
     return value.trim()
@@ -30,6 +36,20 @@ export const peak = scenario({
 })
 
 function invalidCalls() {
+  // @ts-expect-error a reference is not a plain name or a credential
+  const raw: Secret = { name: "npm-config" }
+  // @ts-expect-error resource retains its exact version
+  const incompatible: Resource<"oci.registry/v2"> = registry
+  // @ts-expect-error resource requires a type
+  resource("releases")
+  // @ts-expect-error a secret cannot be supplied as plain environment data
+  exec("x", { argv: ["x"], env: { CONFIG: npm } })
+  // @ts-expect-error file bindings must use the right kind of reference
+  exec("x", { argv: ["x"], secretFiles: { CONFIG: registry } })
+  // @ts-expect-error secrets cannot supply resources
+  step("ci.tag", { resourceFiles: { REGISTRY: npm } })
+  // @ts-expect-error workspaces do not support file bindings
+  workspace(snapshot(), () => {}, { secretFiles: { CONFIG: npm } })
   // @ts-expect-error scenario times are strings, never bare milliseconds
   scenario({ duration: 123 })
   // @ts-expect-error the CLI rejects misspelled options

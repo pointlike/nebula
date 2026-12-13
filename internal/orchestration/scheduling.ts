@@ -2,6 +2,7 @@ import { hooks, pipelines, registerPipeline } from "../../sdk/runtime.ts"
 import { input, lazy, pipeline as compose, request, type Args, type Inputs, type Settled, type Task } from "./sdk.ts"
 import { schema, validate, type Arguments, type Params, type Schema } from "./inputs.ts"
 import type { Environment } from "./environment.ts"
+import type { BindingRequest } from "./bindings.ts"
 
 export type Priority = "critical" | "high" | "normal" | "low" | "idle"
 type Bytes = number | `${number}${"KiB" | "MiB" | "GiB" | "TiB"}`
@@ -54,11 +55,12 @@ function group<A extends unknown[]>(selector: string | ((...args: A) => string),
   return name
 }
 
-// Only build operations supply an environment. It travels with placement,
-// never in the JSON handler input.
-export function configure<A extends unknown[]>(id: number, options: Scheduling<A>, args: A, environment?: Environment) {
+// Environment and file requests travel with placement, never in the JSON handler input.
+export function configure<A extends unknown[]>(
+  id: number, options: Scheduling<A>, args: A, environment?: Environment, bindings?: readonly BindingRequest[],
+) {
   const { resources, requires, concurrency, preemption } = options
-  if (!resources && !requires && !concurrency && !preemption && !environment) return
+  if (!resources && !requires && !concurrency && !preemption && !environment && !bindings) return
   try {
     const cpu = resources?.cpu ?? 1
     const millis = (n: number) => {
@@ -72,7 +74,7 @@ export function configure<A extends unknown[]>(id: number, options: Scheduling<A
     if (preemption && preemption !== "never" && preemption !== "restart") throw new RangeError("Invalid preemption policy")
     hooks.__nebulaSchedule(id, JSON.stringify({
       resources: { cpuMillis, memory: bytes(resources?.memory), disk: bytes(resources?.disk) },
-      preferredCPUMillis, requires, preemption, environment,
+      preferredCPUMillis, requires, preemption, environment, bindings,
       concurrency: concurrency && { group: group(concurrency.group, args), limit: positive(concurrency.limit, "concurrency limit") },
     }))
   } catch (error) {
