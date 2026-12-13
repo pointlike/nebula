@@ -7,6 +7,7 @@ import type { RemovalImpact } from "./fleet"
 import { Impact } from "./FleetImpact"
 import { FleetPager, pageSize } from "./FleetPager"
 import { CopyButton, request } from "./model"
+import "./fleet.css"
 import "./resources.css"
 
 type Provider = { name: string; extension: string; provider: string; version: string; digest: string }
@@ -104,7 +105,17 @@ function Inspector(p: { binding: Binding }) {
   </div>
 }
 
-export default function Resources() {
+export default function Resources(p: { page?: boolean }) {
+  if (!p.page) return <InventoryView />
+  return <div class="catalog scroll"><div class="catalog-body fleet">
+    <div class="catalog-title"><h1>Secrets &amp; resources</h1></div>
+    <p>Inspect available bindings and providers, or preview how removing one would affect runs.
+      Values stay on the workers.</p>
+    <div class="sheet resource-inventory"><InventoryView /></div>
+  </div></div>
+}
+
+function InventoryView() {
   const [expanded, expand] = createSignal("")
   const controller = new AbortController()
   onCleanup(() => controller.abort())

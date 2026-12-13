@@ -198,7 +198,7 @@ function SystemView(p: { data: System; coordinator?: boolean }) {
           ["Indeterminate attempts", counts().indeterminate], ["Recovery refusals", counts().refusals],
         ]} />
       </>}</Show>
-      <h2><Activity />Reservations <Show when={p.coordinator}><a href="#@cluster">Cluster <ArrowRight /></a></Show></h2>
+      <h2><Activity />Reservations <Show when={p.coordinator}><a href="#@cluster">Agents <ArrowRight /></a></Show></h2>
       <p class="hint table-note">Reserved / scheduling capacity. Reservations show allocated CPU and memory.</p>
       <div class="sheet reservations">
         <For each={[

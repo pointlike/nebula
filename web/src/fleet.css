@@ -1,3 +1,8 @@
+.fleet button, .fleet select {
+  border: 1px solid var(--edge); border-radius: var(--radius); min-height: 32px; padding: 0 10px;
+  font-size: 12.5px; background: var(--paper);
+}
+.fleet button:enabled:hover { color: var(--accent); background: var(--tint) }
 .fleet { font-size: 13px; overflow-wrap: anywhere }
 .fleet h2, .fleet-bar, .fleet-filters label, .fleet-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
 .fleet-rollout { border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--paper) }
