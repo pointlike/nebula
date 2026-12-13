@@ -8,6 +8,7 @@ and dispatches named steps. Only the steps have access to host I/O.
 [pinned containers](#pin-a-toolchain),
 [publish and launch pipelines from a browser](#manage-pipelines-from-the-dashboard),
 [add a step in another language](#add-a-process-handler),
+[supply worker-local credentials](#use-secrets-and-resources),
 [split a workflow into child runs](#when-to-use-child-runs),
 resume workflows across restarts, schedule work across agents,
 [fail over between coordinators](#run-a-high-availability-coordinator),
@@ -98,8 +99,9 @@ mapping in the restricted VM, without executing pipeline bodies or steps.
 
 The checker flags uses of unavailable globals and warns about discarded
 lazy tasks and missing local grants it can identify. `check` reads supplied
-extension bundles and checks command availability. It never opens the
-`--file` input, creates an artifact store or runs a step. Warnings are advisory;
+extension bundles and `--bindings` configuration and checks command
+availability. It never resolves credentials, opens the `--file` input,
+creates an artifact store or runs a step. Warnings are advisory;
 errors cause a nonzero exit. `--json` writes an array of diagnostics to
 stdout (`[]` when clean). Paths are relative to the module root. Lines and
 UTF-16 columns start at one; zero means no position was available. For example:
@@ -302,6 +304,14 @@ nebula access set backend --pools general,build
 nebula access set backend/tests --agents local,large-01
 nebula access check alice backend/tests
 ```
+
+For [secrets and resources](#use-secrets-and-resources), also grant the
+execution identity `use` on the exact name, for example
+`nebula grant service:deployer use resource:releases`. A resource grant
+allows the consumer to read its nested credentials. A direct request for
+one of them needs its own grant, e.g. `use secret:signing-key`. Revocation
+blocks new authorizations, including retries, without canceling a running
+command.
 
 `access set` replaces the entire boundary for its scope; omitted lists are
 unrestricted. `access clear backend/tests` removes that boundary. Project and
@@ -956,6 +966,63 @@ versions and preview removal in **Agents → Extensions** or with
 [handler guide](examples/extensions/README.md) for the JSON protocol,
 conformance tests, replay pins and a complete remote example.
 
+## Use secrets and resources
+
+Give a process a file path without putting credentials in pipeline data.
+For example, save this as `probe.ts`:
+
+```ts
+import { pipeline, secret } from "@nebula/sdk"
+import { exec } from "@nebula/sdk/build"
+
+export default pipeline("probe", () => exec("check token file", {
+  argv: ["sh", "-c", 'test -s "$TOKEN_FILE"'],
+  secretFiles: { TOKEN_FILE: secret("api-token") },
+}))
+```
+
+Point `--bindings` at operator configuration. Here the source is an
+environment variable on the worker. Use an absolute `file` path instead
+to rotate a protected file in place.
+
+```sh
+echo '{"secrets":{"api-token":{"env":"SERVICE_TOKEN"}}}' > probe.json
+SERVICE_TOKEN=example-only nebula run probe.ts --bindings probe.json \
+  --allow-exec --artifacts ./probe-objects
+```
+
+Use `resourceFiles` for a typed contract with settings and named secret
+paths. The [signing pipeline](examples/sign.ts) requests
+`resource("releases", "hmac.signer/v1")` and returns only a signature.
+Try it with a Python 3 provider and handler:
+
+```sh
+nebula provider check examples/providers/demo
+nebula provider test examples/providers/demo
+DEMO_PROVIDER_TOKEN=example-only nebula run examples/sign.ts \
+  --extension examples/providers/demo --extension examples/providers/signer \
+  --bindings examples/providers/bindings.json
+```
+
+The same options work with host or container `exec`, `extension` and
+namespaced `step` handlers. Keep references out of arguments and results.
+Mutable workspaces reject bindings. CPU, memory and disk reservations
+still use `resources`. [Test with mocks](sdk/README.md#request-secret-and-resource-files)
+without installing a provider.
+
+Each authorized attempt gets fresh files outside the workspace. Containers
+see a read-only mount. Bound commands skip caching and process logs are
+suppressed. Trust the provider and consumer: they can disclose credentials,
+including by copying them to outputs. Use provider-enforced expiry for
+temporary credentials in case the worker dies before revocation.
+
+For remote runs install matching grants on `serve` and eligible agents.
+`--no-local-exec` lets you keep the credentials on the workers. Inspect
+availability in **Agents → Resources** or use `nebula resources`. See the
+[provider guide](examples/providers/README.md) for the JSON protocol,
+leases, [permissions](#limit-execution-to-particular-machines), rotation
+and removal forecasts.
+
 ## Wait and retry
 
 Use the SDK's `sleep` to wait without occupying a worker. For example, save
@@ -1056,7 +1123,8 @@ Each service handles **one exact set of grants**. For the report pipeline
 above, supply the same `--file path/to/report` to `run` and `serve`. For
 builds, match `--source`, `--artifacts`, host and container grants, network
 permission and any `--environment` overrides. Supply all original
-`--extension` bundles, including their fixtures.
+`--extension` bundles, including their fixtures, and the original
+`--bindings` contracts. Values may rotate behind the same selectors.
 With no grants, `serve` wakes only grant-free runs. It uses the saved module
 sources and input; editing a file cannot change a suspended workflow.
 Use `--allow-exec` only with a trusted database and trusted pipelines.
@@ -2326,7 +2394,9 @@ checkpoint. `resume` uses those exact versions even after `node_modules`
 changes or disappears; it still reads the local pipeline and its local
 helpers. Operator-installed handlers are pinned separately. Supply the
 original [extension bundles](examples/extensions/README.md#run-on-a-worker)
-even for a completed run. Resume also verifies recorded artifacts
+and [binding contracts](examples/providers/README.md#rotation-recovery-and-trust)
+even for a completed run. Replaying a completed step does not fetch its
+credentials. Resume also verifies recorded artifacts
 and stops if one is missing or corrupt. Use a new ID to rerun the work.
 
 Independent branches can advance as soon as their inputs are ready and a

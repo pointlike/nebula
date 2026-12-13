@@ -85,6 +85,23 @@ changes as a separate deployment: drain outstanding runs, including
 sleepers, before changing the coordinator's grant set. Every HA replica
 needs the same grants.
 
+For [credential providers](examples/providers/README.md), retain the
+provider bundle and `--bindings` configuration with the deployment.
+Protect bootstrap credentials separately on execution hosts. Run
+`nebula provider check DIR --json` and `nebula provider test DIR` against
+fixtures. To exercise live access on a worker, use
+`nebula resource check NAME --bindings FILE --extension DIR` with test
+credentials. This can acquire and revoke a real lease.
+
+Check `nebula resources`, `nebula secrets list` and `nebula doctor` after
+reconnect. Use `nebula resource inspect NAME --agent ID` to preview a loss
+of capacity. Older v6 agents without binding support cannot take bound
+jobs. Coordinate contract changes across all replicas and workers. A value
+rotation behind the same selector preserves the profile. A new selector,
+provider implementation or resource contract requires a new profile.
+Retain the original until its work has drained. After a hard stop, check
+the issuer for outstanding leases and the worker for abandoned private files.
+
 The target for 1.0 is a versioned public SDK and CLI contract. Within a
 major version, preserve documented calls and commands, announce protocol
 changes with their required upgrade order, and require a tested migration

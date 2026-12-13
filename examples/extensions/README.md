@@ -108,6 +108,12 @@ The program exits successfully with one UTF-8 JSON value on stdout:
   receiving service. Only opt into [repeating an unknown outcome](../../README.md#recover-an-interrupted-step)
   when that is safe. An anonymous run has no stable key.
 
+With [file bindings](../providers/README.md), the handler also receives
+the requested paths in its environment. Stderr is suppressed and detectable
+credential echoes in stdout fail the attempt. A bundle can declare separate
+credential providers; their private requests and environment grants are
+independent of the step protocol.
+
 ## Check it and run real fixtures
 
 ```sh

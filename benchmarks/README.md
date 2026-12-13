@@ -28,6 +28,11 @@ GOMAXPROCS=2 go test -p 1 -run '^$' -benchmem -benchtime=320ms -count=3 \
   -bench '^Benchmark(Load|Extension|Extensions1000)$' \
   ./internal/extension ./internal/local ./internal/fleet
 
+# Resolve through a tiny provider and compare bound and ordinary handlers.
+GOMAXPROCS=2 go test -p 1 -run '^$' -benchmem -benchtime=400ms -count=5 \
+  -bench '^Benchmark(Call|BoundExtension|Extension)$' \
+  ./internal/provider ./internal/local
+
 # Independent compiler fixture.
 GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkKernelBuild$' \
   -benchmem -benchtime=1x ./benchmarks
@@ -75,6 +80,12 @@ helps separate storage latency from CPU costs but is not a durability test.
   distribute 64 two-handler bundles across 1,000 synthetic agents. The
   two-run study removes one bundle and checks that unrelated work finishes.
   Times exclude database reads, HTTP and UI rendering.
+- [Provider calls](../internal/provider/client_unix_test.go) materialize
+  a captured bundle and run a Unix shell lookup with a small base64 reply.
+  [Bound execution](../internal/local/bindings_test.go) supplies an
+  environment-backed secret file to a tiny handler, checks its result and
+  cleans up. These isolate two different costs. Neither includes network
+  access, lease renewal or revocation. See the [milestone 22 results](../ARCHITECTURE.md#milestone-22-secrets-and-resources).
 - [Distributed loopback](../internal/cluster/benchmark_test.go): one tiny
   echo per connected single-slot agent. Times a new durable engine run
   through the terminal commit with real authenticated WebSockets, lease

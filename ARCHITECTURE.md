@@ -168,6 +168,59 @@ failures. The [conformance command](cmd/nebula/extension_check.go) validates
 all cases before using the same runner. The protocol needs no persistent
 process, language runtime inside the binary or executable transfer.
 
+### Secrets and resources (22)
+
+The [SDK](internal/orchestration/bindings.ts) keeps declarations in a
+private weak map. A reference cannot be serialized as ordinary step data.
+`secretFiles` and `resourceFiles` produce [logical requests](internal/binding/model.go)
+sorted by environment name. Each request records that name, the binding
+name and, for resources, its versioned type. The same metadata drives
+placement, replay and mock assertions. Capacity reservations are separate.
+
+The [operator configuration](internal/secrets/config.go) is read once per
+host. SHA-256 pins cover logical names and source identity, including
+provider aliases, bundle digests, selectors, configuration, bootstrap
+variable names and timeouts. Resource pins incorporate the nested secret
+pins. The execution profile includes the full sorted set of binding pins.
+It excludes credential values, lease tokens, response versions and expiry.
+Changing values permits rotation across a wait. Changing the source or
+contract requires the original profile for recovery.
+
+[Admission](internal/engine/admission.go) checks the execution identity's
+exact `use` scopes before reporting missing bindings. The scheduler checks
+again on submission and scope changes. The [authorization fence](cmd/nebula/execution_access.go)
+rechecks the original principal against current policy through the durable
+append. Binding scopes for that check are transient; the journal already
+has the logical requests. A resource grant covers the whole resource,
+including the secret files it exposes. It cannot authorize an independent
+request for one of those secrets.
+
+After authorization, the [worker](internal/local/bindings.go) prepares
+the input tree and opens one [session](internal/secrets/session.go) per
+attempt. It validates expansion before any lookup and resolves each
+logical secret once. Only the worker handling the attempt needs the
+credential sources. Each [provider operation](internal/provider/client.go)
+runs a fresh, explicitly granted process with bounded private stdout and
+discarded stderr. Providers are separate from step handlers. See the
+[protocol and conformance guide](examples/providers/README.md#write-a-provider).
+
+The [lease watcher](internal/secrets/lease.go) starts during acquisition.
+It keeps an expiry timer armed across renewal, which must extend the
+current lease before it expires. Failure cancels the attempt. Cleanup
+unlinks files, joins watchers and revokes in reverse order under a shared
+five-second budget, even after cancellation. A lost acquisition reply or
+worker crash can leave a lease or private files behind. Issuers enforce
+expiry independently; there is no durable credential store in Nebula.
+
+The consumer receives paths outside its workspace. Containers get a
+read-only mount. Mutable workspaces reject bindings. Bound `exec` skips
+cache inspection and writes; process logs are suppressed. Extension
+stdout is screened for raw and base64 echoes before commitment. This
+reduces accidental disclosures; trusted code can still copy credentials
+into outputs. A confirmed successful command followed by a publication
+or cleanup error produces a definitive `invalid-result` rather than a
+retryable exit.
+
 ### Checks and source locations
 
 `nebula check` uses the ordinary bundled definition and metadata evaluator.
@@ -1078,6 +1131,26 @@ handler of the selected bundle from the chosen providers for the window.
 It preserves their remaining capacity and replays all captured demand,
 including unrelated pipelines competing for the same resources. Usage is
 by logical handler name, not a reconstruction of past installed versions.
+
+#### Remote file bindings
+
+[Registration](internal/cluster/bindings.go) intersects v6 worker pins
+with exact coordinator grants. A binding capability carries only name,
+optional type and digest. A remote-only coordinator discards the loaded
+resolvers and advertises no local binding capacity. Agents verify each
+offer against their installation and the coordinator's accepted set.
+Resuming a live attempt requires confirmation of its original pins.
+A completed receipt can still settle the original authorization after
+the worker loses capacity. This includes failed publication of a bound
+`exec` result, which must not permit a second effect.
+
+Administrator `GET /api/bindings` lists the public catalog and accepting
+workers. `POST /api/bindings/plan` takes `name`, optional `agents` and
+`since` (default `24h`) under the same fleet study budget and deadline.
+The [forecast](internal/fleet/binding_impact.go) removes one logical
+capability on the selected workers, preserving the rest. The model
+does not infer a provider-wide failure or resolve credentials. A stale
+pin cannot contribute matching capacity even in the baseline.
 
 #### Fleet membership and maintenance
 
@@ -2113,6 +2186,78 @@ TypeScript tests, the packed SDK consumer and the dashboard build passed.
 The [offline self-build](RELEASE.md) reproduced the 31,727,776-byte static
 Linux amd64 CLI and 48,571-byte SDK tarball byte for byte. Both example
 pipelines and all four handler fixtures passed with the exported CLI.
+
+### Milestone 22: Secrets and resources
+
+The [integration tests](cmd/nebula/binding_integration_test.go) cover
+static checks without credential lookup, rotation, effect-free replay,
+selector substitution and remote denial before resolution. [Worker tests](internal/local/bindings_test.go)
+exercise private files, cache bypass, output screening, expiry and
+revocation. [Protocol tests](internal/cluster/bindings_test.go) cover
+incompatible offers, adoption and definitive post-success failures
+across reconnect. [Virtual time](internal/secrets/lease_test.go) covers
+stalled renewal, partial acquisition and bounded reverse cleanup.
+
+Independent Linux trials used disposable infrastructure:
+
+- A real `npm publish` authenticated and delivered a tarball to a private
+  loopback registry. A Docker Alpine process read its secret, failed to
+  write the read-only mount and exported `.` without the credential.
+- An external provider provisioned temporary PostgreSQL 16 roles and
+  databases. A migration and query succeeded beyond the initial TTL with
+  two renewals. Both success and interruption revoked access and removed
+  the test roles and databases.
+- A remote signing run queued with mismatched and pre-bindings workers.
+  It signed once, waited for a signal and signed again on another worker
+  with a rotated key. Both signatures matched independent calculations.
+  Twelve further runs shared two slots. Scanning the local journal, worker
+  files, logs and simulation export found no test tokens or private selector.
+  Replay completed 13 runs with two eligible workers, 13 after removal on
+  one and zero after removal on both. Chromium checked both projections,
+  lazy loading, invalid windows and refresh at 1440, 390 and 320 pixels.
+- Across two SQLite coordinator restarts, a changed provider configuration
+  left the signaled workflow waiting while two other submissions finished.
+  Restoring the original profile resumed it on the rotated worker.
+- A temporary variant of the [PostgreSQL HA drill](cmd/nebula/ha_fleet_test.go)
+  bound an acquired key to the gated command. The worker alone had the
+  bootstrap credential. After a leader crash and separately after a pause and
+  return of a stale leader, the successor adopted the active attempt.
+  Each active and queued job produced one pair of effect markers.
+
+Five 400 ms samples on Linux amd64, Go 1.27.4 and tmpfs with
+`GOMAXPROCS=2` gave these [benchmark](benchmarks/README.md) medians:
+
+| Operation | Time | Go heap bytes/op | Allocations/op |
+| --- | ---: | ---: | ---: |
+| Resolve via a tiny shell provider | 0.84 ms | 9,592 | 145 |
+| Invoke a shell handler | 1.13 ms | 16,994 | 151 |
+| Invoke with an environment-backed secret file | 1.17 ms | 16,480 | 197 |
+
+These are separate local process measurements. Bound handlers suppress
+log delivery. Budget separately for real interpreters, external I/O and
+lease operations.
+
+Six 500 ms pairs compared ordinary work with `8f2902d`, each process on
+its own core, swapping assignments each pair with `GOMAXPROCS=1`.
+Compilation increased from 7.42 to 8.51 ms (median paired change +14.63%).
+The expanded SDK is part of the compilation input. VM startup changed
+by −0.50%. For 1,000 parallel steps, SQLite execution and replay changed
+by −0.01% and +0.57%. Loopback runs changed by +0.24% with one agent and
+−0.67% with ten. All these timing ranges except compilation crossed zero.
+
+Larger placement options initially increased median scoped scheduling time
+by 5.73%. Validating in place and allocating small blocks of tickets brought
+the final paired change to +0.65%. Per 1,000 scoped grants, allocations
+fell from 2,327 to 1,452 while heap bytes rose from 376,810 to 408,818.
+The stripped native CLI grew from 31,858,951 to 32,096,519 bytes (+232 KiB)
+with `-trimpath -buildvcs=false`.
+
+The full Go race suite with PostgreSQL 16, vet, module checks, 131
+TypeScript tests, the packed SDK consumer and the dashboard build passed.
+The [offline self-build](RELEASE.md) reproduced the 31,969,440-byte
+static Linux amd64 CLI and 51,050-byte SDK tarball byte for byte. All
+nine provider cases, the live resource check and signing example passed
+with the exported CLI.
 
 ### Milestones 24–25: Forecast and failure checks
 
