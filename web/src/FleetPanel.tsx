@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Index, lazy, onCleanup, onMount, Show, Suspense } from "solid-js"
 import { Tabs } from "@ark-ui/solid/tabs"
 import { ChevronRight, Cpu, RefreshCw } from "lucide-solid"
 import { createAction, dateTime, request, size } from "./model"
@@ -7,13 +7,14 @@ import { Planner, RolloutProgress } from "./FleetPlan"
 import { FleetPager, pageSize } from "./FleetPager"
 import "./fleet.css"
 
+const Extensions = lazy(() => import("./Extensions"))
 const at = (us?: number) => us ? dateTime(us) : "—"
 const cores = (n: number) => (n || 0) / 1000
 const capacity = (n: number) => n ? size(n) : "∞"
 const health = (a: Agent) => a.connected === false ? "Disconnected" : a.healthy == null ? "Registered" : a.healthy ? "Healthy" : "Unhealthy"
 const needsClearance = (action: Action) => action === "release" || action === "exit"
 
-function Details(p: { agent: Agent; api: FleetAPI }) {
+function Details(p: { agent: Agent; api: FleetAPI; inspect: (handler: string) => void }) {
   const a = () => p.agent
   const holds = () => [a().manualDrain && "Manual drain", a().quarantined && "Quarantine", a().maintenance && "Maintenance"].filter(Boolean)
   const controls = (): Action[] => [
@@ -53,6 +54,18 @@ function Details(p: { agent: Agent; api: FleetAPI }) {
         <div><dt>Certificate expires</dt><dd>{at(a().certExpires)}</dd></div>
         <div><dt>Outstanding work</dt><dd>{a().pending} pending · {a().receipts} receipts</dd></div>
       </Show>
+      <Show when={a().extensions?.length}>
+        <div class="fleet-target">
+          <dt>Installed extensions</dt>
+          <Index each={a().extensions}>{bundle => <dd class="fleet-installed">
+            <strong>{bundle().name} · {bundle().version}</strong>
+            <code>{bundle().digest}</code>
+            <For each={bundle().handlers}>{name =>
+              <button aria-label={`Inspect handler ${name}`} onClick={() => p.inspect(name)}>{name}</button>
+            }</For>
+          </dd>}</Index>
+        </div>
+      </Show>
     </dl>
     <Show when={a().connected != null}>
       <h3>Connection and health history</h3>
@@ -65,7 +78,7 @@ function Details(p: { agent: Agent; api: FleetAPI }) {
 
 function Inventory(p: {
   api: FleetAPI; agents: Agent[]; pools: string[]; selected: Set<string>
-  select: (ids: Set<string>) => void; plan: () => void
+  select: (ids: Set<string>) => void; plan: () => void; inspect: (handler: string) => void
 }) {
   const [query, setQuery] = createSignal("")
   const [pool, setPool] = createSignal("")
@@ -168,7 +181,9 @@ function Inventory(p: {
                 <td class="fleet-resource">{size(a().used.disk)} / {capacity(a().capacity.disk)}</td>
                 <td class="fleet-tasks">{a().running}</td>
               </tr>
-              <Show when={open()}><tr><td class="fleet-expanded" colSpan={7}><Details api={p.api} agent={a()} /></td></tr></Show>
+              <Show when={open()}><tr><td class="fleet-expanded" colSpan={7}>
+                <Details api={p.api} agent={a()} inspect={p.inspect} />
+              </td></tr></Show>
             </>
           }}</Index>
         </tbody>
@@ -204,37 +219,55 @@ function Doctor() {
 }
 
 export default function FleetPanel(p: { registered: AgentState[] }) {
-  const [tab, setTab] = createSignal("inventory")
+  const [tab, setTab] = createSignal<{ value: string; handler?: string }>({ value: "inventory" })
   const [selected, select] = createSignal(new Set<string>())
-  const api = createFleet(() => tab() === "inventory")
+  const api = createFleet(() => tab().value === "inventory")
   const agents = createMemo<Agent[]>(() => api.view() ? api.view()!.agents || [] : p.registered)
   const pools = createMemo(() => [...new Set(agents().map(a => a.pool).filter(Boolean))].sort())
   const unhealthy = createMemo(() => agents().filter(a => a.healthy === false).length)
+  let extensionsTab!: HTMLButtonElement
+  function inspect(handler: string) {
+    setTab({ value: "extensions", handler })
+    extensionsTab.focus()
+  }
+  function refresh() {
+    if (tab().value === "extensions") setTab({ value: "extensions" })
+    void api.refresh()
+  }
   return <section class="fleet" aria-labelledby="agents-title">
     <h2 id="agents-title">
       <Cpu aria-hidden="true" /> Agents <small>{agents().length}</small>
       <Show when={unhealthy()}><small class="fleet-bad">{unhealthy()} unhealthy</small></Show>
       <button class="fleet-refresh" aria-label="Refresh fleet" title="Refresh fleet" disabled={api.change.busy()}
-        onClick={() => api.refresh()}><RefreshCw aria-hidden="true" /></button>
+        onClick={refresh}><RefreshCw aria-hidden="true" /></button>
     </h2>
     <Show when={api.error()}>{error => <div class="error" role="status">
       {api.view() ? "Fleet data may be stale." : "Fleet unavailable. Showing registered agents only."} {error()}
     </div>}</Show>
     <Show when={api.change.error()}><div class="error" role="alert">{api.change.error()}</div></Show>
     <RolloutProgress api={api} />
-    <Tabs.Root class="fleet-panel" value={tab()} lazyMount onValueChange={e => { setTab(e.value); api.poll() }}>
+    <Tabs.Root class="fleet-panel" value={tab().value} lazyMount onValueChange={e => { setTab({ value: e.value }); api.poll() }}>
       <Tabs.List aria-label="Fleet tools">
         <Tabs.Trigger value="inventory">Inventory</Tabs.Trigger>
         <Tabs.Trigger value="plan">Planner</Tabs.Trigger>
         <Tabs.Trigger value="doctor">Doctor</Tabs.Trigger>
+        <Tabs.Trigger value="extensions" ref={extensionsTab}>Extensions</Tabs.Trigger>
       </Tabs.List>
       <Tabs.Content value="inventory">
-        <Inventory agents={agents()} api={api} pools={pools()} selected={selected()} select={select} plan={() => setTab("plan")} />
+        <Inventory agents={agents()} api={api} pools={pools()} selected={selected()} select={select}
+          plan={() => setTab({ value: "plan" })} inspect={inspect} />
       </Tabs.Content>
       <Tabs.Content value="plan">
         <Planner api={api} pools={pools()} selected={selected()} clear={() => select(new Set())} />
       </Tabs.Content>
       <Tabs.Content value="doctor"><Doctor /></Tabs.Content>
+      <Tabs.Content value="extensions">
+        <Show when={tab().value === "extensions" && tab()} keyed>{snapshot =>
+          <Suspense fallback={<p role="status" class="fleet-pad">Loading extensions…</p>}>
+            <Extensions handler={snapshot.handler} />
+          </Suspense>
+        }</Show>
+      </Tabs.Content>
     </Tabs.Root>
   </section>
 }

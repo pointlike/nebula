@@ -1,7 +1,8 @@
 .fleet { font-size: 13px; overflow-wrap: anywhere }
 .fleet h2, .fleet-bar, .fleet-filters label, .fleet-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
 .fleet-panel, .fleet-rollout { border: 1px solid var(--edge); border-radius: 12px; background: var(--paper); overflow: clip }
-.fleet-panel [data-part="list"] { padding-inline: 16px; border-bottom: 1px solid var(--edge); gap: 24px }
+.fleet-panel [data-part="list"] { padding-inline: 16px; border-bottom: 1px solid var(--edge); gap: 24px; overflow-x: auto }
+.fleet-panel [data-part="trigger"][data-selected]::after { bottom: 0 }
 .fleet-panel [data-part="trigger"] { padding: 0; border: 0; border-radius: 0; height: 44px; background: transparent }
 .fleet p { color: var(--secondary); line-height: 1.5 }
 .fleet h3 { margin-top: 16px; font-size: 13px }
@@ -54,6 +55,8 @@
 .fleet-detail dt { color: var(--secondary); margin-bottom: 4px }
 .fleet-detail dd { line-height: 1.45 }
 .fleet-detail code { font-size: 12px }
+.fleet-installed + .fleet-installed { margin-top: 10px }
+.fleet-detail .fleet-installed button { color: var(--accent); height: auto; min-height: 30px; max-width: 100% }
 .fleet-detail > strong:first-child { display: block; margin-bottom: 12px }
 .fleet-rollout { border-color: var(--ring) }
 .fleet-rollout small { color: var(--accent); background: var(--tint) }
@@ -93,6 +96,6 @@
 }
 @container (max-width: 380px) {
   .fleet-detail dl { grid-template-columns: minmax(0,1fr) }
-  .fleet-panel [data-part="list"] { gap: 14px }
-  .fleet-panel [data-part="trigger"] { font-size: 13px }
+  .fleet-panel [data-part="list"] { gap: 8px; justify-content: space-between; padding-inline: 8px }
+  .fleet-panel [data-part="trigger"] { font-size: 12px }
 }

@@ -3,6 +3,15 @@ import { post } from "./catalog"
 import { createAction, request, type Resources } from "./model"
 import type { Metrics } from "./simulation"
 
+type Descriptor = { name: string; version: string; protocol: number; digest: string; handlers: string[] | null }
+type Provider = { agent: string; name: string; version: string; digest: string; state: string }
+export type ExtensionInfo = { handler: string; expected?: Descriptor | null; providers: Provider[] | null }
+export type ExtensionRequest = { handler: string; agents?: string[]; since?: string }
+export type ExtensionImpact = ExtensionInfo & {
+  since: string; removed: string[] | null; pipelines: string[] | null; stalled: string[] | null
+  baseline?: Metrics | null; projected?: Metrics | null; warnings?: string[] | null
+}
+
 export type AgentState = {
   id: string; pool: string; os: string; arch: string; labels?: string[]; handlers?: string[]
   container?: boolean; network?: boolean; containerOnly?: boolean; maxConcurrent: number
@@ -14,7 +23,7 @@ export type Agent = AgentState & {
   version?: string; protocol?: number; fingerprint?: string; connected?: boolean; healthy?: boolean
   lastSeen?: number; since?: number; certExpires?: number; problem?: string; state?: string
   quarantined?: boolean; manualDrain?: boolean; pending?: number; receipts?: number
-  blockers?: string[]; events?: { at: number; kind: string; reason?: string }[]
+  blockers?: string[]; events?: { at: number; kind: string; reason?: string }[]; extensions?: Descriptor[] | null
 }
 type Manifest = { version: string; minProtocol: number; maxProtocol: number; storage: number; history: number }
 export type PlanRequest = {
