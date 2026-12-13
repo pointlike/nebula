@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"nebula/internal/access"
+	"nebula/internal/cluster"
 	"nebula/internal/dashboard"
 	"nebula/internal/maintenance"
 	"nebula/internal/oidclogin"
@@ -42,11 +43,72 @@ func session(w http.ResponseWriter, r *http.Request, result access.Issued) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: result.Secret, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: age})
 }
 
-func (c *coordinator) loginRoutes() (http.Handler, error) {
+// The trusted-local transition and its grants are one policy revision.
+// Evaluate the mode against the same snapshot used for authorization.
+func (c *coordinator) requiresLogin(p *access.Policy) bool {
+	return c.tokenAuth || p.LocalAuth()
+}
+
+// Keep expensive password work separate from pipeline capacity.
+type passwordLimit chan struct{}
+
+func (p passwordLimit) acquire(w http.ResponseWriter) bool {
+	select {
+	case p <- struct{}{}:
+		return true
+	default:
+		http.Error(w, "login busy", http.StatusTooManyRequests)
+		return false
+	}
+}
+
+func (p passwordLimit) release() { <-p }
+
+func (c *coordinator) loginRoutes(admin string, passwords passwordLimit) (http.Handler, error) {
 	mux := http.NewServeMux()
 	s := c.ledger.Access
-	// Bound password verification independently of execution capacity.
-	verifying := make(chan struct{}, 2)
+	mux.HandleFunc("POST /auth/setup", func(w http.ResponseWriter, r *http.Request) {
+		conflict := func() {
+			http.Error(w, "Account setup is complete. Sign in to continue.", http.StatusConflict)
+		}
+		if !s.Policy().NeedsSetup() {
+			conflict()
+			return
+		}
+		var req struct{ Name, Password, Token string }
+		if decodeBody(w, r, 64<<10, &req) != nil {
+			http.Error(w, "invalid setup request", http.StatusBadRequest)
+			return
+		}
+		// The first browser to arrive must not be able to claim a
+		// token-protected coordinator, even when it runs on loopback.
+		if c.tokenAuth {
+			if !check(admin, req.Token) {
+				c.audit("anonymous", "setup", "bootstrap", "denied")
+				http.Error(w, "Invalid administrator token.", http.StatusForbidden)
+				return
+			}
+		} else if !cluster.Loopback(r.RemoteAddr) || !cluster.Loopback(r.Host) {
+			http.Error(w, "Local setup requires a loopback connection.", http.StatusForbidden)
+			return
+		}
+		if !passwords.acquire(w) {
+			return
+		}
+		defer passwords.release()
+		result, err := s.Setup(r.Context(), req.Name, req.Password, !c.tokenAuth)
+		if errors.Is(err, access.ErrDenied) {
+			conflict()
+			return
+		}
+		if err != nil {
+			catalogResponse(w, 200, nil, err)
+			return
+		}
+		c.refreshAccess()
+		session(w, r, result)
+		catalogResponse(w, http.StatusOK, true, nil)
+	})
 	mux.HandleFunc("POST /auth/login", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Name, Password string
@@ -56,13 +118,10 @@ func (c *coordinator) loginRoutes() (http.Handler, error) {
 			http.Error(w, "invalid login", 400)
 			return
 		}
-		select {
-		case verifying <- struct{}{}:
-			defer func() { <-verifying }()
-		default:
-			http.Error(w, "login busy", 429)
+		if !passwords.acquire(w) {
 			return
 		}
+		defer passwords.release()
 		result, err := s.Login(r.Context(), req.Name, req.Password, req.CLI)
 		if err != nil {
 			c.audit("anonymous", "login", "password", "denied")
@@ -91,13 +150,13 @@ func (c *coordinator) loginRoutes() (http.Handler, error) {
 		}
 		mux.Handle("/auth/oidc/", oidc)
 	}
-	return mux, nil
+	return http.NewCrossOriginProtection().Handler(mux), nil
 }
 
 func (c *coordinator) authenticate(r *http.Request, admin, runner, key string) (access.Principal, error) {
 	s := c.ledger.Access
-	if !c.managed {
-		return s.System(access.Admin), nil
+	if local := s.System(access.Admin); !c.requiresLogin(local.Policy) {
+		return local, nil
 	}
 	if r.Header.Get("Authorization") != "" {
 		_, pw, _ := r.BasicAuth()
@@ -138,7 +197,7 @@ func (c *coordinator) serveAs(w http.ResponseWriter, r *http.Request, u access.P
 		switch r.Pattern {
 		case "POST /api/fleet", "POST /api/fleet/rollout":
 			return // recorded with the actual operation and targets
-		case "POST /api/access", "POST /api/submit", "POST " + pipelinePath + "/run", "POST /api/control", "POST /api/signal", "POST /api/publish":
+		case "POST /auth/password", "POST /api/access", "POST /api/submit", "POST " + pipelinePath + "/run", "POST /api/control", "POST /api/signal", "POST /api/publish":
 			return // already recorded with the actual operation and target
 		}
 	}
@@ -177,12 +236,42 @@ func (c *coordinator) canRunAction(ctx context.Context, u access.Principal, id, 
 	return err == nil && r.Scope != "" && u.Can(action, r.Scope)
 }
 
-func (c *coordinator) accessRoutes(mux *http.ServeMux, admin bool) {
+func (c *coordinator) accessRoutes(mux *http.ServeMux, admin bool, passwords passwordLimit) {
 	s := c.ledger.Access
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		u := principal(r)
 		teams, grants := u.Effective(u.Name)
-		catalogResponse(w, 200, map[string]any{"name": u.Name, "admin": u.Admin(), "teams": teams, "grants": grants, "session": u.Token.Session, "managed": c.managed}, nil)
+		me := map[string]any{
+			"name": u.Name, "admin": u.Admin(), "teams": teams, "grants": grants,
+			"session": u.Token.Session, "expires": u.Token.Expires,
+			"managed": c.requiresLogin(u.Policy), "hasPassword": u.HasPassword(u.Name),
+			"oidc": c.cfg.OIDC != nil, "tokenAuth": c.tokenAuth,
+		}
+		if u.Token.Session {
+			me["sessionID"] = u.Token.ID
+		}
+		catalogResponse(w, 200, me, nil)
+	})
+	mux.HandleFunc("POST /auth/password", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Current, Password string }
+		if decodeBody(w, r, 64<<10, &req) != nil || req.Password == "" {
+			http.Error(w, "Expected the current and new password.", http.StatusBadRequest)
+			return
+		}
+		if !passwords.acquire(w) {
+			return
+		}
+		defer passwords.release()
+		if err := s.ChangePassword(r.Context(), principal(r), req.Current, req.Password); err != nil {
+			if errors.Is(err, access.ErrDenied) {
+				http.Error(w, "Check your current password and session.", http.StatusForbidden)
+				return
+			}
+			catalogResponse(w, 200, nil, err)
+			return
+		}
+		session(w, r, access.Issued{})
+		catalogResponse(w, 200, true, nil)
 	})
 	mux.HandleFunc("POST /auth/logout", func(w http.ResponseWriter, r *http.Request) {
 		u := principal(r)
@@ -199,13 +288,19 @@ func (c *coordinator) accessRoutes(mux *http.ServeMux, admin bool) {
 	})
 	mux.HandleFunc("POST /api/access", func(w http.ResponseWriter, r *http.Request) {
 		var req access.Change
-		if !c.managed {
-			http.Error(w, "set NEBULA_TOKEN to enable access management", 403)
+		if !c.requiresLogin(principal(r).Policy) {
+			http.Error(w, "enable sign-in to manage access", 403)
 			return
 		}
 		if err := decodeBody(w, r, 64<<10, &req); err != nil {
 			http.Error(w, "invalid access request", 400)
 			return
+		}
+		if admin && (req.Op == "create" || req.Op == "password") && req.Password != "" {
+			if !passwords.acquire(w) {
+				return
+			}
+			defer passwords.release()
 		}
 		result, err := s.Apply(r.Context(), principal(r), req)
 		if err == nil && req.Op != "issue" && req.Op != "revoke-token" && req.Op != "password" {
@@ -252,7 +347,7 @@ func (c *coordinator) effective(w http.ResponseWriter, r *http.Request) {
 	}
 	revision, state, err := c.ledger.Catalog.Current(r.Context(), project, pipeline)
 	if err != nil {
-		catalogResponse(w, 0, nil, err)
+		catalogResponse(w, 200, nil, err)
 		return
 	}
 	who := u.ForLaunch(name, scope, revision)

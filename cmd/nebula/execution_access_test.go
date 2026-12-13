@@ -54,7 +54,7 @@ func TestDelegatedBindingAccessFence(t *testing.T) {
 		}
 	}
 	s := scheduler.New(scheduler.Config{})
-	c := coordinator{managed: true, ledger: ledger, scheduler: s, cfg: serverConfig{LocalPool: "general"}}
+	c := coordinator{tokenAuth: true, ledger: ledger, scheduler: s, cfg: serverConfig{LocalPool: "general"}}
 	who := ledger.Access.Policy().ForLaunch(access.Admin, "app/build", refs["build"])
 	caps := []binding.Capability{
 		{Name: "publish", Digest: strings.Repeat("a", 64)},

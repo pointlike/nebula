@@ -72,7 +72,7 @@ func (c *coordinator) allowed(p *access.Policy, r access.Run, id string) bool {
 	if pool == "" {
 		return false
 	}
-	if !c.managed && r.RunAs == access.Automation {
+	if !c.requiresLogin(p) && r.RunAs == access.Automation {
 		return p.Allowed(access.Admin, r.Scope, id, pool)
 	}
 	// Shared enrollment authenticates a pool, never an individual machine.
@@ -87,7 +87,7 @@ func (c *coordinator) agentScope(p *access.Policy, r access.Run) *scheduler.Scop
 		return &scheduler.Scope{}
 	}
 	project, _, _ := strings.Cut(r.Scope, "/")
-	if (p.Admin(r.RunAs) || !c.managed && r.RunAs == access.Automation) &&
+	if (p.Admin(r.RunAs) || !c.requiresLogin(p) && r.RunAs == access.Automation) &&
 		p.Binding(project).Scope == "" && p.Binding(r.Scope).Scope == "" {
 		return nil
 	}
@@ -118,9 +118,9 @@ func (c *coordinator) refreshAccess() {
 // pipeline's runs. Check all affected runs before changing the queue.
 // The caller holds c.mu; release the policy fence before waiting for a slot.
 func (c *coordinator) supersede(who access.Run, queue []*running, active bool) error {
-	if c.managed {
-		p, release := c.ledger.Access.Fence()
-		defer release()
+	p, release := c.ledger.Access.Fence()
+	defer release()
+	if c.requiresLogin(p) {
 		if !p.Executable(who) {
 			return access.ErrDenied
 		}

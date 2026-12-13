@@ -268,7 +268,7 @@ func TestGroupSupersessionChecksAllVictims(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ledger.Close()
-	c := coordinator{managed: true, ledger: ledger}
+	c := coordinator{tokenAuth: true, ledger: ledger}
 	const caller = "service:ci"
 	edit := func(change access.Change) {
 		t.Helper()

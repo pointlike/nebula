@@ -168,11 +168,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	}
 	defer ledger.Close()
 	if admin == "" {
-		state, err := ledger.Access.State(parent)
-		if err != nil {
-			return err
-		}
-		if cfg.OIDC != nil || len(state.Accounts) != 0 || len(state.Teams) != 0 || len(state.Grants) != 0 || len(state.Boundaries) != 0 {
+		p := ledger.Access.Policy()
+		if cfg.OIDC != nil || !p.LocalAuth() && (!p.NeedsSetup() || len(p.Teams)+len(p.Grants)+len(p.Boundaries) != 0) {
 			return errors.New("managed coordinator requires NEBULA_TOKEN")
 		}
 	}
@@ -204,7 +201,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	}
 	profile.Definition = domain + profile.Definition
 	profile.ResumeKey = domain + profile.ResumeKey
-	c := &coordinator{managed: admin != "", ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout, artifacts: host.artifacts, term: options.term, objects: host.objects,
+	c := &coordinator{tokenAuth: admin != "", ctx: ctx, store: store, ledger: ledger, profile: profile, scheduler: sch, hub: hub, cfg: cfg, logs: logs, timeout: timeout, artifacts: host.artifacts, term: options.term, objects: host.objects,
 		live: map[string]*running{}, groups: map[string][]*running{}, wake: make(chan struct{}, 1)}
 	c.bindings = host.extensions.catalog
 	if options.tls != nil && options.tls.Certificates[0].Leaf != nil {
@@ -272,13 +269,14 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	c.sourceRoutes(mux, hooks)
 	// Instance-wide endpoints opt in to the scoped API, never the reverse.
 	restricted := catalog.routes(displayDB, false, api)
-	login, err := c.loginRoutes()
+	passwords := make(passwordLimit, 2)
+	login, err := c.loginRoutes(admin, passwords)
 	if err != nil {
 		return err
 	}
 	assets := dashboard.Assets()
-	c.accessRoutes(mux, true)
-	c.accessRoutes(restricted, false)
+	c.accessRoutes(mux, true, passwords)
+	c.accessRoutes(restricted, false, passwords)
 	mux.HandleFunc("GET /api/cluster", c.snapshot)
 	mux.HandleFunc("GET /api/doctor", c.doctor)
 	mux.HandleFunc("GET /api/extensions", c.listExtensions)
@@ -363,13 +361,13 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 			assets.ServeHTTP(w, r)
 			return
 		}
-		if c.managed && (r.URL.Path == "/auth/login" || strings.HasPrefix(r.URL.Path, "/auth/oidc/")) {
+		if r.URL.Path == "/auth/setup" || r.URL.Path == "/auth/login" || strings.HasPrefix(r.URL.Path, "/auth/oidc/") {
 			login.ServeHTTP(w, r)
 			return
 		}
 		u, err := c.authenticate(r, admin, runner, key)
 		if err != nil {
-			catalogResponse(w, 401, map[string]bool{"oidc": cfg.OIDC != nil}, nil)
+			catalogResponse(w, 401, map[string]bool{"oidc": cfg.OIDC != nil, "setup": ledger.Access.Policy().NeedsSetup()}, nil)
 			return
 		}
 		target := restricted

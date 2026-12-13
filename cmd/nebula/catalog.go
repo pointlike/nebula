@@ -142,7 +142,7 @@ func catalogResponse(w http.ResponseWriter, status int, data any, err error) {
 			http.Error(w, "pipeline, revision, run or trigger not found", http.StatusNotFound)
 		case errors.Is(err, access.ErrDenied), errors.Is(err, catalog.ErrForbidden), errors.Is(err, trigger.ErrOwner):
 			http.Error(w, err.Error(), http.StatusForbidden)
-		case errors.Is(err, trigger.ErrConflict), errors.Is(err, catalog.ErrConflict), errors.Is(err, catalog.ErrDisabled), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrIndeterminate):
+		case errors.Is(err, access.ErrLastAdmin), errors.Is(err, trigger.ErrConflict), errors.Is(err, catalog.ErrConflict), errors.Is(err, catalog.ErrDisabled), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrIndeterminate):
 			http.Error(w, err.Error(), http.StatusConflict)
 		default:
 			http.Error(w, err.Error(), http.StatusBadRequest)

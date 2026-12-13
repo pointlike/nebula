@@ -28,7 +28,7 @@ import (
 type coordinator struct {
 	bindings    bindingCatalog
 	certExpires int64
-	managed     bool
+	tokenAuth   bool
 	artifacts   string
 	objects     *artifact.Store
 	term        *leaderTerm
