@@ -55,7 +55,7 @@ async function until(description, check) {
   assert.fail(`Timed out: ${description}`)
 }
 
-test("start a private fleet, sign in, release a canary and clear media pressure", async t => {
+async function startFleet(t, ...flags) {
   // Keep the relative path to the Go module, but never touch someone's live fleet.
   const cwd = await mkdtemp(join(import.meta.dirname, "../.playground-test-"))
   let child, closed
@@ -69,7 +69,7 @@ test("start a private fleet, sign in, release a canary and clear media pressure"
     recursive: true, filter: path => path !== join(import.meta.dirname, ".state"),
   })
   const cmd = (script, ...args) => promisify(execFile)(`./${script}.sh`, args, { cwd, timeout: 60000 })
-  child = spawn("./start.sh", ["--port", "0", "--profile", "quick", "--duration", "2m"], {
+  child = spawn("./start.sh", ["--port", "0", "--profile", "quick", "--duration", "2m", ...flags], {
     cwd, stdio: ["ignore", "pipe", "inherit"],
   })
   closed = once(child, "close")
@@ -79,13 +79,44 @@ test("start a private fleet, sign in, release a canary and clear media pressure"
     if (line.includes("Automatic stop after")) break
   }
   assert.ok(url, "launcher exited before reporting its origin")
-  await assert.rejects(cmd("start", "--port", "0"), /already running/)
   const { passwords } = JSON.parse(await readFile(join(state, "accounts.json"), "utf8"))
   async function login(name) {
     const { secret } = await client(state, url, "").api("/auth/login", { name, password: passwords[name], cli: true })
     return client(state, url, secret).api
   }
-  const api = await login("admin")
+  return { api: await login("admin"), login, cmd, closed, state }
+}
+
+test("quiet mode runs only what I launch and preserves independent trigger holds", async t => {
+  const { api, cmd } = await startFleet(t, "--quiet")
+  const triggers = () => api("/api/triggers")
+  const runs = async () => (await api("/api/runs")).runs
+  assert.equal((await api("/api/pipelines")).pipelines.length, 16)
+  assert.deepEqual((await triggers()).filter(t => !t.paused).map(t => t.name), ["lagAlert"])
+  assert.deepEqual(await runs(), [])
+  const { stdout } = await cmd("scenario", "run", "storefront/build")
+  const id = stdout.trim().split("#").at(-1)
+  await until("one manual build", async () => (await runs()).find(r => r.id === id)?.status === "passed")
+  assert.deepEqual((await runs()).map(r => r.pipeline), ["build"])
+
+  // An operator can independently resume and pause a rule during quiet mode.
+  const edit = async action => {
+    const { id, version } = (await triggers()).find(t => t.name === "health")
+    await api(`/api/triggers/${id}/${action}`, { version })
+  }
+  await edit("resume")
+  await edit("pause")
+  await cmd("scenario", "quiet")
+  await cmd("scenario", "resume")
+  assert.deepEqual((await triggers()).filter(t => t.paused).map(t => t.name), ["health"])
+  await cmd("scenario", "quiet")
+  await cmd("scenario", "resume")
+  assert.deepEqual((await triggers()).filter(t => t.paused).map(t => t.name), ["health"])
+})
+
+test("start a private fleet, sign in, release a canary and clear media pressure", async t => {
+  const { api, login, cmd, closed, state } = await startFleet(t)
+  await assert.rejects(cmd("start", "--port", "0"), /already running/)
   const review = await login("eve")
   assert.equal((await api("/api/pipelines")).pipelines.length, 16)
   assert.equal((await api("/api/agents")).filter(a => a.online).length, 4)

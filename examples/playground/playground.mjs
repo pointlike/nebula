@@ -4,20 +4,23 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { profiles } from "./profiles.mjs"
 import { control, start, state } from "./runtime.mjs"
-import { client, populate, prepare } from "./setup.mjs"
+import { client, populate, prepare, setQuiet } from "./setup.mjs"
 
 const usage = `Nebula Playground
-  ./start.sh [--profile standard|quick|busy|chaos] [--port 7331] [--duration 30m] [--seed 42]
+  ./start.sh [--quiet] [--profile standard|quick|busy|chaos] [--port 7331] [--duration 30m] [--seed 42]
   ./stop.sh                         Stop and keep local history
   ./reset.sh                        Stop and remove this playground's state
   ./agent.sh start|stop|kill|drain|resume NAME
   ./scale.sh POOL COUNT
+  ./scenario.sh quiet|resume         Pause or restore automatic runs
+  ./scenario.sh run PROJECT/PIPELINE [INPUT_JSON]
   ./scenario.sh hotfix|burst|large|broken-ci|alert|retry|failure|timeout|deploy|rollback
   ./scenario.sh approve|reject RUN [VERSION]
   ./scenario.sh simulate|history [capacity|frequency|remove|outage]`
 
 function options(args) {
   const { values } = parseArgs({ args, options: {
+    quiet: { type: "boolean", default: false },
     profile: { type: "string", default: "standard" }, seed: { type: "string", default: "42" },
     duration: { type: "string", default: "30m" }, port: { type: "string", default: "7331" },
   } })
@@ -31,13 +34,24 @@ function options(args) {
   const match = /^(\d+)([smh])$/.exec(values.duration)
   const duration = match && Number(match[1]) * { s: 1, m: 60, h: 3600 }[match[2]]
   if (!duration || duration > 7200) throw Error("Expected --duration between 1s and 2h, e.g. 10m")
-  return { profile, seed: number("seed", 2147483647), port: number("port", 65535), duration }
+  return { profile, quiet: values.quiet, seed: number("seed", 2147483647), port: number("port", 65535), duration }
+}
+
+function manualHint(url) {
+  console.log(`Quiet mode · Start one run: ${url}/#@pipelines/storefront/checks/run`)
+  console.log("Use ./scenario.sh resume to restore automatic runs.")
 }
 
 async function scenario([action, ...args]) {
   const url = await control("url", [])
   const { token, events } = JSON.parse(await readFile(join(state, "session.json"), "utf8"))
   const { api, cli, launch } = client(state, url, token)
+  if (action === "run") {
+    const [pipeline, input] = args
+    if (!pipeline || !/^[\w-]+\/[\w-]+$/.test(pipeline) || args.length > 2) throw Error(usage)
+    await launch(pipeline, input === undefined ? undefined : JSON.parse(input))
+    return
+  }
   if (action === "approve" || action === "reject") {
     const [target, version = "v1"] = args
     const run = target?.split("#").at(-1)
@@ -67,6 +81,13 @@ async function scenario([action, ...args]) {
   }
   if (args.length) throw Error(usage)
   switch (action) {
+    case "quiet":
+      console.log(`Paused ${await setQuiet(state, api, true)} triggers. Existing work can finish.`)
+      manualHint(url)
+      break
+    case "resume":
+      console.log(`Resumed ${await setQuiet(state, api, false)} triggers.`)
+      break
     case "hotfix":
       await launch("storefront/checks", { revision: "hotfix" }, { priority: "critical" })
       break
@@ -106,6 +127,7 @@ async function main([command, ...args]) {
     console.log(`\nNebula Playground · ${opts.profile} · ${setup.agents.filter(a => a.enabled).length} agents\n${url}/\n`)
     console.log("Initial logins (private to this playground):")
     for (const [user, password] of Object.entries(setup.accounts.passwords)) console.log(`  ${user.padEnd(10)} ${password}`)
+    if (opts.quiet) manualHint(url)
     console.log(`\nPress Ctrl+C or run ./stop.sh to stop. Automatic stop after ${opts.duration}s.`)
   })
 }

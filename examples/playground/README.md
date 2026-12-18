@@ -28,6 +28,33 @@ Once Go modules are cached it can run offline. No npm install, containers
 or external accounts are needed. The example grants **host execution**:
 use a trusted checkout. All shop data and credentials are disposable.
 
+## Follow one run at a time
+
+Start with `./start.sh --quiet` for an empty first session. If the
+Playground is already running, use `./scenario.sh quiet` in a second
+terminal. It pauses the example's timers and completion triggers. Queued
+and running work can finish. You keep your accounts and run history.
+
+Open **Pipelines → storefront → checks → Run pipeline**. Keep the
+defaults and click **Run pipeline**. Watch the package and catalog
+checks run in parallel, then follow the four pricing tests into the
+report. On the standard profile this takes about 20 seconds.
+
+You can also launch a single pipeline and open its printed run link:
+
+```sh
+./scenario.sh run storefront/checks
+./scenario.sh run analytics/transform '{"partitions":4}'
+./scenario.sh run storefront/deploy   # waits for your approval
+```
+
+In quiet mode, `storefront/build` finishes without starting `staging`,
+and `media/transcode` finishes without starting `publish`. The explicit
+`./scenario.sh alert` event still works. Pauses survive a restart.
+Use **Triggers** to resume individual rules, or `./scenario.sh resume`
+to restore the rules quiet mode paused. It respects separate dashboard
+edits. The tour below assumes automatic runs are enabled.
+
 ## Twenty-minute tour
 
 ### 0–3 minutes · Find the bottleneck

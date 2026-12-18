@@ -98,6 +98,11 @@ Watch **Queues → media**: a three-minute command arrives every two minutes.
 Run `./examples/playground/scale.sh media 2` in a second terminal to
 clear the backlog. For an 18-second version, start with `--profile quick`.
 
+To follow one run at a time, start with `--quiet` or switch a running
+Playground with `./examples/playground/scenario.sh quiet`. In **Pipelines**,
+choose **Run** on `storefront/checks`. To turn automatic runs back on,
+use `./examples/playground/scenario.sh resume`.
+
 Ctrl+C stops the fleet. `./examples/playground/reset.sh` deletes its private
 state. The [guided tour](examples/playground/README.md) covers approvals,
 worker loss, reports, permissions and simulations using your run history.

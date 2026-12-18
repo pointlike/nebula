@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { access, copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
+import { access, copyFile, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
@@ -12,6 +12,43 @@ const secret = () => randomBytes(24).toString("base64url")
 const save = (path, data) => writeFile(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 })
 const projects = ["storefront", "analytics", "operations", "media"]
 const users = ["admin", "alice", "bob", "carol", "dave", "eve"]
+
+async function load(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"))
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error
+  }
+}
+
+// Keep explicit events (scenario.sh alert) available. Pause both timers and
+// completion rules so a manual build or transcode starts just one run.
+export async function setQuiet(state, api, quiet) {
+  const file = join(state, "quiet.json")
+  const paused = await load(file) ?? {}
+  const action = quiet ? "pause" : "resume"
+  const triggers = (await api("/api/triggers")).filter(t =>
+    t.owner === "code" && projects.includes(t.project) && ["interval", "completion"].includes(t.kind))
+  let changed = 0
+  try {
+    for (const trigger of triggers) {
+      const { id, version } = trigger
+      // Only reverse our own pauses. Dashboard edits advance the version.
+      if (quiet ? trigger.paused : !trigger.paused || paused[id] !== version) continue
+      await api(`/api/triggers/${id}/${action}`, { version })
+      if (quiet) paused[id] = version + 1
+      changed++
+    }
+  } finally {
+    if (quiet && changed) {
+      const tmp = `${file}.${process.pid}`
+      await save(tmp, paused)
+      await rename(tmp, file)
+    }
+  }
+  if (!quiet) await rm(file, { force: true })
+  return changed
+}
 
 // Each project must be self-contained. Copy shared TypeScript *inside* the
 // publication root instead of widening import or filesystem permissions.
@@ -27,12 +64,10 @@ async function stage(state, profile) {
   }
 }
 
-export async function prepare(state, { profile, seed }) {
+export async function prepare(state, { profile, seed, quiet }) {
   const { speed, rate } = profiles[profile]
-  const saved = await readFile(join(state, "accounts.json"), "utf8").catch(error => {
-    if (error.code !== "ENOENT") throw error
-  })
-  const accounts = saved ? JSON.parse(saved) : {
+  const saved = await load(join(state, "accounts.json"))
+  const accounts = saved ?? {
     profile, seed,
     passwords: Object.fromEntries(users.map(name => [name, randomBytes(9).toString("base64url")])),
   }
@@ -62,7 +97,7 @@ export async function prepare(state, { profile, seed }) {
   const installed = await access(join(state, "installed")).then(() => true, () => false)
   if (!installed) await stage(state, { name: profile, speed, rate, seed })
   // Publish through the CLI only after granting automation its worker pools.
-  return { bin, agents, config, env, source: join(here, "source"), installed, accounts }
+  return { bin, agents, config, env, source: join(here, "source"), installed, accounts, quiet }
 }
 
 export function client(state, url, token) {
@@ -140,6 +175,7 @@ const identities = {
 
 export async function populate(state, url, setup) {
   const { api, cli, launch } = client(state, url, setup.env.NEBULA_TOKEN)
+  if (setup.installed && setup.quiet) await setQuiet(state, api, true)
   const deadline = Date.now() + 15000
   for (;;) {
     const online = new Set((await api("/api/agents")).filter(a => a.online).map(a => a.id))
@@ -153,6 +189,7 @@ export async function populate(state, url, setup) {
   await provision(api, setup.accounts.passwords)
   for (const project of projects) {
     const { revisions } = JSON.parse(await cli("publish", join(state, "projects", project)))
+    if (setup.quiet) await setQuiet(state, api, true)
     for (const [pipeline, revision] of Object.entries(revisions)) {
       const scope = `${project}/${pipeline}`
       if (identities[scope]) await api("/api/access", {
@@ -160,10 +197,12 @@ export async function populate(state, url, setup) {
       })
     }
   }
-  console.log("Starting the first runs:")
-  for (const pipeline of ["media/transcode", "storefront/checks", "operations/health", "analytics/transform",
-    "media/thumbnails", "storefront/build", "analytics/reports", "storefront/deploy"]) {
-    await launch(pipeline)
+  if (!setup.quiet) {
+    console.log("Starting the first runs:")
+    for (const pipeline of ["media/transcode", "storefront/checks", "operations/health", "analytics/transform",
+      "media/thumbnails", "storefront/build", "analytics/reports", "storefront/deploy"]) {
+      await launch(pipeline)
+    }
   }
   await writeFile(join(state, "installed"), "ok\n")
 }

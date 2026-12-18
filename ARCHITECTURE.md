@@ -2556,7 +2556,10 @@ in separate coordinator and agent processes. Node owns process lifetime
 and provisioning. A private Unix socket doubles as the launcher lock.
 The launcher binds only to loopback, uses per-worker credentials and
 issues grants before publishing the four self-contained TypeScript
-projects. It launches eight runs through the public API on first install.
+projects. By default it launches eight runs through the public API on
+first install. `--quiet` skips these launches and pauses the demo's
+timers and completion triggers through the same controls as the dashboard.
+Resuming checks the saved trigger versions to preserve operator changes.
 Timers, completion triggers, typed events and manual launches then build
 real history. The portable simulation input stays outside that history.
 
