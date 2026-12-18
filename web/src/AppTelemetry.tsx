@@ -80,7 +80,7 @@ export function StructuredLogs(p: { entries: Observation[] }) {
   })
   function clear() { search(""); setLevel(""); setField("") }
   return <Show when={entries.length} fallback={<p class="missing">No structured logs recorded for this run.</p>}>
-    <div class="section-tools log-tools" role="group" aria-label="Filter structured logs">
+    <div class="section-tools structured-tools" role="group" aria-label="Filter structured logs">
       <label class="search"><Search /><input type="search" aria-label="Search structured logs" placeholder="Search messages and fields…"
         value={query()} onInput={e => search(e.currentTarget.value)} /></label>
       <select aria-label="Log level" value={level()} onChange={e => setLevel(e.currentTarget.value)}>

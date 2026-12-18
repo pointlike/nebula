@@ -54,6 +54,11 @@ export function RunBadge(p: { run: RunState }) {
   </span>
 }
 
+export function activityTarget(run: RunState, pages: Destination[]) {
+  const name = reasons.get(run.reason || "")?.[1] ?? (run.queued ? "Queues" : undefined)
+  return name && pages.find(page => page.name === name)
+}
+
 export function RunActivity(p: { run: RunState; pages: Destination[]; signals?: number; now: number }) {
   // A signal can be satisfied while admission is still blocked. Its old
   // deadline and signal count then describe the previous turn.
@@ -67,10 +72,7 @@ export function RunActivity(p: { run: RunState; pages: Destination[]; signals?: 
   const signal = () => p.run.reason === "signal"
   const pending = () => p.signals && p.signals > 1 ? `Waiting for ${p.signals} signals` : "Waiting for signal"
   const note = createMemo(() => signal() ? pending() : activity(p.run))
-  const target = createMemo(() => {
-    const name = reasons.get(p.run.reason || "")?.[1] ?? (p.run.queued ? "Queues" : undefined)
-    return name && p.pages.find(page => page.name === name)
-  })
+  const target = createMemo(() => runPhase(p.run) !== "queued" && activityTarget(p.run, p.pages))
   return <>
     <Show when={note() || since() || target()}>
       <span class="run-activity" role="status">

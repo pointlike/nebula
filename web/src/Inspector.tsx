@@ -1,14 +1,14 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { Clock3, Download, GitFork } from "@lucide/solid"
+import { ArrowRight, ChevronDown, ChevronUp, Clock3, Download, GitFork, X } from "@lucide/solid"
 import { Tabs } from "./Tabs"
 import { post } from "./catalog"
 import {
-  CopyButton, createAction, dateTime, deadline, Detail, duration, elapsed, label, Log, Resources, runHref, scheduleKind, Selection, size, Status,
+  CopyButton, createAction, dateTime, deadline, Detail, duration, elapsed, label, Resources, runHref, scheduleKind, Selection, size, Status,
   Step, stepStatus, stepType, time, UsageDetails, UsageDisclosure, Values,
 } from "./model"
 import { artifacts, Artifacts, RunArtifacts } from "./Artifacts"
-import { Logs, stepName } from "./Logs"
-import { createInspectorLayout, inspectStep } from "./InspectorLayout"
+import { LogViewer, type Logs } from "../logs/LogViewer"
+import { inspectStep } from "./InspectorLayout"
 import "./inspector.css"
 
 function Payload(p: { value: unknown; digest?: string; filename: string; fallback: string }) {
@@ -149,12 +149,17 @@ function SendSignal(p: { run: string; node: Step }) {
   </div>
 }
 
+export function stepName(nodes: Step[], id: number) {
+  return nodes[id - (nodes[0]?.id ?? 1)]?.name ?? `#${id}`
+}
+
 type InspectorProps = Selection & {
-  node: Step; values?: Values; logs?: Log[]; canReadPreviews: boolean; signalRun?: string; close: () => void
+  node: Step; values?: Values; logs?: Logs; canReadPreviews: boolean; signalRun?: string; close: () => void
+  tab: string; change: (tab: string) => void; previous?: number; next?: number
   runID: string; canReadArtifacts: boolean; run: Selection["run"] & Pick<Detail, "canReadArtifacts" | "values" | "totals">
 }
 
-function Facts(p: Selection & { node: Step; compact?: boolean }) {
+function Facts(p: Selection & { node: Step }) {
   const wait = () => p.node.kind === "child" || p.node.kind === "signal"
   const queueTime = () => {
     if (p.node.startedAt) return duration(p.node.queueUs ?? 0)
@@ -166,7 +171,7 @@ function Facts(p: Selection & { node: Step; compact?: boolean }) {
   const dependencies = createMemo(() => [...new Set([...(p.node.data || []), ...(p.node.control || [])])])
   return <dl class="step-facts">
     <Show when={p.node.agent}><div><dt>Agent</dt><dd>{p.node.agent}</dd></div></Show>
-    <div><dt>Started</dt><dd>{p.node.startedAt ? (p.compact ? time : dateTime)(p.node.startedAt) : "—"}</dd></div>
+    <div><dt>Started</dt><dd title={p.node.startedAt ? dateTime(p.node.startedAt) : undefined}>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
     <Show when={p.node.kind === "step"}>
       <div><dt>Queue time</dt><dd>{queueTime()}</dd></div>
     </Show>
@@ -179,7 +184,7 @@ function Facts(p: Selection & { node: Step; compact?: boolean }) {
     <Show when={p.node.failure?.exitCode != null}>
       <div><dt>Exit code</dt><dd>{p.node.failure?.exitCode}</dd></div>
     </Show>
-    <Show when={!p.compact && !wait()}>
+    <Show when={!wait()}>
       <div><dt>Handler</dt><dd>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</dd></div>
       <Show when={p.node.kind === "step"}>
         <div><dt>Attempts</dt><dd>{p.node.attempts || 0}</dd></div>
@@ -197,7 +202,6 @@ function Facts(p: Selection & { node: Step; compact?: boolean }) {
         <Show when={p.node.cache?.key}>{key => <CopyButton what="cache key" value={key()} />}</Show>
       </dd></div>
     </Show>
-    <Show when={!p.compact}><div><dt>Invocation</dt><dd>#{p.node.id}</dd></div></Show>
   </dl>
 }
 
@@ -239,20 +243,18 @@ function StepMessage(p: { node: Step; status: string; command?: string; canReadP
       </div>
     </Show>
     <Show when={p.command}>{argv =>
-      <div class="step-command"><code>{argv()}</code><CopyButton what="command" value={argv()} /></div>
+      <details class="step-command">
+        <summary>Command</summary>
+        <div><code>{argv()}</code><CopyButton what="command" value={argv()} /></div>
+      </details>
     }</Show>
   </>
 }
 
 export function Inspector(p: InspectorProps) {
-  const layout = createInspectorLayout(p.close)
   const status = () => stepStatus(p.node, p.run)
   const uncertain = () => status() === "unknown" || p.node.failure?.kind === "indeterminate"
   const wait = () => p.node.kind === "child" || p.node.kind === "signal"
-  const logs = createMemo(() => {
-    const id = p.node.id
-    return p.logs?.filter(log => log.id === id) || []
-  })
   const issue = () => p.run.totals?.issue || p.nodes.find(n => n.status === "failed")?.id
   const values = () => p.canReadPreviews ? p.values : undefined
   const command = createMemo(() => {
@@ -264,47 +266,36 @@ export function Inspector(p: InspectorProps) {
   // inspection can show recorded trees, but has no export endpoint.
   const exports = () => p.canReadArtifacts && p.run.canReadArtifacts
   const previews = createMemo(() => p.canReadArtifacts && p.canReadPreviews ? artifacts([p.node], p.run) : [])
-  const hasLogs = () => !!p.logs && (!wait() || !!logs().length)
+  const hasLogs = () => !!p.logs && (!wait() || !!p.logs.lines().some(l => l.id === p.node.id))
   const tabs = createMemo(() => [
-    ...(hasLogs() ? ["Logs"] : []), "Details", ...(p.node.history?.length ? ["Attempts"] : []),
+    "Overview", ...(hasLogs() ? ["Logs"] : []),
     ...(p.canReadPreviews && (!wait() || values()) ? ["Input", "Output"] : []),
     ...(exports() || previews().length ? ["Artifacts"] : []),
   ])
-  const [chosen, setChosen] = createSignal("")
-  const tab = () => tabs().includes(chosen()) ? chosen()
-    : logs().length && !uncertain() && !wait() && status() !== "waiting" && status() !== "blocked" ? "Logs" : "Details"
+  const tab = () => tabs().includes(p.tab) ? p.tab : "Overview"
   const filename = () => `${p.runID}-step-${p.node.id}`
-  return <section ref={layout.ref} id={layout.id} class={`inspector ${layout.mode()}`} aria-label="Step inspector"
-    tabindex={-1} style={{ "--inspector-height": `${layout.height()}px` }}>
-    {layout.splitter}
-    <Tabs.Root class="inspector-body" value={tab()} onValueChange={e => setChosen(e.value)}>
-      <div class="inspector-head">
-        <div class="step-title">
-          <strong aria-live="polite" title={`#${p.node.id} · ${p.node.name}`}>{p.node.name}</strong>
-          <Status value={status()} badge />
-          <span class="elapsed">{elapsed(p.node, p.node.endedAt || p.now, wait() ? p.run.endedAt : undefined)}</span>
-        </div>
-        <Tabs.List aria-label="Step information">
-          <For each={tabs()}>{name => <Tabs.Trigger value={name}>
-            {name}<Show when={name === "Logs" && logs().length}><small>{logs().length}</small></Show>
-          </Tabs.Trigger>}</For>
-        </Tabs.List>
-        {layout.actions}
+  return <section class="inspector" aria-label="Step inspector" tabindex={-1}>
+    <Tabs.Root class="inspector-body" value={tab()} onValueChange={e => p.change(e.value)}>
+      <div class="inspect-top">
+        <span>Invocation #{p.node.id} of {p.run.totals?.count}</span>
+        <CopyButton what="step link" value={new URL(runHref(p.runID, p.node.id), location.href).href} />
+        <button class="icon" title="Previous step" disabled={!p.previous} onClick={() => p.select(p.previous!)}><ChevronUp /></button>
+        <button class="icon" title="Next step" disabled={!p.next} onClick={() => p.select(p.next!)}><ChevronDown /></button>
+        <button class="icon" title="Close inspector" onClick={p.close}><X /></button>
       </div>
+      <div class="step-title">
+        <strong aria-live="polite" title={`#${p.node.id} · ${p.node.name}`}>{p.node.name}</strong>
+        <Status value={status()} badge />
+      </div>
+      <Tabs.List aria-label="Step information">
+        <For each={tabs()}>{name => <Tabs.Trigger value={name}>{name}</Tabs.Trigger>}</For>
+      </Tabs.List>
       <Show when={hasLogs()}>
-        <Tabs.Content value="Logs" class="step-logs">
-          <div class="step-output">
-            <div class="scroll step-context">
-              <StepMessage node={p.node} status={status()} command={command()} canReadPreviews={p.canReadPreviews} />
-            </div>
-            <Logs logs={logs()} filename={filename()} />
-          </div>
-          <div class="scroll log-facts" tabindex={0} role="region" aria-label="Step details">
-            <Facts node={p.node} nodes={p.nodes} run={p.run} now={p.now} select={p.select} compact />
-          </div>
+        <Tabs.Content value="Logs" class="step-logs" unmountOnExit>
+          <LogViewer logs={p.logs!} scope={p.node.id} inspector />
         </Tabs.Content>
       </Show>
-      <Tabs.Content value="Details" class="scroll step-details">
+      <Tabs.Content value="Overview" class="scroll step-details">
         <Show when={uncertain()}><RecoveryDetails node={p.node} pending={status() === "unknown"} /></Show>
         <Show when={status() === "blocked"}>
           <div class="step-blocked">
@@ -315,6 +306,9 @@ export function Inspector(p: InspectorProps) {
           </div>
         </Show>
         <StepMessage node={p.node} status={status()} command={command()} canReadPreviews={p.canReadPreviews} />
+        <Show when={hasLogs() && status() === "failed"}>
+          <button class="link step-output-link" onClick={() => p.change("Logs")}>View step logs <ArrowRight /></button>
+        </Show>
         <Show when={wait()} fallback={
           <Show when={deadline(p.node.deadline)}>{at =>
             <div class="deadline"><Clock3 />
@@ -326,13 +320,12 @@ export function Inspector(p: InspectorProps) {
         </Show>
         <Facts node={p.node} nodes={p.nodes} run={p.run} now={p.now} select={p.select} />
         <EnvironmentDetails node={p.node} />
-        <Show when={p.node.usage}>{usage => <UsageDetails usage={usage()} />}</Show>
-      </Tabs.Content>
-      <Show when={p.node.history?.length}>
-        <Tabs.Content value="Attempts" class="scroll">
+        <Show when={p.node.history?.length}>
+          <h3>Attempts</h3>
           <AttemptHistory node={p.node} canReadPreviews={p.canReadPreviews} />
-        </Tabs.Content>
-      </Show>
+        </Show>
+        <Show when={p.node.usage}>{usage => <><h3>Resources &amp; timing</h3><UsageDetails usage={usage()} /></>}</Show>
+      </Tabs.Content>
       <Show when={tabs().includes("Input")}>
         <Tabs.Content value="Input" class="scroll">
           <Payload value={values()?.input} digest={values()?.inputHash} filename={`${filename()}-input.json`}

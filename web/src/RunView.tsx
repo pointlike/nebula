@@ -1,27 +1,27 @@
-import { createEffect, createMemo, createSignal, createStore, mapArray, onCleanup, onSettled, reconcile, Show, untrack } from "solid-js"
+import { createEffect, createMemo, createSignal, createStore, mapArray, onCleanup, onSettled, reconcile, Show } from "solid-js"
 import {
-  Boxes, CalendarDays, ChartNoAxesGantt, ChartSpline, ChevronLeft, ChevronRight, CornerLeftUp,
-  GitFork, History, Link2, List, Network, SquareTerminal, Zap,
+  Boxes, ChartNoAxesGantt, ChevronLeft, ChevronRight, ChevronUp, GitFork, Layers, Link2, List, Network, PanelRight, SquareTerminal,
 } from "@lucide/solid"
-import { CopyButton, Detail, label, Log, recoveryCount, request, Run, runHref, runPhase, Status, Step, stepStatus, time } from "./model"
-import { RunActivity, RunTiming } from "./RunPhase"
+import { Detail, elapsed, label, Log, request, Run, runHref, runPhase, Status, Step, stepStatus } from "./model"
 import type { Destination } from "./Navigation"
 import { Graph } from "./Graph"
 import { createLineage, Lineage } from "./Lineage"
-import { analysisHref } from "./insightRoutes"
-import { RunActions } from "./RunActions"
+import { RunHeader } from "./RunHeader"
 import { key, post, type Catalog } from "./catalog"
 import type { Me } from "./session"
 import { ownsKeyboard } from "./keyboard"
 import { Tabs } from "./Tabs"
-import { Inspector } from "./Inspector"
-import { Logs } from "./Logs"
+import { Inspector, stepName } from "./Inspector"
+import { createInspectorLayout, StepSheet } from "./InspectorLayout"
+import { createLogBook, LogViewer } from "../logs/LogViewer"
+import type { LogLine } from "../logs/window"
+import { logBuffer, logHref, type runRoute } from "./logOutput"
 import { artifacts, Artifacts, RunArtifacts } from "./Artifacts"
 import { Steps, Timeline } from "./Timeline"
 import "./run.css"
 
 type Props = {
-  id: string; run: Run; invocation?: number; now: number; coordinator?: boolean; runner?: boolean
+  id: string; run: Run; route: ReturnType<typeof runRoute>; now: number; coordinator?: boolean; runner?: boolean
   catalog?: Catalog; me?: Me; pages: Destination[]
 }
 const limit = 200
@@ -36,23 +36,24 @@ export function RunView(p: Props) {
 function RunWorkspace(p: Props) {
   const id = encodeURIComponent(p.id)
   const [detail, setDetail] = createStore<Detail>({ status: "", invocations: [] })
-  // Keep the header, signals and graph on one snapshot while a newer
-  // summary triggers a detail read. Use the summary during initial load.
-  const state = () => detail.status ? detail : p.run
   // A fresh worker snapshot can be newer than the last browser clock tick.
   const now = () => Math.max(p.now, detail.timingAt ?? 0)
-  const [logs, setLogs] = createSignal<Log[]>([])
+  const [output, setOutput] = createSignal<LogLine[]>()
   const [names, setNames] = createSignal<string[]>([])
   const [allArtifacts, setArtifacts] = createSignal<ReturnType<typeof artifacts>>([])
   const [error, setError] = createSignal("")
   const [retry, refresh] = createSignal(0)
-  const [tab, setTab] = createSignal("Graph")
-  const [search, setSearch] = createSignal("")
-  const [selected, setSelected] = createSignal<number | undefined>(() => p.invocation)
-  const [closedPage, setClosedPage] = createSignal<number>()
-  const [focus, refocus] = createSignal(0)
   const [canceling, setCanceling] = createSignal(false)
   const [resuming, setResuming] = createSignal(false)
+  const layout = createInspectorLayout()
+  const [baseTab, setTab] = createSignal("Graph")
+  const [panel, setPanel] = createSignal("Overview")
+  const [opened, open] = createSignal<boolean>()
+  const showing = () => opened() ?? !layout.compact()
+  const [search, setSearch] = createSignal("")
+  const [selected, setSelected] = createSignal<number | undefined>(() => p.route.invocation)
+  const [focus, refocus] = createSignal(0)
+  const tab = () => p.route.view === "logs" && canReadLogs() ? "Logs" : baseTab()
   const execution = () => tab() === "Graph" || tab() === "Timeline" || tab() === "Steps"
   const canReadLogs = () => !p.coordinator || !!detail.canReadLogs
   const canReadPreviews = () => !p.coordinator || !!detail.canReadPreviews
@@ -60,37 +61,33 @@ function RunWorkspace(p: Props) {
   const pipe = createMemo(() => p.catalog?.pipelines.find(item => key(item) === key(p.run)))
   const permissions = () => p.catalog?.permissions?.[key(p.run)]
 
-  // The URL pins explicit selections. Otherwise follow the run-wide issue,
-  // even when a new failure belongs to a different invocation window.
+  // The URL pins explicit selections. Otherwise follow work and failures
+  // across invocation windows, including a wait after a handled failure.
   const count = () => detail.totals?.count ?? 0
   const paged = () => count() > limit
-  const offset = createMemo(() => selected() ? windowOf(selected()) : closedPage() ?? windowOf(detail.totals?.issue))
+  const focusID = createMemo(() => selected() ?? detail.totals?.active ?? detail.totals?.issue)
+  const offset = createMemo(() => windowOf(focusID()))
   const ready = () => !!detail.status && (!detail.invocations?.length || detail.invocations[0].id === offset() + 1)
   const nodes = createMemo(() => ready() && detail.invocations || [])
+  const step = (id: number) => nodes()[id - offset() - 1]
   // The run header represents the root pipeline unless directly linked.
   const pinnedRoot = createMemo(() => {
-    const node = nodes()[(selected() || 0) - offset() - 1]
+    const node = step(selected() ?? 0)
     return node?.kind === "pipeline" && !node.parent ? node.id : undefined
   })
   const visible = createMemo(() => nodes().filter(n => n.kind !== "pipeline" || n.parent || n.id === pinnedRoot()))
   const timed = createMemo(() => visible().filter(n => n.kind !== "pipeline" && n.kind !== "join"))
-  const failed = createMemo(() => timed().filter(n => n.status === "failed"))
-  const issue = () => detail.totals?.issue || failed()[0]?.id
+  const issue = () => detail.totals?.issue ?? timed().find(n => n.status === "failed")?.id
   const recovery = createMemo(() => timed().find(n => n.recoveries))
   const active = createMemo(() => {
-    if (selected()) return selected()
-    if (closedPage() !== undefined) return
+    if (focusID()) return focusID()
     if (issue()) return issue()
     const list = timed()
-    return (list.find(n => stepStatus(n, detail) === "unknown") ||
-      list.find(n => n.status === "running") ||
-      list.find(n => n.status === "waiting" && n.deadline === detail.wakeAt) ||
-      list.find(n => n.status === "waiting" && (n.kind === "signal" || n.kind === "child")) ||
-      recovery() || list.find(n => n.status === "dispatched" || n.status === "ready") ||
+    return (recovery() ||
       list.reduce<Step | undefined>((a, n) => !a || (a.durationUs || 0) < (n.durationUs || 0) ? n : a, undefined) ||
       visible()[0])?.id
   })
-  const current = createMemo(() => nodes()[(active() || 0) - offset() - 1])
+  const current = createMemo(() => step(active() ?? 0))
   const items = createMemo(() => {
     if (!canReadArtifacts() || !canReadPreviews()) return []
     // Only standalone has a run-wide previews endpoint. For coordinator
@@ -120,10 +117,11 @@ function RunWorkspace(p: Props) {
     for (let i = 0; i < Math.min(offset(), index.length); i++) if (`#${i + 1} ${index[i]}`.toLowerCase().includes(q)) return i + 1
   })
 
+  let scoped = false
   function select(n: number, replace = false) {
     // Update synchronously so repeated J/K presses can precede hashchange.
     setSelected(n)
-    setClosedPage(undefined)
+    open(true)
     const href = runHref(p.id, n)
     if (location.hash === href) refocus(v => v + 1)
     else if (replace) location.replace(href)
@@ -135,26 +133,69 @@ function RunWorkspace(p: Props) {
     select(n)
   }
   function close() {
-    setClosedPage(offset())
-    setSelected(undefined)
-    if (p.invocation) location.replace(runHref(p.id))
+    open(false)
+    if (p.route.view === "inspect") location.replace(runHref(p.id, selected()))
     document.querySelector<HTMLElement>(".run-toolbar [aria-selected=true]")?.focus({ preventScroll: true })
   }
-  createEffect(() => p.invocation, n => {
-    if (!n) return
-    setClosedPage(undefined)
-    if (!untrack(execution)) setTab("Graph")
+  function changePanel(name: string) {
+    if (name !== "Logs" && p.route.view === "inspect") location.hash = runHref(p.id, selected())
+    setPanel(name)
+  }
+  function switchTab(name: string) {
+    if (name === "Logs") {
+      if (tab() !== name) location.hash = logs.href(scoped ? selected() : undefined)
+      return
+    }
+    const graphView = name === "Graph" || name === "Steps" || name === "Timeline"
+    if (p.route.view === "logs") {
+      const { range, scope } = p.route
+      location.hash = range && scope && panel() === "Logs" && showing() && graphView
+        ? logs.href(scope, range, true) : runHref(p.id, selected())
+    } else if (p.route.view === "inspect" && !graphView) {
+      location.hash = runHref(p.id, selected())
+    }
+    setTab(name)
+    setSearch("")
+  }
+  function inspectIssue(n: number, output: boolean) {
+    setTab("Graph")
+    if (output && canReadLogs() && p.run.logCursor) {
+      logs.reset(n)
+      setPanel("Logs")
+    } else setPanel("Overview")
+    select(n)
+  }
+  function toggleFollow() {
+    if (!selected() && active()) return select(active()!)
+    setSelected(undefined)
+    location.hash = runHref(p.id)
+  }
+  createEffect(() => p.route, (route, previous) => {
+    if (route.view === "logs") {
+      scoped = route.scope != null
+      return
+    }
+    if (route.view === "inspect") {
+      if (!execution()) setTab("Graph")
+      setPanel("Logs")
+      open(true)
+    } else if (route.invocation && !previous) {
+      open(true)
+    }
   })
+  const adjacent = (forward: boolean) => {
+    const list = filtered(), i = list.findIndex(node => node.id === active())
+    const target = list[i < 0 ? (forward ? 0 : list.length - 1) : i + (forward ? 1 : -1)]
+    const across = forward ? offset() + limit + 1 : offset()
+    return target?.id ?? (!query() && across > 0 && across <= count() ? across : undefined)
+  }
   function navigate(e: KeyboardEvent) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || !ready()) return
     const key = e.key.toLowerCase()
-    if (key !== "j" && key !== "k") return
     if (ownsKeyboard(e)) return
-    const list = filtered(), i = list.findIndex(node => node.id === active())
-    const forward = key === "j"
-    const target = list[i < 0 ? (forward ? 0 : list.length - 1) : i + (forward ? 1 : -1)]
-    const across = forward ? offset() + limit + 1 : offset()
-    const n = target?.id ?? (!query() && across > 0 && across <= count() ? across : undefined)
+    if (key === "escape" && showing() && execution()) return close()
+    if (key !== "j" && key !== "k") return
+    const n = adjacent(key === "j")
     if (!n) return
     e.preventDefault()
     if (!execution()) setTab("Graph")
@@ -176,7 +217,7 @@ function RunWorkspace(p: Props) {
     if (previous?.[1] && !artifacts) lineage.clear()
     if (phase) void lineage.refresh()
   })
-  createEffect(() => (!canReadLogs() && tab() === "Logs") || (!canReadArtifacts() && tab() === "Artifacts"), hidden => {
+  createEffect(() => !canReadArtifacts() && tab() === "Artifacts", hidden => {
     if (hidden) setTab("Graph")
   })
   // A new SSE revision can arrive before a slow read finishes. Complete one
@@ -238,19 +279,44 @@ function RunWorkspace(p: Props) {
       }
     })
   const needsNames = createMemo(() => paged() && names().length < count() &&
-    (!!query() || (canReadLogs() && tab() === "Logs" && logs().length > 0)))
+    (!!query() || (canReadLogs() && tab() === "Logs")))
   watch<string[]>(needsNames, count, () => `/api/run?id=${id}&view=names`, setNames)
   watch<Detail>(() => !p.coordinator && tab() === "Artifacts" && paged(), () => p.run.version,
     () => `/api/run?id=${id}&view=artifacts&version=${p.run.version}`,
     data => setArtifacts(artifacts(data.invocations || [], data)))
-  let cursor = 0
-  createEffect(canReadLogs, allowed => {
-    if (!allowed) { cursor = 0; setLogs([]) }
+  const logs = createLogBook({
+    filename: p.id, lines: () => output() ?? [],
+    steps: createMemo(() => names().length >= count() && names().length
+      ? names().map((_, i) => i + 1) : nodes().map(n => n.id), { lazy: true }),
+    name: id => names()[id - 1] ?? stepName(nodes(), id),
+    attempts: id => step(id)?.attempts ?? 0,
+    phase: (id, attempt) => {
+      const node = id != null && step(id)
+      if (!node) return runPhase(detail)
+      return node.history?.find(a => a.number === attempt)?.status ?? stepStatus(node, detail)
+    },
+    stamp: at => new Date(Math.floor(at / 1000)).toISOString().slice(11, 19),
+    range: () => p.route.range,
+    href: (scope, range, inspector) => logHref(p.id, scope, range, inspector, selected()),
+    loading: () => !error() && (!ready() || (p.run.logCursor > 0 && !output())),
+    modal: () => !!document.querySelector("dialog[open]:not(.step-sheet),:popover-open"),
   })
-  watch<{ cursor: number; logs: Log[] }>(canReadLogs, () => p.run.logCursor,
+  // A coalesced read may start in the same microtask, before Solid publishes
+  // the new lines. Advance the request cursor synchronously with the buffer.
+  let cursor = 0, append = logBuffer()
+  createEffect(canReadLogs, allowed => {
+    if (!allowed) {
+      append = logBuffer()
+      cursor = 0
+      setOutput(undefined)
+      logs.reset()
+    }
+  })
+  const reading = () => canReadLogs() && (tab() === "Logs" || (execution() && showing() && panel() === "Logs"))
+  watch<{ cursor: number; logs: Log[] }>(reading, () => p.run.logCursor,
     () => p.run.logCursor > cursor ? `/api/logs?id=${id}&after=${cursor}` : undefined, data => {
       cursor = data.cursor
-      setLogs(prev => prev.concat(data.logs))
+      setOutput(append(data.logs))
     })
 
   async function cancel() {
@@ -271,72 +337,26 @@ function RunWorkspace(p: Props) {
       setError((e as Error).message)
     } finally { setResuming(false) }
   }
+  const canSignal = () => p.coordinator && (!p.runner || permissions()?.includes("signal"))
+  const inspector = () => <Show when={current()} keyed>{node =>
+    <Inspector node={node} nodes={nodes()} values={canReadPreviews() ? detail.values?.[node.id] : undefined}
+      logs={canReadLogs() ? logs : undefined} canReadPreviews={canReadPreviews()} now={now()} run={detail}
+      runID={p.id} canReadArtifacts={canReadArtifacts()} tab={panel()} change={changePanel}
+      signalRun={canSignal() ? p.id : undefined} previous={adjacent(false)} next={adjacent(true)}
+      close={close} select={inspect} />
+  }</Show>
   return <>
-    <section class="summary">
-      <div class="run-headline">
-        <div class="title">
-          <h1 title={p.id}>{p.run.name || p.id}<Show when={p.run.name && p.run.name !== p.id}><span> #{p.id}</span></Show></h1>
-          <Status value={runPhase(state())} badge />
-        </div>
-        <Show when={p.coordinator && detail.canResume && p.run.status === "interrupted" && detail.status === "interrupted" && detail.totals?.canResume !== false}>
-          <button class="run-resume" disabled={resuming()} onClick={resume}>{resuming() ? "Resuming…" : "Resume"}</button>
-        </Show>
-        <Show when={(!p.coordinator || detail.canCancel) && (p.run.status === "waiting" || (p.run.status === "running" && p.run.heartbeat))}>
-          <button class="cancel" disabled={p.run.canceling || canceling()} onClick={cancel}>
-            {p.run.canceling || canceling() ? "Canceling…" : "Cancel run"}
-          </button>
-        </Show>
-        <Show when={p.coordinator && p.run.revision}>
-          <RunActions run={p.run} admin={!p.runner} pipe={pipe()} />
-        </Show>
-      </div>
-      <div class="metrics">
-        <RunActivity run={state()} pages={p.pages} signals={detail.totals?.waiting} now={p.now} />
-        <RunTiming detail={detail} now={now()} />
-        <Show when={p.run.startedAt}>{at =>
-          <span><CalendarDays />{new Date(at() / 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}, {time(at())}</span>
-        }</Show>
-        <Show when={lineage.parent()}>{parent =>
-          <a class="link parent-run" href={runHref(parent().id, parent().invocation)} title={parent().id}>
-            <CornerLeftUp />Parent run <strong>{parent().name || parent().id}</strong>
-          </a>
-        }</Show>
-        <Show when={detail.totals?.cached}>{n => <span><Zap />{n()} cached</span>}</Show>
-        <Show when={detail.totals?.recoveries}>{n =>
-          <Show when={recovery()} fallback={<span><History />{recoveryCount(n())} scheduled</span>}>{step =>
-            <button class="link" onClick={() => inspect(step().id)}><History />{recoveryCount(n())} scheduled</button>
-          }</Show>
-        }</Show>
-        <Show when={!p.runner}><a class="link" href={analysisHref(p.id)}><ChartSpline />Run analysis</a></Show>
-        <Show when={p.coordinator && detail.status}>
-          <Show when={detail.actor}><span>Actor <strong>{detail.actor}</strong></span></Show>
-          <Show when={detail.origin}><span>Origin <strong>{detail.origin}</strong></span></Show>
-          <Show when={detail.runAs}><span>Run as <strong>{detail.runAs}</strong></span></Show>
-          <a class="link" href="#@access">Access: {["view", canReadLogs() && "logs", canReadPreviews() && "previews", canReadArtifacts() && "artifacts",
-            detail.canCancel && "cancel", detail.canResume && "resume", permissions()?.includes("signal") && "signal"].filter(Boolean).join(", ")}</a>
-        </Show>
-      </div>
-      <Show when={error() || detail.error || p.run.status === "interrupted"}>
-        <div class="error" role="status">
-          <Show when={error()} fallback={detail.error || <>
-            No recent heartbeat.
-            <Show when={detail.totals?.unknown}>{n => <>
-              {" "}{n()} dispatched {n() === 1 ? "step has an unknown outcome" : "steps have unknown outcomes"}.
-            </>}</Show>
-          </>}>
-            {error()} <button class="link" onClick={() => { setError(""); refresh(v => v + 1) }}>Refresh</button>
-          </Show>
-        </div>
-      </Show>
-    </section>
-    <Tabs.Root class="workspace" value={tab()} onValueChange={e => { setTab(e.value); setSearch("") }}>
+    <RunHeader run={p.run} detail={detail} now={now()} pages={p.pages} coordinator={p.coordinator} runner={p.runner}
+      pipe={pipe()} parent={lineage.parent()} recovery={recovery()} issue={issue()} failed={step(issue() ?? 0)}
+      live={step(detail.totals?.active ?? 0)} canSignal={!!canSignal()} inspect={inspectIssue} logs={() => switchTab("Logs")}
+      cancel={cancel} canceling={canceling()} resume={resume} resuming={resuming()} error={error()}
+      refresh={() => { setError(""); refresh(v => v + 1) }} />
+    <Tabs.Root class="workspace" value={tab()} onValueChange={e => switchTab(e.value)}>
       <div class="run-toolbar">
         <Tabs.List aria-label="Run views">
-          <div class="view-picker">
-            <Tabs.Trigger value="Graph"><Network />Graph</Tabs.Trigger>
-            <Tabs.Trigger value="Timeline"><ChartNoAxesGantt />Timeline</Tabs.Trigger>
-            <Tabs.Trigger value="Steps"><List />Steps</Tabs.Trigger>
-          </div>
+          <Tabs.Trigger value="Graph"><Network />Graph</Tabs.Trigger>
+          <Tabs.Trigger value="Timeline"><ChartNoAxesGantt />Timeline</Tabs.Trigger>
+          <Tabs.Trigger value="Steps"><List />Steps</Tabs.Trigger>
           <Show when={showLineage()}>
             <Tabs.Trigger value="Lineage">
               <Show when={lineage.relatedOnly()} fallback={<><GitFork /><span>Lineage</span></>}><Link2 /><span>Related runs</span></Show>
@@ -349,25 +369,17 @@ function RunWorkspace(p: Props) {
           </Show>
           <Show when={canReadLogs()}><Tabs.Trigger value="Logs"><SquareTerminal /><span>Logs</span></Tabs.Trigger></Show>
           <Show when={canReadArtifacts()}>
-            <Tabs.Trigger value="Artifacts"><Boxes /><span>Artifacts</span><Show when={!p.coordinator && (!paged() || tab() === "Artifacts")}><small>{items().length}</small></Show></Tabs.Trigger>
+            <Tabs.Trigger value="Artifacts"><Boxes /><span>Artifacts</span></Tabs.Trigger>
           </Show>
         </Tabs.List>
         <div class="run-outcome">
-          <Show when={detail.totals?.steps}>
-            <span><Status value="passed" />{detail.totals?.passed} / {detail.totals?.steps} passed</span>
+          <Show when={detail.totals?.steps}>{n =>
+            <span title={`${detail.totals?.passed} passed`}><Layers />{n()} {n() === 1 ? "step" : "steps"}</span>
+          }</Show>
+          <Show when={execution() && current() && !layout.compact()}>
+            <button class="icon" title={showing() ? "Hide inspector" : "Show inspector"} aria-pressed={showing() ? "true" : "false"}
+              onClick={() => showing() ? close() : open(true)}><PanelRight /></button>
           </Show>
-          <Show when={issue()}>{n =>
-            <button title={detail.totals?.unknown ? `Inspect issue #${n()}` : `Jump to failed step #${n()}`} onClick={() => inspect(n())}>
-              <Status value={detail.totals?.unknown ? "unknown" : "failed"} />
-              {detail.totals?.unknown ? `${detail.totals.unknown} unknown` : paged() ? `Failure #${n()}` : `${failed().length} failed`}
-            </button>
-          }</Show>
-          <Show when={!paged() && timed().filter(n => n.status === "blocked").length}>{n =>
-            <span><Status value="blocked" />{n()} blocked</span>
-          }</Show>
-          <Show when={execution() && current()}>{step =>
-            <CopyButton what="step link" value={new URL(runHref(p.id, step().id), location.href).href} />
-          }</Show>
         </div>
       </div>
       <Show when={paged() && execution()}>
@@ -384,34 +396,41 @@ function RunWorkspace(p: Props) {
           <button disabled={offset()+limit >= count()} onClick={() => inspect(offset()+limit+1)}>Next<ChevronRight /></button>
         </div>
       </Show>
-      <Tabs.Content value="Graph">
-        <Graph nodes={visible()} now={now()} run={detail} selected={active()} focus={focus()} select={select} loading={!ready() && !error()} />
-      </Tabs.Content>
-      <Tabs.Content value="Timeline" unmountOnExit>
-        <Timeline nodes={visible()} now={now()} run={detail} selected={active()} select={select} focus={focus()} />
-      </Tabs.Content>
-      <Tabs.Content value="Steps" unmountOnExit>
-        <Steps nodes={filtered()} now={now()} run={detail} selected={active()} select={select} focus={focus()}
-          search={search()} setSearch={setSearch} next={nextMatch()} paged={paged()} />
-      </Tabs.Content>
-      <Show when={showLineage()}>
-        <Tabs.Content value="Lineage"><Lineage data={lineage} inspect={inspect} /></Tabs.Content>
-      </Show>
-      <Show when={canReadLogs()}><Tabs.Content value="Logs"><Logs logs={logs()} nodes={nodes()} names={names()} inspect={inspect} /></Tabs.Content></Show>
-      <Show when={canReadArtifacts()}>
-        <Tabs.Content value="Artifacts">
-          <Show when={p.coordinator} fallback={<Artifacts items={items()} inspect={inspect} />}>
-            <Show when={tab() === "Artifacts"}><RunArtifacts id={p.id} previews={items()} inspect={inspect} /></Show>
-          </Show>
+      <div class="run-body" ref={layout.ref} style={{ "--inspector": `${layout.width()}px` }}>
+        <Tabs.Content value="Graph">
+          <Graph nodes={visible()} now={now()} run={detail} selected={active()} focus={focus()} select={select} loading={!ready() && !error()}
+            follow={!selected()} toggleFollow={toggleFollow} />
         </Tabs.Content>
-      </Show>
-      <Show when={execution() && current()} keyed>{node =>
-        <Inspector node={node} nodes={nodes()} values={canReadPreviews() ? detail.values?.[node.id] : undefined}
-          logs={canReadLogs() ? logs() : undefined} canReadPreviews={canReadPreviews()} now={now()} run={detail}
-          runID={p.id} canReadArtifacts={canReadArtifacts()}
-          signalRun={p.coordinator && (!p.runner || permissions()?.includes("signal")) ? p.id : undefined}
-          close={close} select={inspect} />
-      }</Show>
+        <Tabs.Content value="Timeline" unmountOnExit>
+          <Timeline nodes={visible()} now={now()} run={detail} selected={active()} select={select} focus={focus()} />
+        </Tabs.Content>
+        <Tabs.Content value="Steps" unmountOnExit>
+          <Steps nodes={filtered()} now={now()} run={detail} selected={active()} select={select} focus={focus()}
+            search={search()} setSearch={setSearch} next={nextMatch()} paged={paged()} />
+        </Tabs.Content>
+        <Show when={showLineage()}>
+          <Tabs.Content value="Lineage"><Lineage data={lineage} inspect={inspect} /></Tabs.Content>
+        </Show>
+        <Show when={canReadLogs()}>
+          <Tabs.Content value="Logs" unmountOnExit><LogViewer logs={logs} scope={p.route.scope} /></Tabs.Content>
+        </Show>
+        <Show when={canReadArtifacts()}>
+          <Tabs.Content value="Artifacts">
+            <Show when={p.coordinator} fallback={<Artifacts items={items()} inspect={inspect} selected={active()} />}>
+              <Show when={tab() === "Artifacts"}><RunArtifacts id={p.id} previews={items()} inspect={inspect} selected={active()} /></Show>
+            </Show>
+          </Tabs.Content>
+        </Show>
+        <Show when={execution() && current()}>{node =>
+          <Show when={layout.compact()} fallback={<Show when={showing()}>{layout.splitter}{inspector()}</Show>}>
+            <button class="step-peek" aria-expanded={showing() ? "true" : "false"} onClick={() => open(true)}>
+              <span>#{node().id}</span><strong>{node().name}</strong><Status value={stepStatus(node(), detail)} badge />
+              <time>{elapsed(node(), node().endedAt || now())}</time><ChevronUp />
+            </button>
+            <Show when={showing()}><StepSheet close={close}>{inspector()}</StepSheet></Show>
+          </Show>
+        }</Show>
+      </div>
     </Tabs.Root>
   </>
 }

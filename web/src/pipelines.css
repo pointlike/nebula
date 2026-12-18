@@ -146,21 +146,9 @@
 .launch-fields input[type="checkbox"] { order: -1 }
 .launch-form .form-end .hash { margin-right: auto }
 
-/* Run inspector: the split button repeats the recorded revision. */
-.run-context, .run-split { display: flex; align-items: center; min-width: 0 }
-.run-actions {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; max-width: 100%;
-  min-width: 0; font-size: 12.5px; font-weight: 510;
-}
-.run-context { color: var(--secondary); gap: 8px }
-.run-context > a:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 22ch }
-.run-context .hash { flex: none; color: var(--mute); gap: 4px }
-.run-context .hash:hover { color: var(--accent) }
-.run-context svg { width: 15px }
-.run-split .primary:first-child { border-radius: var(--radius) 0 0 var(--radius); border-right: 0 }
-.run-split .run-toggle { border-radius: 0 var(--radius) var(--radius) 0; border-left: 1px solid #fff4; padding-inline: 8px }
-.run-toggle svg { width: 15px; height: 15px }
-.run-actions .error { grid-column: 1/-1; margin: 0; font-weight: 400 }
+/* Run actions use the recorded revision unless the user chooses latest. */
+.run-actions .error { margin: 0; font-weight: 400 }
+.run-options .stop-run, .run-options .stop-run svg { color: var(--red) }
 .run-options {
   position: fixed; width: min(306px, 94vw); max-height: 85dvh; padding: 5px;
   color: var(--text); background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius-lg);
@@ -185,7 +173,6 @@
 .run-options strong, .run-options code { color: var(--secondary) }
 
 @container summary (max-width: 350px) {
-  .run-context .hash svg { display: none }
   .run-actions .primary:first-child { padding-inline: 8px }
 }
 @container (max-width: 795px) {

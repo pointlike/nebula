@@ -3,6 +3,7 @@ import { render } from "@solidjs/web"
 import { createQuery } from "./query"
 import { CopyButton, request, type Run } from "./model"
 import { RunView } from "./RunView"
+import { runRoute } from "./logOutput"
 import { watchRuns } from "./history"
 import { Insights } from "./insightRoutes"
 import { type Catalog } from "./catalog"
@@ -39,11 +40,7 @@ function App(p: { me?: Me }) {
     const route = hash()
     if (route && !route.startsWith("@")) return route.split("?", 1)[0]
   })
-  const invocation = createMemo(() => {
-    if (!watch() || !hash().includes("?")) return
-    const n = Number(new URLSearchParams(hash().split("?")[1]).get("invocation"))
-    if (Number.isSafeInteger(n) && n > 0) return n
-  })
+  const route = createMemo(() => runRoute(watch() ? hash() : ""))
   const data = watchRuns(() => new URLSearchParams(watch() ? `watch=${watch()}` : ""), () => { if (p.me) checkSession() })
   // Only scoped catalogs vary with the caller's grants. Admin sessions
   // reconnect too when another user's credentials or access change.
@@ -134,7 +131,7 @@ function App(p: { me?: Me }) {
         <Loading fallback={<div class="blank">Loading cluster…</div>}><Cluster queues={page()?.path === "@cluster/queues"} /></Loading>
       </Match>
       <Match when={current()?.id} keyed>{id =>
-        <RunView id={id} run={current()!} invocation={invocation()} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}
+        <RunView id={id} run={current()!} route={route()} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}
           pages={pages()} catalog={catalog.error ? undefined : catalog.data} />
       }</Match>
       <Match when={!watch()}><Empty db={data.database} coordinator={data.coordinator} /></Match>

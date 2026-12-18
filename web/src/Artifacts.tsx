@@ -20,7 +20,7 @@ function ArtifactRow(p: Origin & { item: Artifact; nodes?: Step[]; runID?: strin
     <div class="artifact-ref">
       <div>
         <For each={p.nodes} fallback={<strong>Output tree</strong>}>{node =>
-          <Show when={p.inspect && node.id !== p.selected} fallback={<strong>{node.name} · #{node.id}</strong>}>
+          <Show when={p.inspect} fallback={<strong>{node.name} · #{node.id}</strong>}>
             <button class="link" title={`Inspect step #${node.id}`} onClick={() => inspectStep(node.id, p.inspect!)}>{node.name} · #{node.id}</button>
           </Show>
         }</For>

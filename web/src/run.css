@@ -1,48 +1,71 @@
-.summary { padding: 22px var(--pad) 16px; overflow: auto; max-height: 31dvh; flex: none; container: summary / inline-size }
-.run-headline, .run-toolbar, .view-picker, .run-outcome, .run-outcome > span, .summary .metrics a,
+.summary { padding: 20px var(--pad) 5px; flex: none; container: summary / inline-size }
+.run-headline, .run-toolbar, .run-outcome, .run-outcome > span, .run-summary, .run-wall, .run-buttons,
 .node-title, .node-meta, .zoom, .legend, .step-filter, .row-name, .time-key { display: flex; align-items: center }
 .run-headline { flex-wrap: wrap; gap: 8px 12px }
-.summary .title { gap: 14px; min-width: 0; max-width: 100%; margin-right: auto }
-.summary h1 span { color: var(--mute); font-weight: 450; margin-left: .14em }
-.summary .metrics { margin-top: 11px; gap: 7px 18px; font-size: 12.5px; flex-wrap: wrap; color: var(--mute); overflow-wrap: anywhere }
-.metrics span { gap: 6px }
-.metrics a { gap: 6px; font-weight: 510 }
-.metrics svg { width: 15px; height: 15px }
-.summary .metrics > span:first-child { color: var(--secondary) }
-.summary .metrics strong { color: var(--text); font-weight: 550 }
-.summary .run-activity { flex-wrap: wrap }
-.summary .run-activity a { gap: 3px; margin-left: 3px }
-.summary .run-activity svg { width: 13px }
-.parent-run { max-width: 100%; white-space: nowrap }
-.parent-run strong { overflow: hidden; text-overflow: ellipsis; max-width: 32ch }
-.summary :is(.cancel,.run-resume) { flex: none; font-size: 12.5px; font-weight: 560; height: 34px; padding: 0 12px; border-radius: var(--radius) }
-.summary .cancel { color: var(--red) }
-.summary .cancel:hover { background: var(--red-bg) }
-.run-resume { color: white; background: var(--button) }
-.run-resume:hover { color: white; background: color-mix(in srgb, var(--button) 88%, black) }
-.summary > .error { margin-top: 11px; padding: 8px 12px; font-size: 12.5px; max-height: 8dvh; overflow: auto }
+.summary .title { gap: 12px; min-width: 0; max-width: 100%; margin-right: auto }
+.summary h1 { display: flex; align-items: baseline; gap: .38em; font-size: 25px; min-width: 0 }
+.summary h1 span { color: var(--secondary); font-weight: 490 }
+.summary h1 :is(span,strong) { overflow: hidden; text-overflow: ellipsis }
+.summary h1 strong { font-weight: 670 }
+.summary h1 i { font-style: normal; color: var(--mute); font-weight: 420 }
+.run-project { display: grid; place-items: center; color: var(--accent); background: var(--tint); width: 36px; height: 36px; border-radius: 10px; flex: none }
+.run-project svg { width: 21px; height: 21px }
+.summary .state.badge { border-radius: 8px; font-size: 13px; padding-block: 6px }
+.run-buttons, .run-buttons .run-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center }
+.run-buttons .run-actions:empty { display: none }
+.run-details, .run-toggle {
+  border: 1px solid var(--edge); box-shadow: var(--shadow); border-radius: 8px; height: 36px; font-size: 13px;
+  padding: 0 12px; color: var(--secondary); white-space: nowrap;
+}
+.run-details[aria-expanded=true] svg { transform: rotate(180deg) }
+.run-toggle { width: 36px; padding: 0 }
+.run-summary {
+  --wash: var(--hover); --tone: var(--mute); justify-content: space-between; gap: 18px;
+  margin-top: 18px; padding: 17px 22px; background: color-mix(in srgb, var(--wash) 35%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--tone) 12%, var(--edge)); border-radius: 12px;
+}
+.run-summary[data-phase=passed] { --wash: var(--green-bg); --tone: var(--green) }
+.run-summary:is([data-phase=failed],[data-phase=interrupted]) { --wash: var(--red-bg); --tone: var(--red) }
+.run-summary[data-phase=running] { --wash: light-dark(#e9f2ff,#1d3354); --tone: var(--blue) }
+.run-summary[data-phase=queued] { --wash: light-dark(#fff3dc,#423221); --tone: light-dark(#895009,#f3bc75) }
+.run-summary[data-phase=waiting] { --wash: var(--tint); --tone: var(--accent) }
+.run-reason { min-width: 0; font-size: 13px; line-height: 1.4; color: var(--secondary) }
+.run-reason > strong { color: var(--text); font-size: 16px; font-weight: 620; letter-spacing: -.022em }
+.run-reason > strong, .run-message { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.run-reason > div, .run-reason span:not(.run-message), .run-reason a, .run-meta, .run-meta > :is(span,a,button) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px; min-width: 0;
+}
+.run-reason > div { margin-top: 3px }
+.run-reason span:not(.run-activity) { gap: 5px }
+.run-reason :is(svg,a svg), .run-meta svg { vertical-align: middle; width: 14px; height: 14px }
+.run-reason .run-activity strong { font-weight: 500 }
+.run-wall { flex: none }
+.run-wall > span { display: grid; gap: 4px; min-width: clamp(90px,10cqw,136px); padding-inline: clamp(14px,1.8cqw,30px); font-size: 12px; color: var(--mute) }
+.run-wall > span + span { border-left: 1px solid var(--edge) }
+.run-wall > span:last-child { padding-right: 0 }
+.run-wall svg { display: none }
+.run-wall strong { font-size: 19px; font-weight: 620; letter-spacing: -.035em; color: var(--text); white-space: nowrap }
+.run-meta { gap: 10px 24px; padding: 16px 2px 6px; font-size: 12.5px; color: var(--mute); overflow-wrap: anywhere }
+.run-meta strong { color: var(--text); font-weight: 550 }
+.run-meta p { color: var(--red); white-space: pre-wrap; max-height: 120px; overflow: auto; width: 100% }
 
 /* On short screens let the summary scroll away before the graph and
    inspector get too short for their controls. */
 main:has(> .workspace) { overflow-y: auto }
-main > .workspace { container: run / inline-size; min-height: 470px }
-.run-toolbar { padding: 0 var(--pad) 12px; min-height: 48px; gap: 8px 15px; justify-content: space-between; flex: none; flex-wrap: wrap; border-bottom: 1px solid var(--edge) }
-.run-toolbar [data-part=list] { gap: 18px; align-items: center; overflow-x: auto; max-width: 100%; padding: 1px }
-.run-toolbar [data-part=trigger] { font-size: 12.5px; gap: 6px; height: 28px; color: var(--mute); font-weight: 510; border-radius: 6px }
+main > .workspace { container: run / inline-size; min-height: 370px }
+.run-toolbar { padding: 0 var(--pad); gap: 15px; justify-content: space-between; flex: none; border-bottom: 1px solid var(--edge) }
+.run-toolbar [data-part=list] { gap: 24px; align-items: center; overflow-x: auto; max-width: 100% }
+.run-toolbar [data-part=trigger] { font-size: 13px; gap: 7px; height: 50px; color: var(--mute); font-weight: 530; padding-inline: 2px }
 .run-toolbar [data-part=trigger] svg { width: 16px; height: 16px }
 .run-toolbar [data-part=trigger]:hover, .run-toolbar [data-part=trigger][data-selected] { color: var(--accent) }
-.run-toolbar [data-part=trigger][data-selected]::after { display: none }
-.view-picker { padding: 3px; gap: 2px; background: var(--side); border: 1px solid var(--edge); border-radius: var(--radius) }
-.view-picker [data-part=trigger] { padding-inline: 12px }
-.view-picker [data-part=trigger][data-selected] {
-  background: var(--paper); color: var(--text); box-shadow: 0 1px 4px #14172e18, 0 0 0 1px var(--edge); font-weight: 590;
-}
-.run-outcome { color: var(--mute); font-size: 12px; gap: 14px; flex-wrap: wrap }
+.run-toolbar [data-part=trigger][data-selected]::after { bottom: 0 }
+.run-outcome { color: var(--mute); font-size: 12px; gap: 14px; white-space: nowrap }
 .run-outcome:empty { display: none }
 .run-outcome > span, .run-outcome button { gap: 6px }
-.run-outcome button:not(.icon) { color: var(--red); font-weight: 540 }
-.run-outcome button:hover { text-decoration: underline }
-.run-outcome .state svg { width: 13px; height: 13px }
+.run-outcome button[aria-pressed=true], .graph-follow[aria-pressed=true] { color: var(--accent); background: var(--tint) }
+.run-body { display: flex; min-height: 0; flex: 1; position: relative }
+.run-body > [data-part=content] { container: view / inline-size; min-width: 0; flex: 1 }
+@container run (max-width: 899px) { .run-body { flex-direction: column } }
 .workspace > .history-pager { border-bottom: 1px solid var(--edge); padding: 5px var(--pad); font-size: 12px; flex: none }
 .workspace > .history-pager button { gap: 4px }
 .workspace > .history-pager svg { width: 14px }
@@ -53,14 +76,13 @@ main > .workspace { container: run / inline-size; min-height: 470px }
    with the dependency paths in Graph. */
 .canvas {
   height: 100%; position: relative; overflow: clip; cursor: grab; touch-action: none; user-select: none;
-  background: radial-gradient(var(--dot) .85px, transparent 1px) center / 17px 17px, var(--side);
+  background: radial-gradient(var(--dot) 1px, transparent 1.2px) center / 18px 18px, var(--canvas);
 }
 .canvas:active { cursor: grabbing }
 .plane { position: absolute; left: 50%; top: 50%; transform-origin: 0 0 }
-.plane > svg { width: auto; height: auto; position: absolute; overflow: visible; pointer-events: none; stroke: var(--line); stroke-width: 1.6; fill: none }
+.plane > svg { width: auto; height: auto; position: absolute; overflow: visible; pointer-events: none; stroke: var(--dot); stroke-width: 2; fill: none }
 .plane path { vector-effect: non-scaling-stroke }
-.plane .connected { stroke: var(--accent); stroke-width: 2 }
-.plane .connected[data-state=failed] { stroke: var(--red) }
+.plane .connected { stroke: color-mix(in srgb,var(--accent) 60%,var(--dot)); stroke-width: 2.2 }
 .plane .control { stroke-dasharray: 5 5 }
 .node {
   --focus: var(--accent);
@@ -69,24 +91,30 @@ main > .workspace { container: run / inline-size; min-height: 470px }
   border: 1px solid color-mix(in srgb, var(--edge) 72%, var(--line));
   box-shadow: 0 1px 2px #0e1d3712, 0 3px 7px #0e1d3705;
 }
-.node::before, .node::after {
-  width: 5px; height: 5px; background: var(--paper); border: 1.5px solid var(--line);
-  border-radius: 50%; position: absolute; left: -4px; top: 50%; transform: translateY(-50%);
+.vertical .node { border-radius: var(--radius); gap: 4px; padding: 8px }
+.parallel-group { position: absolute; pointer-events: none }
+.parallel-group::before {
+  content: ""; position: absolute; inset: -6px -9px; border: 1px dashed var(--line); border-radius: 13px;
+  background: color-mix(in srgb,var(--paper) 60%,transparent);
 }
-.node[data-input]::before, .node[data-output]::after { content: "" }
-.node::after { left: auto; right: -4px }
-.vertical .node { border-radius: var(--radius); gap: 4px; padding: 8px 10px }
-.vertical .node::before, .vertical .node::after { left: 50%; top: -4px; transform: translateX(-50%) }
-.vertical .node::after { top: auto; bottom: -4px }
+.parallel-group button, .graph-follow {
+  position: absolute; height: 30px; background: var(--paper); pointer-events: auto;
+  color: var(--secondary); border-radius: 8px; font-size: 12px; padding-inline: 9px;
+}
+.graph-follow { right: 16px; bottom: 14px; box-shadow: var(--shadow); border: 1px solid var(--edge) }
+.parallel .node-title { gap: 5px; font-size: 12.5px }
+.parallel .node-title svg:last-child { margin-left: auto }
+.parallel .node-meta { padding-left: 0 }
 .node:hover { border-color: var(--focus); color: var(--text) }
 .node[aria-pressed=true] {
   border-color: var(--focus); background: color-mix(in srgb, var(--focus) 5%, var(--paper));
-  box-shadow: 0 0 0 1px var(--focus), 0 0 0 5px color-mix(in srgb, var(--focus) 12%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 14%, transparent);
 }
-.node[aria-pressed=true]::before, .node[aria-pressed=true]::after { border-color: var(--focus) }
-.node[data-state=failed] { --focus: var(--red); background: var(--red-bg); border-color: var(--red) }
+.node[data-state=failed] { --focus: var(--red); background: color-mix(in srgb,var(--red-bg) 40%,var(--paper)); border-color: var(--red) }
+.node[data-state=passed] { --focus: var(--green) }
 .node:is([data-state=blocked],[data-state=canceled],[data-state=pending]) { color: var(--mute); border-style: dashed }
-.node:is([data-state=running],[data-state=ready],[data-state=waiting],[data-state=dispatched]) { border-color: var(--accent) }
+.node[data-state=running] { --focus: var(--blue) }
+.node:is([data-state=ready],[data-state=dispatched]) { --focus: light-dark(#aa6b08,#f3bc75) }
 .node-title { gap: 8px; font-size: 13.5px; letter-spacing: -.015em }
 .node .state svg { width: 15px; height: 15px }
 .node-meta { padding-left: 23px; color: var(--mute); gap: 4px; font-size: 11.5px; line-height: 15px; font-weight: 460 }
@@ -141,36 +169,36 @@ main > .workspace { container: run / inline-size; min-height: 470px }
 
 @container run (max-width: 900px) {
   .run-toolbar [data-part=list] { gap: 12px }
-  .view-picker [data-part=trigger] { padding-inline: 9px }
+}
+@container view (max-width: 900px) {
   .step-grid { --columns: 5ch minmax(0, 1fr) 108px 14% 64px 78px }
   .step-grid .row-kind { display: none }
   .axis, .execution-row { gap: 12px }
 }
-@container run (max-width: 720px) {
+@container view (max-width: 720px) {
   .step-grid { --columns: 5ch minmax(0, 1fr) 104px 74px }
   .time-grid { --columns: minmax(110px, 24%) minmax(0, 1fr) 74px }
   .step-grid .row-attempts, .step-grid .row-agent, .time-grid .row-agent { display: none }
-  .run-toolbar { padding-bottom: 9px; gap: 7px }
+}
+@container run (max-width: 720px) {
+  .run-toolbar { gap: 7px }
   .run-toolbar [data-part=list] { gap: 10px }
   .run-toolbar [data-part=trigger] { font-size: 12px; gap: 5px }
   .run-toolbar [data-part=trigger] small { display: none }
-  .run-outcome { font-size: 11.5px; gap: 11px }
-  .run-outcome .icon { height: 22px; width: 24px }
+  .run-outcome { display: none }
 }
 @container run (max-width: 580px) {
-  .run-toolbar [data-part=list] { gap: 5px }
-  .run-toolbar [data-part=list] > [data-part=trigger] { width: 31px; flex: none }
-  .run-toolbar [data-part=list] > [data-part=trigger] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
-  .run-toolbar [data-part=list] > [data-selected] { background: var(--tint) }
-  .view-picker [data-part=trigger] { padding-inline: 10px }
-  .view-picker svg { display: none }
-  .run-toolbar [data-part=trigger] { height: 31px }
+  .run-toolbar [data-part=list] { gap: 12px; width: 100%; justify-content: space-between }
+  .run-toolbar [data-part=trigger] svg { display: none }
+  .run-toolbar [data-part=trigger] { height: 45px; font-size: 12px; padding: 0 }
   .legend { display: none }
   .zoom { bottom: 9px }
   .zoom button { width: 31px; height: 29px }
   .workspace > .history-pager { font-size: 11.5px; padding-inline: 12px }
   .workspace > .history-pager button svg { display: none }
   .workspace > .history-pager input { width: 7ch; margin-left: 2px }
+}
+@container view (max-width: 580px) {
   .time-grid { --columns: minmax(90px, 30%) minmax(0, 1fr) 66px }
   .step-grid { --columns: 4ch minmax(0, 1fr) 68px 63px }
   .axis, .execution-row { padding-inline: 4px; gap: 7px; font-size: 11.5px }
@@ -181,23 +209,28 @@ main > .workspace { container: run / inline-size; min-height: 470px }
   .step-filter .search { flex-basis: 150px }
   .execution-row > span:last-child, .step-grid button > span:first-child { font-size: 11px }
 }
-@container run (max-width: 390px) {
-  .view-picker [data-part=trigger] { padding-inline: 7px }
-  .run-toolbar [data-part=list] { gap: 3px }
-  .run-toolbar [data-part=list] > [data-part=trigger] { width: 29px }
-}
 @container summary (max-width: 640px) {
   .summary h1 { font-size: clamp(18px, 5cqw, 22px) }
   .summary .title { gap: 8px }
-  .summary .run-actions { width: 100% }
-  .summary .run-context { flex: 1 1 138px; font-size: 11.5px }
+  .run-project { width: 30px; height: 30px }
+  .run-buttons { gap: 6px; justify-content: space-between; width: 100% }
+  .run-buttons .run-actions { gap: 6px }
+  .run-buttons .run-actions .primary, .run-details { font-size: 12px; padding: 0 8px; height: 33px }
+  .run-toggle { width: 33px; height: 33px }
   .summary .state.badge { padding: 4px 7px; font-size: 11px; gap: 4px }
-  .summary .metrics { font-size: 11.5px; margin-top: 8px; gap: 6px 12px }
-  .summary .metrics svg { width: 13px; height: 13px }
-  .summary .metrics span { gap: 4px }
+  .run-summary { align-items: stretch; flex-direction: column; padding: 12px 14px; gap: 12px; margin-top: 12px }
+  .run-reason { font-size: 12px }
+  .run-reason > strong { font-size: 14px }
+  .run-wall > span { flex: 1; min-width: 0; font-size: 11px; gap: 2px; padding: 0 9px }
+  .run-wall > span:first-child { padding-left: 0 }
+  .run-wall strong { font-size: clamp(13px,4cqw,16px) }
+}
+@container summary (max-width: 330px) {
+  .run-buttons .primary svg, .run-details svg, .run-project { display: none }
 }
 @media (max-width: 760px), (max-height: 820px) {
-  .summary { padding-block: 14px 11px }
+  .summary { padding-block: 12px 1px }
+  .run-summary { margin-top: 12px; padding-block: 11px }
 }
 
 .lineage { height: 100%; padding: 18px var(--pad) 36px; font-size: 13px; container-type: inline-size }

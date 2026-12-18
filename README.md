@@ -385,7 +385,7 @@ build must use exactly the same application inputs.
   makes it current. Publishing again moves the current pointer and retains
   operator settings. A watched directory also publishes on service startup.
 - **Run again** creates a fresh run with the recorded revision, inputs and
-  execution settings. Open the arrow beside it for **Run with changes**
+  execution settings. Open **More run options** for **Run with changes**
   (edit a copy) or **Run latest** (revalidate the recorded inputs against
   the current revision).
   These actions can repeat effects. **Resume** uses the original run ID and
@@ -2042,20 +2042,25 @@ a run for step counts and timing. For live queue filters and placement
 reasons, use the [coordinator dashboard](#manage-pipelines-from-the-dashboard).
 
 - **Graph** opens on the failing step when there is one. Solid lines show
-  data dependencies and dashed lines show control dependencies. Drag to pan,
-  scroll to zoom, or use **Fit graph** and **Center selected step**.
-- Switch to **Timeline** for queue and execution times or **Steps** to
-  search the list. All three views share a selection. Press `J` or `K`
-  for the next or previous step. Use **Copy step link** to share a URL
-  that opens that invocation directly.
-- The inspector below the graph shows the selected step's logs, timing,
-  attempts, dependencies and available previews. Drag the divider or focus
-  it and use the arrow keys to resize. Double-click or press `Enter` to
-  reset. The browser remembers the split, collapsed sidebar and theme.
-- **Logs** collects output across steps. Scroll up to pause, then choose
-  **Follow** to catch up. Search by text or filter by step, attempt and
-  stream. Copy and download include every matching record, even when only
-  200 are on screen.
+  data dependencies and dashed lines show control dependencies. Expand a
+  group of parallel steps, drag to pan, scroll to zoom or use **Fit graph**.
+  Selecting a step pins it across views. Choose **Follow** to track live
+  work again, even when the next step is on another page.
+- **Timeline** shows queue and execution times. **Steps** lets you search
+  by name, status, agent or invocation number. Press `J` or `K` for the
+  next or previous step. **Copy step link** opens that invocation directly.
+- The inspector on the right shows timing, attempts, dependencies and
+  available previews. Drag its divider or focus it and use `←` and `→`.
+  Double-click or press `Enter` to reset the saved width. On narrow screens
+  tap the selected step at the bottom to open the inspector.
+- **Inspect failure** opens the failed step's logs when available. It looks
+  for a common diagnostic and otherwise starts at the end. **Expand** keeps
+  your place in the full **Logs** view. Switch to **All steps** for combined
+  output. Scroll up to pause following; click the unread count to catch up.
+- Press `/` in the log viewer to search. Use `Enter` and `Shift+Enter` to
+  move between matches. Filter by step, attempt or stream. Copy and download
+  include every matching line, including folded repeats. Click a line number
+  and Shift-click another in the same step to share a range with **Copy link**.
 - **Artifacts** lists recorded tree previews for standalone runs. On a
   coordinator you can download exported trees as tar archives with artifact
   access. Matching previews link back to the producing steps.
@@ -2064,10 +2069,11 @@ Large runs show 200 invocations at a time. Use **Go to #**, a dependency
 link or a step name in **Steps** to reach another page. Edges connect
 visible nodes; the counts above the graph cover the whole run.
 
-**Cancel run** is available while waiting or after an active writer's first
-heartbeat. Cancellation is terminal; start a fresh run with a new ID to try
-again. Waiting runs show the next wake time and need no heartbeat. A lost
-heartbeat marks an active run **Interrupted**. Check its history before resuming.
+**More run options → Cancel run** is available while waiting or after an
+active writer's first heartbeat. Cancellation is terminal; start a fresh run
+with a new ID to try again. Waiting runs show the next wake time and need no
+heartbeat. A lost heartbeat marks an active run **Interrupted**. Check its
+history before resuming.
 
 The server binds to loopback. `--db` defaults to `runs.db`; `--port 0` selects
 a free port. The binary includes the UI, icons and font. No Node installation
@@ -2786,10 +2792,12 @@ was taken.
 ## Develop the dashboard
 
 The [Solid.js 2 and Zag source](web/src/main.tsx) builds into
-`internal/dashboard/dist`, embedded by Go. With Node.js 22.12+ and npm:
+`internal/dashboard/dist`, embedded by Go. Building requires Node.js 22.12+
+and npm. Use Node.js 22.18+ to run the tests directly against TypeScript.
 
 ```sh
 npm ci --prefix web
+npm test --prefix web
 npm run build --prefix web
 go build -o /tmp/nebula ./cmd/nebula
 ```
