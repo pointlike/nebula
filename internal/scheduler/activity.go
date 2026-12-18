@@ -25,6 +25,10 @@ func (a *Activity) pending(n int, at int64) {
 	a.Queued += n
 }
 
+func (l *Lease) executing() bool {
+	return l.state == "running" || l.state == "stopping"
+}
+
 // Activities reports only requested, registered runs. Read the outstanding
 // leases once per batch, and use each ready queue's head as its representative
 // rather than walking a fan-out. Recovered timestamps may differ from FIFO order.
@@ -46,7 +50,7 @@ func (s *Scheduler) Activities(ids []string) map[string]Activity {
 			if !ok || s.runs[r.id] != r { // An old lease can outlive End.
 				continue
 			}
-			if l.state == "running" || l.state == "stopping" {
+			if l.executing() {
 				a.Executing++
 			} else {
 				a.pending(1, l.ticket.QueuedAt)

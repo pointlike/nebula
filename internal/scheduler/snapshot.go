@@ -128,12 +128,21 @@ func (s *Scheduler) Inspect(run string, limit int) Snapshot {
 		Agents: s.agentStates(), Queues: make([]QueueState, 0, len(s.queues)),
 		Waiting: make([]Work, 0, count), Active: make([]Work, 0, len(s.active)),
 	}
-	running := make(map[*queue]int)
+	type counts struct{ running, reserved int }
+	work := make(map[*queue]counts)
 	for l := range s.active {
-		running[l.ticket.owner.run.queue]++
+		q := l.ticket.owner.run.queue
+		n := work[q]
+		if l.executing() {
+			n.running++
+		} else {
+			n.reserved++
+		}
+		work[q] = n
 	}
 	for _, q := range s.queues {
-		result.Queues = append(result.Queues, QueueState{q.Queue, q.name, q.activeRuns, running[q], q.waiting, q.paused})
+		n := work[q]
+		result.Queues = append(result.Queues, QueueState{q.Queue, q.name, q.activeRuns, n.running, q.waiting + n.reserved, q.paused})
 	}
 	now := s.now().UnixMicro()
 	var held *runner

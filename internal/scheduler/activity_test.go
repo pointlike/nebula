@@ -43,6 +43,9 @@ func TestActivitiesLeaseLifecycle(t *testing.T) {
 	check(t, c.Submit(requests(1)))
 	running := scheduler.Activity{Started: true, Executing: 1, Queued: 2}
 	checkActivity(t, s, running)
+	if q := s.Snapshot().Queues[0]; q.Running != running.Executing || q.Waiting != running.Queued {
+		t.Fatalf("queue and run disagree: %+v", q)
+	}
 	check(t, s.Preempt("job"))
 	checkActivity(t, s, running) // stopping still owns capacity
 	second.Running(t.Context())
