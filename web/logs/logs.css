@@ -1,0 +1,157 @@
+.log-viewer {
+  container: logs / inline-size; position: relative; display: flex; flex-direction: column;
+  height: 100%; background: var(--paper); color: var(--body); font-size: 12px;
+}
+.log-viewer[data-full] { position: fixed; inset: 0; z-index: 4 }
+.log-tools, .log-filters, .log-search, .log-options, .log-foot, .log-export { display: flex; align-items: center }
+.log-tools, .log-foot { flex: none; gap: 12px; padding: 11px var(--pad) }
+.log-tools { border-bottom: 1px solid var(--rule) }
+.log-filters { gap: 7px; min-width: 0 }
+.log-viewer .picker, .log-jump {
+  padding: 0 9px; font-size: 12px; min-height: 31px; border-radius: 7px; gap: 4px; min-width: 0;
+  position: relative; display: inline-flex; align-items: center; white-space: nowrap; border: 1px solid var(--rule);
+}
+.log-jump { width: 100px }
+.log-viewer .picker:focus-within { outline: 2px solid var(--bar) }
+.log-viewer .picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+.log-viewer .picker svg { width: 14px; height: 14px }
+.log-empty { text-align: center; font: 13px Inter,sans-serif; padding: 20px; color: var(--muted) }
+.log-empty button { margin-left: 8px }
+.log-viewer .picker:not(.log-scope) { flex-shrink: 0 }
+.log-viewer .picker > span { overflow: hidden; text-overflow: ellipsis }
+.log-viewer .picker > svg:last-of-type { margin: 0; color: var(--muted) }
+.log-scope { max-width: 205px }
+.log-attempt { font-size: 11.5px; padding: 0 4px; white-space: nowrap; color: var(--muted) }
+.log-expand { margin-left: auto; gap: 3px; white-space: nowrap }
+.log-search {
+  flex: 1; min-width: 170px; max-width: 365px; gap: 2px; padding: 0 3px 0 10px; height: 32px;
+  margin-left: auto; color: var(--muted); border: 1px solid var(--line); border-radius: 7px; background: var(--paper);
+}
+.log-search:focus-within { border-color: var(--bar); box-shadow: 0 0 0 2px var(--tint) }
+.log-search input { font: inherit; color: var(--ink); margin-left: 5px; flex: 1; min-width: 0; outline: 0 }
+.log-search input::-webkit-search-cancel-button { display: none }
+.log-search > svg { width: 15px; height: 15px }
+.log-search kbd { color: var(--muted); margin-right: 4px }
+.log-search span { font-size: 11px; margin-inline: 3px; white-space: nowrap }
+.log-viewer .tiny { width: 30px; height: 30px; flex: none; color: var(--muted); border-radius: 6px }
+.log-viewer .tiny:hover { background: var(--hover); color: var(--ink) }
+.log-viewer .tiny svg { width: 16px; height: 16px }
+.log-search .tiny { width: 23px; height: 24px }
+.log-search .tiny svg { width: 14px; height: 14px }
+.log-options, .log-export { gap: 3px }
+.log-options [aria-pressed=true] { background: var(--tint); color: var(--violet) }
+
+/* Metadata has a fixed width in character cells. Measure the remaining space
+   once, including changes to the scrollbar gutter and the offline font. */
+.log-body {
+  --gutter: 8ch; --clock: 0ch; --source: 0ch; --indent: calc(var(--gutter) + var(--clock) + var(--source));
+  flex: 1; min-height: 0; position: relative; font: 400 12.5px/var(--row-height) var(--mono, Mono, monospace);
+  font-variant-ligatures: none; background: var(--bg);
+}
+.log-body[data-time] { --clock: 10ch }
+.log-body[data-all] { --source: 25ch }
+.log-scroll {
+  position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none;
+  scrollbar-gutter: stable; padding-block: var(--inset); scrollbar-color: var(--dot) transparent;
+}
+.log-scroll:focus-visible { outline: 2px solid var(--bar); outline-offset: -2px }
+.log-measure { visibility: hidden; position: absolute; left: var(--indent); right: 2ch; overflow: hidden }
+.log-measure span { display: block; width: 20ch; height: 1px }
+.log-surface { position: relative; min-width: 100%; width: calc(var(--indent) + var(--longest) + 2ch) }
+.log-body[data-wrap] .log-surface { width: 100% }
+.log-line { --row-bg: var(--bg); background: var(--row-bg); position: absolute; width: 100%; display: flex; align-items: flex-start; min-height: var(--row-height) }
+.log-line:hover { --row-bg: var(--hover) }
+.log-line[data-stream=system] { color: var(--muted) }
+.log-line[data-tone=success] { color: var(--green) }
+.log-line[data-tone=info] { color: var(--blue) }
+.log-line[data-tone=warning] { color: var(--amber) }
+.log-line[data-tone=red] { color: var(--red) }
+.log-line[data-current] { --row-bg: var(--amber-bg) }
+.log-line[data-tone=error] { color: var(--red); --row-bg: var(--red-bg); --edge: var(--red) }
+.log-line[data-selected] { --row-bg: var(--tint); --edge: var(--violet) }
+.log-line > :where(a,time) { flex: none; user-select: none; text-decoration: none; color: var(--muted); white-space: nowrap }
+.log-line time { width: var(--clock) }
+.log-line .log-number {
+  position: sticky; left: 0; align-self: stretch; background: var(--row-bg); box-shadow: inset 3px 0 var(--edge, transparent);
+  width: var(--gutter); text-align: right; padding-right: 1.8ch; color: var(--faint);
+}
+.log-line:is([data-selected],:hover) .log-number, .log-line a:hover { color: var(--violet); text-decoration: underline }
+.log-number:focus-visible, .log-source:focus-visible { outline: 2px solid var(--bar); outline-offset: -2px }
+.log-source { width: var(--source); padding-right: 2ch; overflow: hidden; text-overflow: ellipsis }
+.log-source small { display: none; font: inherit; padding: 0; color: inherit; background: none }
+.log-line code { font: inherit; font-variant-ligatures: none; letter-spacing: 0; white-space: pre; tab-size: 1 }
+[data-wrap] .log-line code {
+  width: calc(var(--columns) + .5px); flex: none; white-space: break-spaces; line-break: anywhere;
+}
+.log-fold {
+  flex: none; font: inherit; width: calc(var(--repeat) - 1ch); margin: 1px 1ch 0 0; line-height: 19px;
+  border-radius: 5px; background: var(--tint); color: var(--violet);
+}
+[data-wrap] .log-fold + code { width: calc(var(--columns) - var(--repeat) + .5px) }
+.log-line mark { color: var(--ink); background: color-mix(in srgb, var(--amber) 28%, var(--amber-bg)); border-radius: 2px }
+.log-line mark[data-active] { color: var(--paper); background: var(--violet) }
+.log-body .log-markers { position: absolute; right: 7px; top: 0; width: 5px; height: 100%; pointer-events: none; stroke: var(--bar); stroke-width: 2px }
+.log-markers .log-cause { stroke: var(--red); stroke-width: 3px }
+.log-new {
+  position: absolute; bottom: 13px; left: 50%; transform: translateX(-50%); white-space: nowrap; gap: 5px;
+  padding: 6px 12px; border-radius: 18px; background: var(--violet); color: var(--paper); box-shadow: var(--shadow); font-size: 12px;
+}
+.log-new:hover { color: var(--paper); filter: brightness(1.09) }
+.log-new svg { width: 14px; height: 14px }
+.log-foot { border-top: 1px solid var(--rule); padding-block: 6px; color: var(--muted); white-space: nowrap }
+.log-foot > button { gap: 5px; font-size: inherit; min-height: 26px }
+.log-foot > button svg { width: 14px; height: 14px }
+.log-error { color: var(--red) }
+.log-live { color: var(--green) }
+.log-live::before { content: ""; width: 6px; height: 6px; background: currentColor; border-radius: 50% }
+.log-live[data-paused] { color: var(--muted) }
+.log-export { margin-left: auto }
+.log-export span { display: none }
+.log-export .tiny[title="Copied"] { color: var(--green) }
+
+@container logs (min-width: 700px) {
+  .log-export .tiny { width: auto; display: inline-flex; gap: 6px; padding: 0 8px; font-size: 12px }
+  .log-export span { display: inline }
+  .log-export .tiny svg { width: 14px; height: 14px }
+}
+@container logs (max-width: 880px) {
+  .log-tools, .log-foot { padding-inline: 16px; gap: 9px }
+  .log-body { --gutter: 7ch; font-size: 12px }
+  .log-body[data-all] { --source: 19ch }
+  .log-scope { max-width: 165px }
+}
+@container logs (max-width: 680px) {
+  .log-tools { flex-wrap: wrap }
+  .log-filters { width: 100% }
+  .log-search { max-width: none; min-width: 0 }
+  .log-body[data-all] { --source: 5ch }
+  .log-source { padding-right: 1ch }
+  .log-source span { display: none }
+  .log-source small { display: block }
+}
+@container logs (max-width: 440px) {
+  .log-tools { padding-block: 9px; gap: 7px }
+  .log-tools, .log-foot { padding-inline: 12px }
+  .log-body { font-size: 11.5px; --gutter: 6ch }
+  .log-body[data-time] { --clock: 9ch }
+  .log-measure { right: 3px }
+  .log-line .log-number { padding-right: 1ch }
+  .log-filters { gap: 5px }
+  .log-viewer .picker { font-size: 11.5px; padding-inline: 7px; min-height: 28px }
+  .log-viewer .tiny { width: 27px; height: 27px }
+  .log-viewer .log-search .tiny { width: 21px; height: 23px }
+  .log-foot, .log-expand, .log-attempt { font-size: 11.5px }
+  .log-foot { gap: 8px }
+  .log-options, .log-export { gap: 1px }
+  [data-inspector] .log-options { position: absolute; bottom: 6px; right: 11px }
+  [data-inspector] .log-foot { padding-right: 68px }
+  .log-search kbd { display: none }
+}
+@container logs (max-width: 360px) {
+  .log-foot .log-error span, .log-foot .log-live::before { display: none }
+  .log-foot .log-error { width: 24px }
+  .log-tools, .log-foot { padding-left: 9px; gap: 5px }
+  .log-viewer .picker { padding-inline: 5px; gap: 2px }
+  .log-attempt { padding-inline: 1px }
+  .log-search { padding-left: 6px; gap: 0 }
+}
