@@ -262,17 +262,22 @@ Start a coordinator with the [example project](examples/catalog/nebula.json):
 go run ./cmd/nebula serve --project examples/catalog --db catalog.db
 ```
 
-Open [127.0.0.1:7331](http://127.0.0.1:7331), choose **Browse pipelines**,
-then **Plan a release → Run pipeline**. Try changing `arch` to `arm64`.
+Open [127.0.0.1:7331](http://127.0.0.1:7331), choose **Run pipeline**,
+then **Plan a release**. Try changing `arch` to `arm64`.
 The form submits to the same scheduler as the CLI and opens the live run.
 This example computes a tag and logs a plan; it needs no filesystem or
 process grants.
 
-The coordinator opens on **Overview**. Use **Active** to find work in
-progress or **Issues** to find failed and interrupted runs among the
-latest 50 you can see. Administrators also get a fleet summary with
-links to the agents and system metrics. Press `Ctrl+K` (`⌘K` on Mac)
-to jump to a page, pipeline or recent run.
+The coordinator opens on **Overview**. Choose a project or click a phase
+count to filter recent runs. **View all** pages through matching history.
+**Needs attention** links to recent pipeline failures, interruptions,
+pending signals and worker contention, even for runs outside the current
+page. Administrators can also see slot usage across the whole fleet.
+
+**Run activity** counts top-level catalog runs by completion time over
+the last 6 hours, 24 hours or 7 days. Canceled runs count toward the
+total but not the pass rate. Press `Ctrl+K` (`⌘K` on Mac) to jump to a
+page, pipeline or recent run.
 
 **Queued** means the run is waiting to start its first step. **Running**
 means work is underway, even if other steps are queued. If a run has

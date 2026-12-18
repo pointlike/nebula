@@ -20,6 +20,7 @@ func TestPostgres(t *testing.T) {
 		{"CompetingAppends", testPostgresCompetingAppends},
 		{"Children", testPostgresChildren},
 		{"Pages", testRunPages},
+		{"Overview", testOverview},
 		{"Search", testPostgresSearch},
 		{"CatalogStats", testCatalogStatsAcrossPages},
 		{"Checkpoints", testMixedDeliveryKeepsErrorsOutOfTheJournal},

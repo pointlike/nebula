@@ -66,11 +66,14 @@ function App(p: { me?: Me }) {
   createEffect(() => current()?.id || page()?.name || "Workspace", title => { document.title = `${title} · Nebula` })
   // Filtered history can include active runs outside the live window.
   const active = (r: Run) => r.status === "running" || r.status === "waiting"
-  createEffect(() => !!data.next || data.runs.some(active) || !!data.selected && active(data.selected), needed => {
-    if (!needed) return
+  createEffect(() => {
+    if (data.next || data.runs.some(active) || data.selected && active(data.selected)) return 200
+    return section() === "@overview" && data.runs.length ? 1000 : 0
+  }, interval => {
+    if (!interval) return
     const tick = () => { if (!document.hidden) setNow(Date.now() * 1000) }
     tick()
-    const clock = setInterval(tick, 200)
+    const clock = setInterval(tick, interval)
     return () => clearInterval(clock)
   })
   onSettled(() => {
@@ -117,12 +120,12 @@ function App(p: { me?: Me }) {
         <Errored fallback={(err, reset) => <div class="error" role="alert">{String(err())} <button onClick={() => { void catalog.refetch(); reset() }}>Retry</button></div>}>
           <Show when={catalog.data} fallback={<div class="blank">Loading pipelines…</div>}>{result =>
             <Loading fallback={<div class="blank">Loading {page()?.name}…</div>}>
-              <Show when={section() === "@overview"} fallback={
+              <Show when={section() === "@overview" && (audience() ?? true)} keyed fallback={
                 <Pipelines catalog={result()} runs={data.runs} hasMore={!!data.next} now={now()} hash={hash()} admin={!!admin()}
                   managed={p.me?.managed} refresh={() => void catalog.refetch()} />
-              }>
-                <Overview catalog={result()} runs={data.runs} hasMore={!!data.next} now={now()} admin={!!admin()} local={p.me?.managed === false} />
-              </Show>
+              }>{_audience =>
+                <Overview catalog={result()} runs={data.runs} now={now()} admin={!!admin()} local={p.me?.managed === false} />
+              }</Show>
             </Loading>
           }</Show>
         </Errored>

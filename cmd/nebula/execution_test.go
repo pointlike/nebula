@@ -73,6 +73,19 @@ func TestExecutionPhasesAcrossSignal(t *testing.T) {
 	// must take precedence over the journal's now-satisfied signal wait.
 	query("root", "/api/pipelines/demo/job/run", `{"id":"other"}`, 202)
 	check("other", "running", "queued", "queue_paused")
+	// The phase filter and recent page must not hide an older suspension.
+	var home struct {
+		runs.Page
+		Queued, Waiting, Signals int
+		Signal, Blocker          runs.Summary
+		Labels                   map[string]struct{ Source, Signal string }
+	}
+	data := query("root", "/api/overview?project=demo&phase=queued&limit=1", "", 200)
+	if err := json.Unmarshal([]byte(data), &home); err != nil || home.Queued != 1 || home.Waiting != 1 ||
+		home.Signals != 1 || home.Signal.ID != "release" || home.Blocker.ID != "other" ||
+		home.Blocker.Reason != "queue_paused" || len(home.Runs) != 1 || home.Labels["other"].Source != "manual" || home.Labels["release"].Signal != "go" {
+		t.Fatalf("overview: %s (%v)", data, err)
+	}
 	query("root", "/api/signal", `{"id":"ok","run":"release","name":"go","key":"v1","data":1}`, 202)
 	check("release", "waiting", "waiting", "run_group")
 	query("root", "/api/control", `{"action":"cancel","id":"other"}`, 200)

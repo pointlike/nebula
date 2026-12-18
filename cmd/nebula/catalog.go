@@ -193,6 +193,11 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 	service := a.c.runService()
 	view := dashboard.CoordinatorHandler(service, db, a.version, !admin, api)
 	mux.Handle("GET /", view)
+	if admin {
+		dashboard.OverviewRoutes(mux, service, a.c.store, a.c.scheduler.Stats)
+	} else {
+		dashboard.OverviewRoutes(mux, service, a.c.store, nil)
+	}
 	if admin && api != nil && api.Simulation != nil {
 		mux.Handle("POST /api/simulations", view)
 	}

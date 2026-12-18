@@ -160,7 +160,7 @@ func (s Service) List(ctx context.Context) ([]Summary, error) {
 	for i := range list {
 		list[i].markInterrupted(cutoff)
 	}
-	s.project(list)
+	s.ProjectLive(list)
 	return list, err
 }
 
@@ -180,7 +180,7 @@ func (s Service) Page(ctx context.Context, q PageQuery) (Page, error) {
 	}
 	page, err := s.page(ctx, q)
 	if err == nil {
-		s.project(page.Runs)
+		s.ProjectLive(page.Runs)
 	}
 	return page, err
 }

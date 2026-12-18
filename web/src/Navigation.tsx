@@ -271,8 +271,11 @@ function Modal(p: { drawer: boolean; close: () => void; children: JSX.Element })
 
 export function Navigation(p: Props) {
   const media = matchMedia("(max-width: 760px)")
+  const narrow = matchMedia("(max-width: 900px)")
   const [mobile, setMobile] = createSignal(media.matches)
-  const [compact, setCompact] = createSignal(preference("sidebar") === "compact")
+  const [tight, setTight] = createSignal(narrow.matches)
+  const [sidebarMode, setMode] = createSignal(preference("sidebar"))
+  const compact = () => sidebarMode() ? sidebarMode() === "compact" : tight() && p.page?.path === "@overview"
   const [dark, setDark] = createSignal(preference("theme") === "dark")
   const [panel, show] = createSignal<Panel>()
   const close = () => show(undefined)
@@ -282,8 +285,9 @@ export function Navigation(p: Props) {
 
   function toggle() {
     if (mobile()) return close()
-    remember("sidebar", compact() ? "open" : "compact")
-    setCompact(!compact())
+    const mode = compact() ? "open" : "compact"
+    remember("sidebar", mode)
+    setMode(mode)
   }
   function toggleTheme() {
     const next = dark() ? "light" : "dark"
@@ -304,11 +308,14 @@ export function Navigation(p: Props) {
     const resize = () => {
       if (panel() === "drawer") close()
       setMobile(media.matches)
+      setTight(narrow.matches)
     }
     media.addEventListener("change", resize)
+    narrow.addEventListener("change", resize)
     window.addEventListener("keydown", shortcuts)
     return () => {
       media.removeEventListener("change", resize)
+      narrow.removeEventListener("change", resize)
       window.removeEventListener("keydown", shortcuts)
     }
   })

@@ -241,18 +241,8 @@ func scanSummaries(rows *sql.Rows, visit func(runs.Summary) bool) error {
 		}
 		switch kind {
 		case engine.Waiting:
-			var wait struct {
-				WakeAt     int64  `json:"wakeAt"`
-				WaitReason string `json:"waitReason"`
-			}
-			if err := json.Unmarshal(suspension, &wait); err != nil {
+			if err := readWait(&run, suspension); err != nil {
 				return err
-			}
-			run.WakeAt = wait.WakeAt
-			// Don't forward arbitrary journal text as a public reason.
-			switch wait.WaitReason {
-			case engine.WaitReasonSignal, engine.WaitReasonSleep, engine.WaitReasonRetry, engine.WaitReasonChild:
-				run.Reason = wait.WaitReason
 			}
 			run.Status, run.Heartbeat, run.Canceling = engine.Waiting, 0, false
 		case "finished", "canceled":
@@ -271,6 +261,23 @@ func scanSummaries(rows *sql.Rows, visit func(runs.Summary) bool) error {
 		}
 	}
 	return rows.Err()
+}
+
+func readWait(run *runs.Summary, suspension []byte) error {
+	var wait struct {
+		WakeAt     int64  `json:"wakeAt"`
+		WaitReason string `json:"waitReason"`
+	}
+	if err := json.Unmarshal(suspension, &wait); err != nil {
+		return err
+	}
+	run.WakeAt = wait.WakeAt
+	// Don't forward arbitrary journal text as a public reason.
+	switch wait.WaitReason {
+	case engine.WaitReasonSignal, engine.WaitReasonSleep, engine.WaitReasonRetry, engine.WaitReasonChild:
+		run.Reason = wait.WaitReason
+	}
+	return nil
 }
 
 // A rejected launch never entered the engine. Expose its status for

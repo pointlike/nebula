@@ -38,9 +38,9 @@ func Project(a scheduler.Activity) Execution {
 	return e
 }
 
-// Apply the live overlay only to active rows, after authorization and the
+// ProjectLive applies the live overlay only to active rows, after authorization and the
 // stale-heartbeat cutoff. Terminal records always beat racing scheduler reads.
-func (s Service) project(rows []Summary) {
+func (s Service) ProjectLive(rows []Summary) {
 	var ids []string
 	for i := range rows {
 		r := &rows[i]
@@ -85,7 +85,7 @@ func (s Service) phasePage(ctx context.Context, q PageQuery) (Page, error) {
 		if err != nil {
 			return Page{}, err
 		}
-		s.project(page.Runs)
+		s.ProjectLive(page.Runs)
 		if !page.RefreshAt.IsZero() && (result.RefreshAt.IsZero() || page.RefreshAt.Before(result.RefreshAt)) {
 			result.RefreshAt = page.RefreshAt
 		}
@@ -113,7 +113,7 @@ func (s Service) execution(id string, t *engine.Trace) Execution {
 	}
 	if s.Live != nil || t.Status == "waiting" {
 		rows := []Summary{{ID: id, Status: t.Status, Execution: Execution{Reason: t.WaitReason()}}}
-		s.project(rows)
+		s.ProjectLive(rows)
 		return rows[0].Execution
 	}
 	// Standalone inspection has no scheduler connection. Use only the

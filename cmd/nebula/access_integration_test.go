@@ -194,6 +194,16 @@ func TestDelegatedExecutionAndRevocation(t *testing.T) {
 	if page := query(key, "/api/runs?limit=1", "", 200); !strings.Contains(page, id) || strings.Contains(page, "other") {
 		t.Fatal(page)
 	}
+	if home := query(key, "/api/overview", "", 200); !strings.Contains(home, id) ||
+		strings.Contains(home, "other") || strings.Contains(home, `"fleet"`) {
+		t.Fatalf("scoped overview: %s", home)
+	}
+	var activity struct{ Series []history.OutcomeBucket }
+	series := query(key, "/api/overview/activity?hours=6", "", 200)
+	if err := json.Unmarshal([]byte(series), &activity); err != nil || len(activity.Series) != 12 ||
+		activity.Series[11] != (history.OutcomeBucket{Passed: 1, Failed: 1}) {
+		t.Fatalf("scoped activity: %s (%v)", series, err)
+	}
 	query(key, "/api/signal", `{"id":"m","run":"other","name":"x","key":"k","data":0}`, 403)
 	query(key, "/api/control", `{"action":"drain","id":"worker"}`, 403)
 	admin(`{"op":"grant","subject":"team:release","role":"manage","scope":"agent:worker"}`)

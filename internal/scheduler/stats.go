@@ -14,6 +14,7 @@ type Stats struct {
 	Queues             int              `json:"queues"`
 	PausedQueues       int              `json:"pausedQueues"`
 	Agents             int              `json:"agents"`
+	Slots              int              `json:"slots"` // zero when any agent has no concurrency limit
 	DrainingAgents     int              `json:"drainingAgents"`
 	OldestReadySeconds float64          `json:"oldestReadySeconds"`
 	Capacity           Resources        `json:"capacity"`
@@ -75,7 +76,10 @@ func (s *Scheduler) Stats() Stats {
 			stats.PausedQueues++
 		}
 	}
+	var unlimited bool
 	for _, a := range s.agents {
+		unlimited = unlimited || a.MaxConcurrent == 0
+		stats.Slots += a.MaxConcurrent
 		if a.draining() {
 			stats.DrainingAgents++
 		}
@@ -83,6 +87,9 @@ func (s *Scheduler) Stats() Stats {
 		stats.Used.add(a.used, 1)
 		stats.Reserved.add(a.Reserved, 1)
 		stats.HeldDiskBytes += a.heldDisk
+	}
+	if unlimited {
+		stats.Slots = 0
 	}
 	s.mu.Unlock()
 	stats.DecisionDuration = s.decisionDuration.Snapshot()

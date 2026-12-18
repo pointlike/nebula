@@ -45,7 +45,7 @@ func TestStatsBackfillAndCancellation(t *testing.T) {
 	first := one(t, c)
 	active := s.Stats()
 	if active.Runs != 2 || active.ActiveRuns != 1 || active.Active != 1 || active.Ready != 4 ||
-		active.Reservations != 1 || active.Agents != 1 || active.Capacity != a.Capacity ||
+		active.Reservations != 1 || active.Agents != 1 || active.Slots != 1 || active.Capacity != a.Capacity ||
 		active.Used != batch[1].Options.Resources || active.Reserved != a.Reserved ||
 		active.Blocked.Capacity != 4 || active.OldestReadySeconds != 50 {
 		t.Fatalf("after backfill: %+v", active)
