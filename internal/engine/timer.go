@@ -69,7 +69,8 @@ type Timer struct {
 
 // WaitingError is a successful suspension until a child, signal or deadline.
 type WaitingError struct {
-	WakeAt int64 `json:"wakeAt"`
+	WakeAt int64  `json:"wakeAt"`
+	Reason string `json:"reason,omitempty"`
 }
 
 func (w *WaitingError) Error() string {

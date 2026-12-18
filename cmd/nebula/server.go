@@ -26,6 +26,7 @@ import (
 	"nebula/internal/history"
 	"nebula/internal/local"
 	"nebula/internal/maintenance"
+	"nebula/internal/runs"
 	"nebula/internal/scheduler"
 	"nebula/internal/telemetry"
 )
@@ -460,20 +461,30 @@ func (c *coordinator) control(w http.ResponseWriter, r *http.Request) {
 func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
 	runID := r.URL.Query().Get("run")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	type liveRun struct {
+		running
+		runs.Execution
+	}
 	c.mu.Lock()
-	live := make([]running, 0, len(c.live))
+	live := make([]liveRun, 0, len(c.live))
+	var ids []string
 	for _, run := range c.live {
 		if runID != "" && run.ID != runID {
 			continue
 		}
-		live = append(live, *run)
+		live = append(live, liveRun{running: *run})
+		ids = append(ids, run.ID)
 	}
 	c.mu.Unlock()
-	slices.SortFunc(live, func(a, b running) int { return strings.Compare(a.ID, b.ID) })
+	phases := c.execution(ids)
+	for i := range live {
+		live[i].Execution = phases[live[i].ID]
+	}
+	slices.SortFunc(live, func(a, b liveRun) int { return strings.Compare(a.ID, b.ID) })
 	snap := c.scheduler.Inspect(runID, limit)
 	result := struct {
 		scheduler.Snapshot
-		Runs           []running           `json:"runs"`
+		Runs           []liveRun           `json:"runs"`
 		Usage          []cluster.LiveUsage `json:"usage,omitempty"`
 		Infrastructure infrastructure      `json:"infrastructure"`
 	}{snap, live, c.hub.LiveUsage(runID), c.infrastructure(r.Context())}
@@ -533,7 +544,7 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 	}
 	var wait *engine.WaitingError
 	if errors.As(result.err, &wait) {
-		json.NewEncoder(w).Encode(map[string]any{"id": b.ID, "status": "waiting", "wakeAt": wait.WakeAt})
+		json.NewEncoder(w).Encode(map[string]any{"id": b.ID, "status": "waiting", "wakeAt": wait.WakeAt, "reason": wait.Reason})
 		return
 	}
 	if result.err != nil {

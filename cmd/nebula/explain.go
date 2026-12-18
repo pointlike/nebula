@@ -32,8 +32,11 @@ type workExplanation struct {
 }
 
 type runExplanation struct {
-	Run    string `json:"run"`
-	Status string `json:"status"`
+	Run       string `json:"run"`
+	Status    string `json:"status"`
+	Phase     string `json:"phase,omitempty"`
+	Executing int    `json:"executing,omitempty"`
+	Queued    int    `json:"queued,omitempty"`
 	diagnosis
 	Failed    int               `json:"failed,omitempty"`
 	Blocked   int               `json:"blocked,omitempty"`
@@ -42,8 +45,13 @@ type runExplanation struct {
 }
 
 func (c *coordinator) explainRun(u access.Principal, id string, d runs.Detail, snap scheduler.Snapshot) runExplanation {
-	r := runExplanation{Run: id, Status: d.Status, Work: []workExplanation{}}
+	r := runExplanation{Run: id, Status: d.Status, Phase: d.Phase,
+		Executing: d.Executing, Queued: d.Queued, Work: []workExplanation{}}
 	admin := u.Admin()
+	if d.Status == "queued" || d.Reason == "run_group" {
+		r.diagnosis = diagnosis{"run_group", "waiting for a run group", "Check the pipeline concurrency policy."}
+		return r
+	}
 	switch d.Status {
 	case "failed":
 		r.explainFailure(&d.Trace, admin)
@@ -53,8 +61,6 @@ func (c *coordinator) explainRun(u access.Principal, id string, d runs.Detail, s
 		r.diagnosis = diagnosis{"passed", "run completed successfully", ""}
 	case "interrupted":
 		r.diagnosis = diagnosis{"interrupted", "heartbeat overdue", "Check outstanding attempts for side effects before resuming."}
-	case "queued":
-		r.diagnosis = diagnosis{"run_group", "waiting for a run group", "Check the pipeline concurrency policy."}
 	case "superseded":
 		r.diagnosis = diagnosis{"superseded", "replaced by a newer run", "Check the pipeline concurrency policy."}
 	case engine.Waiting:
@@ -76,10 +82,12 @@ func (c *coordinator) explainRun(u access.Principal, id string, d runs.Detail, s
 				diagnosis: diagnosis{"waiting", reason, ""}})
 		}
 	default:
-		r.diagnosis = diagnosis{"running", "run in progress", ""}
+		r.diagnosis = diagnosis{cmp.Or(d.Phase, "running"), "run in progress", ""}
 		r.Truncated = snap.Total+len(snap.Active) > explainLimit
-		if snap.Total > 0 {
-			r.diagnosis = diagnosis{"queued", fmt.Sprintf("%d queued, %d active", snap.Total, len(snap.Active)), ""}
+		if d.Reason == "starting" {
+			r.Reason = "waiting for initial work"
+		} else if d.Queued+d.Executing > 0 {
+			r.Reason = fmt.Sprintf("%d queued, %d executing", d.Queued, d.Executing)
 		}
 		for _, batch := range [][]scheduler.Work{snap.Waiting, snap.Active} {
 			for i := range batch {

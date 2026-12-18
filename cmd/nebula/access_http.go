@@ -435,7 +435,7 @@ func (c *coordinator) explain(w http.ResponseWriter, r *http.Request) {
 	if live == "running" {
 		snap = c.scheduler.Inspect(id, explainLimit)
 	}
-	d, err := (runs.Service{Store: c.store}).Inspect(r.Context(), id, false)
+	d, err := c.runService().Inspect(r.Context(), id, false)
 	if errors.Is(err, runs.ErrNotFound) {
 		if live == "" {
 			http.NotFound(w, r)
@@ -447,6 +447,9 @@ func (c *coordinator) explain(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if d.Status == "interrupted" && live != "" {
 		d.Status = live // an expired heartbeat is only a display hint
+	}
+	if d.Phase == "" && (d.Status == "running" || d.Status == "queued") {
+		d.Execution = c.execution([]string{id})[id]
 	}
 	report := c.explainRun(u, id, d, snap)
 	if !u.Valid() {

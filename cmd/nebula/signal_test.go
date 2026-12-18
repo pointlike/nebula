@@ -57,7 +57,8 @@ func TestSignalCLIReplay(t *testing.T) {
 		return cli("signal", "--db", path, "--id", "event-"+key, "--key", key, "--data", `{"text":"`+value+`"}`, "r", "message")
 	}
 	wait := execute("run")
-	if !strings.Contains(wait, `"status":"waiting"`) || !strings.Contains(send("b", "private-two"), `"accepted"`) {
+	if !strings.Contains(wait, `"status":"waiting"`) || !strings.Contains(wait, `"reason":"signal"`) ||
+		!strings.Contains(send("b", "private-two"), `"accepted"`) {
 		t.Fatal(wait)
 	}
 	if got := execute("resume"); got != wait {

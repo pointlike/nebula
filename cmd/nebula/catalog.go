@@ -190,7 +190,7 @@ func pipelineActions(p *access.Policy, name, scope string) []string {
 
 func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *http.ServeMux {
 	mux := http.NewServeMux()
-	service := runs.Service{Store: a.c.store}
+	service := a.c.runService()
 	view := dashboard.CoordinatorHandler(service, db, a.version, !admin, api)
 	mux.Handle("GET /", view)
 	if admin && api != nil && api.Simulation != nil {

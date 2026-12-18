@@ -320,7 +320,7 @@ func (s *execution) suspend(ctx context.Context, deadline int64) error {
 		return err
 	}
 	if s.trace.Status == Waiting {
-		return &WaitingError{WakeAt: deadline}
+		return &WaitingError{WakeAt: deadline, Reason: s.trace.WaitReason()}
 	}
 	event := Event{Kind: Waiting, WakeAt: deadline}
 	if s.run.ResumeData != nil {
@@ -336,7 +336,7 @@ func (s *execution) suspend(ctx context.Context, deadline int64) error {
 		}
 		return err
 	}
-	return &WaitingError{WakeAt: deadline}
+	return &WaitingError{WakeAt: deadline, Reason: s.trace.WaitReason()}
 }
 
 func (s *execution) cancelClaim(ctx context.Context, cause error) error {

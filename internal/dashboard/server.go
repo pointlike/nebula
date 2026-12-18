@@ -96,6 +96,27 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 		ctx := r.Context()
 		root, err := store.Lineage(ctx, history.LineageQuery{ID: q.ID, Scope: q.Scope,
 			After: after, Limit: q.Limit, Artifacts: grant == nil || grant.CanReadArtifacts})
+		if err == nil && service.Live != nil {
+			// Only the already authorized links on this page may be sampled.
+			var ids []string
+			links := make([]*history.RunLink, 0, len(root.Children)+1)
+			add := func(link *history.RunLink) {
+				if link != nil && link.Status == "running" {
+					ids = append(ids, link.ID)
+					links = append(links, link)
+				}
+			}
+			add(root.Parent)
+			for i := range root.Children {
+				add(&root.Children[i])
+			}
+			if len(ids) != 0 {
+				phases := service.Live(ids)
+				for _, link := range links {
+					link.Phase = phases[link.ID].Phase
+				}
+			}
+		}
 		if err == nil && q.Scope != nil {
 			// Artifact grants are independent of run visibility, on both ends.
 			root.Related = slices.DeleteFunc(root.Related, func(link history.RelatedRun) bool {
@@ -187,7 +208,17 @@ func respond(w http.ResponseWriter, body any, err error) {
 func pageQuery(w http.ResponseWriter, r *http.Request) (runs.PageQuery, bool) {
 	v := r.URL.Query()
 	q := runs.PageQuery{Limit: 50, Scope: access(r.Context()).scope(), ID: v.Get("id"), Project: v.Get("project"), Pipeline: v.Get("pipeline"),
-		Search: v.Get("q"), Status: v.Get("status")}
+		Search: v.Get("q"), Status: v.Get("status"), Phase: v.Get("phase")}
+	if q.Status != "" && q.Phase != "" {
+		http.Error(w, "choose either status or phase", http.StatusBadRequest)
+		return q, false
+	}
+	switch q.Phase {
+	case "", "queued", "running", "waiting", "passed", "failed", "canceled", "interrupted":
+	default:
+		http.Error(w, "invalid run phase", http.StatusBadRequest)
+		return q, false
+	}
 	if v.Has("limit") {
 		q.Limit, _ = strconv.Atoi(v.Get("limit"))
 	}

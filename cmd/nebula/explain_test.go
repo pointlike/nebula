@@ -130,8 +130,16 @@ func TestExplainRun(t *testing.T) {
 		}
 		return r
 	}
-	if r := checkScoped("stuck"); len(r.Work) != 4 || r.Work[0].Code != "binding_unavailable" || r.Work[0].Hint == "" {
+	if r := checkScoped("stuck"); r.Phase != "queued" || r.Code != "queued" || r.Queued != 4 || r.Executing != 0 ||
+		len(r.Work) != 4 || r.Work[0].Code != "binding_unavailable" || r.Work[0].Hint == "" {
 		t.Fatalf("scoped placement: %+v", r)
+	}
+	data := query(viewer.Secret, "/api/runs?phase=queued", "", 200)
+	var page runs.Page
+	if err := json.Unmarshal([]byte(data), &page); err != nil || len(page.Runs) != 1 ||
+		page.Runs[0].ID != "stuck" || page.Runs[0].Queued != 4 || page.Runs[0].Executing != 0 ||
+		strings.Contains(data, "hidden-") || strings.Contains(data, "private-") {
+		t.Fatalf("scoped queue: %s %v", data, err)
 	}
 	query("root", "/api/control", `{"action":"cancel","id":"stuck"}`, 200)
 	query("root", launch, `{"id":"broken","previews":true,"input":{"fail":true,"text":"private-input"}}`, 202)

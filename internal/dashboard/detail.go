@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"nebula/internal/engine"
 	"nebula/internal/runs"
@@ -99,6 +100,15 @@ func inspect(service runs.Service) http.HandlerFunc {
 			respondRun(w, r, nil, err)
 			return
 		}
+		if limit == 0 && view == "names" {
+			names := make([]string, len(d.Nodes))
+			for i := range d.Nodes {
+				names[i] = d.Nodes[i].Name
+			}
+			respondRun(w, r, names, nil)
+			return
+		}
+		timing := d.Measure(time.Now())
 		var t *totals
 		switch {
 		case limit != 0:
@@ -106,13 +116,6 @@ func inspect(service runs.Service) http.HandlerFunc {
 			t = &all
 			from := min(offset, t.Count)
 			d.Nodes = d.Nodes[from : from+min(limit, t.Count-from)]
-		case view == "names":
-			names := make([]string, len(d.Nodes))
-			for i := range d.Nodes {
-				names[i] = d.Nodes[i].Name
-			}
-			respondRun(w, r, names, nil)
-			return
 		case view == "artifacts":
 			d = artifactPreviews(d)
 		}
@@ -121,9 +124,10 @@ func inspect(service runs.Service) http.HandlerFunc {
 		}
 		respondRun(w, r, struct {
 			runs.Detail
+			runs.WallTime
 			*RunAccess
 			Totals *totals `json:"totals,omitempty"`
-		}{d, grant, t}, nil)
+		}{d, timing, grant, t}, nil)
 	}
 }
 

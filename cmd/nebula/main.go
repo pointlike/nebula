@@ -294,7 +294,11 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			}
 			encoder := json.NewEncoder(out)
 			encoder.SetIndent("", "  ")
-			return encoder.Encode(detail.Trace)
+			return encoder.Encode(struct {
+				engine.Trace
+				runs.Execution
+				runs.WallTime
+			}{detail.Trace, detail.Execution, detail.Measure(time.Now())})
 		}
 		release, err := store.Claim(*id)
 		if err != nil {
@@ -341,8 +345,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if errors.As(err, &waiting) {
 		return json.NewEncoder(out).Encode(struct {
 			Status string `json:"status"`
-			WakeAt int64  `json:"wakeAt"`
-		}{engine.Waiting, waiting.WakeAt})
+			*engine.WaitingError
+		}{engine.Waiting, waiting})
 	}
 	if err != nil {
 		return err

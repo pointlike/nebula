@@ -51,6 +51,7 @@ type RunLink struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Status      string `json:"status"`
+	Phase       string `json:"phase,omitempty"`
 	Invocation  int    `json:"invocation,omitempty"`
 	HasChildren bool   `json:"hasChildren,omitempty"`
 	*Lineage

@@ -54,6 +54,7 @@ type coordinator struct {
 }
 
 type running struct {
+	progress   func() []runs.Progress
 	who        access.Run
 	simulation *history.SimulationAdmission
 	resume     bool
@@ -495,7 +496,10 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 		return json.Marshal(s)
 	}
 	service := runs.Service{Store: c.store}
-	exec, flush := service.Record(ctx, &run)
+	exec, flush, progress := service.RecordLive(ctx, &run)
+	c.mu.Lock()
+	r.progress = progress
+	c.mu.Unlock()
 	run.History = &authorizedHistory{History: run.History, c: c, who: r.who}
 	var h *observedHistory
 	if c.obs != nil {

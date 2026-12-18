@@ -154,7 +154,10 @@ func (c *localChildren) await(wait *engine.WaitingError) error {
 			c.start()
 		}
 	}
-	return &engine.WaitingError{WakeAt: min(wait.WakeAt, c.wakeAt)}
+	if c.wakeAt < wait.WakeAt {
+		return &engine.WaitingError{WakeAt: c.wakeAt, Reason: engine.WaitReasonChild}
+	}
+	return wait
 }
 
 func (c *localChildren) refresh(now int64) (bool, error) {

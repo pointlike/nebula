@@ -50,7 +50,7 @@ func TestInspectTreeWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wake engine.WaitingError
-	if err := json.Unmarshal(out.Bytes(), &wake); err != nil || wake.WakeAt <= 0 {
+	if err := json.Unmarshal(out.Bytes(), &wake); err != nil || wake.WakeAt <= 0 || wake.Reason != "child" {
 		t.Fatalf("expected suspension: %s (%v)", out.String(), err)
 	}
 	root := inspectWaitTree(t, path, "root", 0)

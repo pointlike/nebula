@@ -47,7 +47,8 @@ func TestHistoryWindow(t *testing.T) {
 		}
 	}
 	get("me", http.StatusNoContent, nil)
-	for _, path := range []string{"runs?limit=0", "runs?before=1", "run?id=build&limit=1&offset=-1", "run?id=build&limit=99999"} {
+	for _, path := range []string{"runs?limit=0", "runs?before=1", "runs?phase=active", "events?phase=queued&status=running",
+		"run?id=build&limit=1&offset=-1", "run?id=build&limit=99999"} {
 		get(path, 400, nil)
 	}
 	var result struct {
@@ -265,7 +266,8 @@ func TestLiveRunAndCancellation(t *testing.T) {
 	const query = "?id=test%2Fa"
 	var live runs.Detail
 	get("/api/run"+query, &live)
-	if len(live.Nodes) != 3 || live.Nodes[1].Status != "running" || live.Nodes[2].Status != "dispatched" || string(live.Values[2].Input) != "1" {
+	if live.Phase != "running" || live.Executing != 1 || live.Queued != 1 ||
+		len(live.Nodes) != 3 || live.Nodes[1].Status != "running" || live.Nodes[2].Status != "dispatched" || string(live.Values[2].Input) != "1" {
 		t.Fatalf("live detail: %+v", live)
 	}
 	var page runs.LogPage
@@ -278,9 +280,13 @@ func TestLiveRunAndCancellation(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("execute: %v", err)
 	}
-	var final runs.Detail
+	var final struct {
+		runs.Detail
+		runs.WallTime
+	}
 	get("/api/run"+query, &final)
-	if final.Status != "canceled" || final.DurationUs <= 0 || final.Nodes[1].DurationUs <= 0 ||
+	if final.Status != "canceled" || final.Phase != "" || final.TimingAt != 0 ||
+		final.ExecutionUs != final.Nodes[1].DurationUs || final.QueueUs+final.ExecutionUs > final.DurationUs || final.Nodes[1].DurationUs <= 0 ||
 		final.Nodes[2].Status != "canceled" || final.Nodes[2].Timing != nil {
 		t.Fatalf("canceled trace: %+v", final)
 	}
