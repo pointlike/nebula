@@ -1,6 +1,7 @@
 import { once } from "node:events"
 import {
-  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync,
+  readlinkSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs"
 import { createConnection, createServer } from "node:net"
 import { join } from "node:path"
@@ -29,8 +30,57 @@ function openState(create) {
 }
 
 // Keep the Unix socket private and below Linux's path limit even in a deep checkout.
-// Binding it is also the exclusive lock, held from before prepare until all children exit.
 const address = fd => `/proc/self/fd/${fd}/control.sock`
+
+// SIGKILL or a reboot can leave the socket file behind. A refused connection
+// alone doesn't prove the detached coordinator and workers stopped too.
+async function checkStopped(fd) {
+  const path = address(fd)
+  const socket = lstatSync(path, { throwIfNoEntry: false })
+  if (!socket) return
+  try {
+    const url = await request(fd, "url", [])
+    throw Error(`Playground is already running at ${url}. Run ./stop.sh before restarting.`)
+  } catch (error) {
+    if (error.code === "ENOENT") return
+    if (error.code !== "ECONNREFUSED") throw error
+  }
+  const bin = join(state, "nebula")
+  const live = readdirSync("/proc").filter(pid => {
+    if (!/^\d+$/.test(pid)) return false
+    try {
+      const exe = readlinkSync(`/proc/${pid}/exe`)
+      return exe === bin || exe === bin + " (deleted)"
+    } catch (error) {
+      if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes(error.code)) return false
+      throw error
+    }
+  })
+  if (live.length) throw Error(`Playground supervisor is gone. Stop the remaining ${bin} processes (PIDs ${live.join(", ")}) before retrying.`)
+  const current = lstatSync(path)
+  if (current.dev !== socket.dev || current.ino !== socket.ino) throw Error("Playground control socket changed")
+  unlinkSync(path)
+}
+
+// Serialize stale-socket removal with starts and resets. This Linux abstract
+// socket carries no commands and vanishes automatically on process exit.
+async function exclusive(fd, action) {
+  const owned = fstatSync(fd)
+  const guard = createServer(socket => socket.destroy())
+  guard.listen(`\0nebula-playground-${owned.dev}-${owned.ino}`)
+  try {
+    await once(guard, "listening")
+    const current = lstatSync(state)
+    if (current.dev !== owned.dev || current.ino !== owned.ino) throw Error("Playground directory changed")
+    await checkStopped(fd)
+    return await action()
+  } catch (error) {
+    if (error.code === "EADDRINUSE") throw Error("Another playground start or reset is in progress")
+    throw error
+  } finally {
+    guard.close()
+  }
+}
 
 async function bind(fd, handle) {
   const server = createServer({ allowHalfOpen: true }, socket => {
@@ -52,19 +102,14 @@ async function bind(fd, handle) {
     })
   })
   server.listen(address(fd))
-  try {
-    await once(server, "listening")
-  } catch (error) {
-    if (error.code === "EADDRINUSE") throw Error("Playground is already running or its control socket is still present")
-    throw error
-  }
+  await once(server, "listening")
   return server
 }
 
 export async function listen(handle) {
   const fd = openState(true)
   try {
-    const server = await bind(fd, handle)
+    const server = await exclusive(fd, () => bind(fd, handle))
     return () => {
       server.close()
       closeSync(fd)
@@ -98,22 +143,15 @@ export async function control(command, args) {
   const fd = openState(false)
   try {
     const result = await request(fd, stop ? "stop" : command, args).catch(error => {
-      if (error.code !== "ENOENT") throw error
+      if (error.code !== "ENOENT" && error.code !== "ECONNREFUSED") throw error
       if (!stop) throw Error("Playground is not running")
+      if (command === "stop" && error.code === "ECONNREFUSED") return exclusive(fd, () => {})
     })
     if (command === "url") return result
     if (!stop) return console.log(result)
     if (command === "reset") {
-      // Reacquire the same directory's lock before deleting anything: another
-      // start may have won the race since the supervisor acknowledged stop.
-      const lock = await bind(fd, () => { throw Error("Reset in progress") })
-      try {
-        const current = lstatSync(state), owned = fstatSync(fd)
-        if (current.dev !== owned.dev || current.ino !== owned.ino) throw Error("Playground directory changed")
-        rmSync(state, { recursive: true })
-      } finally {
-        lock.close()
-      }
+      // Another start might have won the race since stop was acknowledged.
+      await exclusive(fd, () => rmSync(state, { recursive: true }))
     }
     console.log(command === "reset" ? "Playground reset." : "Playground stopped.")
   } finally {

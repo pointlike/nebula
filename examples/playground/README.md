@@ -212,7 +212,10 @@ reviewed revision's delegation to it.
 Stopping keeps the database, artifacts, passwords and dashboard edits.
 In-flight commands may be interrupted. Restarting restores the profile's
 initial worker count, rotates machine credentials and skips provisioning
-and publication. A second launcher in the same checkout is rejected.
+and publication. A second launcher prints the running dashboard URL.
+Use `./stop.sh` before starting a replacement. After a reboot, `./start.sh`
+automatically clears an abandoned control socket. If worker processes
+survived the launcher, it lists their PIDs instead.
 Reset before switching profile or seed, loading edits to the TypeScript
 examples or changing to an incompatible Nebula build.
 

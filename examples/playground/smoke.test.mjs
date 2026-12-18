@@ -2,13 +2,49 @@
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
 import { once } from "node:events"
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises"
+import { cp, lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { test } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
+import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { client } from "./setup.mjs"
+
+test("recover a dead control socket without stealing a live one or erasing history", async t => {
+  const cwd = await mkdtemp(join(import.meta.dirname, "../.playground-test-"))
+  t.after(() => rm(cwd, { force: true, recursive: true }))
+  const path = join(cwd, "channel.mjs")
+  await cp(join(import.meta.dirname, "channel.mjs"), path)
+  const { control, listen, state } = await import(pathToFileURL(path))
+  const socket = join(state, "control.sock")
+  const history = join(state, "runs.db")
+  async function abandon() {
+    await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
+      import { listen } from "./channel.mjs"
+      await listen(() => {})
+      process.exit(0)
+    `], { cwd })
+    assert.ok((await lstat(socket)).isSocket())
+  }
+  await abandon()
+  await writeFile(history, "keep")
+  const url = "http://127.0.0.1:7331"
+  const close = await listen(() => url)
+  try {
+    await assert.rejects(listen(() => {}), /already running at http:\/\/127.0.0.1:7331/)
+    assert.equal(await control("url", []), url)
+  } finally {
+    close()
+  }
+  await abandon()
+  await control("stop", [])
+  await assert.rejects(lstat(socket), { code: "ENOENT" })
+  assert.equal(await readFile(history, "utf8"), "keep")
+  await writeFile(socket, "not a socket")
+  await assert.rejects(listen(() => {}), /Invalid playground control socket/)
+  assert.equal(await readFile(socket, "utf8"), "not a socket")
+})
 
 async function until(description, check) {
   const end = Date.now() + 45000
