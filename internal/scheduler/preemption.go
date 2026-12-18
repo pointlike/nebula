@@ -26,6 +26,7 @@ func (l *Lease) Running(ctx context.Context) (context.Context, context.CancelFun
 	defer s.mu.Unlock()
 	l.state = "running"
 	t := l.ticket
+	t.owner.run.started = true
 	if t.Options.Preemption != "restart" || t.Preemptions >= MaxPreemptions {
 		return ctx, nil
 	}

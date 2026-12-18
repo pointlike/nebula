@@ -66,6 +66,7 @@ type run struct {
 	last     uint64
 	active   int
 	session  *Session
+	started  bool
 }
 
 type group struct {
