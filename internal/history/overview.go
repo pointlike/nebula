@@ -94,6 +94,24 @@ type RunLabel struct {
 	FailedStep string `json:"failedStep,omitempty"`
 }
 
+// Classify in SQL so neither the result nor the search text needs raw origins
+// or delivery keys. A missing or expired delivery leaves the generic trigger.
+func runSourceSQL(deliveries bool) (label, join string) {
+	label = `CASE
+		WHEN a.origin='catalog' THEN 'manual'
+		WHEN a.origin='submission' THEN 'submission'
+		WHEN substr(a.origin,1,6)='child:' THEN 'child'`
+	if deliveries {
+		label += `
+		WHEN substr(d.dedupe,1,5)='time:' THEN 'schedule'
+		WHEN substr(d.dedupe,1,4)='run:' THEN 'pipeline'`
+		join = ` LEFT JOIN trigger_deliveries d ON d.id=substr(a.origin,9) AND d.run=a.run`
+	}
+	return label + `
+		WHEN substr(a.origin,1,8)='trigger:' THEN 'trigger'
+		ELSE '' END`, join
+}
+
 // RunLabels looks up a bounded set of already authorized runs, including
 // attention links outside the current page. Deliveries may expire before runs.
 func (s *Store) RunLabels(ctx context.Context, visible []runs.Summary) (map[string]RunLabel, error) {
@@ -111,17 +129,11 @@ func (s *Store) RunLabels(ctx context.Context, visible []runs.Summary) (map[stri
 	if s.pg {
 		keys = `SELECT json_array_elements_text(CAST(? AS json))`
 	}
-	rows, err := s.readers.QueryContext(ctx, `SELECT a.run, CASE
-		WHEN a.origin='catalog' THEN 'manual'
-		WHEN a.origin='submission' THEN 'submission'
-		WHEN substr(a.origin,1,6)='child:' THEN 'child'
-		WHEN substr(d.dedupe,1,5)='time:' THEN 'schedule'
-		WHEN substr(d.dedupe,1,4)='run:' THEN 'pipeline'
-		WHEN substr(a.origin,1,8)='trigger:' THEN 'trigger'
-		ELSE '' END,
+	source, join := runSourceSQL(true)
+	rows, err := s.readers.QueryContext(ctx, `SELECT a.run, `+source+`,
 		coalesce((SELECT name FROM signals WHERE run=a.run AND closed=0 AND received IS NULL
 			AND invocation IS NOT NULL ORDER BY ready,invocation LIMIT 1),'')
-		FROM run_access a LEFT JOIN trigger_deliveries d ON d.id=substr(a.origin,9) AND d.run=a.run
+		FROM run_access a`+join+`
 		WHERE a.run IN (`+keys+`)`, string(data))
 	if err != nil {
 		return nil, err

@@ -25,6 +25,38 @@ func service(t *testing.T) runs.Service {
 	return runs.Service{Store: store}
 }
 
+func TestCollectPipelineScope(t *testing.T) {
+	child := engine.ChildID("root", 1)
+	scan := func(visit func(runs.Summary) bool) error {
+		for _, row := range []runs.Summary{
+			{Project: "p", Pipeline: "ci", ID: child, Revision: "RÉV", Source: "child", StartedAt: 2},
+			{Project: "p", Pipeline: "ci", ID: "root", Revision: "RÉV", Source: "manual", StartedAt: 1},
+		} {
+			if !visit(row) {
+				break
+			}
+		}
+		return nil
+	}
+	q := runs.PageQuery{Limit: 1, Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}
+	page, err := q.Collect(scan)
+	if err != nil || len(page.Runs) != 1 || page.Runs[0].ID != child || page.Runs[0].Source != "" || page.Next == nil {
+		t.Fatalf("general page: %+v, %v", page, err)
+	}
+	for _, search := range []string{"MaNuAl", "rév"} {
+		q.Search = search
+		if got, err := q.Collect(scan); err != nil || len(got.Runs) != 0 {
+			t.Fatalf("broad search for %q: %+v, %v", search, got, err)
+		}
+		scoped := q
+		scoped.Project, scoped.Pipeline = "p", "ci"
+		got, err := scoped.Collect(scan)
+		if err != nil || len(got.Runs) != 1 || got.Runs[0].Source != "manual" || got.Next != nil {
+			t.Fatalf("pipeline search for %q: %+v, %v", search, got, err)
+		}
+	}
+}
+
 func TestBoundedCaptureAndReplay(t *testing.T) {
 	s := service(t)
 	var terminal strings.Builder

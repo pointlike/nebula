@@ -3,6 +3,8 @@ package history
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 
 	"nebula/internal/engine"
@@ -37,7 +39,15 @@ func testCatalogStatsAcrossPages(t *testing.T, path string) {
 	if err != nil || got.Total != 53 || got.Pending != 50 || got.Passed != 1 || got.Decided != 2 || got.MedianUs == nil || *got.MedianUs != 18 {
 		t.Fatalf("overview: %+v %v", got, err)
 	}
-	if empty, err := db.CatalogStats(ctx, "p", "empty"); err != nil || empty != (CatalogStats{}) {
+	want := []CatalogRun{
+		{ID: "pass", StartedAt: 10, EndedAt: 20, Status: "passed"},
+		{ID: "fail", StartedAt: 10, EndedAt: 35, Status: "failed"},
+		{ID: "cancel", StartedAt: 10, EndedAt: 11, Status: "canceled"},
+	}
+	if !slices.Equal(got.Recent, want) {
+		t.Fatalf("completed runs behind 50 open runs: %+v", got.Recent)
+	}
+	if empty, err := db.CatalogStats(ctx, "p", "empty"); err != nil || !reflect.DeepEqual(empty, CatalogStats{Recent: []CatalogRun{}}) {
 		t.Fatalf("empty pipeline: %+v %v", empty, err)
 	}
 }

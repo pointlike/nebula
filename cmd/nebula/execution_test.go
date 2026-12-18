@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"nebula/internal/history"
 	"nebula/internal/runs"
 )
 
@@ -42,12 +44,21 @@ func TestExecutionPhasesAcrossSignal(t *testing.T) {
 				if row.Status != status {
 					t.Fatalf("changed lifecycle: %+v", row)
 				}
+				body := query("root", "/api/pipelines/recent?key=demo%2Fjob", "", 200)
+				recent := decodeCatalogRecent(t, body)
+				want := history.CatalogRun{
+					ID: id, StartedAt: row.StartedAt, EndedAt: row.EndedAt, Status: row.Status,
+					WakeAt: row.WakeAt, Execution: row.Execution,
+				}
+				if !slices.Contains(recent["demo/job"], want) {
+					t.Fatalf("catalog disagrees with %s: %s", data, body)
+				}
 				var detail struct {
 					runs.Detail
 					runs.WallTime
 				}
 				// Neither the active step nor its timing is in this window.
-				body := query("root", "/api/run?id="+id+"&limit=1", "", 200)
+				body = query("root", "/api/run?id="+id+"&limit=1", "", 200)
 				if err := json.Unmarshal([]byte(body), &detail); err != nil || detail.Execution != row.Execution ||
 					detail.Status != status || detail.QueueUs <= 0 || len(detail.Nodes) != 1 {
 					t.Fatalf("window disagrees with %s: %s (%v)", data, body, err)

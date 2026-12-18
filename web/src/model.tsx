@@ -1,7 +1,7 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
   Ban, Check, Circle, CircleCheck, CircleDashed, CircleHelp, CirclePause, CircleX, Clock3, ClockAlert,
-  Copy, Folder, GitFork, GitMerge, Package, Radio, SquareFunction, Terminal, Workflow, Zap,
+  Copy, Folder, GitFork, GitMerge, Package, Radio, SquareFunction, Terminal, UserRound, Workflow, Zap,
 } from "@lucide/solid"
 import { checkSession } from "./session"
 import { age, duration } from "./timing"
@@ -15,8 +15,17 @@ export type RunState = {
 // Phase is for display. Lifecycle checks (including cancellation and recovery) use status.
 export const runPhase = (run: RunState) => run.phase ?? run.status
 
+const sources = { manual: UserRound, schedule: Clock3, pipeline: Workflow, submission: Terminal, trigger: Zap, child: GitFork }
+
+export function RunSource(p: { source?: Run["source"] }) {
+  return <Show when={p.source} keyed fallback="—">{source => {
+    const Icon = sources[source]
+    return <><Icon /><span>{label(source)}</span></>
+  }}</Show>
+}
+
 export type Run = Times & RunState & {
-  project?: string; pipeline?: string; revision?: string
+  project?: string; pipeline?: string; revision?: string; source?: keyof typeof sources
   id: string; name: string; heartbeat?: number; canceling?: boolean
   version: number; logCursor: number
 }

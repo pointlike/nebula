@@ -100,7 +100,7 @@ CREATE OR REPLACE TRIGGER history_changed AFTER INSERT OR UPDATE OR DELETE ON ` 
 // heartbeat expiry even for rows excluded by an interrupted-status filter.
 // Fetch bounded keyset pages in one snapshot: closing lib/pq rows early
 // would still drain the entire history before returning the connection.
-func (s *Store) scanFiltered(ctx context.Context, q runs.PageQuery, visit func(runs.Summary) bool) error {
+func (s *Store) scanFiltered(ctx context.Context, q runs.PageQuery, deliveries bool, visit func(runs.Summary) bool) error {
 	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
@@ -109,7 +109,7 @@ func (s *Store) scanFiltered(ctx context.Context, q runs.PageQuery, visit func(r
 	const batch = 256
 	q.Search, q.Status, q.Limit = "", "", batch-1 // pageSQL asks for one extra row.
 	for {
-		query, args := s.pageSQL(q)
+		query, args := s.pageSQL(q, deliveries)
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err

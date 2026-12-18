@@ -20,6 +20,7 @@ func TestPostgres(t *testing.T) {
 		{"CompetingAppends", testPostgresCompetingAppends},
 		{"Children", testPostgresChildren},
 		{"Pages", testRunPages},
+		{"PipelinePages", testPipelineRunPages},
 		{"Overview", testOverview},
 		{"Search", testPostgresSearch},
 		{"CatalogStats", testCatalogStatsAcrossPages},
@@ -150,16 +151,22 @@ func testPostgresSearch(t *testing.T, path string) {
 		INSERT INTO events SELECT 'job-'||i,1,'{"kind":"started","at":1}' FROM generate_series(1,300) i;
 		INSERT INTO events VALUES ('Z_%',1,'{"kind":"started","at":1}'), ('a_%',1,'{"kind":"started","at":1}'),
 			('b_%',1,'{"kind":"started","at":1}');
-		INSERT INTO pipeline_runs SELECT run,'p','ci','rev','' FROM events WHERE run<>'b_%'`); err != nil {
+		INSERT INTO pipeline_runs SELECT run,'p','ci','rev','' FROM events WHERE run<>'b_%';
+		INSERT INTO run_access SELECT run,'','catalog','' FROM events WHERE run IN ('a_%','Z_%')`); err != nil {
 		t.Fatal(err)
 	}
-	q := runs.PageQuery{Limit: 1, Search: "_%", Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}
-	for i, id := range []string{"a_%", "Z_%"} {
-		page, err := db.Page(t.Context(), q)
-		if err != nil || len(page.Runs) != 1 || page.Runs[0].ID != id || (page.Next != nil) != (i == 0) {
-			t.Fatalf("want %s, got %+v %v", id, page, err)
+	scope := &runs.Scope{Pipelines: []string{"p/ci"}}
+	for _, q := range []runs.PageQuery{
+		{Limit: 1, Search: "_%", Scope: scope},
+		{Limit: 1, Search: "MANUAL", Scope: scope, Project: "p", Pipeline: "ci"},
+	} {
+		for i, id := range []string{"a_%", "Z_%"} {
+			page, err := db.Page(t.Context(), q)
+			if err != nil || len(page.Runs) != 1 || page.Runs[0].ID != id || (page.Next != nil) != (i == 0) {
+				t.Fatalf("%+v: want %s, got %+v %v", q, id, page, err)
+			}
+			q.Before = page.Next
 		}
-		q.Before = page.Next
 	}
 }
 

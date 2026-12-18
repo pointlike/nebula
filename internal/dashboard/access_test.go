@@ -37,6 +37,7 @@ func scopedDB(t *testing.T) *history.Store {
 			('hidden','b','private','r',X''), ('denied','c','ci','r',X''),
 			('top','a','test','r',X''), ('job','b','ci','r',X''),
 			('init','a','ci','r',X''), ('old','b','ci','r',X'');
+		INSERT INTO run_access VALUES ('job','private-actor','trigger:private-delivery','private-worker');
 		INSERT INTO launch_failures VALUES ('denied',70,71,'private'), ('init',50,51,'private')`); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +130,42 @@ type streamWriter struct {
 }
 
 func (w streamWriter) Flush() { w.onFlush() }
+
+func TestPipelineRunSource(t *testing.T) {
+	db := scopedDB(t)
+	h := dashboard.CoordinatorHandler(runs.Service{Store: db}, "private.db", func() uint64 { return 1 }, true, nil)
+	a := &dashboard.Access{Pipelines: []string{"b/ci"}}
+	const query = "?project=b&pipeline=ci&phase=failed&q=TRIGger"
+	body := request(t, h, a, "runs"+query, 200)
+	if !strings.Contains(body, `"source":"trigger"`) || strings.Contains(body, "private") || strings.Contains(body, `"old"`) {
+		t.Fatalf("pipeline page: %s", body)
+	}
+	for _, path := range []string{"runs?project=b&pipeline=ci&q=private", "runs?project=b&q=trigger", "runs?pipeline=ci&q=trigger"} {
+		if got := request(t, h, a, path, 200); strings.TrimSpace(got) != `{"runs":[]}` {
+			t.Errorf("%s: %s", path, got)
+		}
+	}
+	ctx, cancel := context.WithTimeout(dashboard.WithAccess(t.Context(), a), 3*time.Second)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/api/events"+query+"&delta", nil)
+	var messages int
+	w := streamWriter{httptest.NewRecorder(), func() {
+		messages++
+		if messages == 1 {
+			if err := db.AppendLogs(ctx, "job", []runs.Log{{Text: "private-log"}}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			cancel()
+		}
+	}}
+	h.ServeHTTP(w, req)
+	stream := w.Body.String()
+	if messages != 2 || strings.Count(stream, `"source":"trigger"`) != 2 ||
+		!strings.Contains(stream, `"updates":[`) || strings.Contains(stream, "private") {
+		t.Fatalf("pipeline snapshot and delta: %s", stream)
+	}
+}
 
 func TestScopedRunStream(t *testing.T) {
 	db := scopedDB(t)

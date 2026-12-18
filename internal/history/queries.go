@@ -76,7 +76,7 @@ func (s *Store) scopeSQL(scope *runs.Scope) (string, []any) {
 }
 
 // Scope both journal starts and launch failures before merging ordered keys.
-func (s *Store) pageSQL(q runs.PageQuery) (string, []any) {
+func (s *Store) pageSQL(q runs.PageQuery, deliveries bool) (string, []any) {
 	filter, args := s.scopeSQL(q.Scope)
 	key, at := "run", started
 	if s.pg {
@@ -98,6 +98,10 @@ func (s *Store) pageSQL(q runs.PageQuery) (string, []any) {
 	if q.ID != "" {
 		filter += ` AND run=:id`
 		args = append(args, sql.Named("id", q.ID))
+	} else if q.ForPipeline() {
+		// Match catalog totals before limiting either arm. A child shares
+		// its parent's catalog grant but isn't a launch of that pipeline.
+		filter += ` AND NOT EXISTS (SELECT 1 FROM child_runs WHERE child=pipeline_runs.run)`
 	}
 	starts += ` WHERE seq=1` + filter
 	failures := `SELECT run,accepted AS started,ended FROM launch_failures JOIN pipeline_runs USING(run) WHERE TRUE` + filter
@@ -130,6 +134,11 @@ func (s *Store) pageSQL(q runs.PageQuery) (string, []any) {
 		// use C collation; joins must still match each table's primary key.
 		merged = `SELECT * FROM ((` + starts + order + keys + `) UNION ALL (` + failures + order + keys + `)) merged`
 	}
+	source, joins := `''`, ``
+	if q.ForPipeline() {
+		source, joins = runSourceSQL(deliveries)
+		joins = ` LEFT JOIN run_access a ON a.run=first.run` + joins
+	}
 	// Fetch the small suspension event by primary key only for waiting runs.
 	// This replaces the wake_at extraction and works with existing SQLite
 	// event_headers views, without parsing another field on large deliveries.
@@ -140,17 +149,18 @@ func (s *Store) pageSQL(q runs.PageQuery) (string, []any) {
 			CASE WHEN first.ended IS NOT NULL THEN 'finished' ELSE last.kind END AS kind,
 			coalesce(first.ended,last.event_at) AS event_at,
 			first.ended IS NOT NULL OR last.failed AS failed,
-			coalesce(a.at, 0) AS heartbeat, coalesce(a.cancel, 0) AS cancel,
+			coalesce(act.at, 0) AS heartbeat, coalesce(act.cancel, 0) AS cancel,
 			CASE WHEN last.kind='waiting' THEN
 				(SELECT body FROM events WHERE run=first.run AND seq=last.seq) END AS suspension,
 			coalesce((SELECT max(seq) FROM logs WHERE run = first.run AND first.ended IS NULL), 0) AS log_cursor,
-			coalesce(p.project,'') AS project, coalesce(p.pipeline,'') AS pipeline, coalesce(p.revision,'') AS revision
+			coalesce(p.project,'') AS project, coalesce(p.pipeline,'') AS pipeline, coalesce(p.revision,'') AS revision,
+			` + source + ` AS source
 		FROM first
 		LEFT JOIN event_headers root ON root.run = first.run AND root.seq = 2
 		LEFT JOIN event_headers last ON last.run = first.run AND last.seq =
 			(SELECT max(seq) FROM events WHERE run = first.run)
-		LEFT JOIN activity a ON a.run = first.run
-		LEFT JOIN pipeline_runs p ON p.run = first.run)
+		LEFT JOIN activity act ON act.run = first.run
+		LEFT JOIN pipeline_runs p ON p.run = first.run` + joins + `)
 		SELECT * FROM summaries` + where + order + matches, args
 }
 
@@ -186,7 +196,11 @@ func (s *Store) summarySQL(q runs.PageQuery, args []any) (string, []any) {
 		where = ` AND FALSE`
 	}
 	if search := strings.ToLower(strings.TrimSpace(q.Search)); search != "" {
-		where += ` AND instr(nebula_lower(run||' '||name||' '||project||'/'||pipeline),:search)>0`
+		text := `run||' '||name||' '||project||'/'||pipeline`
+		if q.ForPipeline() {
+			text += `||' '||revision||' '||source`
+		}
+		where += ` AND instr(nebula_lower(` + text + `),:search)>0`
 		args = append(args, sql.Named("search", search))
 	}
 	if s.pg && limit < 0 {
@@ -214,10 +228,22 @@ func (s *Store) Page(ctx context.Context, q runs.PageQuery) (runs.Page, error) {
 }
 
 func (s *Store) scanRuns(ctx context.Context, q runs.PageQuery, visit func(runs.Summary) bool) error {
-	if s.pg && (strings.TrimSpace(q.Search) != "" || q.Status == "interrupted") {
-		return s.scanFiltered(ctx, q, visit)
+	var deliveries bool
+	if q.ForPipeline() {
+		// The coordinator owns this optional table; a standalone journal
+		// still has run_access. Check once per scan, outside any batch loop.
+		check := `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='trigger_deliveries')`
+		if s.pg {
+			check = `SELECT to_regclass('trigger_deliveries') IS NOT NULL`
+		}
+		if err := s.readers.QueryRowContext(ctx, check).Scan(&deliveries); err != nil {
+			return err
+		}
 	}
-	query, args := s.pageSQL(q)
+	if s.pg && (strings.TrimSpace(q.Search) != "" || q.Status == "interrupted") {
+		return s.scanFiltered(ctx, q, deliveries, visit)
+	}
+	query, args := s.pageSQL(q, deliveries)
 	rows, err := s.readers.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -236,7 +262,7 @@ func scanSummaries(rows *sql.Rows, visit func(runs.Summary) bool) error {
 		run = runs.Summary{}
 		if err := rows.Scan(&run.ID, &run.Name, &run.StartedAt, &run.Version, &kind,
 			&at, &failed, &run.Heartbeat, &run.Canceling, &suspension, &run.LogCursor,
-			&run.Project, &run.Pipeline, &run.Revision); err != nil {
+			&run.Project, &run.Pipeline, &run.Revision, &run.Source); err != nil {
 			return err
 		}
 		switch kind {

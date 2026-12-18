@@ -48,72 +48,21 @@
 .subnav a[aria-current] { border-color: var(--accent) }
 
 /* Projects and pipelines */
-.pipeline-title h1 { white-space: normal }
-.pipeline-path, .pipeline-path a, .project-link, .pipeline-access, .revision-tools, .revision-row, .revision-row .current {
-  display: flex; align-items: center; gap: 8px;
+.catalog.pipelines {
+  background: var(--canvas);
+  --passed-bar: color-mix(in srgb, var(--green) 72%, #76ffcb);
+  --failed-bar: color-mix(in srgb, var(--red) 56%, #ff98a4);
 }
-.pipeline-path { margin-bottom: 12px; font-size: 12.5px; flex-wrap: wrap; color: var(--mute) }
-.pipeline-path a, .project-link { gap: 4px; font-weight: 540 }
-/* The shell already links to the project on wide screens. */
-@media (min-width: 1001px) { .pipeline-path.detail-path { display: none } }
-.pipeline-path svg, .project-heading .project-link svg { width: 14px; height: 14px; color: var(--mute) }
 .publish-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg) }
 .howto { font-size: 13px; margin-top: 16px }
 .howto .command { width: fit-content; max-width: 100% }
 .howto p { margin-top: 6px }
-.pipeline-tools { gap: 10px }
-.pipeline-tools .search { margin-right: auto }
-.pipeline-tools select { min-width: 0; max-width: 24%; text-overflow: ellipsis }
-.project-group, .pipeline-empty, .pipeline-more { margin-top: 18px }
-.pipeline-empty { display: grid; justify-items: center; gap: 8px; text-align: center; font-size: 13px }
-.pipeline-more { display: flex; margin-inline: auto }
-.project-heading, .pipeline-row, .run-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) 132px 182px 86px; align-items: center;
-  gap: 16px; padding: 13px 18px; font-size: 13px;
-}
-.project-heading, .run-row.row-labels {
-  background: var(--side); color: var(--mute); font-size: 12px; font-weight: 500; padding-block: 10px;
-}
-.project-heading h2 { margin: 0; min-width: 0; flex-wrap: wrap; color: var(--text); font-size: 14px }
-.project-link { font-weight: 620 }
-.project-heading h2 > a.project-boundary { margin-left: 4px; font-size: 12px; letter-spacing: normal }
-.pipeline-row:hover, a.run-row:hover { background: var(--hover) }
-.pipeline-row > :last-child { justify-self: end }
-.pipeline-row .launch-link, .revision-row .launch-link { height: 31px; color: var(--accent); border-color: var(--ring) }
-.pipeline-row .pipe-label p, .pipeline-row > p, .last-run time, .run-row time, .revision-entry p {
-  color: var(--mute); font-size: 12px;
-}
-.last-run { display: grid; justify-items: start; gap: 3px }
-.last-run:hover time { color: var(--accent) }
-
-/* Pipeline detail, history and source comparison */
-.pipeline-access { margin-top: 8px; gap: 14px; font-size: 12px; align-items: baseline; flex-wrap: wrap }
-.pipeline-access summary, .pipeline-access p { font-size: 12px; color: var(--mute) }
-.pipeline-access summary:hover { color: var(--accent) }
-.pipeline-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px }
-.pipeline-stats > div + div { border-left: 1px solid var(--edge); padding-left: 20px }
-.pipeline-stats dd { font-size: 20px; letter-spacing: -.03em; font-weight: 620; min-height: 25px }
-.pipeline-stats .hash { font-size: 14px; color: var(--accent); letter-spacing: normal }
-.pipeline-stats .hash:hover { text-decoration: underline }
-.pipeline-tabs + .pipeline-section { margin-top: 0 }
-.run-row { grid-template-columns: 134px minmax(0, 1fr) 100px 176px 86px 16px; padding-block: 11px }
-.run-row code { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 12.5px }
-.run-timing { display: contents }
-.run-row > svg { color: var(--mute); width: 15px }
-.revision-tools { gap: 16px; margin-bottom: 14px; justify-content: space-between; flex-wrap: wrap }
-.revision-tools h2 { margin: 0 }
-.revision-tools .search { max-width: 300px; font-size: 13px }
-.revision-row { flex-wrap: wrap; gap: 10px 18px; padding: 13px 18px; font-size: 13px }
-.revision-entry { margin-right: auto }
-.revision-entry p { margin-top: 3px }
-.revision-row .current { gap: 6px; color: var(--green-ink); font-weight: 550 }
-.revision-row > button { font-size: 12.5px; min-height: 31px }
-.revision-row > button[aria-expanded=true] { color: var(--accent) }
-.revision-compare { padding: 16px 18px; border-top: 1px solid var(--edge); background: var(--side); font-size: 13px }
-.revision-compare details, .revision-compare .form-pair { margin-top: 12px }
-.revision-compare pre { padding: 12px; background: var(--paper); font-size: 12px; line-height: 1.6; overflow: auto; max-height: 480px; margin-top: 6px }
+.pipeline-empty { display: grid; justify-items: center; gap: 8px; text-align: center; font-size: 13px; margin-top: 18px }
 
 /* Launch and shared forms */
+.launch-form .pipeline-path { margin-bottom: 12px; font-size: 12.5px; color: var(--mute) }
+.launch-form .pipeline-path a { display: inline-flex; align-items: center; gap: 4px; font-weight: 540 }
+.launch-form .pipeline-path svg { width: 14px; height: 14px }
 .form-shell { width: min(100%, 660px); margin-inline: auto }
 .form-shell > h1 { margin-bottom: 6px; white-space: normal }
 .form-shell form { margin-top: 20px }
@@ -136,16 +85,12 @@
 .catalog form details > * + * { margin-top: 14px }
 .form-end { justify-content: flex-end; gap: 18px; border-top: 1px solid var(--edge); padding-top: 16px }
 .catalog .error { white-space: pre-wrap; margin: 0 0 18px }
-.launch-form .error, .revision-compare .error, .pipeline-tools + .error { margin: 12px 0 0 }
-.launch-form .error :is(button,a), .revision-compare .error button, .pipeline-tools + .error button { text-decoration: underline }
-.launch-form .revision-info { font-size: 12px; color: var(--mute); margin-top: -8px; font-weight: 400 }
-.revision-info p { margin-top: 8px }
+.pipelines .error :is(button,a) { text-decoration: underline }
 .launch-fields { align-items: start; gap: 16px }
 .launch-fields > :only-child { grid-column: 1/-1 }
 .launch-fields .hint { order: 1 }
 .launch-fields label:has(> input[type="checkbox"]) { align-self: center; justify-self: start; cursor: pointer }
 .launch-fields input[type="checkbox"] { order: -1 }
-.launch-form .form-end .hash { margin-right: auto }
 
 /* Run actions use the recorded revision unless the user chooses latest. */
 .run-actions .error { margin: 0; font-weight: 400 }
@@ -176,61 +121,10 @@
 @container summary (max-width: 350px) {
   .run-actions .primary:first-child { padding-inline: 8px }
 }
-@container (max-width: 795px) {
-  .project-heading, .pipeline-row { grid-template-columns: minmax(0, 1fr) 98px 147px 74px; gap: 12px; padding-inline: 14px }
-  .pipeline-row .glyph { display: none }
-  .run-row { grid-template-columns: 124px minmax(0, 1fr) 83px 145px 72px 15px; gap: 10px; padding-inline: 14px }
-  .pipeline-stats { grid-template-columns: repeat(2, minmax(0, 1fr)) }
-  .pipeline-stats > div:nth-child(odd) { border-left: 0; padding-left: 0 }
-  .revision-row { gap: 10px 12px; padding-inline: 14px }
-}
-@container (max-width: 660px) {
-  .project-heading { display: block }
-  .project-heading > span, .run-row.row-labels, .run-row > svg { display: none }
-  .pipeline-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px }
-  .pipeline-row > :last-child { grid-area: 1/2 }
-  .pipeline-row .hash { grid-area: 2/2; justify-self: end; font-size: 11.5px }
-  .last-run { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px }
-  .run-row { grid-template-columns: minmax(0,1fr) fit-content(45%); gap: 8px 12px }
-  .run-row .run-badge { grid-area: 1/2; justify-items: end; text-align: end }
-  .run-row .hash { grid-area: 2/2; justify-self: end }
-  .run-timing { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--mute) }
-  .revision-entry { flex: 1 1 55%; order: -1 }
-  .revision-row .launch-link { order: -1 }
-  .revision-row .hash { margin-right: auto }
-  .pipeline-tools { flex-wrap: wrap; justify-content: start }
-  .pipeline-tools .search { flex: 1 1 100%; max-width: none }
-  .pipeline-tools select { max-width: 100%; flex: 1 }
-}
 @container (max-width: 560px) {
   .subnav { gap: 15px }
-  .pipeline-tabs {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px;
-    border: 1px solid var(--edge); border-radius: var(--radius); background: var(--side);
-  }
-  .pipeline-tabs:has(> a:nth-child(4):last-child) { grid-template-columns: 1fr 1fr }
-  .pipeline-tabs a { padding-block: 9px; text-align: center; border: 0; border-radius: 6px }
-  .pipeline-tabs a[aria-current] { background: var(--paper); box-shadow: var(--shadow) }
   .form-pair, .launch-fields { grid-template-columns: minmax(0, 1fr) }
   .catalog-tools { flex-direction: column; align-items: stretch }
   .catalog-tools .search { flex: auto; max-width: initial }
-  .pipeline-tools { flex-direction: row }
-  .pipeline-tools .search { flex: 1 1 100%; margin: 0 }
-  .pipeline-tools select { flex-basis: 0 }
-  .pipeline-tools select + select { flex: none }
-  .catalog form, .catalog .pipeline-stats { padding: 16px }
-  .pipeline-stats > div:nth-child(even) { padding-left: 12px }
-  .pipeline-stats .hash { font-size: 12px }
-  .pipeline-stats .hash svg { display: none }
-  .revision-tools { gap: 12px }
-  .revision-tools .search { min-width: 100% }
-  .project-heading h2 > a.project-boundary { margin-left: auto }
-}
-@container (max-width: 395px) {
-  .pipeline-row { padding-inline: 12px }
-  .pipeline-row .last-run { grid-column: 1/-1 }
-  .pipeline-row .hash { grid-area: 3/1/4/-1; justify-self: start }
-  .pipeline-row > p { grid-column: 1/-1 }
-  .launch-form .form-end { flex-wrap: wrap; gap: 12px }
-  .launch-form .form-end .hash { flex-basis: 100% }
+  .catalog form { padding: 16px }
 }

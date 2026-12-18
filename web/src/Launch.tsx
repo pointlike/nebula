@@ -1,7 +1,7 @@
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { GitCommitHorizontal, Play } from "@lucide/solid"
-import { api, href, launch, priorities, short, title, type Catalog, type Field, type Launch, type Pipeline, type Revision } from "./catalog"
-import { dateTime, label, request, runHref } from "./model"
+import { createMemo, createSignal, flush, For, Match, Show, Switch } from "solid-js"
+import { ChevronDown, ChevronLeft, GitCommitHorizontal, Play, SlidersHorizontal } from "@lucide/solid"
+import { api, canRun, href, key, launch, priorities, short, title, type Catalog, type Field, type Launch, type Pipeline, type Revision } from "./catalog"
+import { age, dateTime, label, request, runHref } from "./model"
 import { createQuery } from "./query"
 
 export function ExecutionDefaults(p: { entry: Revision; queues: string[]; queue?: string; priority?: string; settings?: Pipeline }) {
@@ -80,8 +80,64 @@ export function parseInput(data: FormData, fields?: Record<string, Field>) {
   return input
 }
 
+function execution(data: FormData) {
+  return {
+    queue: String(data.get("queue") || ""),
+    priority: String(data.get("priority") || ""),
+    jobs: Number(data.get("jobs")),
+    timeoutMs: Math.round(Number(data.get("timeout")) * 1000),
+    previews: data.has("previews"),
+  }
+}
+
+function ExecutionOptions(p: { pipe: Pipeline; catalog: Catalog; admin: boolean; entry: Revision; defaults?: Launch }) {
+  let details!: HTMLDetailsElement
+  const reveal = () => { details.open = true }
+  const timeout = () => Math.min(p.defaults?.timeoutMs || Infinity, p.catalog.timeoutMs)
+  const [values, update] = createSignal<ReturnType<typeof execution>>()
+  const summary = createMemo(() => {
+    const overrides = values()
+    const options = overrides ?? p.defaults
+    const queue = options?.queue && p.catalog.queues.includes(options.queue)
+      ? options.queue : p.pipe.queue || p.entry.metadata.queue || "default"
+    const priority = options?.priority || p.pipe.priority || p.entry.metadata.priority || "normal"
+    const items = [`Queue: ${queue}`, `Priority: ${label(priority)}`]
+    if (options?.jobs) items.push(`${options.jobs} parallel ${options.jobs === 1 ? "step" : "steps"}`)
+    const timeoutMs = overrides ? overrides.timeoutMs || p.catalog.timeoutMs : timeout()
+    items.push(`${timeoutMs / 1000}s timeout`)
+    if (options?.previews) items.push("Store previews")
+    return items.join(" · ")
+  })
+  return <Show when={p.admin} fallback={
+    <div class="execution-summary">
+      <h2><SlidersHorizontal />Execution</h2>
+      <p class="hint">{summary()}</p>
+    </div>
+  }>
+    <details ref={details} onToggle={() => {
+      if (!details.open) update(execution(new FormData(details.closest("form")!)))
+    }}>
+      <summary>
+        <SlidersHorizontal />Execution options<ChevronDown />
+        <span class="hint">{summary()}</span>
+      </summary>
+      <ExecutionDefaults entry={p.entry} settings={p.pipe} queues={p.catalog.queues} queue={p.defaults?.queue} priority={p.defaults?.priority} />
+      <div class="form-pair">
+        <label>Parallel steps
+          <input name="jobs" type="number" min="1" step="1" placeholder="Automatic" defaultValue={p.defaults?.jobs || ""} onInvalid={reveal} />
+        </label>
+        <label>Timeout (seconds)
+          <input name="timeout" type="number" min="0.001" max={p.catalog.timeoutMs / 1000} step="0.001"
+            defaultValue={timeout() / 1000} placeholder="Default" onInvalid={reveal} />
+        </label>
+      </div>
+      <label class="inline"><input name="previews" type="checkbox" defaultChecked={p.defaults?.previews} /><span>Store small input and output previews</span></label>
+    </details>
+  </Show>
+}
+
 export function LaunchForm(p: {
-  pipe: Pipeline; catalog: Catalog; admin: boolean; revisions: Revision[]; current: string; query: URLSearchParams
+  pipe: Pipeline; catalog: Catalog; admin: boolean; revisions: Revision[]; current: string; query: URLSearchParams; now: number
 }) {
   const [error, fail] = createSignal("")
   const [busy, setBusy] = createSignal(false)
@@ -94,88 +150,92 @@ export function LaunchForm(p: {
   const previous = () => from() && !parameters.error ? parameters.data : undefined
   const digest = () => selected() || previous()?.revision || p.query.get("revision") || p.current
   const revision = createMemo(() => p.revisions.find(r => r.digest === digest()))
+  const name = () => revision()?.metadata.title || revision()?.metadata.name || title(p.pipe)
+  const revisionTitle = (r: Revision) => `${r.digest} · ${r.entry} · ${label(r.source)} · ${dateTime(r.created)}`
   const current = () => digest() === p.pipe.current
   const defaults = () => previous()?.revision === digest() ? previous() : undefined
+  const history = () => href(p.pipe) + "/revisions"
+  const back = () => p.query.get("revision") ? history() : href(p.pipe)
   const currentURL = () => `${href(p.pipe)}/run?revision=${p.pipe.current}`
-  async function submit(e: SubmitEvent & {currentTarget: HTMLFormElement}) {
+  const allowed = () => canRun(p.pipe, p.admin) && (p.admin || current())
+  async function submit(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
     e.preventDefault()
-    if (busy() || !revision() || (!p.admin && !current())) return
+    const rev = revision()
+    if (busy() || !rev || !allowed()) return
+    const data = new FormData(e.currentTarget)
+    let input: unknown
+    try { input = parseInput(data, rev.metadata.inputs) }
+    catch {
+      fail("Enter valid JSON for the pipeline input.")
+      e.currentTarget.querySelector("textarea")?.focus()
+      return
+    }
     fail("")
     setBusy(true)
+    flush() // Guard even a second submit in the same event.
     try {
-      const data = new FormData(e.currentTarget)
-      const params: Launch = { revision: digest(), input: parseInput(data, revision()!.metadata.inputs) }
-      if (p.admin) {
-        params.queue = String(data.get("queue"))
-        params.priority = String(data.get("priority"))
-        params.jobs = Number(data.get("jobs"))
-        params.timeoutMs = Math.round(Number(data.get("timeout")) * 1000)
-        params.previews = data.has("previews")
-      }
+      const params: Launch = { revision: rev.digest, input, ...p.admin && execution(data) }
       await launch(p.pipe, params)
     } catch (e) { fail((e as Error).message); setBusy(false) }
   }
   return <div class="form-shell launch-form">
+    <div class="pipeline-path"><a href={back()}><ChevronLeft />{key(p.pipe)}</a></div>
     <h1>{from() ? "Run with changes" : "Run pipeline"}</h1>
-    <p><strong>{revision()?.metadata.title || revision()?.metadata.name || title(p.pipe)}</strong>
-      <Show when={from()} fallback={revision()?.metadata.description && " · " + revision()?.metadata.description}>{id =>
-        <> · Copy of <a class="link" href={runHref(id())}>{id()}</a></>
+    <p>
+      <Show when={from()} fallback={revision()?.metadata.description || name()}>{id =>
+        <>{name()} · Copy of <a class="link" href={runHref(id())}>{id()}</a></>
       }</Show>
     </p>
     <Switch>
+      <Match when={!canRun(p.pipe, p.admin)}><p role="status">Launching is unavailable for this pipeline.</p></Match>
       <Match when={parameters.error}>
         <div class="error" role="alert">{parameters.error?.message} <button onClick={parameters.refetch}>Retry</button></div>
       </Match>
       <Match when={from() && !previous()}><p role="status">Loading recorded inputs…</p></Match>
-      <Match when={!p.admin && digest() !== p.current}>
+      <Match when={!p.admin && digest() !== p.current && !current()}>
         <p role="status">Only the current revision can be launched. <a href={currentURL()}>Use {short(p.pipe.current)}</a></p>
       </Match>
       <Match when={!revision()}>
-        <p role="alert" class="error">Revision unavailable. <a href={currentURL()}>Use the current revision</a></p>
+        <div role="alert" class="error">Revision unavailable. <Show when={!current()} fallback={<a href={history()}>View revision history</a>}>
+          <a href={currentURL()}>Use the current revision</a>
+        </Show></div>
       </Match>
-      <Match when={revision()}>
+      <Match when={revision()}>{entry => <>
         <Show when={!current() && p.current !== p.pipe.current}>
           <p role="status">The current revision changed. This form still uses <code>{short(digest())}</code>. <a href={currentURL()}>Use {short(p.pipe.current)}</a></p>
         </Show>
-        <form class="sheet" onSubmit={submit}>
-          <label>Pipeline revision
-            <select disabled={!p.admin} value={digest()} onChange={e => { select(e.currentTarget.value); fail("") }}>
-              <For each={p.revisions.filter(r => p.admin || r.digest === p.current)}>{r =>
-                <option value={r.digest}>{short(r.digest)} · {r.digest === p.pipe.current ? "Current" : "Pinned"} · {new Date(r.created / 1000).toLocaleDateString()}</option>
-              }</For>
-            </select>
-          </label>
-          <Show when={revision()} keyed>{rev => <>
-            <div class="revision-info">
-              <code>{rev.entry}</code> · {label(rev.source)} · {dateTime(rev.created)}
-              <Show when={previous() && !defaults()}><p>This revision uses its own defaults. Switch back to {short(previous()!.revision)} for the recorded inputs.</p></Show>
-            </div>
-            <h3>Parameters</h3>
-            <div class="launch-fields">
-              <Parameters fields={rev.metadata.inputs} input={defaults()?.input} />
-            </div>
-            <h3>Execution</h3>
-            <Show when={p.admin} fallback={<p>{p.pipe.queue || rev.metadata.queue || "default"} · {label(p.pipe.priority || rev.metadata.priority || "normal")} priority</p>}>
-              <ExecutionDefaults entry={rev} settings={p.pipe} queues={p.catalog.queues} queue={defaults()?.queue} priority={defaults()?.priority} />
-              <details>
-                <summary>Advanced options</summary>
-                <div class="form-pair">
-                  <label>Timeout (seconds)<input name="timeout" type="number" min="0.001" max={p.catalog.timeoutMs / 1000} step="0.001"
-                    defaultValue={Math.min(defaults()?.timeoutMs || Infinity, p.catalog.timeoutMs) / 1000} /></label>
-                  <label>Parallel steps<input name="jobs" type="number" min="1" step="1" placeholder="Automatic" defaultValue={defaults()?.jobs || ""} /></label>
-                </div>
-                <label class="inline"><input name="previews" type="checkbox" defaultChecked={defaults()?.previews} /> Store small input and output previews</label>
-              </details>
+        <form class="sheet" onSubmit={submit} onInput={() => fail("")}>
+          <div class="pinned-revision">
+            <div><h2 id="pin-label"><GitCommitHorizontal />Pipeline revision</h2><a class="link" href={history()}>History</a></div>
+            <Show when={p.admin && p.revisions.length > 1} fallback={
+              <code title={revisionTitle(entry())}>{short(digest())} · {current() ? "Current" : "Pinned"}</code>
+            }>
+              <select name="revision" aria-labelledby="pin-label" disabled={busy()} value={digest()}
+                title={revisionTitle(entry())}
+                onChange={e => { select(e.currentTarget.value); fail("") }}>
+                <For each={p.revisions}>{r =>
+                  <option value={r.digest}>{short(r.digest)} · {r.digest === p.pipe.current ? "Current" : "Pinned"} · {age(p.now - r.created)} ago</option>
+                }</For>
+              </select>
             </Show>
-            <Show when={error()}><div role="alert" class="error">{error()}</div></Show>
-            <div class="form-end">
-              <span class="hash" title={digest()}><GitCommitHorizontal /> {short(digest())}</span>
-              <a href={href(p.pipe)}>Cancel</a>
-              <button type="submit" class="primary" disabled={busy() || (!p.admin && !current())}><Play /> {busy() ? "Starting…" : "Run pipeline"}</button>
+            <Show when={previous() && !defaults()}><p>This revision uses its own defaults. Switch back to {short(previous()!.revision)} for the recorded inputs.</p></Show>
+          </div>
+          <Show when={entry()} keyed>{rev => <>
+            <div class="run-parameters">
+              <h2>Parameters</h2>
+              <div class="launch-fields">
+                <Parameters fields={rev.metadata.inputs} input={defaults()?.input} />
+              </div>
             </div>
+            <ExecutionOptions pipe={p.pipe} entry={rev} catalog={p.catalog} admin={p.admin} defaults={defaults()} />
           </>}</Show>
+          <Show when={error()}><div role="alert" class="error">{error()}</div></Show>
+          <div class="form-end">
+            <a href={back()}>Cancel</a>
+            <button type="submit" class="primary" disabled={busy() || !allowed()}><Play />{busy() ? "Starting…" : "Run pipeline"}</button>
+          </div>
         </form>
-      </Match>
+      </>}</Match>
     </Switch>
   </div>
 }

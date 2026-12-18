@@ -122,7 +122,9 @@ func TestCatalogSubmissionFence(t *testing.T) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		view.ServeHTTP(w, httptest.NewRequestWithContext(context.WithValue(ctx, principalKey{}, ledger.Access.System(access.Runner)), "GET", url, nil))
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), v) != nil {
+		d := json.NewDecoder(bytes.NewReader(w.Body.Bytes()))
+		d.DisallowUnknownFields()
+		if w.Code != 200 || d.Decode(v) != nil {
 			t.Fatalf("%s: %d %s", url, w.Code, w.Body)
 		}
 	}
@@ -131,10 +133,77 @@ func TestCatalogSubmissionFence(t *testing.T) {
 	if r := latest["demo/test"]; r.ID != "id" || r.Status != "failed" {
 		t.Fatalf("latest: %+v", latest)
 	}
+	var recent map[string][]history.CatalogRun
+	get("/api/pipelines/recent?key=demo%2Ftest&key=demo%2Ftest&key=demo%2Fempty", &recent)
+	want := history.CatalogRun{ID: "id", StartedAt: detail.StartedAt, EndedAt: detail.EndedAt, Status: "failed"}
+	if len(recent) != 2 || len(recent["demo/test"]) != 1 || recent["demo/test"][0] != want ||
+		recent["demo/empty"] == nil || len(recent["demo/empty"]) != 0 {
+		t.Fatalf("recent: %+v", recent)
+	}
 	var stats history.CatalogStats
 	get("/api/pipelines/demo/test/stats", &stats)
-	if stats.Total != 1 || stats.Decided != 1 || stats.Passed != 0 || stats.MedianUs == nil || *stats.MedianUs != detail.DurationUs {
+	if stats.Total != 1 || stats.Decided != 1 || stats.Passed != 0 || stats.MedianUs == nil || *stats.MedianUs != detail.DurationUs ||
+		len(stats.Recent) != 1 || stats.Recent[0] != want {
 		t.Fatalf("launch failure stats: %+v", stats)
+	}
+}
+
+func decodeCatalogRecent(t *testing.T, data string) map[string][]history.CatalogRun {
+	t.Helper()
+	var rows map[string][]history.CatalogRun
+	d := json.NewDecoder(strings.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&rows); err != nil {
+		t.Fatalf("recent: %s (%v)", data, err)
+	}
+	return rows
+}
+
+func TestCatalogRecentPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runs.db")
+	q := coordinatorQuery(t, t.Context(), managedCoordinator(t, path))
+	bundle := fmt.Sprintf(`{"entry":"a.ts","sources":{"a.ts":%q}}`, catalogEntry)
+	q("root", "/api/publish", `{"name":"app","pipelines":{"build":`+bundle+`,"private":`+bundle+`}}`, 200)
+	store, err := history.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, id := range []string{"build", "private"} {
+		q("root", "/api/pipelines/app/"+id+"/run", `{"id":"`+id+`","input":{"text":"sensitive"}}`, 202)
+		waitForRun(t, store, id, "passed")
+	}
+	admin := func(body string) string { return q("root", "/api/access", body, 200) }
+	admin(`{"op":"create","name":"service:reader"}`)
+	admin(`{"op":"grant","subject":"service:reader","role":"viewer","scope":"app/build"}`)
+	var login access.Issued
+	if err := json.Unmarshal([]byte(admin(`{"op":"issue","name":"service:reader","ttl":"1h"}`)), &login); err != nil {
+		t.Fatal(err)
+	}
+	const recent = "/api/pipelines/recent?"
+	const both = recent + "key=app%2Fprivate&key=app%2Fbuild"
+	q("", both, "", 401)
+	q(login.Secret, "/api/pipelines/app/private/stats", "", 404)
+	for token, n := range map[string]int{"root": 2, login.Secret: 1} {
+		data := q(token, both, "", 200)
+		rows := decodeCatalogRecent(t, data)
+		if len(rows) != n || len(rows["app/build"]) != 1 ||
+			rows["app/build"][0].ID != "build" || rows["app/build"][0].Status != "passed" {
+			t.Fatalf("recent: %s", data)
+		}
+	}
+	for _, key := range []string{"", "app", "app/", "/build", "app//build", "app%2F..", "app%2Fbad+name", "app%zz"} {
+		q(login.Secret, recent+"key=app%2Fbuild&key="+key, "", 400)
+	}
+	// Count duplicates and hidden keys toward the request limit.
+	keys := strings.Repeat("key=app%2Fprivate&", 50)
+	if got := q(login.Secret, recent+keys, "", 200); strings.TrimSpace(got) != "{}" {
+		t.Fatal(got)
+	}
+	q(login.Secret, recent+keys+"key=app%2Fbuild", "", 400)
+	admin(`{"op":"revoke","subject":"service:reader","role":"viewer","scope":"app/build"}`)
+	if got := q(login.Secret, both, "", 200); strings.TrimSpace(got) != "{}" {
+		t.Fatal(got)
 	}
 }
 
@@ -252,6 +321,10 @@ func TestPublishLaunchAndRerun(t *testing.T) {
 	cfg := `{"version":3,"state":"archived","current":"` + first + `"}`
 	query(200, "admin", target+"/settings", cfg)
 	query(409, "admin", target+"/run", `{}`)
+	archived := query(200, "runner", "/api/pipelines/recent?key=demo%2Ftest", "")
+	if rows := decodeCatalogRecent(t, archived)["demo/test"]; len(rows) != 3 || rows[0].ID != "new" {
+		t.Fatalf("archived history: %s", archived)
+	}
 	store, err := history.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)

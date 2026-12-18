@@ -153,16 +153,122 @@ func testRunPages(t *testing.T, path string) {
 	}
 }
 
+func TestPipelineRunPages(t *testing.T) {
+	testPipelineRunPages(t, filepath.Join(t.TempDir(), "runs.db"))
+}
+
+func testPipelineRunPages(t *testing.T, path string) {
+	ctx := t.Context()
+	db := statsDB(t, path)
+	if _, err := db.db.ExecContext(ctx, `
+		INSERT INTO pipeline_runs VALUES
+			('job-a','p','ci','RÉV-%_','private-input'), ('job-b','p','ci','main',''),
+			('job-c','p','ci','RÉV-%_',''), ('job-d','p','ci','main',''),
+			('job-e','p','ci','main',''), ('job-f','p','ci','main',''),
+			('job-g','p','ci','main',''), ('job-h','p','ci','main',''),
+			('other','p','cd','RÉV-%_','');
+		INSERT INTO launch_failures SELECT run,5,6,'private-message' FROM pipeline_runs WHERE run<>'job-a';
+		INSERT INTO run_access VALUES
+			('job-a','private-actor','trigger:private-a','private-worker'),
+			('job-b','','trigger:private-b',''), ('job-c','','trigger:private-c',''),
+			('job-d','','trigger:private-expired',''), ('job-e','','catalog',''),
+			('job-f','','submission',''), ('job-g','','private-unknown','');`); err != nil {
+		t.Fatal(err)
+	}
+	child := childRequest("job-a", 1)
+	record(t, db, "job-a", engine.Event{Kind: engine.Started, At: 5},
+		engine.Event{Kind: engine.Ready, Children: []engine.ChildRequest{child}}, childWait())
+	record(t, db, child.ID, childStart(child))
+	if _, err := db.db.ExecContext(ctx, `
+		INSERT INTO pipeline_runs SELECT child,'p','ci','RÉV-%_','' FROM child_runs;
+		INSERT INTO run_access SELECT child,'','child:'||parent,'' FROM child_runs;`); err != nil {
+		t.Fatal(err)
+	}
+	s := runs.Service{Store: db}
+	scope := &runs.Scope{Pipelines: []string{"p/ci"}}
+	q := runs.PageQuery{Project: "p", Pipeline: "ci", Scope: scope, Limit: 10}
+	page, err := s.Page(ctx, q)
+	if err != nil || len(page.Runs) != 8 || page.Runs[7].Source != "trigger" || page.Runs[3].Source != "manual" {
+		t.Fatalf("journal without trigger tables: %+v, %v", page, err)
+	}
+	if _, err := db.db.ExecContext(ctx, `
+		CREATE TABLE trigger_deliveries(id TEXT PRIMARY KEY,run TEXT,dedupe TEXT);
+		INSERT INTO trigger_deliveries VALUES ('private-a','job-a','time:private-when'),
+			('private-b','job-b','run:private-parent'), ('private-c','job-c','time:private-when'),
+			('private-expired','other','run:private-mismatch');`); err != nil {
+		t.Fatal(err)
+	}
+	page, err = s.Page(ctx, q)
+	if err != nil || len(page.Runs) != 8 || page.Next != nil {
+		t.Fatalf("pipeline roots: %+v, %v", page, err)
+	}
+	for i, want := range []string{"", "", "submission", "manual", "trigger", "schedule", "pipeline", "schedule"} {
+		if row := page.Runs[i]; row.Source != want {
+			t.Errorf("%s: source %q, want %q", row.ID, row.Source, want)
+		}
+	}
+	// All launches tie, including the waiting journal and rejected launches.
+	// Both source and revision matches span nonmatching rows.
+	for _, tc := range []struct{ search, phase, ids string }{
+		{"  SchEDuLe  ", "", "job-c,job-a"},
+		{"rév-%_", "", "job-c,job-a"},
+		{"SCHE", "waiting", "job-a"},
+		{"rÉv", "failed", "job-c"},
+		{"joB-B", "", "job-b"},
+		{"p/CI", "waiting", "job-a"},
+		{"private", "", ""},
+		{"child", "", ""},
+	} {
+		query := q
+		query.Search, query.Phase, query.Limit = tc.search, tc.phase, 1
+		var ids []string
+		for {
+			got, err := s.Page(ctx, query)
+			if err != nil || len(got.Runs) > 1 {
+				t.Fatalf("%+v: %+v, %v", query, got, err)
+			}
+			for _, row := range got.Runs {
+				ids = append(ids, row.ID)
+			}
+			if got.Next == nil {
+				break
+			}
+			if !strings.Contains(tc.ids, ",") || len(ids) != 1 || got.Next.ID != ids[0] || got.Next.StartedAt != 5 {
+				t.Fatalf("unexpected cursor for %+v: %+v", query, got)
+			}
+			query.Before = got.Next
+		}
+		if strings.Join(ids, ",") != tc.ids {
+			t.Errorf("%+v: got %v, want %s", tc, ids, tc.ids)
+		}
+	}
+	q.ID, q.Search = child.ID, "CHILD"
+	page, err = s.Page(ctx, q)
+	if err != nil || len(page.Runs) != 1 || page.Runs[0].Source != "child" {
+		t.Fatalf("explicit child lookup: %+v, %v", page, err)
+	}
+	page, err = s.Page(ctx, runs.PageQuery{Scope: scope, Limit: 1})
+	if err != nil || len(page.Runs) != 1 || page.Runs[0].ID != child.ID || page.Runs[0].Source != "" {
+		t.Fatalf("general history: %+v, %v", page, err)
+	}
+}
+
 func TestRunPagePlan(t *testing.T) {
 	db := statsDB(t, filepath.Join(t.TempDir(), "runs.db"))
+	if _, err := db.db.ExecContext(t.Context(), `CREATE TABLE trigger_deliveries(id TEXT PRIMARY KEY,run TEXT,dedupe TEXT)`); err != nil {
+		t.Fatal(err)
+	}
 	for q, want := range map[runs.PageQuery][]string{
 		{Limit: 10}: {"run_time", "launch_time"},
 		{Limit: 50, Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}: {"run_time", "launch_time"},
 		{Limit: 10, Before: &runs.Cursor{StartedAt: 42, ID: "b"}}:    {"run<?", "(accepted,run)<"},
 		{Limit: 1, ID: "b"}:                      {"SEARCH events USING PRIMARY KEY", "SEARCH launch_failures USING PRIMARY KEY"},
-		{Limit: 1, Project: "p", Pipeline: "ci"}: {"pipeline_scope"},
+		{Limit: 1, Project: "p", Pipeline: "ci"}: {"pipeline_scope", "SEARCH a USING PRIMARY KEY", "SEARCH d USING INDEX"},
 	} {
-		query, args := db.pageSQL(q)
+		query, args := db.pageSQL(q, true)
+		if !q.ForPipeline() && (strings.Contains(query, "run_access") || strings.Contains(query, "trigger_deliveries") || strings.Contains(query, "child_runs")) {
+			t.Errorf("pipeline lookups on a general page: %+v", q)
+		}
 		rows, err := db.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 		if err != nil {
 			t.Fatal(err)

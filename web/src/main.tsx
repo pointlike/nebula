@@ -65,8 +65,8 @@ function App(p: { me?: Me }) {
   const active = (r: Run) => r.status === "running" || r.status === "waiting"
   createEffect(() => {
     if (data.next || data.runs.some(active) || data.selected && active(data.selected)) return 200
-    // The sidebar also shows relative start times on completed runs.
-    return data.runs.length ? 1000 : 0
+    // Revision ages also tick before a workspace's first launch.
+    return data.runs.length || section() === "@pipelines" ? 1000 : 0
   }, interval => {
     if (!interval) return
     const tick = () => { if (!document.hidden) setNow(Date.now() * 1000) }

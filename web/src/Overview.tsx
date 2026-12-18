@@ -1,18 +1,18 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js"
 import {
   ArrowRight, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CirclePause, CircleX, Clock3,
-  Folder, GitFork, ListFilter, Play, Search, Server, ShieldCheck, Terminal, UserRound, Workflow, X, Zap,
+  Folder, ListFilter, Play, Search, Server, ShieldCheck, X,
 } from "@lucide/solid"
 import { canRun, href, key, title, type Catalog, type Pipeline } from "./catalog"
 import { createPager, Pager, type Cursor } from "./history"
-import { age, dateTime, deadline, duration, elapsed, label, request, type Run, runHref, runPhase, RunStart, Status, time } from "./model"
+import { age, dateTime, deadline, duration, elapsed, label, request, type Run, runHref, runPhase, RunSource, RunStart, Status, time } from "./model"
 import { runNote } from "./RunPhase"
 import { ProjectIcon } from "./ProjectIcon"
 import { createQuery } from "./query"
 import "./overview.css"
 
 type Props = { catalog: Catalog; runs: Run[]; admin: boolean; local: boolean; now: number }
-type RunLabel = { source?: keyof typeof sources; signal?: string; passed?: number; failed?: number; failedStep?: string }
+type RunLabel = { source?: Run["source"]; signal?: string; passed?: number; failed?: number; failedStep?: string }
 type Snapshot = {
   at: number; runs: Run[]; labels?: Record<string, RunLabel>; next?: Cursor
   running: number; queued: number; waiting: number; executing: number; oldest?: number
@@ -26,7 +26,6 @@ const phases = ["running", "queued", "waiting"] as const
 const icons = { running: CircleDashed, queued: Clock3, waiting: CirclePause }
 const statuses = ["active", ...phases, "passed", "failed", "canceled", "interrupted"]
 const periods = [[6, "Last 6 hours"], [24, "Last 24 hours"], [168, "Last 7 days"]] as const
-const sources = { manual: UserRound, schedule: Clock3, pipeline: Workflow, submission: Terminal, trigger: Zap, child: GitFork }
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
 
 // The shell's SSE feed invalidates this view on meaningful transitions, not
@@ -276,7 +275,6 @@ function LocalAccess() {
 }
 
 function RecentRow(p: { run: Run; info?: RunLabel; now: number }) {
-  const source = () => p.info?.source && sources[p.info.source]
   const activity = () => {
     if (p.run.canceling) return "Cancel requested"
     if (p.run.executing && !p.run.queued) return `${count(p.run.executing, "step")} executing`
@@ -291,7 +289,7 @@ function RecentRow(p: { run: Run; info?: RunLabel; now: number }) {
     <span class="home-identity"><ProjectIcon project={p.run.project} /><PipelineName run={p.run} /></span>
     <Status value={runPhase(p.run)} badge />
     <span class="home-note">{activity()}</span>
-    <span class="home-source"><Show when={source()} keyed fallback="—">{Icon => <><Icon />{label(p.info!.source!)}</>}</Show></span>
+    <span class="home-source"><RunSource source={p.info?.source} /></span>
     <RunStart at={p.run.startedAt} now={p.now} />
     <span class="home-elapsed">{elapsed(p.run, p.now)}</span>
     <ChevronRight />

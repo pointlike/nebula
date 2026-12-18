@@ -39,6 +39,7 @@ export const boundaryHref = (scope: string) => `#@access/boundaries?${new URLSea
 export const href = (p: Identity | Run) => `#@pipelines/${key(p)}`
 export const api = (p: Identity | Run) => `/api/pipelines/${key(p)}`
 export const title = (p: Pipeline) => p.metadata.title || p.metadata.name || p.pipeline
+export const description = (p: Pipeline) => p.metadata.description || (title(p) !== p.pipeline ? title(p) : p.entry)
 export const short = (digest: string) => digest.slice(0, 10)
 export const post = <T>(url: string, value: unknown, signal?: AbortSignal) => request<T>(url, {
   method: "POST", headers: { "Content-Type": "application/json", "X-Nebula-Action": "schedule" },

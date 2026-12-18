@@ -43,6 +43,7 @@ type Summary struct {
 	Project   string `json:"project,omitempty"`
 	Pipeline  string `json:"pipeline,omitempty"`
 	Revision  string `json:"revision,omitempty"`
+	Source    string `json:"source,omitempty"` // Safe launch label for a single pipeline.
 	WakeAt    int64  `json:"wakeAt,omitempty"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -64,6 +65,12 @@ type PageQuery struct {
 	Project, Pipeline  string
 	ID, Search, Status string
 	Phase              string
+}
+
+// ForPipeline distinguishes a single catalog pipeline from broader history
+// searches, including those restricted by an access grant.
+func (q PageQuery) ForPipeline() bool {
+	return q.Project != "" && q.Pipeline != ""
 }
 
 // Scope restricts history to catalog runs. Both lists are sorted; pipelines
@@ -212,6 +219,7 @@ func (q PageQuery) Collect(scan func(visit func(Summary) bool) error) (Page, err
 	page := Page{Runs: make([]Summary, 0, min(q.Limit, 256))}
 	cutoff := InterruptionCutoff()
 	search := strings.ToLower(strings.TrimSpace(q.Search))
+	pipeline := q.ForPipeline()
 	err := scan(func(run Summary) bool {
 		if c := q.Before; c != nil && (run.StartedAt > c.StartedAt || run.StartedAt == c.StartedAt && run.ID >= c.ID) {
 			return true
@@ -219,6 +227,22 @@ func (q PageQuery) Collect(scan func(visit func(Summary) bool) error) (Page, err
 		if q.ID != "" && q.ID != run.ID || q.Project != "" && q.Project != run.Project ||
 			q.Pipeline != "" && q.Pipeline != run.Pipeline || !q.Scope.allows(run.Project, run.Pipeline) {
 			return true
+		}
+		// Children inherit their parent's pipeline for authorization. They
+		// aren't catalog launches, but remain available by ID and in history.
+		if !pipeline {
+			run.Source = ""
+		} else if q.ID == "" && engine.IsChildID(run.ID) {
+			return true
+		}
+		if search != "" {
+			text := run.ID + " " + run.Name + " " + run.Project + "/" + run.Pipeline
+			if pipeline {
+				text += " " + run.Revision + " " + run.Source
+			}
+			if !strings.Contains(strings.ToLower(text), search) {
+				return true
+			}
 		}
 		run.markInterrupted(cutoff)
 		if run.Status == "running" && (q.Status == "" || q.Status == "active" || q.Status == "running" || q.Status == "interrupted") {
@@ -232,9 +256,6 @@ func (q PageQuery) Collect(scan func(visit func(Summary) bool) error) (Page, err
 				return true
 			}
 		} else if q.Status != "" && q.Status != run.Status {
-			return true
-		}
-		if search != "" && !strings.Contains(strings.ToLower(run.ID+" "+run.Name+" "+run.Project+"/"+run.Pipeline), search) {
 			return true
 		}
 		if len(page.Runs) == q.Limit {

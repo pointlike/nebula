@@ -1,0 +1,180 @@
+.pd-heading, .pd-access, .pd-tabs a, .pd-toolbar, .pd-toolbar .link, .pd-legend, .pd-legend span, .pd-filter, .pd-trigger {
+  display: flex; align-items: center; gap: 7px;
+}
+.pd-heading { gap: 14px }
+.pd-heading .project-icon { width: 47px; height: 47px; border-radius: 13px }
+.pd-heading .project-icon svg { width: 25px; height: 25px; stroke-width: 2 }
+.pd-heading > div { flex: 1; min-width: 0 }
+.pd-heading h1 { white-space: normal }
+.pd-heading p { margin-top: 4px; color: var(--mute) }
+.pd-heading p a { font-weight: 550; color: var(--secondary) }
+.pd-heading p a:hover, .pd-access summary:hover { color: var(--accent) }
+.pd-heading small { font-size: 12px; padding: 5px 9px; background: var(--side) }
+.catalog .pd-heading .primary { height: 37px; padding-inline: 15px; font-size: 13px }
+.pd-access { margin: 6px 0 0 61px; gap: 6px 14px; align-items: baseline; flex-wrap: wrap }
+.pd-access, .pd-access summary, .pd-access p { font-size: 12px; color: var(--mute) }
+.pd-tabs.subnav { gap: 26px; margin: 14px 0 20px }
+.pd-tabs a[aria-current] { font-weight: 610 }
+.pd-tabs svg { width: 16px; height: 16px }
+
+.pd-overview, .pd-history { --pd-inset: clamp(14px, 2cqi, 23px) }
+.pd-overview { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(14px, 1.7cqi, 20px) }
+.pd-overview .error { margin: 0 }
+.catalog .pd-metrics {
+  --tile: 39px; --space: 13px;
+  grid-template-columns: .9fr .9fr 1.08fr 1.12fr; gap: 0; padding: 0;
+}
+.pd-metrics > div { position: relative; padding: 19px var(--pd-inset) 19px calc(var(--pd-inset) + var(--tile) + var(--space)); min-width: 0 }
+.pd-metrics > div + div::before { content: ""; height: 55%; width: 1px; background: var(--edge); position: absolute; left: 0; top: 22.5% }
+.pd-metrics dt { font-weight: 510; margin-bottom: 4px }
+.pd-metrics dt span {
+  position: absolute; left: var(--pd-inset); top: 50%; transform: translateY(-50%); display: grid; place-items: center;
+  width: var(--tile); height: var(--tile); border-radius: 30%; color: var(--accent); background: var(--tint);
+}
+.pd-metrics dt svg { width: 54%; height: 54%; stroke-width: 2.2 }
+.pd-metrics > :first-child dt span { color: var(--blue); background: var(--blue-bg) }
+.pd-metrics > :nth-child(2) dt span { color: var(--green); background: var(--green-bg) }
+.pd-metrics > :nth-child(3) dt span { color: var(--amber); background: var(--amber-bg) }
+.pd-metrics dd { font-size: 24px; font-weight: 650; letter-spacing: -.045em; min-height: 29px }
+.pd-metrics a { display: flex; gap: 3px; align-items: center; color: var(--accent); font: 560 16px var(--mono); letter-spacing: -.025em }
+.pd-metrics a:hover { text-decoration: underline; text-underline-offset: 3px }
+.pd-metrics a svg { width: 15px }
+
+.catalog .pd-history, .catalog .pd-chart { padding: 0 }
+.pd-toolbar { gap: 12px; padding: 12px var(--pd-inset); min-height: 59px; flex-wrap: wrap; font-size: 12px; color: var(--mute) }
+.pd-toolbar h2 { margin: 0; color: var(--text); font-size: 16px }
+.pd-toolbar h2 small { background: var(--side); color: var(--mute); font-size: 11.5px; font-weight: 570; line-height: 20px; padding: 0 6px }
+.pd-chart [data-outcome="passed"] { --outcome: var(--passed-bar) }
+.pd-chart [data-outcome="failed"] { --outcome: var(--failed-bar) }
+.pd-chart [data-outcome="canceled"] { --outcome: var(--line) }
+.pd-legend { margin-left: auto; gap: 16px; font-weight: 470; color: var(--secondary) }
+.pd-legend i { width: 9px; height: 9px; background: var(--outcome); border-radius: 3px }
+.pd-graph {
+  display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 12px;
+  padding: 10px var(--pd-inset) 42px; color: var(--mute); font-size: 11.5px;
+}
+.pd-scale, .pd-lines { display: flex; flex-direction: column; justify-content: space-between }
+.pd-scale { align-items: end; line-height: 0; white-space: nowrap }
+.pd-plot { position: relative; height: clamp(142px, 17cqi, 190px) }
+.pd-lines { position: absolute; inset: 0; pointer-events: none }
+.pd-lines i { border-top: 1px dashed var(--edge) }
+.pd-lines i:last-child { border-top-style: solid }
+.pd-bars { position: relative; height: 100%; display: flex }
+.pd-bars a { flex: 1; display: flex; align-items: end; justify-content: center; border-radius: 4px }
+.pd-bars a i { width: min(65%, 36px); min-height: 3px; border-radius: 4px 4px 1px 1px; background: var(--outcome) }
+.pd-bars a:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--outcome) 10%, transparent) }
+.pd-bars a:is(:hover, :focus-visible) i { background: color-mix(in srgb, var(--outcome) 76%, var(--text)) }
+.pd-stamps span, .pd-tooltip {
+  position: absolute; left: clamp(var(--half), var(--center), 100% - var(--half)); transform: translateX(-50%);
+  white-space: nowrap; pointer-events: none;
+}
+.pd-stamps span { --half: 43px; top: calc(100% + 10px) }
+.pd-tooltip {
+  --half: min(82px, 50%); display: grid; gap: 3px; width: calc(2 * var(--half)); z-index: 1; padding: 9px 12px;
+  border-radius: var(--radius); background: #28283b; color: #e4e6f4; box-shadow: 0 3px 12px #11192f24;
+}
+.pd-tooltip strong { color: white; font-size: 12.5px }
+.pd-tooltip span { white-space: normal }
+.pd-tooltip code, .pd-row code, .pd-trigger span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+
+.pd-history { overflow: hidden }
+.pd-history h2 { margin-right: auto; scroll-margin-block: 20px }
+.pd-history .link { font-size: 12.5px; font-weight: 550; min-height: 30px }
+.pd-toolbar .link svg, .pd-trigger svg, .pd-row > svg { width: 15px; height: 15px }
+.pd-history .search { max-width: 300px; font-size: 12.5px }
+.pd-filter { position: relative; height: 35px; padding: 0 10px; font-weight: 500; font-size: 12.5px; color: var(--secondary);
+  background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius); box-shadow: var(--shadow) }
+.pd-filter svg { width: 15px; height: 15px }
+.pd-filter:hover { border-color: var(--faint) }
+.pd-filter:focus-within { outline: 2px solid var(--accent) }
+.pd-filter select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+.pd-row {
+  display: grid; grid-template-columns: 1.35fr 1.04fr 1.12fr 1fr 1fr .75fr 15px; gap: 12px;
+  align-items: center; padding: 8px var(--pd-inset); min-height: 52px; border-top: 1px solid var(--rule);
+  color: var(--secondary); font-weight: 450; font-size: 12.5px;
+}
+.pd-columns { min-height: 35px; background: var(--canvas); font-size: 11.5px; font-weight: 540; color: var(--mute) }
+.pd-row code { color: var(--text); font-weight: 540 }
+.pd-row .badge { width: fit-content }
+.pd-row > svg { color: var(--faint) }
+.pd-trigger { min-width: 0 }
+.pd-trigger svg { color: var(--mute) }
+.pd-row time { font-size: inherit; color: inherit; font-weight: inherit }
+.pd-duration { font: 500 12.5px var(--mono); letter-spacing: -.03em }
+a.pd-row:hover { background: var(--hover); color: var(--text) }
+.pd-row:hover code, .pd-row:hover > svg { color: var(--accent) }
+.pd-history .history-pager, .pd-empty { border-top: 1px solid var(--rule) }
+.pd-empty { padding: 32px 12px; display: grid; justify-items: center; gap: 8px; color: var(--mute); font-size: 13px }
+.pd-empty svg { width: 23px; height: 23px; color: var(--faint) }
+
+@container (max-width: 900px) {
+  .catalog .pd-metrics { --tile: 33px; --space: 9px }
+  .pd-metrics dd { font-size: 21px }
+  .pd-metrics a { font-size: 14px }
+  .pd-row { gap: 9px; grid-template-columns: 1.1fr 1fr 1fr .94fr 1fr .75fr 14px }
+}
+@container (max-width: 755px) {
+  .pd-tabs.subnav { gap: 18px }
+  .catalog .pd-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .pd-metrics > div { padding-block: 14px }
+  .pd-metrics > :nth-child(n+3) { border-top: 1px solid var(--rule) }
+  .pd-metrics > :nth-child(3)::before { display: none }
+  .pd-row { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) fit-content(32%); gap: 5px 12px; padding-block: 12px }
+  .pd-row > svg, .pd-columns { display: none }
+  .pd-row .run-badge { grid-area: 1/3; justify-items: end; text-align: end }
+  .pd-row .hash { grid-area: 1/2 }
+  .pd-row time { grid-area: 2/1 }
+  .pd-row .pd-duration { justify-self: end }
+  .pd-trigger, .pd-row time { color: var(--mute); font-size: 12px }
+}
+@container (max-width: 590px) {
+  .pd-tabs.subnav:has(a:nth-child(5)) {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 4px;
+  }
+  .pd-tabs:has(a:nth-child(5)) a { justify-content: center; padding-block: 10px }
+  .pd-tabs:has(a:nth-child(5)) a[aria-current] { background: var(--tint); border-radius: 6px 6px 0 0 }
+  .pd-heading { gap: 10px; flex-wrap: wrap }
+  .pd-heading .project-icon { width: 40px; height: 40px; border-radius: 11px }
+  .pd-heading .project-icon svg { width: 21px; height: 21px }
+  .pd-heading h1 { font-size: 23px }
+  .pd-heading p { font-size: 12.5px }
+  .pd-access { margin-left: 50px }
+  .pd-tabs.subnav { margin: 8px 0 14px }
+  .pd-toolbar { gap: 10px; min-height: 52px }
+  .pd-toolbar h2 { font-size: 15px }
+  .pd-legend { width: 100%; gap: 14px }
+  .pd-graph { gap: 8px; font-size: 11px }
+  .pd-history .search { order: 1; flex-basis: 100%; max-width: none }
+}
+@container (max-width: 440px) {
+  .catalog .pd-heading .primary { width: 100%; justify-content: center; margin-top: 3px }
+  .pd-heading .project-icon { align-self: flex-start }
+  .pd-access { margin-left: 0; margin-top: 10px }
+  .pd-tabs.subnav { justify-content: space-between; gap: 8px }
+  .pd-tabs:has(a:nth-child(4):last-child) svg { display: none }
+  .pd-metrics dt { font-size: 11.5px }
+  .pd-metrics dd { font-size: 19px; min-height: 23px }
+  .pd-metrics a { font-size: 13px }
+  .pd-row { grid-template-columns: minmax(0, 1fr) fit-content(45%); gap: 6px }
+  .pd-row .run-badge { grid-area: 1/2 }
+  .pd-row .hash { grid-area: 2/1 }
+  .pd-row time { grid-area: 2/2; justify-self: end }
+  .pd-history .history-pager { padding-inline: 12px; font-size: 12px }
+  .pd-history .history-pager button { gap: 3px }
+}
+@container (max-width: 370px) {
+  .pd-tabs svg, .pd-metrics a svg { display: none }
+  .catalog .pd-metrics { --tile: 27px; --space: 7px; --pd-inset: 10px }
+  .pd-metrics dt { font-size: 11px }
+  .pd-metrics > div { padding-block: 12px }
+  .pd-toolbar { gap: 8px; font-size: 11.5px }
+  .pd-filter { padding-inline: 7px; gap: 5px; font-size: 12px }
+  .pd-legend { gap: 11px }
+}
+@media (max-height: 820px) {
+  .pd-tabs.subnav { margin-block: 8px 14px }
+  .pd-overview { gap: 14px }
+  .pd-metrics > div { padding-block: 13px }
+  .pd-toolbar { min-height: 50px; padding-block: 9px }
+  .pd-plot { height: clamp(135px, 19vh, 156px) }
+}

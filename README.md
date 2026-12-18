@@ -262,8 +262,8 @@ Start a coordinator with the [example project](examples/catalog/nebula.json):
 go run ./cmd/nebula serve --project examples/catalog --db catalog.db
 ```
 
-Open [127.0.0.1:7331](http://127.0.0.1:7331), choose **Run pipeline**,
-then **Plan a release**. Try changing `arch` to `arm64`.
+Open [127.0.0.1:7331](http://127.0.0.1:7331), choose **Pipelines** and
+click **Run** next to `catalog/release`. Try changing `arch` to `arm64`.
 The form submits to the same scheduler as the CLI and opens the live run.
 This example computes a tag and logs a plan; it needs no filesystem or
 process grants.
@@ -278,6 +278,19 @@ page. Administrators can also see slot usage across the whole fleet.
 the last 6 hours, 24 hours or 7 days. Canceled runs count toward the
 total but not the pass rate. Press `Ctrl+K` (`⌘K` on Mac) to jump to a
 page, pipeline or recent run.
+
+**Pipelines** groups definitions by project. Each strip shows up to 12
+launches, newest on the right, and links to the full run history.
+Open a pipeline to explore its duration chart or search **Runs** by ID,
+revision or trigger. The chart shows up to
+32 completed launches in start order. Success rate and median duration
+use all retained passes and failures. Child runs are available through
+their parent's **Lineage** and the workspace **Runs** page.
+
+**Revisions** shows the current digest and publication history. With source
+access you can compare an older revision with the current one. Administrators
+can also make a revision current or run it once. Opening a launch form pins
+the revision so a new publication won't silently change the code you run.
 
 **Queued** means the run is waiting to start its first step. **Running**
 means work is underway, even if other steps are queued. If a run has

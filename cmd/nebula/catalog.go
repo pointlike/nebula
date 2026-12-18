@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"nebula/internal/catalog"
 	"nebula/internal/dashboard"
 	"nebula/internal/engine"
+	"nebula/internal/history"
 	"nebula/internal/project"
 	"nebula/internal/runs"
 	"nebula/internal/trigger"
@@ -170,6 +172,20 @@ func permittedPipeline(w http.ResponseWriter, r *http.Request, action string) bo
 	return true
 }
 
+// A history scan can outlive a permission change. Check the original grant
+// again before sending data and keep storage errors out of scoped responses.
+func catalogHistoryResponse(w http.ResponseWriter, r *http.Request, data any, err error) {
+	if !principal(r).Valid() {
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not access run history", http.StatusInternalServerError)
+		return
+	}
+	catalogResponse(w, http.StatusOK, data, nil)
+}
+
 func pipelineActions(p *access.Policy, name, scope string) []string {
 	out := []string{}
 	protected := !p.Admin(name) && p.Binding(scope).RunAs != ""
@@ -246,12 +262,45 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 		}
 		catalogResponse(w, 200, latest, nil)
 	})
+	mux.HandleFunc("GET /api/pipelines/recent", func(w http.ResponseWriter, r *http.Request) {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query["key"]) > 50 {
+			http.Error(w, "expected at most 50 project/pipeline keys", http.StatusBadRequest)
+			return
+		}
+		u := principal(r)
+		recent := make(map[string][]history.CatalogRun)
+		var keys []string
+		for _, key := range query["key"] {
+			name, pipeline, _ := strings.Cut(key, "/")
+			if !project.ValidID(name) || !project.ValidID(pipeline) {
+				http.Error(w, "invalid project/pipeline key", http.StatusBadRequest)
+				return
+			}
+			if u.Can("view", key) && recent[key] == nil {
+				recent[key] = []history.CatalogRun{}
+				keys = append(keys, key)
+			}
+		}
+		rows, err := a.c.store.CatalogRecent(r.Context(), keys)
+		if err == nil {
+			service.ProjectLive(rows)
+			for _, row := range rows {
+				key := row.Project + "/" + row.Pipeline
+				recent[key] = append(recent[key], history.CatalogRun{
+					ID: row.ID, StartedAt: row.StartedAt, EndedAt: row.EndedAt, Status: row.Status,
+					WakeAt: row.WakeAt, Execution: row.Execution,
+				})
+			}
+		}
+		catalogHistoryResponse(w, r, recent, err)
+	})
 	mux.HandleFunc("GET "+pipelinePath+"/stats", func(w http.ResponseWriter, r *http.Request) {
 		if !permittedPipeline(w, r, "view") {
 			return
 		}
 		stats, err := a.c.store.CatalogStats(r.Context(), r.PathValue("project"), r.PathValue("pipeline"))
-		catalogResponse(w, 200, stats, err)
+		catalogHistoryResponse(w, r, stats, err)
 	})
 	mux.HandleFunc("GET "+pipelinePath, func(w http.ResponseWriter, r *http.Request) {
 		if !permittedPipeline(w, r, "view") {
