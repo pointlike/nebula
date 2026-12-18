@@ -56,7 +56,7 @@ func testRunPages(t *testing.T, path string) {
 	record(t, writer, "d", start, engine.Event{Kind: engine.Dispatched, Changes: engine.Changes{
 		Invocations: []engine.Invocation{{ID: 1, Name: "DÉPLOY"}},
 	}}, engine.Event{Kind: engine.Finished, At: 30, Failure: "oops"})
-	record(t, writer, "b", start, engine.Event{Kind: engine.Waiting, At: 25, WakeAt: 50})
+	record(t, writer, "b", start, engine.Event{Kind: engine.Waiting, At: 25, WakeAt: 50, WaitReason: "retry"})
 	record(t, writer, "old", engine.Event{Kind: engine.Started, At: 5}, engine.Event{Kind: engine.Finished, At: 6})
 	record(t, writer, "aged", engine.Event{Kind: engine.Started, At: 5})
 	db := statsDB(t, path)
@@ -84,7 +84,7 @@ func testRunPages(t *testing.T, path string) {
 	if err != nil || len(list) != 7 || !list[0].Canceling || list[0].Heartbeat == 0 || list[0].LogCursor != 1 ||
 		list[1].Name != "DÉPLOY" || list[1].Revision != "old" || list[1].EndedAt != 30 ||
 		list[2].Version != 0 || list[2].Name != "ci" || list[2].Revision != "new" || list[2].EndedAt != 42 ||
-		list[3].WakeAt != 50 || list[3].Status != "waiting" || list[5].Status != "passed" {
+		list[3].WakeAt != 50 || list[3].Status != "waiting" || list[3].Reason != "retry" || list[5].Status != "passed" {
 		t.Fatalf("unexpected summaries: %+v %v", list, err)
 	}
 	// Compare the indexed path and a Store exposing only List.
@@ -95,6 +95,8 @@ func testRunPages(t *testing.T, path string) {
 			{Project: "other"}: "a", {Pipeline: "ci"}: "d,c,a", {ID: "c"}: "c",
 			{ID: "aged"}: "aged", {ID: "absent"}: "", {Search: " déPloY "}: "d",
 			{Search: "P/CI", Status: "failed"}: "d,c", {Status: "failed"}: "d,c,a",
+			{Search: "b", Status: "waiting"}: "b",
+			{Status: "active"}:               "e,b", {Phase: "waiting"}: "b",
 			{Status: "interrupted"}: "aged", {Status: "running"}: "e",
 			{Scope: &runs.Scope{}}:                            "",
 			{Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}: "d,c",
@@ -130,8 +132,24 @@ func testRunPages(t *testing.T, path string) {
 		t.Fatalf("direct cancellation: %t %v", ok, err)
 	}
 	page, err := s.Page(ctx, runs.PageQuery{Limit: 1, ID: "b"})
-	if err != nil || len(page.Runs) != 1 || page.Runs[0].Status != "canceled" || page.Runs[0].Version != 3 || page.Runs[0].WakeAt != 0 {
+	if err != nil || len(page.Runs) != 1 || page.Runs[0].Status != "canceled" || page.Runs[0].Version != 3 ||
+		page.Runs[0].WakeAt != 0 || page.Runs[0].Reason != "" {
 		t.Fatalf("canceled: %+v %v", page, err)
+	}
+
+	// Legacy and unrecognized reasons must stay unknown. Keep the deadline,
+	// including the full-width child sentinel, without consulting the graph.
+	for id, reason := range map[string]string{"legacy": "", "unknown": "release.ok/private-key"} {
+		record(t, writer, id, start, engine.Event{Kind: engine.Waiting, At: 25, WakeAt: engine.ChildWake, WaitReason: reason})
+	}
+	page, err = db.Page(ctx, runs.PageQuery{Limit: 2, Status: "waiting"})
+	if err != nil || len(page.Runs) != 2 {
+		t.Fatalf("waiting page: %+v %v", page, err)
+	}
+	for _, row := range page.Runs {
+		if row.WakeAt != engine.ChildWake || row.Reason != "" {
+			t.Errorf("unexpected wait metadata: %+v", row)
+		}
 	}
 }
 

@@ -147,7 +147,8 @@ func TestPartialCompletionProgressAndCancellation(t *testing.T) {
 			return 0, ctx.Err()
 		}),
 	}}
-	execution, flush := s.Record(ctx, &run)
+	execution, flush, progress := s.RecordLive(ctx, &run)
+	s.Progress = func(string) []runs.Progress { return progress() }
 	_, err := run.Execute(execution, func(results []engine.Result) (engine.Turn, error) {
 		if results == nil {
 			return engine.Turn{
@@ -158,6 +159,13 @@ func TestPartialCompletionProgressAndCancellation(t *testing.T) {
 				}},
 				Commands: []engine.Command{{ID: 1, Input: json.RawMessage("1")}, {ID: 2, Input: json.RawMessage("2")}},
 			}, nil
+		}
+		// The monitor never writes a heartbeat. The local observation must
+		// still identify the executing sibling and its actual start time.
+		d, err := s.Inspect(ctx, run.ID, false)
+		if err != nil || d.Executing != 1 || d.Nodes[0].Status != "running" ||
+			d.Nodes[0].Timing == nil || d.Nodes[0].StartedAt == 0 || d.Nodes[1].Status != "passed" {
+			t.Errorf("before heartbeat: %+v %v", d, err)
 		}
 		return engine.Turn{Commands: []engine.Command{
 			{ID: 3, Input: json.RawMessage("3")}, {ID: 4, Input: json.RawMessage("4")},

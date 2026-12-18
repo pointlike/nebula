@@ -30,9 +30,16 @@ type Store interface {
 	Logs(context.Context, string, int64) (LogPage, error)
 }
 
-type Service struct{ Store Store }
+type Service struct {
+	Store Store
+	// Live is available on the coordinator. Only ask about visible run IDs.
+	Live func([]string) map[string]Execution
+	// Progress supplies newer observations for an inspected run only.
+	Progress func(string) []Progress
+}
 
 type Summary struct {
+	Execution
 	Project   string `json:"project,omitempty"`
 	Pipeline  string `json:"pipeline,omitempty"`
 	Revision  string `json:"revision,omitempty"`
@@ -56,6 +63,7 @@ type PageQuery struct {
 	Scope              *Scope
 	Project, Pipeline  string
 	ID, Search, Status string
+	Phase              string
 }
 
 // Scope restricts history to catalog runs. Both lists are sorted; pipelines
@@ -121,6 +129,7 @@ type LogPage struct {
 
 type Detail struct {
 	engine.Trace
+	Execution
 	Version int                  `json:"-"`
 	Values  map[engine.ID]Values `json:"values,omitempty"`
 }
@@ -151,6 +160,7 @@ func (s Service) List(ctx context.Context) ([]Summary, error) {
 	for i := range list {
 		list[i].markInterrupted(cutoff)
 	}
+	s.project(list)
 	return list, err
 }
 
@@ -161,6 +171,21 @@ func (r *Summary) markInterrupted(cutoff int64) {
 }
 
 func (s Service) Page(ctx context.Context, q PageQuery) (Page, error) {
+	switch q.Phase {
+	case "":
+	case "queued", "running", "waiting":
+		return s.phasePage(ctx, q)
+	default:
+		q.Status = q.Phase // terminal and interrupted phases are journal statuses
+	}
+	page, err := s.page(ctx, q)
+	if err == nil {
+		s.project(page.Runs)
+	}
+	return page, err
+}
+
+func (s Service) page(ctx context.Context, q PageQuery) (Page, error) {
 	if store, ok := s.Store.(interface {
 		Page(context.Context, PageQuery) (Page, error)
 	}); ok {
@@ -196,13 +221,17 @@ func (q PageQuery) Collect(scan func(visit func(Summary) bool) error) (Page, err
 			return true
 		}
 		run.markInterrupted(cutoff)
-		if run.Status == "running" && (q.Status == "" || q.Status == "running" || q.Status == "interrupted") {
+		if run.Status == "running" && (q.Status == "" || q.Status == "active" || q.Status == "running" || q.Status == "interrupted") {
 			expiry := time.UnixMicro(max(run.StartedAt, run.Heartbeat)).Add(staleAfter)
 			if page.RefreshAt.IsZero() || expiry.Before(page.RefreshAt) {
 				page.RefreshAt = expiry
 			}
 		}
-		if q.Status != "" && q.Status != run.Status {
+		if q.Status == "active" {
+			if run.Status != "running" && run.Status != "waiting" {
+				return true
+			}
+		} else if q.Status != "" && q.Status != run.Status {
 			return true
 		}
 		if search != "" && !strings.Contains(strings.ToLower(run.ID+" "+run.Name+" "+run.Project+"/"+run.Pipeline), search) {
@@ -264,10 +293,14 @@ func (s Service) inspect(ctx context.Context, id string, values bool, offset, li
 		if live.Interrupted(trace.StartedAt) {
 			trace.Status = "interrupted"
 		} else {
+			if s.Progress != nil {
+				applyProgress(trace.Nodes, s.Progress(id))
+			}
 			applyProgress(trace.Nodes, live.Progress)
 		}
 	}
 	detail := Detail{Trace: trace, Version: len(events)}
+	detail.Execution = s.execution(id, &detail.Trace)
 	if values {
 		visible := func(id engine.ID) bool {
 			return limit == 0 || int(id) > offset && int(id)-offset <= limit

@@ -130,6 +130,9 @@ func (s *Store) pageSQL(q runs.PageQuery) (string, []any) {
 		// use C collation; joins must still match each table's primary key.
 		merged = `SELECT * FROM ((` + starts + order + keys + `) UNION ALL (` + failures + order + keys + `)) merged`
 	}
+	// Fetch the small suspension event by primary key only for waiting runs.
+	// This replaces the wake_at extraction and works with existing SQLite
+	// event_headers views, without parsing another field on large deliveries.
 	return `WITH first AS (` + merged + order + keys + `), summaries AS (
 		SELECT first.run,
 			CASE WHEN first.ended IS NOT NULL THEN p.pipeline ELSE coalesce(root.root_name, '') END AS name,
@@ -138,7 +141,8 @@ func (s *Store) pageSQL(q runs.PageQuery) (string, []any) {
 			coalesce(first.ended,last.event_at) AS event_at,
 			first.ended IS NOT NULL OR last.failed AS failed,
 			coalesce(a.at, 0) AS heartbeat, coalesce(a.cancel, 0) AS cancel,
-			coalesce(last.wake_at, 0) AS wake_at,
+			CASE WHEN last.kind='waiting' THEN
+				(SELECT body FROM events WHERE run=first.run AND seq=last.seq) END AS suspension,
 			coalesce((SELECT max(seq) FROM logs WHERE run = first.run AND first.ended IS NULL), 0) AS log_cursor,
 			coalesce(p.project,'') AS project, coalesce(p.pipeline,'') AS pipeline, coalesce(p.revision,'') AS revision
 		FROM first
@@ -165,6 +169,9 @@ func (s *Store) summarySQL(q runs.PageQuery, args []any) (string, []any) {
 	case "waiting", "canceled":
 		where = ` AND kind=:status`
 		args = append(args, sql.Named("status", q.Status))
+	case "active":
+		where = ` AND (kind='waiting' OR (kind NOT IN ('finished','canceled') AND (started>=:cutoff OR heartbeat>=:cutoff)))`
+		args = append(args, sql.Named("cutoff", runs.InterruptionCutoff()))
 	case "running", "interrupted":
 		where = ` AND kind NOT IN ('finished','canceled','waiting')`
 		if q.Status == "running" {
@@ -224,15 +231,29 @@ func scanSummaries(rows *sql.Rows, visit func(runs.Summary) bool) error {
 	var kind string
 	var at int64
 	var failed bool
+	var suspension sql.RawBytes
 	for rows.Next() {
 		run = runs.Summary{}
 		if err := rows.Scan(&run.ID, &run.Name, &run.StartedAt, &run.Version, &kind,
-			&at, &failed, &run.Heartbeat, &run.Canceling, &run.WakeAt, &run.LogCursor,
+			&at, &failed, &run.Heartbeat, &run.Canceling, &suspension, &run.LogCursor,
 			&run.Project, &run.Pipeline, &run.Revision); err != nil {
 			return err
 		}
 		switch kind {
 		case engine.Waiting:
+			var wait struct {
+				WakeAt     int64  `json:"wakeAt"`
+				WaitReason string `json:"waitReason"`
+			}
+			if err := json.Unmarshal(suspension, &wait); err != nil {
+				return err
+			}
+			run.WakeAt = wait.WakeAt
+			// Don't forward arbitrary journal text as a public reason.
+			switch wait.WaitReason {
+			case engine.WaitReasonSignal, engine.WaitReasonSleep, engine.WaitReasonRetry, engine.WaitReasonChild:
+				run.Reason = wait.WaitReason
+			}
 			run.Status, run.Heartbeat, run.Canceling = engine.Waiting, 0, false
 		case "finished", "canceled":
 			run.EndedAt, run.Heartbeat, run.Canceling = at, 0, false

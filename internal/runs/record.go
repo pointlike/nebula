@@ -11,6 +11,13 @@ import (
 // Record starts a monitor only after the first successful new commit. Pure
 // replay and competing writers never publish progress or handle cancellation.
 func (s Service) Record(ctx context.Context, run *engine.Run) (context.Context, func() error) {
+	ctx, flush, _ := s.RecordLive(ctx, run)
+	return ctx, flush
+}
+
+// RecordLive also exposes the latest attempt observations for local reads
+// between heartbeat flushes. No additional journal writes are needed.
+func (s Service) RecordLive(ctx context.Context, run *engine.Run) (context.Context, func() error, func() []Progress) {
 	ctx, cancel := context.WithCancel(ctx)
 	r := &recorder{
 		Store: s.Store, id: run.ID, cancel: cancel, stop: make(chan struct{}),
@@ -22,12 +29,18 @@ func (s Service) Record(ctx context.Context, run *engine.Run) (context.Context, 
 	if run.Signals == nil {
 		run.Signals, _ = s.Store.(engine.SignalReader)
 	}
-	return ctx, func() error {
+	flush := func() error {
 		close(r.stop)
 		r.wg.Wait()
 		cancel()
 		return r.err
 	}
+	progress := func() []Progress {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.snapshot()
+	}
+	return ctx, flush, progress
 }
 
 type recorder struct {
@@ -125,6 +138,15 @@ func (r *recorder) monitor() {
 	}
 }
 
+// Caller holds r.mu.
+func (r *recorder) snapshot() []Progress {
+	progress := make([]Progress, 0, len(r.progress))
+	for _, p := range r.progress {
+		progress = append(progress, p)
+	}
+	return progress
+}
+
 func (r *recorder) flush(active bool) {
 	r.mu.Lock()
 	logs := r.logs
@@ -133,9 +155,7 @@ func (r *recorder) flush(active bool) {
 	heartbeat := active && (r.changed || time.Since(r.lastBeat) >= 2*time.Second)
 	if heartbeat {
 		r.changed = false
-		for _, p := range r.progress {
-			progress = append(progress, p)
-		}
+		progress = r.snapshot()
 	}
 	r.mu.Unlock()
 	if !active && len(logs) == 0 {
