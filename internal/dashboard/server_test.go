@@ -270,6 +270,14 @@ func TestLiveRunAndCancellation(t *testing.T) {
 		len(live.Nodes) != 3 || live.Nodes[1].Status != "running" || live.Nodes[2].Status != "dispatched" || string(live.Values[2].Input) != "1" {
 		t.Fatalf("live detail: %+v", live)
 	}
+	var window struct {
+		runs.Detail
+		Totals struct{ Active engine.ID }
+	}
+	get("/api/run"+query+"&offset=2&limit=1", &window)
+	if len(window.Nodes) != 1 || window.Nodes[0].ID != 3 || window.Totals.Active != 2 || len(window.Values) != 1 {
+		t.Fatalf("follow should locate the executing step outside the queued step's page: %+v", window)
+	}
 	var page runs.LogPage
 	get("/api/logs"+query, &page)
 	if len(page.Logs) != 1 || page.Logs[0].Text != "before cancel\n" || page.Logs[0].ID != 2 {

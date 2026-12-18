@@ -10,7 +10,7 @@ import (
 	"nebula/internal/runs"
 )
 
-// Keep run-wide counts and recovery decisions independent of which part
+// Keep run-wide counts, live selection and recovery independent of which part
 // of the graph is visible. Invocation IDs are contiguous and start at one.
 type totals struct {
 	Count      int       `json:"count"`
@@ -22,17 +22,40 @@ type totals struct {
 	Unknown    int       `json:"unknown"`
 	CanResume  bool      `json:"canResume"`
 	Issue      engine.ID `json:"issue,omitempty"`
+	Active     engine.ID `json:"active,omitempty"`
 }
 
 func summarize(d *runs.Detail) totals {
 	t := totals{Count: len(d.Nodes), CanResume: true}
+	// Follow must locate work outside the requested window without exposing
+	// other pages' payloads. Prefer executing work to its queued siblings.
+	var queued engine.ID
+	waitKind := d.Reason
+	switch d.Reason {
+	case engine.WaitReasonSleep:
+		waitKind = "timer"
+	case engine.WaitReasonRetry:
+		waitKind = "step"
+	}
 	for i := range d.Nodes {
 		n := &d.Nodes[i]
 		if n.Kind == "signal" && n.Status == engine.Waiting {
 			t.Waiting++
 		}
+		// The reason breaks deadline ties. Children have no individual deadline.
+		if t.Active == 0 && d.Status == engine.Waiting && n.Status == engine.Waiting &&
+			n.Kind == waitKind && (n.Kind == "child" || n.Deadline == d.WakeAt) {
+			t.Active = n.ID
+		}
 		if n.Kind != "step" {
 			continue
+		}
+		if d.Status == "running" && t.Active == 0 {
+			if n.Status == "running" {
+				t.Active = n.ID
+			} else if queued == 0 && (n.Status == engine.Ready || n.Status == engine.Dispatched) {
+				queued = n.ID
+			}
 		}
 		t.Steps++
 		t.Recoveries += n.Recoveries
@@ -56,6 +79,9 @@ func summarize(d *runs.Detail) totals {
 				t.CanResume = false
 			}
 		}
+	}
+	if t.Active == 0 {
+		t.Active = queued
 	}
 	return t
 }
