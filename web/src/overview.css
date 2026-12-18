@@ -15,7 +15,7 @@
 .home-side h2, .home-side p, .activity-list > p, .activity-head { padding: 18px 20px }
 .home-side p, .activity-list > p { padding-top: 0 }
 .home-side h2 a { font-weight: 500; font-size: 13px }
-.home-projects > a, .activity-item, .fleet-sample, .activity-head, .activity-head [role="group"], .activity-item > span {
+.home-projects > a, .activity-item, .fleet-sample, .activity-head, .activity-head [role="group"], .activity-time {
   display: flex; align-items: center; gap: 8px; min-width: 0;
 }
 .home-projects > a, .activity-item, .fleet-sample {
@@ -23,7 +23,7 @@
 }
 .home-projects > a:last-child, .activity-item:last-child, .fleet-sample { border-radius: 0 0 var(--radius-lg) var(--radius-lg) }
 .home-projects > a:hover, .activity-item:hover, .fleet-sample:hover { background: var(--side) }
-.home-projects span, .activity-item > span:not(.state), .home-grid .activity-item time, .activity-item code {
+.home-projects span, .activity-time, .home-grid .activity-item time, .activity-item code {
   color: var(--mute); font-size: 12px;
 }
 .home-projects span { margin-left: auto; white-space: nowrap }
@@ -39,11 +39,11 @@
 .activity-head button span { color: var(--mute) }
 .activity-head button[aria-pressed=true] { color: var(--accent); background: var(--paper); box-shadow: var(--shadow) }
 .activity-head button:hover { color: var(--accent) }
-.activity-item { display: grid; grid-template-columns: minmax(0, 1fr) 114px 94px 155px 14px; gap: 12px }
+.activity-item { display: grid; grid-template-columns: minmax(0, 1fr) 134px 94px 155px 14px; gap: 12px }
 .activity-item strong, .activity-item code { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .activity-item code { margin-top: 5px }
-.activity-item > span { width: fit-content; white-space: nowrap }
-.activity-item > span svg { width: 14px; height: 14px }
+.activity-time { white-space: nowrap }
+.activity-time svg { width: 14px; height: 14px }
 .activity-item time { text-align: end; line-height: 1.4 }
 .activity-more { border-top: 1px solid var(--edge); padding: 14px; width: 100%; font-size: 13px }
 @container (max-width: 740px) {
@@ -51,14 +51,18 @@
   .home-side { grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)) }
 }
 @container (max-width: 660px) {
-  .activity-item { grid-template-columns: minmax(0, 1fr) 104px 86px 14px; gap: 8px }
+  .activity-item { grid-template-columns: minmax(0, 1fr) 124px 86px 14px; gap: 8px }
   .activity-item time { display: none }
+}
+@container (max-width: 545px) {
+  .activity-head [role="group"] { display: grid; grid-template-columns: repeat(3, 1fr); width: 100% }
+  .activity-head button { padding: 8px 3px; gap: 4px }
 }
 @container (max-width: 445px) {
   .activity-head { flex-direction: column; align-items: start; padding: 14px }
-  .activity-head button { padding: 8px; gap: 4px }
-  .activity-item { grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; padding: 14px }
+  .activity-item { grid-template-columns: minmax(0, 1fr) fit-content(45%); gap: 5px 12px; padding: 14px }
   .activity-item > div { grid-row: span 2 }
   .activity-item > span { justify-self: end }
+  .activity-item .run-badge { justify-items: end; text-align: end }
   .activity-item > svg { display: none }
 }

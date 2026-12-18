@@ -1,7 +1,7 @@
 import { createMemo, createSignal, Errored, For, Match, onSettled, Show, Switch } from "solid-js"
 import { Activity, ArrowRight, ChartSpline, CircleAlert, History, Layers3 } from "@lucide/solid"
 import { href, short, type Identity } from "./catalog"
-import { dateTime, duration, label, recoveryCount, request, size, Status, type Run } from "./model"
+import { dateTime, duration, label, recoveryCount, request, runPhase, size, Status, type Run } from "./model"
 import { analysisHref } from "./insightRoutes"
 import { DataTable, HistoryFilters, Measures, number, periods, Report, runHref, type SignalStats, SignalSummary, TimingBar, Trend, type Work } from "./InsightUI"
 import { Comparison, RunAnalysis } from "./RunAnalysis"
@@ -114,7 +114,7 @@ function RecentRuns(p: { data: Overview; pipe?: Identity }) {
   const [failed, setFailed] = createSignal(false)
   const [order, setOrder] = createSignal("newest")
   const rows = createMemo(() => {
-    const runs = failed() ? recent.filter(r => r.status === "failed") : recent
+    const runs = failed() ? recent.filter(r => runPhase(r) === "failed") : recent
     return order() === "duration" ? [...runs].sort((a,b) => b.durationUs - a.durationUs) : runs
   })
   return <>
@@ -128,8 +128,8 @@ function RecentRuns(p: { data: Overview; pipe?: Identity }) {
     </div>
     <DataTable label="Recent runs" rows={rows()} limit={10} columns={["Run", "Analysis", "Duration", "Queue", "Execution", "Started", "Revision"]}
       empty={failed() ? "No failures among the most recent runs." : "No recent runs available."}>{r => <>
-      <th scope="row"><a href={runHref(r.id)} class="report-run"><Status value={r.status} /><code>{r.id}</code></a>
-        <p class="hint">{label(r.status)}<Show when={!p.pipe}> · {scope(r)}</Show></p>
+      <th scope="row"><a href={runHref(r.id)} class="report-run"><Status value={runPhase(r)} /><code>{r.id}</code></a>
+        <p class="hint">{label(runPhase(r))}<Show when={!p.pipe}> · {scope(r)}</Show></p>
         <Show when={r.recoveries}>{n => <p class="hint">{recoveryCount(n())} scheduled</p>}</Show></th>
       <td><a class="link analyze" aria-label={`Analyze ${r.id}`} href={analysisHref(r.id)}><ChartSpline />Analyze</a></td>
       <td>{duration(r.durationUs)}<TimingBar us={r.durationUs} max={longest} /></td>

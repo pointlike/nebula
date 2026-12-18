@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js"
 import { ArrowRight, ChevronRight, Clock3, Folder, Server, ShieldCheck, Workflow } from "@lucide/solid"
 import { type Catalog } from "./catalog"
-import { dateTime, elapsed, request, type Run, runHref, Status, time } from "./model"
+import { dateTime, elapsed, label, request, type Run, runHref, runPhase, time } from "./model"
+import { RunBadge } from "./RunPhase"
 import { createQuery } from "./query"
 import "./overview.css"
 
@@ -65,10 +66,12 @@ function Projects(p: { catalog: Catalog }) {
   </section>
 }
 
+const active = ["queued", "running", "waiting"]
 const filters = [
   { label: "All", match: () => true },
-  { label: "Active", match: (r: Run) => r.status === "running" || r.status === "waiting" },
-  { label: "Issues", match: (r: Run) => r.status === "failed" || r.status === "interrupted" },
+  { label: "Active", match: (r: Run) => active.includes(runPhase(r)) },
+  ...active.map(phase => ({ label: label(phase), match: (r: Run) => runPhase(r) === phase })),
+  { label: "Issues", match: (r: Run) => runPhase(r) === "failed" || runPhase(r) === "interrupted" },
 ]
 
 function LocalAccess() {
@@ -121,7 +124,7 @@ export default function Overview(p: Props) {
           <Show when={p.hasMore}><p>Based on the latest {p.runs.length} runs.</p></Show>
           <For each={visible()} fallback={<div class="missing">
             <Show when={p.runs.length} fallback={<>No runs yet. <a class="link" href="#@pipelines">Browse pipelines</a> to get started.</>}>
-              {filter().label === "Active" ? "No active runs in recent history." : "No failed or interrupted runs in recent history."}
+              No {filter().label === "Issues" ? "failed or interrupted" : filter().label.toLowerCase()} runs in recent history.
             </Show>
           </div>}>{run =>
             <a class="activity-item" href={runHref(run.id)}>
@@ -129,8 +132,8 @@ export default function Overview(p: Props) {
                 <strong>{run.project && `${run.project} / `}{run.pipeline || run.name || run.id}</strong>
                 <code title={run.id}>{run.id}</code>
               </div>
-              <Status value={run.status} badge />
-              <span><Clock3 />{elapsed(run, run.endedAt ?? p.now)}</span>
+              <RunBadge run={run} />
+              <span class="activity-time"><Clock3 />{elapsed(run, run.endedAt ?? p.now)}</span>
               <time datetime={run.startedAt ? new Date(run.startedAt / 1000).toISOString() : undefined}>{run.startedAt ? dateTime(run.startedAt) : "—"}</time>
               <ChevronRight />
             </a>

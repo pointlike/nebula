@@ -132,7 +132,7 @@ function App(p: { me?: Me }) {
       </Match>
       <Match when={current()?.id} keyed>{id =>
         <RunView id={id} run={current()!} invocation={invocation()} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}
-          catalog={catalog.error ? undefined : catalog.data} />
+          pages={pages()} catalog={catalog.error ? undefined : catalog.data} />
       }</Match>
       <Match when={!watch()}><Empty db={data.database} coordinator={data.coordinator} /></Match>
       <Match when={data.connected}><div class="blank">No history available for this run. <a class="link" href="#@runs">View runs</a></div></Match>

@@ -74,25 +74,25 @@ export function createPager() {
 // another window while the finder is open on a filter or an older page.
 export function createRunSearch(feed: Feed, query: () => string) {
   const [search, setSearch] = createSignal("")
-  const [status, setStatus] = createSignal("")
+  const [phase, setPhase] = createSignal("")
   const pager = createPager()
   createEffect(() => [query(), search()] as const, ([value, previous]) => {
     if (value === previous) return
     const timer = setTimeout(() => { pager.reset(); setSearch(value) }, 200)
     return () => clearTimeout(timer)
   })
-  const filtered = () => !!(search() || status() || !pager.atStart())
+  const filtered = () => !!(search() || phase() || !pager.atStart())
   const page = watchRuns(() => {
     if (!filtered()) return
     const q = pager.params()
     if (search()) q.set("q", search())
-    if (status()) q.set("status", status())
+    if (phase()) q.set("phase", phase())
     return q
   })
   const loading = () => query() !== search() || (filtered() ? !page.connected : !feed.ready)
   return {
-    pager, status, loading,
-    filter(value: string) { pager.reset(); setStatus(value) },
+    pager, phase, loading,
+    filter(value: string) { pager.reset(); setPhase(value) },
     get runs() { return loading() ? [] : filtered() ? page.runs : feed.runs },
     get next() { return loading() ? undefined : filtered() ? page.next : feed.next },
   }

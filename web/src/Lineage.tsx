@@ -1,8 +1,8 @@
 import { createEffect, createSignal, For, onCleanup, Show, createStore, reconcile } from "solid-js"
 import { ChevronRight, CornerLeftUp, GitFork, Link2, RefreshCw } from "@lucide/solid"
-import { label, request, runHref, Status } from "./model"
+import { label, request, runHref, Status, type RunState } from "./model"
 
-type RunRef = { id: string; name?: string; status?: string; invocation?: number; hasChildren?: boolean }
+type RunRef = { id: string; name?: string; status?: string; phase?: RunState["phase"]; invocation?: number; hasChildren?: boolean }
 type Page = {
   parent?: RunRef
   children?: RunRef[] | null
@@ -83,7 +83,7 @@ function RunLink(p: { run: RunRef; parent?: boolean }) {
       <code>{p.run.id}</code>
     </div>
     <Show when={p.run.hasChildren}><GitFork aria-label="Has child runs" /></Show>
-    <Show when={p.run.status}>{status => <Status value={status()} badge />}</Show>
+    <Show when={p.run.phase ?? p.run.status}>{phase => <Status value={phase()} badge />}</Show>
     <ChevronRight />
   </a>
 }

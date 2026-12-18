@@ -2,7 +2,8 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import { ChevronRight, Search, Workflow, X, type LucideIcon } from "@lucide/solid"
 import { href, key, title, type Catalog } from "./catalog"
 import { createRunSearch, Pager, type Feed } from "./history"
-import { dateTime, elapsed, label, runHref, Status, type Run } from "./model"
+import { dateTime, elapsed, label, runHref, runPhase, Status, type Run } from "./model"
+import { runNote } from "./RunPhase"
 import type { Destination } from "./Navigation"
 
 type Props = {
@@ -59,10 +60,10 @@ export function Finder(p: Props) {
   const empty = () => {
     if (!all()) return "No matches in this workspace."
     if (history.loading()) return "Loading runs…"
-    return query().trim() || history.status() || !history.pager.atStart() ? "No matching runs." : "No runs yet."
+    return query().trim() || history.phase() || !history.pager.atStart() ? "No matching runs." : "No runs yet."
   }
   onSettled(() => { input.focus() })
-  createEffect(() => [all(), query(), history.status(), history.pager.params()], () => {
+  createEffect(() => [all(), query(), history.phase(), history.pager.params()], () => {
     setIndex(0)
     list.scrollTop = 0
   })
@@ -98,9 +99,9 @@ export function Finder(p: Props) {
           value={query()} onInput={e => setQuery(e.currentTarget.value)} onKeyDown={navigate} />
       </label>
       <Show when={all()}>
-        <select aria-label="Filter by status" value={history.status()} onChange={e => history.filter(e.currentTarget.value)}>
-          <option value="">All statuses</option>
-          <For each={["passed", "failed", "running", "waiting", "canceled", "interrupted"]}>{s => <option value={s}>{label(s)}</option>}</For>
+        <select aria-label="Filter by run phase" value={history.phase()} onChange={e => history.filter(e.currentTarget.value)}>
+          <option value="">All phases</option>
+          <For each={["queued", "running", "waiting", "passed", "failed", "canceled", "interrupted"]}>{s => <option value={s}>{label(s)}</option>}</For>
         </select>
       </Show>
     </div>
@@ -113,10 +114,12 @@ export function Finder(p: Props) {
           aria-selected={active() === i() ? "true" : "false"} aria-current={item.run?.id && item.run.id === p.current ? "page" : undefined}
           onPointerMove={() => setIndex(i())} onClick={p.close}>
           <Show when={item.icon} keyed>{Icon => <Icon />}</Show>
-          <Show when={item.run}>{run => <Status value={run().status} />}</Show>
-          <div><strong>{item.name}</strong><Show when={item.detail}><span>{item.detail}</span></Show></div>
+          <Show when={item.run}>{run => <Status value={runPhase(run())} />}</Show>
+          <div><strong>{item.name}</strong><Show when={item.detail}><span>{item.detail}</span></Show>
+            <Show when={item.run && runNote(item.run)}>{note => <span>{note()}</span>}</Show>
+          </div>
           <Show when={item.run}>{run =>
-            <div class="finder-time">{label(run().status)} · {elapsed(run(), run().endedAt || p.now)}
+            <div class="finder-time">{label(runPhase(run()))} · {elapsed(run(), run().endedAt || p.now)}
               <time>{run().startedAt ? dateTime(run().startedAt!) : ""}</time>
             </div>
           }</Show>

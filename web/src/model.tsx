@@ -1,14 +1,21 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
-  Ban, Check, Circle, CircleHelp, Clock3, ClockAlert, Copy, Folder, GitFork, GitMerge, LoaderCircle, Package, Radio,
+  Ban, Check, Circle, CircleHelp, Clock3, ClockAlert, Copy, Folder, GitFork, GitMerge, Hourglass, LoaderCircle, Package, Radio,
   SquareFunction, Terminal, Workflow, X,
 } from "@lucide/solid"
 import { checkSession } from "./session"
 
 export type Times = { startedAt?: number; endedAt?: number; status: string }
-export type Run = Times & {
+export type RunState = {
+  status: string; phase?: "queued" | "running" | "waiting"; reason?: string; phaseSince?: number
+  executing?: number; queued?: number; wakeAt?: number
+}
+// Phase is for display. Lifecycle checks (including cancellation and recovery) use status.
+export const runPhase = (run: RunState) => run.phase ?? run.status
+
+export type Run = Times & RunState & {
   project?: string; pipeline?: string; revision?: string
-  id: string; name: string; wakeAt?: number; heartbeat?: number; canceling?: boolean
+  id: string; name: string; heartbeat?: number; canceling?: boolean
   version: number; logCursor: number
 }
 type Failure = { kind: string; exitCode?: number }
@@ -38,7 +45,8 @@ export type Step = Times & {
   cache?: { status: string; key?: string; reason?: string }
 }
 export type Values = { inputHash: string; outputHash?: string; input?: unknown; output?: unknown; size?: number }
-export type Detail = Times & {
+export type Detail = Times & RunState & {
+  queueUs?: number; executionUs?: number; timingAt?: number
   actor?: string; origin?: string; runAs?: string
   canCancel?: boolean; canResume?: boolean; canReadLogs?: boolean; canReadPreviews?: boolean; canReadArtifacts?: boolean
   invocations: Step[] | null; error?: string; values?: Record<number, Values>
@@ -180,16 +188,18 @@ export function stepTitle(node: Step, run: Times) {
 }
 
 export function Status(p: { value: string; badge?: boolean }) {
-  return <span class={`state ${p.value} ${p.badge ? "badge" : ""}`} title={label(p.value)}
+  const queued = () => p.value === "queued" || p.value === "dispatched" || p.value === "ready"
+  return <span class={`state ${queued() ? "queued" : p.value} ${p.badge ? "badge" : ""}`} title={label(p.value)}
     role={p.badge ? undefined : "img"} aria-label={p.badge ? undefined : label(p.value)}>
     <Switch fallback={<Circle />}>
       <Match when={p.value === "passed" || p.value === "received"}><Check /></Match>
       <Match when={p.value === "unknown"}><CircleHelp /></Match>
       <Match when={p.value === "timeout"}><ClockAlert /></Match>
       <Match when={p.value === "failed"}><X /></Match>
+      <Match when={queued()}><Hourglass /></Match>
       <Match when={p.value === "running"}><LoaderCircle class="spin" /></Match>
       <Match when={["blocked", "canceled", "interrupted"].includes(p.value)}><Ban /></Match>
-      <Match when={p.value === "dispatched" || p.value === "waiting" || p.value === "ready"}><Clock3 /></Match>
+      <Match when={p.value === "waiting"}><Clock3 /></Match>
     </Switch>
     <Show when={p.badge}>{label(p.value)}</Show>
   </span>

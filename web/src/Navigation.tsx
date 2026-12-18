@@ -7,7 +7,8 @@ import {
   ShieldCheck, ShieldHouse, ShieldUser, SquareDashed, Sun, UserRound, UsersRound, Workflow, X, Zap,
 } from "@lucide/solid"
 import { href, key, type Catalog } from "./catalog"
-import { CopyButton, createAction, dateTime, label, runHref, Status, type Run } from "./model"
+import { CopyButton, createAction, dateTime, runHref, runPhase, Status, type Run } from "./model"
+import { runLabel } from "./RunPhase"
 import type { Feed } from "./history"
 import { signOut, type Me } from "./session"
 import { ownsKeyboard } from "./keyboard"
@@ -203,9 +204,9 @@ function Sidebar(p: Props & { compact: boolean; mobile: boolean; toggle: () => v
         <NavGroup name="Recent runs">
           <For each={p.feed.runs.slice(0, 6)} fallback={<p>{p.feed.ready ? "No runs yet" : "Loading runs…"}</p>}>{run =>
             <a href={runHref(run.id)} aria-current={p.current?.id === run.id ? "page" : undefined}
-              title={[run.name, run.id, label(run.status), run.startedAt && dateTime(run.startedAt)].filter(Boolean).join(" · ")}
-              aria-label={`${run.name} #${run.id}, ${label(run.status)}`} onClick={p.close}>
-              <Status value={run.status} /><span>#{run.id}</span>
+              title={[run.name, run.id, runLabel(run), run.startedAt && dateTime(run.startedAt)].filter(Boolean).join(" · ")}
+              aria-label={`${run.name} #${run.id}, ${runLabel(run)}`} onClick={p.close}>
+              <Status value={runPhase(run)} /><span>#{run.id}</span>
               <time>{run.startedAt ? clock.format(run.startedAt / 1000) : ""}</time>
             </a>
           }</For>

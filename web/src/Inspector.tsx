@@ -156,12 +156,19 @@ type InspectorProps = Selection & {
 
 function Facts(p: Selection & { node: Step; compact?: boolean }) {
   const wait = () => p.node.kind === "child" || p.node.kind === "signal"
+  const queueTime = () => {
+    if (p.node.startedAt) return duration(p.node.queueUs ?? 0)
+    if (p.run.status === "running" && p.node.queuedAt && (p.node.status === "ready" || p.node.status === "dispatched")) {
+      return duration(p.now - p.node.queuedAt)
+    }
+    return "—"
+  }
   const dependencies = createMemo(() => [...new Set([...(p.node.data || []), ...(p.node.control || [])])])
   return <dl class="step-facts">
     <Show when={p.node.agent}><div><dt>Agent</dt><dd>{p.node.agent}</dd></div></Show>
     <div><dt>Started</dt><dd>{p.node.startedAt ? (p.compact ? time : dateTime)(p.node.startedAt) : "—"}</dd></div>
     <Show when={p.node.kind === "step"}>
-      <div><dt>Queue time</dt><dd>{p.node.startedAt ? duration(p.node.queueUs || 0) : "—"}</dd></div>
+      <div><dt>Queue time</dt><dd>{queueTime()}</dd></div>
     </Show>
     <div><dt>{wait() ? "Elapsed" : "Execution"}</dt><dd>{p.node.durationUs != null ? duration(p.node.durationUs) : elapsed(p.node, p.node.endedAt || p.now, wait() ? p.run.endedAt : undefined)}</dd></div>
     <div><dt>Depends on</dt><dd>

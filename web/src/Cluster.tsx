@@ -1,7 +1,8 @@
 import type { JSX } from "@solidjs/web"
 import { createMemo, createSignal, For, lazy, onSettled, Show, createStore, reconcile } from "solid-js"
 import { Activity, ArrowDown, Cpu, Layers3, ListOrdered, Network, Workflow } from "@lucide/solid"
-import { createAction, dateTime, duration, label, measured, request, type Resources, runHref, size, time, type Usage, UsageDisclosure } from "./model"
+import { createAction, dateTime, duration, label, measured, request, type Resources, runHref, runPhase, type RunState, size, time, type Usage, UsageDisclosure } from "./model"
+import { RunBadge } from "./RunPhase"
 import { post, priorities } from "./catalog"
 import "./cluster.css"
 import type { AgentState } from "./fleet"
@@ -9,7 +10,7 @@ import type { AgentState } from "./fleet"
 const FleetPanel = lazy(() => import("./FleetPanel"))
 
 type Queue = { name: string; weight: number; paused?: boolean; activeRuns: number; running: number; waiting: number }
-type Live = { id: string; queue: string; priority: string; status: string; group?: string }
+type Live = RunState & { id: string; queue: string; priority: string; group?: string }
 type Work = {
   run: string; invocation: number; attempt: number; handler: string; state: string
   agent?: string; reason?: string; since: number; blocked?: Record<string, string>
@@ -122,6 +123,17 @@ function InfrastructureRecords(p: { data: Infrastructure }) {
 
 function QueueOverview(p: { data: State }) {
   const paused = createMemo(() => p.data.queues.filter(q => q.paused).length)
+  const phases = createMemo(() => {
+    let queued = 0, running = 0, waiting = 0
+    for (const run of p.data.runs) {
+      switch (runPhase(run)) {
+        case "queued": queued++; break
+        case "running": running++; break
+        case "waiting": waiting++; break
+      }
+    }
+    return `${queued} queued · ${running} running · ${waiting} waiting`
+  })
   // Queue totals cover all attempts, even when the waiting list is truncated.
   const backlog = createMemo(() => {
     let largest: Queue | undefined
@@ -137,15 +149,15 @@ function QueueOverview(p: { data: State }) {
     <button onClick={() => jump("runs-title")}>
       <span>Active runs <ArrowDown aria-hidden="true" /></span>
       <strong>{p.data.runs.length}</strong>
-      <span>{p.data.active.length} active {p.data.active.length === 1 ? "attempt" : "attempts"}
-        <Show when={p.data.infrastructure}>{infra =>
-          <> · <span class={infra().recovering ? "attention" : ""}>{infra().recovering}&nbsp;recovering</span></>
+      <span>{phases()}
+        <Show when={p.data.infrastructure?.recovering}>{n =>
+          <> · <span class="attention">{n()}&nbsp;recovering</span></>
         }</Show>
       </span>
     </button>
     <button onClick={() => jump("execution-title")}>
       <span>Queued attempts <ArrowDown aria-hidden="true" /></span>
-      <strong>{p.data.total ?? 0}</strong>
+      <strong>{p.data.queues.reduce((sum, q) => sum + q.waiting, 0)}</strong>
       <span><Show when={backlog()} fallback="No waiting attempts">
         {q => <>Largest backlog: {q().name} ({q().waiting}){q().paused && " · Paused"}</>}
       </Show></span>
@@ -167,11 +179,11 @@ function Queues(p: {
     <h2 tabindex="-1" id="queues-title"><Layers3 /> Queue admission</h2>
     <Show when={data.queues.length} fallback={<p class="sheet">No queues configured.</p>}>
       <div class="sheet cluster-list cluster-queues"><table aria-labelledby="queues-title">
-        <thead><tr><th>Queue</th><th>Weight</th><th>Active runs</th><th>Running</th><th>Waiting</th><th>Admission</th></tr></thead>
+        <thead><tr><th>Queue</th><th>Weight</th><th>Active runs</th><th>Running attempts</th><th>Queued attempts</th><th>Admission</th></tr></thead>
         <tbody><For each={data.queues}>{q => <tr>
           <td><strong>{q.name}</strong> <Show when={q.paused}><small>Paused</small></Show></td>
           <td data-label="Weight">{q.weight}</td><td data-label="Active runs">{q.activeRuns || 0}</td>
-          <td data-label="Running">{q.running || 0}</td><td data-label="Waiting">{q.waiting || 0}</td>
+          <td data-label="Running attempts">{q.running || 0}</td><td data-label="Queued attempts">{q.waiting || 0}</td>
           <td><button aria-disabled={disabled()} aria-label={`${q.paused ? "Resume" : "Pause"} queue ${q.name}`}
             onClick={() => p.control(q.paused ? "unpause" : "pause", q.name)}>{q.paused ? "Resume" : "Pause"}</button></td>
         </tr>}</For></tbody>
@@ -179,14 +191,14 @@ function Queues(p: {
     </Show>
     <h2 tabindex="-1" id="runs-title"><Workflow /> Active runs</h2>
     <Show when={data.runs.length} fallback={<p class="sheet">No active runs.</p>}>
-      <div class="sheet cluster-list"><table aria-labelledby="runs-title"><thead><tr><th>Run</th><th>Queue</th><th>Group</th><th>Priority</th><th>Status</th><th>Actions</th></tr></thead>
+      <div class="sheet cluster-list"><table aria-labelledby="runs-title"><thead><tr><th>Run</th><th>Queue</th><th>Group</th><th>Priority</th><th>Phase</th><th>Actions</th></tr></thead>
         <tbody><For each={data.runs}>{r => <tr>
           <td><a href={runHref(r.id)}>{r.id}</a></td><td data-label="Queue">{r.queue || "default"}</td><td data-label="Group">{r.group || "—"}</td>
           <td data-label="Priority"><select aria-disabled={disabled()} aria-label={`Priority for ${r.id}`}
             value={r.priority || "normal"} onChange={e => p.control("priority", r.id, e.currentTarget.value)}>
             <For each={priorities}>{priority => <option disabled={p.busy} value={priority}>{label(priority)}</option>}</For>
           </select></td>
-          <td data-label="Status">{label(r.status)}</td>
+          <td data-label="Phase"><RunBadge run={r} /></td>
           <td><div class="cluster-actions">
             <Show when={preemptible().has(r.id)}>
               <button aria-disabled={disabled()} aria-label={`Preempt run ${r.id}`} onClick={() => p.control("preempt", r.id)}>Preempt</button>
@@ -196,7 +208,7 @@ function Queues(p: {
         </tr>}</For></tbody>
       </table></div>
     </Show>
-    <h2 tabindex="-1" id="execution-title"><ListOrdered /> Execution</h2>
+    <h2 tabindex="-1" id="execution-title"><ListOrdered /> Execution <small>{data.active.length} active {data.active.length === 1 ? "attempt" : "attempts"}</small></h2>
     <Show when={data.waiting?.length || data.active?.length} fallback={<p class="sheet">No ready or running attempts.</p>}>
       <div class="sheet cluster-list"><table aria-labelledby="execution-title"><thead><tr><th>Run</th><th>Step</th><th>State</th><th>Request</th><th>Placement</th><th>Live usage</th><th>Elapsed</th></tr></thead>
         <tbody><For each={[...data.active, ...data.waiting]}>{w => <tr>

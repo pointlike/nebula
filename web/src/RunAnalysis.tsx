@@ -3,7 +3,8 @@ import { createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "./Tabs"
 import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, ChartSpline, CircleAlert, Clock3, GitCommitHorizontal, GitCompare, Layers3, Route, SquareTerminal, Timer } from "@lucide/solid"
 import { href, short, type Identity } from "./catalog"
-import { dateTime, duration, label, recoveryCount, request, size, Status, type Run, type Usage } from "./model"
+import { dateTime, duration, label, recoveryCount, request, runPhase, size, Status, type Run, type Usage } from "./model"
+import { runLabel } from "./RunPhase"
 import { analysisHref } from "./insightRoutes"
 import { DataTable, Measures, number, Report, runHref, type SignalStats, SignalSummary, TimingBar, type Work } from "./InsightUI"
 import { AppMetrics, type Observation, StructuredLogs } from "./AppTelemetry"
@@ -22,6 +23,8 @@ type Comparison = {
 const compareHref = (first: string, second: string) => `#@insights/compare?${new URLSearchParams({first, second})}`
 const pipeName = (a: Analysis) => [a.project, a.pipeline].filter(Boolean).join("/")
 const wallTime = (a: Analysis) => ["running", "waiting", "interrupted"].includes(a.status) ? undefined : a.durationUs
+const reportPhase = (a: Analysis, runs: Run[]) => a.status === "running" || a.status === "waiting"
+  ? runPhase(runs.find(r => r.id === a.id) ?? a) : runPhase(a)
 const indexSteps = (a: Analysis) => {
   const byId = new Map<number, Step>()
   for (const step of a.steps || []) byId.set(step.id,step)
@@ -116,7 +119,7 @@ function Performance(p: { run: Analysis }) {
   </Show>
 }
 
-function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; select: (value: string) => void }) {
+function AnalysisView(p: { run: Analysis; runs: Run[]; coordinator?: boolean; tab: string; select: (value: string) => void }) {
   const a = p.run
   const metrics: Observation[] = [], logs: Observation[] = []
   for (const entry of a.observations || []) (entry.kind === "log" ? logs : metrics).push(entry)
@@ -129,7 +132,7 @@ function AnalysisView(p: { run: Analysis; coordinator?: boolean; tab: string; se
   ]
   return <>
     <div class="analysis-title">
-      <Status value={a.status} badge />
+      <Status value={reportPhase(a, p.runs)} badge />
       <Show when={a.pipeline}><a class="link" href={pipeline}>{pipeName(a)}</a></Show>
       <Show when={a.revision}><span class="hash"><GitCommitHorizontal /><code title={a.revision}>{short(a.revision)}</code></span></Show>
       <Show when={a.startedAt}><time><Clock3 />{dateTime(a.startedAt)}</time></Show>
@@ -180,7 +183,7 @@ export function RunAnalysis(p: { id: string; runs: Run[]; coordinator?: boolean 
       <h1>Run analysis</h1>
       <a class="report-id" href={runHref(p.id)}><code>{p.id}</code> View run <ArrowRight /></a>
       <a class="primary" href={compareHref(baseline(),p.id)}><GitCompare />Compare runs</a>
-    </>}>{run => <AnalysisView run={run} coordinator={p.coordinator} tab={tab()} select={select} />}</Report>
+    </>}>{run => <AnalysisView run={run} runs={p.runs} coordinator={p.coordinator} tab={tab()} select={select} />}</Report>
   </>
 }
 
@@ -208,7 +211,7 @@ function ComparedStep(p: { run: string; side: string; step?: Step; us: number; m
   </>
 }
 
-function Differences(p: { data: Comparison }) {
+function Differences(p: { data: Comparison; runs: Run[] }) {
   const { baseline: a, candidate: b, steps } = p.data
   const baseline = indexSteps(a), candidate = indexSteps(b)
   const rows: [string, number | undefined, number | undefined, Format][] = [
@@ -233,7 +236,7 @@ function Differences(p: { data: Comparison }) {
     <div class="trend-pair">
       <For each={[[a,baseline,"Baseline"], [b,candidate,"Candidate"]] as const}>{([r,index,side]) =>
         <div class="sheet comparison-run">
-          <div class="analysis-title"><strong>{side}</strong><Status value={r.status} badge />
+          <div class="analysis-title"><strong>{side}</strong><Status value={reportPhase(r, p.runs)} badge />
             <strong>{duration(wallTime(r))}</strong></div>
           <a class="link" href={runHref(r.id)}><code>{r.id}</code> <ArrowUpRight /></a>
           <p>{pipeName(r)} <code title={r.revision}>{r.revision && short(r.revision)}</code></p>
@@ -282,7 +285,7 @@ export function Comparison(p: { runs: Run[]; first: string; second: string }) {
   return <>
     <form class="sheet compare-form" aria-label="Compare runs" onSubmit={e => { e.preventDefault(); if (valid()) location.hash = compareHref(first(),second()) }}>
       <datalist id="run-options"><For each={p.runs}>{r =>
-        <option value={r.id}>{r.name || r.pipeline} · {r.status}{r.startedAt ? ` · ${dateTime(r.startedAt)}` : ""}</option>
+        <option value={r.id}>{r.name || r.pipeline} · {runLabel(r)}{r.startedAt ? ` · ${dateTime(r.startedAt)}` : ""}</option>
       }</For></datalist>
       <label>Baseline<input list="run-options" placeholder="Select or enter a run ID" required value={first()} onInput={e => setFirst(e.currentTarget.value)} /></label>
       <button type="button" class="icon" aria-label="Swap runs" title="Swap runs" onClick={swap}><ArrowLeftRight /></button>
@@ -295,7 +298,7 @@ export function Comparison(p: { runs: Run[]; first: string; second: string }) {
     </Show>
     <Show when={p.first && p.second && p.first !== p.second}>
       <Report<Comparison> url={() => `/api/insights/compare?${new URLSearchParams({first:p.first,second:p.second})}`}
-        tools={<p role="status">{dirty() ? "Showing the last comparison. Select Compare to apply your changes." : "Change = candidate − baseline. Percentages are relative to the baseline."}</p>}>{data => <Differences data={data} />}</Report>
+        tools={<p role="status">{dirty() ? "Showing the last comparison. Select Compare to apply your changes." : "Change = candidate − baseline. Percentages are relative to the baseline."}</p>}>{data => <Differences data={data} runs={p.runs} />}</Report>
     </Show>
   </>
 }

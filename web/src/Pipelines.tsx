@@ -2,7 +2,8 @@ import { createQuery } from "./query"
 import { createEffect, createMemo, createSignal, For, lazy, onCleanup, Show, Switch, Match, untrack } from "solid-js"
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Folder, GitCommitHorizontal, Play, Search, Terminal, Workflow } from "@lucide/solid"
 import { api, boundaryHref, canRun, href, key, post, short, title, type Catalog, type Pipeline, type Revision } from "./catalog"
-import { CopyButton, dateTime, duration, elapsed, label, request, runHref, Status, type Run } from "./model"
+import { CopyButton, dateTime, duration, elapsed, label, request, runHref, type Run } from "./model"
+import { RunBadge } from "./RunPhase"
 import { ExecutionDefaults, LaunchForm } from "./Launch"
 import { createPager, Pager, watchRuns } from "./history"
 import { Insights } from "./insightRoutes"
@@ -166,7 +167,7 @@ function PipelineIndex(p: Props) {
           <Show when={latest().get(key(pipe)) || p.hasMore && !older.error && older.data?.[key(pipe)]}
             fallback={<p>{older.loading ? "Loading…" : older.error ? "Unavailable" : "No runs yet"}</p>}>{run =>
             <a class="last-run" href={runHref(run().id)} title={run().id}>
-              <Status value={run().status} badge />
+              <RunBadge run={run()} />
               <Show when={run().startedAt}>{at => <time>{dateTime(at())}</time>}</Show>
             </a>
           }</Show>
@@ -210,12 +211,12 @@ function History(p: Selected & { overview: boolean }) {
     <div class="sheet rows">
       <Show when={data.runs.length}>
         <div class="run-row row-labels">
-          <span>Status</span><span>Run ID</span><span>Revision</span><span>Started</span><span>Duration</span>
+          <span>Phase</span><span>Run ID</span><span>Revision</span><span>Started</span><span>Duration</span>
         </div>
       </Show>
       <For each={data.runs} fallback={data.ready && <p class="missing">This pipeline has no runs yet.</p>}>
         {r => <a class="run-row" href={runHref(r.id)}>
-          <Status value={r.status} badge /><code title={r.id}>{r.id}</code>
+          <RunBadge run={r} /><code title={r.id}>{r.id}</code>
           <span class="hash" title={r.revision}>{r.revision ? short(r.revision) : "—"}</span>
           <span class="run-timing"><time>{r.startedAt ? dateTime(r.startedAt) : "—"}</time><span>{elapsed(r, r.endedAt ?? p.now)}</span></span>
           <ChevronRight />

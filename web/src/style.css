@@ -113,8 +113,12 @@ h1 { font-size: 27px; font-weight: 660; letter-spacing: -.045em; line-height: 1.
 .state.timeout, .state.unknown { color: var(--secondary) }
 .state.failed.badge { color: var(--red); background: var(--red-bg) }
 .state.running { color: var(--blue) }
-.state.ready, .state.preempted, .state.waiting, .deadline { color: var(--accent) }
+.state.queued { color: light-dark(#895009, #f3bc75) }
+.state.queued.badge { background: light-dark(#fff3dc, #423221) }
+.state.preempted, .state.waiting, .deadline { color: var(--accent) }
 .state.waiting.badge { background: var(--tint) }
+.run-badge { display: grid; justify-items: start; gap: 4px; min-width: 0 }
+.run-badge > span:not(.state) { color: var(--secondary); font-size: 11.5px; line-height: 1.35; text-wrap: pretty }
 .usage-details, .environment { display: flex; padding: 0; gap: 8px 20px; flex-wrap: wrap }
 .usage-details > div, .environment > div { display: flex; align-items: baseline; gap: 6px }
 .usage-details dt, .environment dt { margin: 0 }

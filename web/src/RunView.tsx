@@ -1,9 +1,11 @@
 import { createEffect, createMemo, createSignal, createStore, mapArray, onCleanup, onSettled, reconcile, Show, untrack } from "solid-js"
 import {
-  Boxes, CalendarDays, ChartNoAxesGantt, ChartSpline, ChevronLeft, ChevronRight, Clock3, CornerLeftUp,
-  GitFork, History, Link2, List, Network, Radio, SquareTerminal, Timer, Zap,
+  Boxes, CalendarDays, ChartNoAxesGantt, ChartSpline, ChevronLeft, ChevronRight, CornerLeftUp,
+  GitFork, History, Link2, List, Network, SquareTerminal, Zap,
 } from "@lucide/solid"
-import { CopyButton, dateTime, deadline, Detail, elapsed, label, Log, recoveryCount, request, Run, runHref, Status, Step, stepStatus, time } from "./model"
+import { CopyButton, Detail, label, Log, recoveryCount, request, Run, runHref, runPhase, Status, Step, stepStatus, time } from "./model"
+import { RunActivity, RunTiming } from "./RunPhase"
+import type { Destination } from "./Navigation"
 import { Graph } from "./Graph"
 import { createLineage, Lineage } from "./Lineage"
 import { analysisHref } from "./insightRoutes"
@@ -18,7 +20,10 @@ import { artifacts, Artifacts, RunArtifacts } from "./Artifacts"
 import { Steps, Timeline } from "./Timeline"
 import "./run.css"
 
-type Props = { id: string; run: Run; invocation?: number; now: number; coordinator?: boolean; runner?: boolean; catalog?: Catalog; me?: Me }
+type Props = {
+  id: string; run: Run; invocation?: number; now: number; coordinator?: boolean; runner?: boolean
+  catalog?: Catalog; me?: Me; pages: Destination[]
+}
 const limit = 200
 const windowOf = (id?: number) => id ? Math.floor((id - 1) / limit) * limit : 0
 
@@ -31,6 +36,11 @@ export function RunView(p: Props) {
 function RunWorkspace(p: Props) {
   const id = encodeURIComponent(p.id)
   const [detail, setDetail] = createStore<Detail>({ status: "", invocations: [] })
+  // Keep the header, signals and graph on one snapshot while a newer
+  // summary triggers a detail read. Use the summary during initial load.
+  const state = () => detail.status ? detail : p.run
+  // A fresh worker snapshot can be newer than the last browser clock tick.
+  const now = () => Math.max(p.now, detail.timingAt ?? 0)
   const [logs, setLogs] = createSignal<Log[]>([])
   const [names, setNames] = createSignal<string[]>([])
   const [allArtifacts, setArtifacts] = createSignal<ReturnType<typeof artifacts>>([])
@@ -74,7 +84,7 @@ function RunWorkspace(p: Props) {
     const list = timed()
     return (list.find(n => stepStatus(n, detail) === "unknown") ||
       list.find(n => n.status === "running") ||
-      list.find(n => n.status === "waiting" && n.deadline === p.run.wakeAt) ||
+      list.find(n => n.status === "waiting" && n.deadline === detail.wakeAt) ||
       list.find(n => n.status === "waiting" && (n.kind === "signal" || n.kind === "child")) ||
       recovery() || list.find(n => n.status === "dispatched" || n.status === "ready") ||
       list.reduce<Step | undefined>((a, n) => !a || (a.durationUs || 0) < (n.durationUs || 0) ? n : a, undefined) ||
@@ -214,7 +224,8 @@ function RunWorkspace(p: Props) {
       if (key !== false) void read()
     })
   }
-  watch<Detail>(offset, () => [p.run.version, p.run.heartbeat, p.run.status],
+  watch<Detail>(offset, () => [p.run.version, p.run.heartbeat, p.run.status,
+    p.run.phase, p.run.reason, p.run.executing, p.run.queued],
     () => `/api/run?id=${id}&limit=${limit}&offset=${offset()}`, data => {
       // Preserve row identities within a page; different pages are disjoint.
       setDetail(d => {
@@ -265,7 +276,7 @@ function RunWorkspace(p: Props) {
       <div class="run-headline">
         <div class="title">
           <h1 title={p.id}>{p.run.name || p.id}<Show when={p.run.name && p.run.name !== p.id}><span> #{p.id}</span></Show></h1>
-          <Status value={p.run.status} badge />
+          <Status value={runPhase(state())} badge />
         </div>
         <Show when={p.coordinator && detail.canResume && p.run.status === "interrupted" && detail.status === "interrupted" && detail.totals?.canResume !== false}>
           <button class="run-resume" disabled={resuming()} onClick={resume}>{resuming() ? "Resuming…" : "Resume"}</button>
@@ -280,20 +291,15 @@ function RunWorkspace(p: Props) {
         </Show>
       </div>
       <div class="metrics">
-        <Show when={p.run.startedAt}>{at => <>
+        <RunActivity run={state()} pages={p.pages} signals={detail.totals?.waiting} now={p.now} />
+        <RunTiming detail={detail} now={now()} />
+        <Show when={p.run.startedAt}>{at =>
           <span><CalendarDays />{new Date(at() / 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}, {time(at())}</span>
-          <span><Timer />{elapsed(p.run, p.run.endedAt || p.now)}</span>
-        </>}</Show>
+        }</Show>
         <Show when={lineage.parent()}>{parent =>
           <a class="link parent-run" href={runHref(parent().id, parent().invocation)} title={parent().id}>
             <CornerLeftUp />Parent run <strong>{parent().name || parent().id}</strong>
           </a>
-        }</Show>
-        <Show when={detail.totals?.waiting}>{n =>
-          <span><Radio />{n() === 1 ? "Waiting for signal" : `Waiting for ${n()} signals`}</span>
-        }</Show>
-        <Show when={deadline(p.run.wakeAt)}>{at =>
-          <span><Clock3 />{at() <= p.now ? "Due since" : "Next deadline"} {dateTime(at())}</span>
         }</Show>
         <Show when={detail.totals?.cached}>{n => <span><Zap />{n()} cached</span>}</Show>
         <Show when={detail.totals?.recoveries}>{n =>
@@ -379,13 +385,13 @@ function RunWorkspace(p: Props) {
         </div>
       </Show>
       <Tabs.Content value="Graph">
-        <Graph nodes={visible()} now={p.now} run={detail} selected={active()} focus={focus()} select={select} loading={!ready() && !error()} />
+        <Graph nodes={visible()} now={now()} run={detail} selected={active()} focus={focus()} select={select} loading={!ready() && !error()} />
       </Tabs.Content>
       <Tabs.Content value="Timeline" unmountOnExit>
-        <Timeline nodes={visible()} now={p.now} run={detail} selected={active()} select={select} focus={focus()} />
+        <Timeline nodes={visible()} now={now()} run={detail} selected={active()} select={select} focus={focus()} />
       </Tabs.Content>
       <Tabs.Content value="Steps" unmountOnExit>
-        <Steps nodes={filtered()} now={p.now} run={detail} selected={active()} select={select} focus={focus()}
+        <Steps nodes={filtered()} now={now()} run={detail} selected={active()} select={select} focus={focus()}
           search={search()} setSearch={setSearch} next={nextMatch()} paged={paged()} />
       </Tabs.Content>
       <Show when={showLineage()}>
@@ -401,7 +407,7 @@ function RunWorkspace(p: Props) {
       </Show>
       <Show when={execution() && current()} keyed>{node =>
         <Inspector node={node} nodes={nodes()} values={canReadPreviews() ? detail.values?.[node.id] : undefined}
-          logs={canReadLogs() ? logs() : undefined} canReadPreviews={canReadPreviews()} now={p.now} run={detail}
+          logs={canReadLogs() ? logs() : undefined} canReadPreviews={canReadPreviews()} now={now()} run={detail}
           runID={p.id} canReadArtifacts={canReadArtifacts()}
           signalRun={p.coordinator && (!p.runner || permissions()?.includes("signal")) ? p.id : undefined}
           close={close} select={inspect} />
