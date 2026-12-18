@@ -131,14 +131,15 @@ function Agents() {
     <Show when={action.error() || agents.error}><div class="error" role="alert">{action.error() || agents.error?.message}</div></Show>
     <Show when={agents.loading}><p role="status">Loading agents…</p></Show>
     <Show when={!agents.error && agents.data}>{rows =>
-      <DataTable label="Agents and pools" rows={rows()} columns={["Agent", "Pool", "Status", "Your access", "Admission"]} empty="No visible agents.">{a =>
+      <AdminTable label="Agents and pools" rows={rows()} columns={["Agent", "Pool", "Status", "Your access", "Admission"]}
+        searchText={a => `${a.id} ${a.pool}`} empty="No visible agents.">{a =>
         <><td>{a.id}</td><td data-label="Pool">{a.pool || "—"}</td>
           <td data-label="Status"><small class={a.online && !a.disabled ? "access-good" : ""}>{a.disabled ? "Disabled" : a.online ? "Online" : "Offline"}</small>{a.draining && " · Draining"}</td>
           <td data-label="Your access">{["view", a.canUse && "use", a.canManage && "manage"].filter(Boolean).join(", ")}</td>
           <td data-label="Admission"><Show when={a.canManage && a.online && !a.disabled} fallback="—">
             <button class="link" aria-label={`${a.draining ? "Resume" : "Drain"} ${a.id}`} disabled={action.busy()} onClick={() => toggle(a)}>{a.draining ? "Resume" : "Drain"}</button>
           </Show></td></>
-      }</DataTable>
+      }</AdminTable>
     }</Show>
   </>
 }

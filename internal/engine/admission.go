@@ -183,7 +183,7 @@ func (s *execution) enqueue(commands []Command) error {
 	requests := make([]scheduler.Request, len(commands))
 	for i, cmd := range commands {
 		n := &s.trace.Nodes[cmd.ID-1]
-		req := scheduler.Request{Invocation: int(cmd.ID), Attempt: n.Attempts, Handler: n.target(), QueuedAt: n.QueuedAt}
+		req := scheduler.Request{Invocation: int(cmd.ID), Attempt: n.Attempts, Step: n.Name, Handler: n.target(), QueuedAt: n.QueuedAt}
 		req.Preemptions = n.Preemptions
 		if s.run.Locality != nil {
 			req.InputDigest = s.run.Locality(req.Handler, cmd.Input)

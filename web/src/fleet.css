@@ -4,21 +4,14 @@
 }
 .fleet button:not(.primary):enabled:hover { color: var(--accent); background: var(--tint) }
 .fleet { font-size: 13px; overflow-wrap: anywhere }
-.fleet h2, .fleet-bar, .fleet-filters label, .fleet-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.fleet-bar, .fleet-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
 .fleet-rollout { border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--paper) }
-.fleet-panel [data-part="list"] { padding-inline: 16px; border-bottom: 1px solid var(--edge); gap: 0 24px; flex-wrap: wrap }
-.fleet-panel [data-part="trigger"][data-selected]::after { bottom: 0 }
-.fleet-panel [data-part="trigger"] { padding: 0; border: 0; border-radius: 0; height: 44px; background: transparent; font-size: 13px }
-.fleet-panel [data-part="trigger"]:enabled:hover { background: transparent }
-.fleet-panel [data-part="trigger"] svg { width: 15px; height: 15px }
 .fleet p { color: var(--secondary); line-height: 1.5 }
-.fleet h3 { margin-top: 16px; font-size: 13px }
 .fleet .error, .fleet-rollout { margin: 0 0 12px }
 .fleet .fleet-good { color: var(--green-ink); background: var(--green-bg) }
 .fleet .fleet-issue, .fleet .fleet-bad { color: color-mix(in srgb, var(--red) 76%, var(--text)) }
 .fleet .fleet-bad { background: var(--red-bg) }
 .fleet .fleet-warning { background: var(--tint); color: var(--accent) }
-.fleet .fleet-refresh { margin-left: auto; width: 34px; min-height: 34px; padding: 0 }
 .fleet-state::first-letter { text-transform: uppercase }
 .fleet-bar > *, .fleet input, .fleet select { min-width: 0; max-width: 100% }
 .fleet :is(input,textarea)::placeholder { color: var(--mute); opacity: 1 }
@@ -28,45 +21,13 @@
 }
 .fleet input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; cursor: pointer; vertical-align: middle }
 .fleet input:disabled { cursor: default }
-.fleet .fleet-filters, .fleet .fleet-bar.fleet-bulk { padding: 12px 16px; margin: 0 }
+.fleet .fleet-filters { padding: 12px 16px; margin: 0 }
 .fleet-filters input[type=search] { flex: 1 1 130px; max-width: 240px }
 .fleet-filters input[type=search]:last-of-type { flex-basis: 185px }
-.fleet-filters select { max-width: min(100%, 180px) }
-.fleet-filters label { color: var(--secondary); font-size: 12px }
-.fleet-bulk { background: var(--tint) }
-.fleet-bulk details[open], .fleet-bulk .fleet-blocked { width: 100% }
-.fleet-bulk select, .fleet-pager { margin-left: auto }
-.fleet-pager { flex-wrap: nowrap; gap: 4px; color: var(--secondary); font-size: 12px }
+.fleet-pager { margin-left: auto; flex-wrap: nowrap; gap: 4px; color: var(--secondary); font-size: 12px }
 .fleet-pager span { margin-right: 4px }
 .fleet-pager button { width: 30px; padding: 0 }
-.fleet .fleet-table { table-layout: fixed }
-.fleet-table th, .fleet-table td { padding: 10px 12px }
-.fleet-table th { background: var(--canvas); border-top: 1px solid var(--edge) }
-.fleet-table th:first-child, .fleet-table td:first-child { width: 40px; padding-left: 16px; padding-right: 0 }
-.fleet-table th:nth-child(2) { width: 25% }
-.fleet-table .fleet-tasks { width: 70px }
-.fleet-table progress { display: block; width: 93px; max-width: 100%; height: 6px; margin-top: 5px; accent-color: var(--accent) }
-.fleet-table p { font-size: 12px; margin-top: 3px }
-.fleet-table tbody tr:hover { background: var(--side) }
-.fleet-table tr[data-checked] { background: var(--tint) }
-.fleet-table .fleet-id {
-  color: var(--text); border: none; background: transparent; padding: 2px 0; text-align: left; height: auto;
-  font-weight: 600; font-size: 13px; justify-content: flex-start; max-width: 100%; gap: 5px; min-height: 26px;
-}
-.fleet-id svg { width: 15px; color: var(--mute) }
-.fleet-id[aria-expanded=true] svg { transform: rotate(90deg); color: var(--accent) }
-.fleet-id + p { padding-left: 20px; margin-top: 1px }
-.fleet-open, .fleet-detail { background: var(--canvas) }
-.fleet-table .fleet-expanded:first-child { padding: 0; text-align: left }
-.fleet-pad, .fleet-detail { padding: 16px }
-.fleet-detail dl { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px 24px; padding: 0 }
-.fleet-detail .fleet-bar { margin-bottom: 16px }
-.fleet-detail dt { color: var(--secondary); margin-bottom: 4px }
-.fleet-detail dd { line-height: 1.45 }
-.fleet-detail code { font-size: 12px }
-.fleet-installed + .fleet-installed { margin-top: 10px }
-.fleet-detail .fleet-installed button { color: var(--accent); height: auto; min-height: 30px; max-width: 100% }
-.fleet-detail > strong:first-child { display: block; margin-bottom: 12px }
+.fleet-pad { padding: 16px }
 .fleet-rollout { border-color: var(--ring) }
 .fleet-rollout small { color: var(--accent); background: var(--tint) }
 .fleet form + .error { margin-top: 12px }
@@ -91,34 +52,9 @@
 .fleet-finding small { justify-self: start }
 .fleet-finding p { margin-top: 4px }
 
-@container (max-width: 800px) {
-  .fleet .fleet-table { table-layout: auto }
-  .fleet-resource { display: none }
-  .fleet-table th:nth-child(2) { width: 45% }
-  .fleet-detail dl { grid-template-columns: repeat(2, minmax(0,1fr)) }
-}
 @container (max-width: 540px) {
-  .fleet .fleet-filters, .fleet .fleet-bar.fleet-bulk, .fleet-pad, .fleet-detail { padding: 12px }
-  .fleet-panel [data-part="list"] { padding-inline: 12px; gap: 0 18px }
-  .fleet-panel [data-part="trigger"] { height: 40px }
+  .fleet .fleet-filters, .fleet-pad { padding: 12px }
   .fleet .fleet-bar button { min-height: 36px }
-  .fleet-filters select { max-width: 45% }
   .fleet-filters input[type=search] { flex-basis: 45%; max-width: none }
   .fleet-filters input[type=search]:last-of-type { flex-basis: 100% }
-  .fleet-bulk select { margin-left: 0 }
-  .fleet-tasks { display: none }
-  .fleet-detail dl { gap: 12px }
-  .fleet-table th, .fleet-table td { padding-inline: 6px }
-  .fleet-table th:first-child, .fleet-table td:first-child { width: 34px; padding-left: 12px }
-}
-@container (max-width: 450px) {
-  .fleet-panel [data-part="list"] { gap: 0 8px; padding-inline: 9px; justify-content: space-between }
-  .fleet-panel [data-part="trigger"] { font-size: 12px }
-  .fleet-panel [data-part="trigger"] svg { display: none }
-}
-@container (max-width: 380px) {
-  .fleet-detail dl { grid-template-columns: minmax(0,1fr) }
-}
-@container (max-width: 330px) {
-  .fleet-panel [data-part="trigger"] { flex: 1 1 25% }
 }

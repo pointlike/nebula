@@ -67,6 +67,8 @@ func insightCommand(ctx context.Context, args []string, out, logs io.Writer) err
 	return json.NewEncoder(out).Encode(report)
 }
 
+const sampleInterval = 5 * time.Second
+
 // Keep potentially expensive reads and rebuilds off the execution connection.
 // Loss of analytics must not prevent the coordinator accepting or waking runs.
 func startInsights(parent context.Context, path string, logs io.Writer, obs *observation) (*dashboard.Insights, func()) {
@@ -105,7 +107,7 @@ func startInsights(parent context.Context, path string, logs io.Writer, obs *obs
 				record = flush.C
 				obs.simulation.flush(db)
 			}
-			tick := time.NewTicker(5 * time.Second)
+			tick := time.NewTicker(sampleInterval)
 			defer tick.Stop()
 			sample = tick.C
 			obs.sample(ctx, db)

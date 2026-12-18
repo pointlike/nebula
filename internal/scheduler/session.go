@@ -14,18 +14,19 @@ import (
 // notification coalesces arbitrarily wide fan-outs without one goroutine
 // or channel per pending command.
 type Session struct {
-	s        *Scheduler
-	run      *run
-	ctx      context.Context
-	stop     func() bool
-	limit    int
-	ready    []*ticket
-	list     *heads
-	index    int
-	byPermit map[*group]int // waiting tickets only, across all submitted turns
-	reserved []*Lease
-	wake     chan struct{}
-	err      error
+	s         *Scheduler
+	run       *run
+	ctx       context.Context
+	stop      func() bool
+	limit     int
+	ready     []*ticket
+	backdated bool // recovery or a lost offer may have appended older work
+	list      *heads
+	index     int
+	byPermit  map[*group]int // waiting tickets only, across all submitted turns
+	reserved  []*Lease
+	wake      chan struct{}
+	err       error
 }
 
 type Request struct {
@@ -33,6 +34,7 @@ type Request struct {
 	Preemptions int
 	Invocation  int
 	Attempt     int
+	Step        string // Invocation name for display; placement uses Handler.
 	Handler     string
 	Options     Options
 	QueuedAt    int64 // Unix microseconds; preserves age on recovery.
@@ -169,7 +171,8 @@ func (c *Session) Submit(requests []Request) error {
 	var tickets []ticket
 	for i := range requests {
 		if len(tickets) == 0 {
-			tickets = make([]ticket, min(8, len(requests)-i))
+			// Nine fit in the same allocator size class as eight on 64-bit Go.
+			tickets = make([]ticket, min(9, len(requests)-i))
 		}
 		t := &tickets[0]
 		tickets = tickets[1:]
@@ -198,8 +201,15 @@ func (c *Session) Submit(requests []Request) error {
 		t.Options.Resources = t.Options.Resources.request()
 		t.QueuedAt = cmp.Or(t.QueuedAt, now)
 		if batch == nil || batch.queuedAt != t.QueuedAt {
+			if len(c.ready) == 0 {
+				c.backdated = false
+			} else if t.QueuedAt < c.ready[len(c.ready)-1].QueuedAt {
+				c.backdated = true
+			}
 			batch = &readyBatch{owner: c, queuedAt: t.QueuedAt, after: s.grants}
 			heap.Push(&s.batches, batch)
+		} else if t.Invocation <= requests[i-1].Invocation {
+			batch.unordered = true
 		}
 		batch.remaining++
 		s.sequence++

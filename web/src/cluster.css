@@ -1,103 +1,104 @@
-.cluster .catalog-title { margin-bottom: 18px }
-.cluster .launch-link svg { fill: none }
-.cluster h2 { scroll-margin-block: 20px }
-.cluster > .error[role=alert] { position: sticky; top: 0; z-index: 1 }
-.cluster div.sheet { padding: 0; overflow: clip }
-.cluster .cluster-overview { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 1px; background: var(--edge) }
-.cluster-overview button {
-  display: grid; text-align: left; align-content: start; justify-content: stretch; gap: 4px; background: var(--paper);
-  color: var(--secondary); font-size: 12px; padding: 15px 18px; line-height: 1.45;
-}
-.cluster-overview button:hover { background: var(--canvas); color: var(--accent) }
-.cluster-overview button > span:first-child { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-weight: 560 }
-.cluster-overview svg, .infra-agents svg { width: 14px; height: 14px; color: var(--accent) }
-.cluster-overview strong { font-size: 24px; font-weight: 640; letter-spacing: -.04em; line-height: 1.25; color: var(--text) }
-.cluster-overview button > span:last-child { font-weight: 430; text-wrap: pretty }
-.cluster .attention { color: var(--accent); font-weight: 600 }
+.cx-main { display: flex; min-height: 0; flex: 1; background: var(--canvas) }
+.cx-main .catalog { background: var(--canvas); min-width: 0 }
+.cx-error { flex: none; margin: 8px var(--pad) 0 }
+.cx-inspector .cx-error { margin: 0 0 12px }
 .cluster .problem, .cluster .cluster-danger { color: color-mix(in srgb, var(--red) 78%, var(--text)) }
 .cluster .cluster-danger:hover:enabled { color: color-mix(in srgb, var(--red) 85%, var(--text)); background: var(--red-bg) }
-
 .cluster table { text-align: left; width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.5 }
 .cluster th { color: var(--secondary); background: var(--canvas); font-size: 12px; font-weight: 550 }
 .cluster th, .cluster td { padding: 11px 14px }
 .cluster td { border-top: 1px solid var(--edge) }
-.cluster-list :is(td,th):last-child { text-align: right }
-.cluster-list th, .cluster-list td[data-label="State"] { overflow-wrap: normal }
-.cluster-list td[data-label="Elapsed"] { white-space: nowrap }
-.cluster-list tbody tr:hover { background: var(--side) }
-.cluster-list td a { color: var(--accent); font-weight: 550 }
-.cluster-list td a:hover { text-decoration: underline }
-.cluster-list + p { margin-top: 8px }
 .cluster-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: end }
-.cluster-list :is(button,select) {
-  border: 1px solid var(--edge); border-radius: var(--radius); min-height: 32px; padding: 0 10px;
-  font-size: 12.5px; background: var(--paper);
-}
-.cluster-list [aria-disabled=true] { pointer-events: none; opacity: .6 }
-.cluster-list button:hover { color: var(--accent); background: var(--tint) }
-.cluster-list td p, .cluster-list summary { font-size: 12px; margin-top: 3px }
-.cluster-list ul { list-style: none; padding: 0; margin: 6px 0; font-size: 12px; color: var(--secondary) }
-.cluster .usage-details { display: grid; grid-template-columns: 1fr; gap: 5px; margin-top: 8px }
-.cluster .usage-details > div { justify-content: space-between }
+.shell-sidebar .cx-queue-links a { gap: 9px; font-size: 12.5px; font-weight: 480 }
+.cx-queue-links svg { width: 15px; height: 15px; color: var(--mute) }
+.cx-queue-links a[aria-current] svg { color: var(--accent) }
+.cx-queue-links span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.cx-queue-links small { margin-left: auto; background: var(--amber-bg); color: var(--amber-ink); padding: 2px 6px; border-radius: 6px }
+.cx-queue-links .cx-paused { color: var(--amber) }
 
-.cluster .infra-panel dl, .cluster .infra-records { display: grid; gap: 1px; background: var(--edge); padding: 0 }
-.cluster .infra-panel dl { grid-template-columns: repeat(2, minmax(0,1fr)) minmax(0,.85fr) minmax(0,1.35fr) }
-.cluster .infra-panel dl > div { background: var(--paper); padding: 14px 16px }
-.cluster .infra-panel .infra-agents { position: relative }
-.infra-agents:only-child { grid-column: 1/-1 }
-.infra-agents button { width: 100%; justify-content: space-between; text-align: left }
-.infra-agents button::after { content: ""; position: absolute; inset: 0 }
-.cluster .infra-panel .infra-agents:hover { background: var(--canvas) }
-.cluster .infra-panel dt { font-weight: 500; color: var(--secondary) }
-.cluster .infra-panel dd { gap: 4px 10px }
-.cluster .infra-panel dd strong { font-size: 17px; font-weight: 630; letter-spacing: -.3px }
-.cluster .infra-panel dd + dd { margin-top: 5px; color: var(--secondary); font-weight: 450; font-size: 12px }
-.cluster .infra-panel .epoch { color: var(--accent); background: var(--tint) }
-.cluster .infra-panel .healthy { color: var(--green-ink); background: var(--green-bg) }
-.cluster .infra-panel small.problem { background: var(--red-bg) }
-.cluster .infra-records { grid-template-columns: repeat(2, minmax(0,1fr)); border-top: 1px solid var(--edge) }
-.cluster .infra-records details { background: var(--paper); font-size: 13px }
-.cluster .infra-records summary { padding: 12px 16px; font-weight: 550; color: var(--text) }
-.cluster .infra-records summary:hover, .cluster .infra-records details[open] summary { color: var(--accent); background: var(--canvas) }
-.cluster .infra-records summary small { margin-left: 4px }
-.cluster .infra-records ul { margin: 0; padding: 0 16px; list-style: none }
-.cluster .infra-records li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 10px 0 }
-.cluster .infra-records li + li { border-top: 1px solid var(--edge) }
-.cluster .infra-records li span { font-size: 12px; color: var(--secondary) }
+/* The same summary strip and table density on both inventory pages. */
+[data-tone=violet] { --ink: var(--accent); --wash: var(--tint) }
+[data-tone=green] { --ink: var(--green-ink); --wash: var(--green-bg) }
+[data-tone=blue] { --ink: var(--blue); --wash: var(--blue-bg) }
+[data-tone=amber] { --ink: var(--amber-ink); --wash: var(--amber-bg) }
+[data-tone=red] { --ink: var(--red); --wash: var(--red-bg) }
+[data-tone=neutral] { --ink: var(--secondary); --wash: var(--side) }
+.cx-metrics, .catalog .cx-table {
+  border-radius: var(--radius-lg); border: 1px solid var(--edge); background: var(--paper);
+  box-shadow: var(--shadow); padding: 0; min-width: 0;
+}
+.cx-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-block: 18px; overflow: hidden }
+.cx-metric {
+  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center;
+  padding: 18px clamp(14px, 1.8cqi, 23px); gap: 4px 13px; text-align: left; min-width: 0;
+}
+.cx-metric + .cx-metric::before { content: ""; position: absolute; inset: 20% auto 20% 0; width: 1px; background: var(--edge) }
+.cx-metric:hover, .cx-metric[aria-pressed=true] { background: var(--hover); color: var(--text) }
+.cx-metric[aria-pressed=true] { box-shadow: inset 0 -2px var(--accent) }
+.cx-tile {
+  display: grid; place-items: center; grid-row: span 3; width: 39px; height: 39px;
+  border-radius: 12px; background: var(--wash); color: var(--ink);
+}
+.cx-tile svg { width: 21px; height: 21px; stroke-width: 2.1 }
+.cx-label { font-size: 12.5px; color: var(--secondary); font-weight: 530; letter-spacing: -.01em }
+.cx-metric strong { font-size: 24px; font-weight: 650; letter-spacing: -.045em; line-height: 1.2 }
+.cx-note { color: var(--mute); font-size: 12px; font-weight: 440; line-height: 1.4 }
+.cx-badge {
+  display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; padding: 4px 8px;
+  color: var(--ink); background: var(--wash); width: fit-content; font-size: 12px; line-height: 15px; font-weight: 560;
+}
+.cx-badge > svg:first-child { width: 7px; height: 7px; fill: currentColor }
+.cx-meter { display: block; width: 100%; height: 6px; overflow: hidden; border-radius: 8px; background: var(--edge) }
+.cx-meter i { display: block; height: 100%; border-radius: inherit; background: color-mix(in srgb, var(--ink) 70%, var(--wash)) }
+.cx-head, .cx-row { display: grid; align-items: center; gap: 12px; padding-inline: 16px; text-align: left }
+.cx-head { background: var(--side); color: var(--mute); font-size: 12px; font-weight: 530; min-height: 37px; padding-block: 8px }
+.cx-row { width: 100%; font-size: 13px; font-weight: 460; line-height: 1.4; padding-block: 11px; color: var(--secondary) }
+.cx-row strong { color: var(--text) }
+.cx-row:not(:first-child) { border-top: 1px solid var(--rule) }
+.cx-table > :is(.cx-head,.cx-row):first-child { border-radius: var(--radius-lg) var(--radius-lg) 0 0 }
+.cx-table > .cx-row:last-child { border-bottom-left-radius: var(--radius-lg); border-bottom-right-radius: var(--radius-lg) }
+.cx-row:is(:hover, :focus-within) { background: var(--hover) }
+.cx-row:is([data-selected], [aria-current]) { background: color-mix(in srgb, var(--tint) 62%, var(--paper)) }
 
-@container (max-width: 930px) {
-  .cluster-list th, .cluster-list td { padding-inline: 8px }
+.cx-inspector { container-type: inline-size; font-size: 13px; overflow-wrap: anywhere }
+.cx-inspector-head { display: flex; align-items: center; gap: 12px; padding: 17px 14px 17px 20px; border-bottom: 1px solid var(--rule) }
+.cx-inspector-head h2 { font-size: 18px; letter-spacing: -.025em; font-weight: 635; flex: 1; min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+.cx-inspector-body { padding: 20px; overscroll-behavior: contain }
+.cx-sheet.shell-dialog {
+  width: min(100%, 760px); margin: auto auto 0; border: 0; border-radius: 16px 16px 0 0;
+  height: min(81dvh, 710px); max-height: 95dvh; overflow: hidden;
 }
-@container (max-width: 760px) {
-  .cluster-overview button { padding: 12px }
-  .cluster-overview strong { font-size: 21px }
-  .cluster .infra-panel dl { grid-template-columns: repeat(2, minmax(0,1fr)) }
-  .cluster .infra-panel dl > div, .cluster .infra-records summary { padding: 12px }
+.cx-sheet .cx-inspector { width: 100%; height: 100%; padding-bottom: env(safe-area-inset-bottom) }
+.cx-modal.shell-dialog { margin: auto; width: min(460px, 94vw) }
+.cx-modal section { padding: 20px; overflow-wrap: anywhere }
+.cx-modal .finder-head h2 { line-height: 1.4 }
+.cx-modal p { color: var(--secondary); line-height: 1.6 }
+.cx-modal footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 17px; margin-top: 20px }
+@media (prefers-reduced-motion: no-preference) {
+  .cx-main .state.running svg { animation: spin 5s linear infinite }
 }
-@container (max-width: 700px) {
-  .cluster-list :is(table,tbody) { display: block }
-  .cluster-list thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
-  .cluster-list tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; align-items: start; padding: 14px }
-  .cluster-list tr + tr { border-top: 1px solid var(--edge) }
-  .cluster-list tr td { padding: 0; border: 0; text-align: left }
-  .cluster-list:not(.cluster-queues) tr td:not([data-label]) { grid-column: 1/-1 }
-  .cluster-queues td:first-child { align-self: center }
-  .cluster-queues td:last-child { grid-area: 1/2 }
-  .cluster-list td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--secondary); margin-bottom: 3px }
-  .cluster-actions { justify-content: start }
-  .cluster-list :is(button,select) { min-height: 36px }
+@container (max-width: 890px) {
+  .cx-metric { padding: 15px 12px; column-gap: 9px }
+  .cx-metric strong { font-size: 21px }
+  .cx-tile { width: 31px; height: 31px; border-radius: 9px }
+  .cx-tile svg { width: 17px; height: 17px }
+  .cx-label { font-size: 12px }
+  .cx-note { font-size: 11.5px }
 }
-@container (max-width: 540px) {
-  .cluster .cluster-overview { grid-template-columns: repeat(2, minmax(0,1fr)) }
-  .cluster-overview button:last-child { grid-column: 1/-1 }
+@container (max-width: 755px) {
+  .cx-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block: 15px }
+  .cx-metric:nth-child(3)::before { display: none }
+  .cx-metric:nth-child(n+3) { border-top: 1px solid var(--rule) }
 }
-@container (max-width: 480px) {
-  .cluster .infra-panel dl, .cluster .infra-records { grid-template-columns: minmax(0,1fr) }
-  .cluster .infra-panel dl > div { display: grid; grid-template-columns: 31% minmax(0,1fr); column-gap: 12px; align-items: baseline }
-  .cluster .infra-panel dt { margin: 0 }
-  .cluster .infra-panel dd { grid-column: 2 }
-  .cluster .infra-panel dd strong { font-size: 15px }
+@container (max-width: 430px) {
+  .cx-metric { grid-template-columns: auto minmax(0,1fr); gap: 5px 6px }
+  .cx-metric strong, .cx-note { grid-column: 1 / -1 }
+  .cx-tile { grid-row: auto; width: 23px; height: 23px; border-radius: 7px }
+  .cx-tile svg { width: 14px; height: 14px }
+  .cx-head, .cx-row { padding-inline: 12px }
 }
-@container (max-width: 330px) {
-  .cluster-overview button { padding: 10px }
+@container (max-width: 340px) {
+  .cx-label { font-size: 11.5px }
+  .cx-metric { padding: 12px 9px; grid-template-columns: minmax(0, 1fr) }
+  .cx-tile { display: none }
 }

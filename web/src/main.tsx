@@ -7,6 +7,7 @@ import { runRoute } from "./logOutput"
 import { watchRuns } from "./history"
 import { Insights } from "./insightRoutes"
 import { type Catalog } from "./catalog"
+import type { Queue } from "./cluster/types"
 import { checkSession, createSession, type Me } from "./session"
 import { currentDestination, destinations, Navigation, preference } from "./Navigation"
 import "./pipelines.css"
@@ -47,6 +48,8 @@ function App(p: { me?: Me }) {
   const audience = createMemo(() => p.me?.admin || p.me)
   const catalog = createQuery(() => data.coordinator && [data.catalog, audience()], () => request<Catalog>("/api/pipelines"))
   const admin = () => data.coordinator && !data.runner && (p.me?.admin ?? true)
+  const [backlog, setBacklog] = createSignal<Queue[]>([])
+  const clusterMemory = createMemo(() => admin() ? new Map<string, unknown>() : undefined)
   const pages = createMemo(() => destinations(data, !!admin(), p.me))
   const section = createMemo(() => {
     if (hash().startsWith("@")) return hash().split(/[/?]/, 1)[0]
@@ -80,7 +83,7 @@ function App(p: { me?: Me }) {
     return () => window.removeEventListener("hashchange", navigate)
   })
   return <Navigation feed={data} pages={pages()} page={page()} hash={hash()} me={p.me} current={current()}
-    catalog={catalog.error ? undefined : catalog.data} now={now()}>
+    catalog={catalog.error ? undefined : catalog.data} now={now()} backlog={admin() && section() === "@cluster" ? backlog() : undefined}>
     <Switch fallback={<div class="blank">Waiting for run history… <a class="link" href="#@runs">View runs</a></div>}>
       <Match when={!data.ready}><div class="blank">Connecting to run history…</div></Match>
       <Match when={page()?.path === "@access/setup"}>
@@ -128,9 +131,11 @@ function App(p: { me?: Me }) {
           }</Show>
         </Errored>
       </Match>
-      <Match when={section() === "@cluster"}>
-        <Loading fallback={<div class="blank">Loading cluster…</div>}><Cluster queues={page()?.path === "@cluster/queues"} /></Loading>
-      </Match>
+      <Match when={section() === "@cluster" && clusterMemory()}>{memory =>
+        <Loading fallback={<div class="blank">Loading cluster…</div>}>
+          <Cluster hash={hash()} now={now()} memory={memory()} backlog={setBacklog} />
+        </Loading>
+      }</Match>
       <Match when={current()?.id} keyed>{id =>
         <RunView id={id} run={current()!} route={route()} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}
           pages={pages()} catalog={catalog.error ? undefined : catalog.data} />

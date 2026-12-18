@@ -1,9 +1,9 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import {
-  Bot, Box, ChartSpline, ChevronDown, ChevronRight, ChevronsUpDown, Circle, CircleUserRound, Command,
+  Bot, Box, ChartSpline, ChevronDown, ChevronRight, ChevronsUpDown, Circle, CirclePause, CircleUserRound, Command,
   Database, FlaskConical, HardDrive, History, KeyRound, LayoutDashboard, ListOrdered, LockKeyhole,
-  LogOut, Menu, MonitorSmartphone, Moon, PanelLeft, Radio, ScrollText, Search, Server, Settings,
+  Layers3, LogOut, Menu, MonitorSmartphone, Moon, PanelLeft, Radio, ScrollText, Search, Server, Settings,
   ShieldCheck, ShieldHouse, ShieldUser, SquareDashed, Sun, UserRound, UsersRound, Workflow, X, Zap,
 } from "@lucide/solid"
 import { href, key, type Catalog } from "./catalog"
@@ -13,6 +13,7 @@ import type { Feed } from "./history"
 import { signOut, type Me } from "./session"
 import { ownsKeyboard } from "./keyboard"
 import { Finder } from "./Finder"
+import { queueHref, type Queue } from "./cluster/types"
 
 const routes = [
   { group: "Workspace", path: "@overview", name: "Overview", icon: LayoutDashboard, needs: "coordinator" },
@@ -87,11 +88,12 @@ function remember(key: string, value: string) {
 type Props = {
   feed: Feed; me?: Me; catalog?: Catalog; hash: string; now: number
   pages: Destination[]; page?: Destination; current?: Run; children: JSX.Element
+  backlog?: Queue[]
 }
 type Panel = "drawer" | "runs" | "commands"
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"
 
-function NavGroup(p: { name: string; compact?: boolean; active?: string; children: JSX.Element }) {
+function NavGroup(p: { name: string; compact?: boolean; active?: string; children: JSX.Element; class?: string }) {
   const id = createUniqueId()
   const key = "sidebar." + p.name
   const initial = preference(key) ?? (p.name === "Administration" ? "closed" : "open")
@@ -112,7 +114,7 @@ function NavGroup(p: { name: string; compact?: boolean; active?: string; childre
         {p.name}<ChevronDown />
       </button>
     </h2>
-    <nav ref={nav} id={id} aria-label={p.name} class={p.name === "Recent runs" ? "shell-recent" : undefined} hidden={!p.compact && !open()}>
+    <nav ref={nav} id={id} aria-label={p.name} class={p.class} hidden={!p.compact && !open()}>
       {p.children}
     </nav>
   </div>
@@ -174,6 +176,10 @@ function Account(p: { me: Me; context: string; pages: Destination[]; page?: Dest
 function Sidebar(p: Props & { compact: boolean; mobile: boolean; toggle: () => void; find: () => void; close: () => void }) {
   const toggleLabel = () => p.mobile ? "Close navigation" : p.compact ? "Expand sidebar" : "Collapse sidebar"
   const context = () => p.feed.database || (p.feed.coordinator ? "Coordinator" : "Local history")
+  const queues = createMemo(() => {
+    if (!p.backlog || p.backlog.length < 2) return []
+    return [...p.backlog].sort((a, b) => b.waiting - a.waiting).slice(0, 6)
+  })
   return <aside class="shell-sidebar" data-compact={p.compact ? "" : undefined}>
     <div class="shell-brand">
       <img src="/nebula.svg" alt="" /><strong>Nebula</strong>
@@ -200,7 +206,20 @@ function Sidebar(p: Props & { compact: boolean; mobile: boolean; toggle: () => v
         </Show>
       }}</For>
       <Show when={!p.compact}>
-        <NavGroup name="Recent runs">
+        <Show when={queues().length}>
+          <NavGroup name="Queue backlog" class="cx-queue-links">
+            <For each={queues()} keyed={q => q.name}>{q =>
+              <a href={queueHref(q().name)} onClick={p.close} title={q().name}
+                aria-current={p.hash.split(/[/?]/)[2] === encodeURIComponent(q().name) ? "page" : undefined}
+                aria-label={`${q().name}, ${q().waiting} queued${q().paused ? ", paused" : ""}`}>
+                <Show when={q().paused} fallback={<Layers3 />}><CirclePause class="cx-paused" /></Show>
+                <span>{q().name}</span>
+                <Show when={q().waiting}><small>{q().waiting}</small></Show>
+              </a>
+            }</For>
+          </NavGroup>
+        </Show>
+        <NavGroup name="Recent runs" class="shell-recent">
           <For each={p.feed.runs.slice(0, 7)} fallback={<p>{p.feed.ready ? "No runs yet" : "Loading runs…"}</p>}>{run => {
             const name = () => run.project && run.pipeline ? key(run) : run.name
             return <a href={runHref(run.id)} aria-current={p.current?.id === run.id ? "page" : undefined}
@@ -227,6 +246,7 @@ function Sidebar(p: Props & { compact: boolean; mobile: boolean; toggle: () => v
 
 function Breadcrumbs(p: Props & { find: () => void }) {
   const parent = createMemo(() => p.pages.find(item => item.group === p.page?.group))
+  const queue = createMemo(() => p.page?.path === "@cluster/queues" && p.backlog?.find(q => encodeURIComponent(q.name) === p.hash.split(/[/?]/)[2]))
   const pipeline = createMemo(() => {
     const run = p.current
     const path = run?.project ? key(run) : p.page?.path === "@pipelines" ? p.hash.split("/").slice(1, 3).join("/") : ""
@@ -237,6 +257,7 @@ function Breadcrumbs(p: Props & { find: () => void }) {
       <a class="shell-parent" href={"#" + (parent()?.path || "@runs")}><Box />{p.feed.coordinator ? parent()?.group || "Workspace" : "Local history"}</a>
       <ChevronRight />
       <a href={"#" + (p.page?.path || "@runs")}>{p.page?.name || "Runs"}</a>
+      <Show when={queue()}>{q => <><ChevronRight /><a href={queueHref(q().name)}>{q().name}</a></>}</Show>
     </>}>{pipe => <>
       <a class="shell-parent" href={"#@pipelines/" + pipe().project}><Box />{pipe().project}</a>
       <ChevronRight />

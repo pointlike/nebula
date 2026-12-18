@@ -1,0 +1,225 @@
+.ag-page .catalog-title [aria-expanded=true] svg:last-child { transform: rotate(180deg) }
+.ag-page .catalog-title { justify-content: flex-start }
+.ag-toolbar { display: flex; align-items: center; gap: 5px; margin-left: auto }
+.ag-toolbar .icon { display: grid; place-items: center }
+.ag-page .error[role=alert] { position: sticky; top: 0; z-index: 1 }
+.ag-page .sheet.fleet, .ag-page .sheet.ag-infra { padding: 0; overflow: clip }
+.ag-page h2:has(.fleet-pager) { flex-wrap: wrap }
+.ag-page .fleet-pager, .ag-inspector .fleet-pager { margin-left: auto; font-size: 12px }
+.ag-page .fleet-pager button, .ag-inspector .fleet-pager button {
+  min-height: 31px; border: 1px solid var(--edge); border-radius: 7px; background: var(--paper);
+}
+.ag-inspector .fleet-pager { justify-content: flex-end }
+.ag-page .subnav { margin-block: 10px 18px }
+.ag-tool-picker { display: none }
+.ag-page .subnav a[aria-current], .ag-inspector .subnav a[aria-current] { font-weight: 610 }
+.ag-page input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--button); margin: 0; cursor: pointer }
+.ag-page input[type=checkbox]:disabled { opacity: .6; cursor: default }
+.ag-page select { min-width: 0; max-width: 100% }
+.ag-tools, .ag-result, .ag-bulk, .ag-chips, .ag-actions, .ag-context { display: flex; align-items: center; gap: 9px; flex-wrap: wrap }
+.ag-tools { margin-bottom: 16px; flex-wrap: nowrap }
+.ag-tools .search { margin-right: auto; max-width: 435px }
+.ag-tools .search:focus-within { box-shadow: 0 0 0 2px var(--tint) }
+.ag-tools label { position: relative; min-width: 0; max-width: 25% }
+.ag-tools label svg { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--mute) }
+.ag-tools label svg:first-child { left: 11px; width: 15px }
+.ag-tools label svg:last-child { right: 9px; width: 14px }
+.ag-tools label select { appearance: none; padding: 0 30px 0 33px; text-overflow: ellipsis; font-weight: 500 }
+.ag-tools label select:hover { border-color: var(--faint) }
+.ag-tools :is(.launch-link, .search) { height: 36px }
+.ag-tools .launch-link[aria-expanded=true] { border-color: var(--ring); color: var(--accent); background: var(--tint) }
+.ag-page .ag-more {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 16px; margin-bottom: 14px;
+  font-size: 12.5px; font-weight: 540; color: var(--secondary);
+}
+.ag-more > :last-child { grid-column: 1 / -1 }
+.ag-more select, .ag-more .ag-chips { width: 100%; margin-top: 8px; font-weight: 450 }
+.ag-chips { gap: 7px }
+.ag-more .ag-chips { max-height: 12rem; overflow: auto }
+.ag-chips label, .ag-chips small {
+  display: flex; align-items: center; gap: 7px; padding: 6px 9px; border-radius: 7px; background: var(--side);
+  color: var(--secondary); font-size: 12px; font-weight: 490;
+}
+.ag-chips label { cursor: pointer }
+.ag-chips label:is(:hover, :has(:checked)) { color: var(--accent); background: var(--tint) }
+.ag-result, .ag-bulk { margin: 0 0 12px; font-size: 12.5px; gap: 12px }
+.ag-result { color: var(--mute) }
+.ag-sort { padding: 5px 7px 5px 10px; border-radius: 7px; color: var(--accent); background: var(--tint) }
+.ag-result svg { width: 13px; height: 13px }
+.ag-bulk { background: var(--tint); padding: 10px 14px; border-radius: var(--radius) }
+.ag-bulk a:first-of-type { margin-left: auto }
+.ag-bulk details[open] { width: 100% }
+.ag-bulk summary { color: var(--text) }
+.ag-bulk select { height: 34px }
+.ag-bulk p { flex: 1 1 100%; font-size: 12px; max-height: 8rem; overflow: auto }
+
+/* Keep the selection checkbox independent of the full-row inspection link. */
+.ag-inventory :is(.cx-head, .cx-row) { grid-template-columns: 16px minmax(0, 1fr); column-gap: 16px }
+.ag-inventory[data-local] :is(.cx-head, .cx-row) { grid-template-columns: minmax(0, 1fr) }
+.ag-inventory .cx-row { padding-block: 0 }
+.ag-line {
+  display: grid; align-items: center; column-gap: clamp(14px, 2cqi, 25px);
+  grid-template-columns: minmax(120px, 1.4fr) minmax(115px, 1.1fr) .8fr 1fr 1.1fr .75fr 15px;
+}
+a.ag-line { padding-block: 10px; color: inherit }
+.ag-name { display: flex; align-items: center; gap: 10px }
+.ag-name .glyph { width: 31px; height: 31px }
+.ag-name .glyph svg { width: 16px; height: 16px }
+.ag-name strong { font-size: 13.5px; letter-spacing: -.012em; line-height: 20px }
+.ag-name p, .ag-line time { font-size: 12px; color: var(--mute); line-height: 18px }
+.ag-line > svg, .ag-check > svg { width: 15px; color: var(--faint) }
+.ag-line:is(:hover, :focus-visible, [aria-current]) strong,
+.ag-line:is(:hover, :focus-visible, [aria-current]) > svg, .ag-check:hover strong { color: var(--accent) }
+.ag-inventory .cx-row:has([aria-current]) { box-shadow: inset 3px 0 var(--accent) }
+.ag-line:focus-visible { outline-offset: 1px; border-radius: 3px }
+.ag-allocation { display: grid; gap: 6px; min-width: 0; font-size: 12.5px; line-height: 1.25 }
+.ag-value { font-weight: 550; color: var(--text) }
+.ag-value > span { color: var(--mute); font-weight: 440 }
+.ag-line .ag-allocation { max-width: 118px }
+.ag-line :is(.ag-reserved, .ag-dimension), .ag-line [data-dimension=slots] .cx-meter { display: none }
+.ag-line .cx-meter { height: 5px }
+.ag-breakdown { display: grid; gap: 15px }
+.ag-breakdown .ag-allocation { grid-template-columns: 1fr auto; align-items: baseline; color: var(--secondary) }
+.ag-breakdown :is(.cx-meter, .ag-reserved) { grid-column: 1 / -1 }
+.ag-reserved { color: var(--mute); font-size: 11.5px }
+.ag-page .ag-empty { padding: 24px; text-align: center; color: var(--mute) }
+.ag-empty svg { margin-right: 7px; color: var(--green); vertical-align: middle }
+
+.ag-page .ag-infra { margin-block: 16px }
+.ag-infra dl, .ag-infra .infra-records { display: grid; gap: 1px; background: var(--edge); padding: 0 }
+.ag-infra dl { grid-template-columns: repeat(2, minmax(0,1fr)) minmax(0,.85fr) minmax(0,1.35fr) }
+.ag-infra dl > div { background: var(--paper); padding: 14px 16px }
+.ag-infra dl > div:only-child { grid-column: 1/-1 }
+.ag-infra dt { font-weight: 500; color: var(--secondary) }
+.ag-infra dd { gap: 4px 10px }
+.ag-infra dd strong { font-size: 17px; font-weight: 630; letter-spacing: -.3px }
+.ag-infra dd + dd { margin-top: 5px; color: var(--secondary); font-weight: 450; font-size: 12px }
+.ag-infra .epoch { color: var(--accent); background: var(--tint) }
+.ag-infra .healthy { color: var(--green-ink); background: var(--green-bg) }
+.ag-infra small.problem { background: var(--red-bg) }
+.ag-infra .infra-records { grid-template-columns: repeat(2, minmax(0,1fr)); border-top: 1px solid var(--edge) }
+.infra-records details { background: var(--paper); font-size: 13px }
+.infra-records summary { padding: 12px 16px; font-weight: 550; color: var(--text) }
+.infra-records summary:hover, .infra-records details[open] summary { color: var(--accent); background: var(--canvas) }
+.infra-records summary small { margin-left: 4px }
+.infra-records ul { margin: 0; padding: 0 16px; list-style: none }
+.infra-records li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 10px 0 }
+.infra-records li + li { border-top: 1px solid var(--edge) }
+.infra-records li span { font-size: 12px; color: var(--secondary) }
+.ag-panel { margin-top: 20px; font-size: 13px }
+.ag-panel h2 { margin-top: 0 }
+.ag-panel .ag-chips { margin-top: 14px }
+.ag-impact { border-top: 1px solid var(--rule); padding-top: 14px; margin-top: 14px }
+.ag-impact p { display: flex; gap: 7px; margin-top: 7px }
+.ag-impact svg { color: var(--amber); margin-top: 2px }
+.ag-check { grid-template-columns: 1fr 120px 2fr 15px }
+.ag-check p, .ag-check time { color: var(--mute); font-size: 12.5px }
+.ag-providers { grid-template-columns: 1fr 2fr }
+.ag-providers:has(.cx-badge) { grid-template-columns: 1fr 112px 2fr }
+.ag-providers .ag-chips { column-gap: 12px; font-size: 12.5px }
+.ag-pools { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 0 16px }
+
+/* Inspector */
+.ag-inspector { line-height: 1.5 }
+.ag-context { color: var(--mute); font-size: 12.5px }
+.ag-inspector .subnav { gap: 8px; justify-content: space-between; margin-block: 7px 16px }
+.ag-inspector .subnav a { font-size: 12.5px; padding-block: 11px }
+.ag-inspector h3 { display: flex; align-items: center; gap: 7px; font-size: 14px; letter-spacing: -.02em; margin: 21px 0 11px }
+.ag-inspector h3 a { margin-left: auto; font-size: 12px; font-weight: 550; display: flex; align-items: center; gap: 3px }
+.ag-inspector h3 a svg { width: 14px }
+.ag-inspector p, .ag-event time { font-size: 12.5px; line-height: 1.55; color: var(--secondary) }
+.ag-safety { display: flex; gap: 9px; padding: 12px; border-radius: var(--radius); background: var(--side); color: var(--secondary) }
+.ag-safety[data-level=clear] { background: var(--green-bg); color: var(--green-ink) }
+.ag-safety[data-level=warning] { background: var(--amber-bg); color: var(--amber-ink) }
+.ag-safety svg { margin-top: 1px }
+.ag-safety p { margin-top: 3px; font-size: 12px }
+.ag-actions { margin-top: 12px; gap: 7px }
+.ag-actions .launch-link { height: 33px; padding: 0 10px; font-size: 12px }
+.ag-actions [data-action=quarantine] { color: var(--red) }
+.ag-actions [data-action=quarantine]:hover { background: var(--red-bg); border-color: var(--red) }
+.ag-facts { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 0 }
+.ag-facts > div, .ag-attempt > a, .ag-event { display: flex; align-items: baseline; justify-content: space-between; gap: 10px }
+.ag-inspector code { color: var(--secondary); font-size: 11.5px }
+.ag-attempt { border: 1px solid var(--edge); border-radius: var(--radius); padding: 11px 12px; margin: 10px 0 }
+.ag-attempt > a { align-items: center }
+.ag-attempt p { margin-top: 5px; font-size: 12px }
+.ag-event { align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--rule) }
+.ag-event svg { color: var(--accent); width: 14px; margin-top: 1px }
+.ag-event time { margin-left: auto; color: var(--mute); white-space: nowrap; font-size: 12px }
+
+@container (max-width: 830px) {
+  .ag-name .glyph { display: none }
+}
+@container (max-width: 760px) {
+  .ag-infra dl { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .ag-infra dl > div, .infra-records summary { padding: 12px }
+  .ag-inventory :is(.cx-head, .cx-row) { column-gap: 11px }
+  .ag-line { column-gap: 12px; grid-template-columns: 1.3fr 111px .7fr .86fr 1fr 15px }
+  .cx-head .ag-line > :last-child { display: none }
+  a.ag-line { grid-template-rows: auto auto; row-gap: 2px }
+  a.ag-line > :not(.cx-badge,time) { grid-row: 1 / 3 }
+  .ag-line .cx-badge, .ag-line time { grid-column: 2 }
+  .ag-line time { grid-row: 2; font-size: 11.5px }
+}
+@container (max-width: 665px) {
+  .ag-tools { flex-wrap: wrap }
+  .ag-tools .search { flex-basis: 100%; max-width: none }
+  .ag-tools label { flex: 1; max-width: none }
+  .ag-tools label select { width: 100% }
+  .ag-bulk select { flex: 1; flex-basis: 60% }
+}
+@container (max-width: 575px) {
+  .ag-line { grid-template-columns: .8fr 1fr 1.25fr; column-gap: 10px }
+  .cx-head .ag-line { display: block }
+  .cx-head .ag-line > :not(:first-child), a.ag-line > svg { display: none }
+  a.ag-line { row-gap: 3px; padding-block: 13px }
+  .ag-line .ag-name { grid-column: 1 / 3 }
+  .ag-line .cx-badge, .ag-line time { grid-column: 3; justify-self: end }
+  a.ag-line .ag-allocation { grid-row: 3; margin-top: 8px; gap: 4px; max-width: none; font-size: 12px }
+  .ag-line .ag-dimension { display: block; color: var(--mute); font-size: 11px }
+  .ag-line [data-dimension=slots] .cx-meter { display: block }
+  .ag-inventory .cx-row { align-items: start }
+  .ag-inventory .cx-row input { margin-top: 15px }
+  .ag-check, .ag-providers, .ag-providers:has(.cx-badge) { grid-template-columns: 1fr auto }
+  .ag-check > svg { display: none }
+  .ag-check > p, .ag-providers .ag-chips { grid-column: 1 / -1 }
+}
+@container (max-width: 465px) {
+  .ag-infra dl, .ag-infra .infra-records { grid-template-columns: minmax(0,1fr) }
+  .ag-infra dl > div { display: grid; grid-template-columns: 31% minmax(0,1fr); column-gap: 12px; align-items: baseline }
+  .ag-infra dt { margin: 0 }
+  .ag-infra dd { grid-column: 2 }
+  .ag-infra dd strong { font-size: 15px }
+  .ag-page .catalog-title .hint { display: none }
+  .ag-page .subnav { gap: 14px }
+  .ag-page .subnav a:nth-child(n+3) { display: none }
+  .ag-tool-picker {
+    display: flex; position: relative; align-items: center; gap: 4px; padding-block: 13px;
+    color: var(--secondary); font-weight: 540; border-bottom: 2px solid transparent;
+  }
+  .ag-tool-picker[data-active] { color: var(--accent); border-color: var(--accent) }
+  .ag-tool-picker svg { width: 14px; height: 14px }
+  .ag-tool-picker:focus-within { outline: 2px solid var(--accent) }
+  .ag-tool-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+  .ag-page .subnav :is(a, label) { font-size: 12.5px }
+}
+@container (max-width: 415px) {
+  .ag-tools { gap: 7px }
+  .ag-tools label svg:first-child { display: none }
+  .ag-tools label select { padding-inline: 8px 24px; font-size: 12px }
+  .ag-tools .launch-link { padding-inline: 9px; font-size: 12px }
+  .ag-page .ag-more { padding: 12px; gap: 9px }
+  .ag-more select { padding-inline: 7px; font-size: 12px }
+  .ag-inventory .ag-line { grid-template-columns: .85fr 1fr minmax(95px, 1.45fr); column-gap: 5px }
+}
+@container (max-width: 337px) {
+  .ag-toolbar { gap: 1px }
+  .ag-toolbar .launch-link { padding-inline: 8px; font-size: 12px }
+  .ag-toolbar .launch-link svg:first-child { display: none }
+  .ag-page .subnav { gap: 11px }
+  .ag-page .subnav :is(a, label) { font-size: 12px }
+  .ag-inspector .subnav a { font-size: 11.5px }
+  .ag-inspector .subnav { gap: 6px }
+  .ag-tools .launch-link svg { display: none }
+  .ag-line .cx-badge { font-size: 11.5px; padding-inline: 6px }
+}

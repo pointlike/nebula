@@ -41,6 +41,7 @@ func (o *telemetryOptions) flags(f *flag.FlagSet) {
 type observation struct {
 	*telemetry.Metrics
 	scheduler                            *scheduler.Scheduler
+	queues                               queueHistory
 	simulation                           *simulationRecorder
 	studies                              *studyWindow
 	traces                               *otlp.Exporter
@@ -116,6 +117,7 @@ func (o *observation) routes(c *coordinator, mux *http.ServeMux, opts telemetryO
 }
 
 func (o *observation) sample(ctx context.Context, db *history.Store) {
+	o.queues.record(o.scheduler.QueueCounts())
 	events, bytes, oldest, waiting, err := db.Backlog(ctx)
 	if err != nil {
 		o.Dropped.Add(1)

@@ -109,6 +109,9 @@ func TestExplainRun(t *testing.T) {
 			t.Fatalf("work %d: %+v", i, item)
 		}
 	}
+	t.Run("cluster views", func(t *testing.T) {
+		checkClusterViews(t, coordinatorQuery(t, ctx, base), viewer.Secret, report.Work[2].Invocation)
+	})
 	var pretty bytes.Buffer
 	if err := run(ctx, []string{"explain", "--server", base, "stuck"}, &pretty, io.Discard); err != nil || !json.Valid(pretty.Bytes()) || strings.Contains(pretty.String(), "private-") {
 		t.Fatalf("default CLI: %v %s", err, pretty.String())

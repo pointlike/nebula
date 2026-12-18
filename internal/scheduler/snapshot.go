@@ -6,11 +6,13 @@ import (
 )
 
 type Snapshot struct {
-	Total   int          `json:"total"`
-	Agents  []AgentState `json:"agents"`
-	Queues  []QueueState `json:"queues"`
-	Waiting []Work       `json:"waiting"`
-	Active  []Work       `json:"active"`
+	Total    int          `json:"total"`
+	Agents   []AgentState `json:"agents"`
+	Queues   []QueueState `json:"queues"`
+	Waiting  []Work       `json:"waiting"`
+	Active   []Work       `json:"active"`
+	At       int64        `json:"at,omitempty"`
+	Selected *Work        `json:"selected,omitempty"`
 }
 
 type AgentState struct {
@@ -29,6 +31,7 @@ type QueueState struct {
 	Running    int    `json:"running"`
 	Waiting    int    `json:"waiting"`
 	Paused     bool   `json:"paused"`
+	OldestAt   int64  `json:"oldestAt,omitempty"`
 }
 
 type Work struct {
@@ -39,6 +42,7 @@ type Work struct {
 	Run               string            `json:"run"`
 	Invocation        int               `json:"invocation"`
 	Attempt           int               `json:"attempt"`
+	Step              string            `json:"step,omitempty"`
 	Handler           string            `json:"handler"`
 	Queue             string            `json:"queue"`
 	Priority          string            `json:"priority"`
@@ -107,6 +111,120 @@ func (s *Scheduler) agentStates() []AgentState {
 	return states
 }
 
+// QueueCounts samples the configured queues and outstanding leases, without
+// inspecting ready work, computing placement or copying agent advertisements.
+func (s *Scheduler) QueueCounts() (at int64, states []QueueState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.now().UnixMicro(), s.queueStates(false)
+}
+
+func (s *Scheduler) queueStates(oldest bool) []QueueState {
+	states := make([]QueueState, 0, len(s.queues))
+	byQueue := make(map[*queue]*QueueState, len(s.queues))
+	for _, q := range s.queues {
+		states = append(states, QueueState{
+			Queue: q.Queue, Name: q.name, ActiveRuns: q.activeRuns, Waiting: q.waiting, Paused: q.paused,
+		})
+		byQueue[q] = &states[len(states)-1]
+	}
+	if oldest {
+		for _, r := range s.runs {
+			if r.session == nil {
+				continue
+			}
+			for ready := r.session.ready; len(ready) > 0; {
+				byQueue[r.queue].noteOldest(ready[0].QueuedAt)
+				ready = ready[r.session.orderedPrefix(ready):]
+			}
+		}
+	}
+	for l := range s.active {
+		q := byQueue[l.ticket.owner.run.queue]
+		if l.executing() {
+			q.Running++
+		} else {
+			q.Waiting++
+			if oldest {
+				q.noteOldest(l.ticket.QueuedAt)
+			}
+		}
+	}
+	return states
+}
+
+func (q *QueueState) noteOldest(at int64) {
+	if q.OldestAt == 0 || at < q.OldestAt {
+		q.OldestAt = at
+	}
+}
+
+func (s *Scheduler) snapshot(run string, now int64, dashboard bool) Snapshot {
+	result := Snapshot{
+		Agents: s.agentStates(), Queues: s.queueStates(dashboard),
+		Active: make([]Work, 0, len(s.active)),
+	}
+	for l := range s.active {
+		if run != "" && l.ticket.owner.run.id != run {
+			continue
+		}
+		w := l.ticket.work(now, l.Agent, "")
+		w.Since, w.State = l.since, l.state
+		w.Preemptible = l.cancel != nil
+		if dashboard {
+			w.Step = l.ticket.Step
+		}
+		result.Active = append(result.Active, w)
+	}
+	return result
+}
+
+func (s *Scheduler) heldAgent() *runner {
+	if s.protect == nil {
+		return nil
+	}
+	_, held, _ := s.placement(s.protect, nil)
+	return held
+}
+
+// Equivalent siblings normally share a placement decision. Only the first
+// ticket owns a reservation; the others may be blocked by that reservation.
+func (s *Scheduler) reason(t *ticket, held *runner) (string, int) {
+	if reason := t.owner.blocked(); reason != "" {
+		return reason, t.width
+	}
+	if t == s.protect && held != nil {
+		return "collecting capacity on " + held.ID, 1
+	}
+	_, _, reason := s.placement(t, held)
+	return reason, t.width
+}
+
+func (s *Scheduler) blockers(t *ticket, held *runner, reason string) map[string]string {
+	if t == s.protect {
+		held = nil // Report the slot or resources the reservation owner still needs.
+	}
+	blocked := make(map[string]string, len(s.fleet))
+	for _, a := range s.fleet {
+		why := a.static(t)
+		if why == "" {
+			why = a.blocked(t, held)
+		}
+		blocked[a.ID] = cmp.Or(why, reason)
+	}
+	return blocked
+}
+
+func compareWork(a, b Work) int {
+	return cmp.Or(cmp.Compare(a.QueuedAt, b.QueuedAt), cmp.Compare(a.Run, b.Run), cmp.Compare(a.Invocation, b.Invocation))
+}
+
+func (s *Snapshot) sortInventory() {
+	// agentStates already follows the ID-ordered fleet.
+	slices.SortFunc(s.Queues, func(a, b QueueState) int { return cmp.Compare(a.Name, b.Name) })
+	slices.SortFunc(s.Active, compareWork)
+}
+
 // Inspect limits work before copying options or computing placement
 // explanations, so a dashboard poll does not expand a wide fan-out.
 func (s *Scheduler) Inspect(run string, limit int) Snapshot {
@@ -123,32 +241,10 @@ func (s *Scheduler) Inspect(run string, limit int) Snapshot {
 	if limit > 0 {
 		count = min(limit, count)
 	}
-	result := Snapshot{
-		Total:  total,
-		Agents: s.agentStates(), Queues: make([]QueueState, 0, len(s.queues)),
-		Waiting: make([]Work, 0, count), Active: make([]Work, 0, len(s.active)),
-	}
-	type counts struct{ running, reserved int }
-	work := make(map[*queue]counts)
-	for l := range s.active {
-		q := l.ticket.owner.run.queue
-		n := work[q]
-		if l.executing() {
-			n.running++
-		} else {
-			n.reserved++
-		}
-		work[q] = n
-	}
-	for _, q := range s.queues {
-		n := work[q]
-		result.Queues = append(result.Queues, QueueState{q.Queue, q.name, q.activeRuns, n.running, q.waiting + n.reserved, q.paused})
-	}
 	now := s.now().UnixMicro()
-	var held *runner
-	if s.protect != nil {
-		_, held, _ = s.placement(s.protect, nil)
-	}
+	result := s.snapshot(run, now, false)
+	result.Total, result.Waiting = total, make([]Work, 0, count)
+	held := s.heldAgent()
 	slices.Sort(ids)
 	for _, id := range ids {
 		r := s.runs[id]
@@ -157,50 +253,19 @@ func (s *Scheduler) Inspect(run string, limit int) Snapshot {
 		}
 		for ready := r.session.ready; len(ready) > 0 && len(result.Waiting) < count; {
 			t := ready[0]
-			reason := r.session.blocked()
-			if reason == "" {
-				if t == s.protect && held != nil {
-					reason = "collecting capacity on " + held.ID
-				} else {
-					_, _, reason = s.placement(t, held)
-				}
-			}
-			blocked := map[string]string{}
-			for _, a := range s.agents {
-				why := a.static(t)
-				if why == "" {
-					why = a.blocked(t, held)
-				}
-				if why == "" {
-					why = reason
-				}
-				blocked[a.ID] = why
-			}
-			for _, sibling := range ready[:min(t.width, count-len(result.Waiting))] {
+			reason, width := s.reason(t, held)
+			blocked := s.blockers(t, held, reason)
+			for _, sibling := range ready[:min(width, count-len(result.Waiting))] {
 				w := sibling.work(now, "", reason)
 				w.Blocked = blocked
 				result.Waiting = append(result.Waiting, w)
 			}
-			ready = ready[t.width:]
+			ready = ready[width:]
 		}
-	}
-	for l := range s.active {
-		if run != "" && l.ticket.owner.run.id != run {
-			continue
-		}
-		w := l.ticket.work(now, l.Agent, "")
-		w.Since, w.State = l.since, l.state
-		w.Preemptible = l.cancel != nil
-		result.Active = append(result.Active, w)
 	}
 	s.mu.Unlock()
 
-	slices.SortFunc(result.Agents, func(a, b AgentState) int { return cmp.Compare(a.ID, b.ID) })
-	slices.SortFunc(result.Queues, func(a, b QueueState) int { return cmp.Compare(a.Name, b.Name) })
-	compare := func(a, b Work) int {
-		return cmp.Or(cmp.Compare(a.QueuedAt, b.QueuedAt), cmp.Compare(a.Run, b.Run), cmp.Compare(a.Invocation, b.Invocation))
-	}
-	slices.SortFunc(result.Waiting, compare)
-	slices.SortFunc(result.Active, compare)
+	result.sortInventory()
+	slices.SortFunc(result.Waiting, compareWork)
 	return result
 }

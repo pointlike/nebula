@@ -20,24 +20,25 @@ export function StepSheet(p: { close: () => void; children: JSX.Element }) {
   </dialog>
 }
 
-export function createInspectorLayout() {
-  const key = "nebula.inspectorWidth"
-  const [preferred, setPreferred] = createSignal(Number(preference(key)) || 342)
+export function createInspectorLayout(key = "nebula.inspectorWidth", initial = 342) {
+  const [preferred, setPreferred] = createSignal((key && Number(preference(key))) || initial)
   const [space, setSpace] = createSignal(0)
   const compact = () => space() < 900
   const min = 292
   const max = () => Math.min(560, space() - 540)
   const clamp = (width: number) => Math.round(Math.max(min, Math.min(max(), width)))
   const width = () => clamp(preferred())
-  let workspace!: HTMLElement
+  let workspace: HTMLElement
   onSettled(() => {
+    workspace ??= document.querySelector("main")!
     const observer = new ResizeObserver(() => setSpace(workspace.clientWidth))
     observer.observe(workspace)
     setSpace(workspace.clientWidth)
     return () => observer.disconnect()
   })
-  function save(px = 342) {
+  function save(px = initial) {
     setPreferred(clamp(px))
+    if (!key) return
     try { localStorage.setItem(key, String(clamp(px))) } catch { /* Optional preference. */ }
   }
   let drag: { x: number; width: number } | undefined
@@ -63,5 +64,5 @@ export function createInspectorLayout() {
       if (drag && e.currentTarget.hasPointerCapture(e.pointerId)) setPreferred(clamp(drag.width + drag.x - e.clientX))
     }}
     onLostPointerCapture={() => { if (drag) save(width()); drag = undefined }}><GripVertical /></div>
-  return { ref: (el: HTMLElement) => { workspace = el }, compact, width, splitter }
+  return { ref: (el: HTMLElement) => { workspace = el }, space, compact, width, splitter }
 }

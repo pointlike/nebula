@@ -459,20 +459,42 @@ func (c *coordinator) control(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
-	runID := r.URL.Query().Get("run")
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	query := r.URL.Query()
+	view := query.Get("view")
+	limit, _ := strconv.Atoi(query.Get("limit"))
+	var runID string
+	var page scheduler.QueuePage
+	switch view {
+	case "": // CLI: optionally inspect only one run, with full placement maps.
+		runID = query.Get("run")
+	case "queues":
+		page.Queue, page.Limit = query.Get("queue"), limit
+		page.Offset, _ = strconv.Atoi(query.Get("offset"))
+		page.SelectedRun = query.Get("selectedRun")
+		page.Invocation, _ = strconv.Atoi(query.Get("invocation"))
+		page.Attempt, _ = strconv.Atoi(query.Get("attempt"))
+	case "agents": // Inventory and all leases, without any ready tickets.
+	default:
+		http.Error(w, "unknown cluster view", http.StatusBadRequest)
+		return
+	}
 	type liveRun struct {
 		running
 		runs.Execution
+		Pipeline string `json:"pipeline,omitempty"`
 	}
 	c.mu.Lock()
 	live := make([]liveRun, 0, len(c.live))
-	var ids []string
+	ids := make([]string, 0, len(c.live))
 	for _, run := range c.live {
 		if runID != "" && run.ID != runID {
 			continue
 		}
-		live = append(live, liveRun{running: *run})
+		row := liveRun{running: *run}
+		if view != "" {
+			row.Pipeline = run.who.Scope
+		}
+		live = append(live, row)
 		ids = append(ids, run.ID)
 	}
 	c.mu.Unlock()
@@ -481,13 +503,24 @@ func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
 		live[i].Execution = phases[live[i].ID]
 	}
 	slices.SortFunc(live, func(a, b liveRun) int { return strings.Compare(a.ID, b.ID) })
-	snap := c.scheduler.Inspect(runID, limit)
 	result := struct {
 		scheduler.Snapshot
 		Runs           []liveRun           `json:"runs"`
 		Usage          []cluster.LiveUsage `json:"usage,omitempty"`
-		Infrastructure infrastructure      `json:"infrastructure"`
-	}{snap, live, c.hub.LiveUsage(runID), c.infrastructure(r.Context())}
+		Infrastructure infrastructure      `json:"infrastructure,omitzero"`
+		History        []queueSample       `json:"history,omitzero"`
+	}{Runs: live}
+	if view == "" {
+		result.Snapshot = c.scheduler.Inspect(runID, limit)
+	} else {
+		result.Snapshot = c.scheduler.InspectCluster(page)
+	}
+	result.Usage = c.hub.LiveUsage(runID)
+	if view != "queues" {
+		result.Infrastructure = c.infrastructure(r.Context())
+	} else if page.Queue != "" {
+		result.History = c.obs.queues.recent(page.Queue, result.At)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
 }

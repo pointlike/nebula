@@ -1,6 +1,8 @@
 import { createSignal, onSettled } from "solid-js"
 import { post } from "./catalog"
-import { createAction, request, type Resources } from "./model"
+import { blocker, canApply, upgradeBatch } from "./cluster/agentState"
+import { createPoll } from "./cluster/poll"
+import { createAction, type Resources } from "./model"
 import type { Metrics } from "./simulation"
 
 type Descriptor = { name: string; version: string; protocol: number; digest: string; handlers: string[] | null }
@@ -14,7 +16,8 @@ export type RemovalImpact = {
 }
 
 export type AgentState = {
-  id: string; pool: string; os: string; arch: string; labels?: string[]; handlers?: string[]
+  id: string; pool: string; os: string; arch: string; labels?: string[] | null; handlers?: string[] | null
+  bindings?: { name: string; type?: string }[]
   container?: boolean; network?: boolean; containerOnly?: boolean; maxConcurrent: number
   capacity: Resources; used: Resources; reserved: Resources; running: number
   draining: boolean; maintenance?: boolean; pins?: number
@@ -36,7 +39,7 @@ export type Plan = {
   minAvailable: number; blockers?: string[]; warnings?: string[]; baseline?: Metrics
   batches: { ids: string[]; available: number; projected?: Metrics; stalled?: string[] }[]
 }
-type Rollout = {
+export type Rollout = {
   plan: Plan; index: number; phase: "ready" | "entering" | "maintenance" | "complete" | "aborted"
   revision: number; started: number; blockers?: string[]
 }
@@ -52,55 +55,42 @@ export type Action = keyof typeof actions
 export const labels = (value: string) => value.split(",").map(s => s.trim()).filter(Boolean)
 export const active = (r?: Rollout) => r?.phase === "ready" || r?.phase === "entering" || r?.phase === "maintenance"
 
-export function createFleet(inventoryOpen: () => boolean) {
+export function createFleet(unavailable: () => boolean) {
   const [view, setView] = createSignal<View>()
-  const [error, fail] = createSignal("")
   const change = createAction()
   const controller = new AbortController()
-  let pending: AbortController | undefined
-
-  async function refresh() {
-    if (pending || controller.signal.aborted) return
-    const c = pending = new AbortController()
-    try {
-      const current = await request<View>("/api/fleet", { signal: c.signal })
-      if (!c.signal.aborted) {
-        setView(current)
-        fail("")
-      }
-    } catch (e) { if (!c.signal.aborted) fail((e as Error).message) }
-    finally { if (pending === c) pending = undefined }
-  }
-  function poll() {
-    if (!document.hidden && !change.busy() && (inventoryOpen() || active(view()?.rollout))) void refresh()
-  }
+  const { watch, refresh, cancel, error, stale } = createPoll<View>(() => "/api/fleet", change.busy, setView)
   onSettled(() => {
-    poll()
-    const timer = setInterval(poll, 4000)
-    document.addEventListener("visibilitychange", poll)
+    const stop = watch(4000)
     return () => {
-      clearInterval(timer)
-      document.removeEventListener("visibilitychange", poll)
+      stop()
       controller.abort()
-      pending?.abort()
     }
   })
 
-  const disabled = () => !view() || !!error() || change.busy()
+  const disabled = () => controller.signal.aborted || !view() || stale() || change.busy() || unavailable()
   function apply(operation: () => Promise<void>) {
     if (disabled()) return
     return change.run(async () => {
       // A late poll must not overwrite an action result or a new rollout revision.
-      pending?.abort()
-      pending = undefined
+      cancel()
       try { await operation() }
       catch (e) { await refresh(); throw e }
     })
   }
-  function update(action: Action, ids: string[]) {
-    if (!ids.length || (ids.length > 1 && !confirm(`${actions[action]} for ${ids.length} selected agents?`))) return
+  function update(action: Action, ids: string[], applied: () => void) {
+    if (!ids.length) return
     return apply(async () => {
+      // Polling continues during confirmation. Recheck the exact set shown
+      // in the dialog, even if a target has since disappeared from the UI.
+      const current = view()!
+      const targets = new Set(ids), upgrading = upgradeBatch(current.rollout)
+      for (const a of current.agents || []) {
+        if (targets.has(a.id) && canApply(a, action) && !blocker(a, action, upgrading)) targets.delete(a.id)
+      }
+      if (targets.size) throw new Error(`Fleet changed. Check the selection and blockers before retrying: ${[...targets].join(", ")}.`)
       setView(await post<View>("/api/fleet", { action, ids }, controller.signal))
+      applied()
     })
   }
   function rollout(command: Command) {
@@ -110,6 +100,6 @@ export function createFleet(inventoryOpen: () => boolean) {
       await refresh()
     })
   }
-  return { view, error, disabled, change, poll, refresh, update, rollout }
+  return { view, error, disabled, change, refresh, update, rollout }
 }
 export type FleetAPI = ReturnType<typeof createFleet>

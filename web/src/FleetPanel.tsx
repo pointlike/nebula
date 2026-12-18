@@ -1,215 +1,89 @@
-import { createEffect, createMemo, createSignal, For, lazy, onCleanup, onSettled, Show, Loading } from "solid-js"
-import { Tabs } from "./Tabs"
-import { ChevronRight, Cpu, RefreshCw, Stethoscope } from "@lucide/solid"
-import { createAction, dateTime, request, size } from "./model"
-import { actions, type Action, type Agent, type AgentState, createFleet, type Diagnostics, type FleetAPI, labels } from "./fleet"
-import { Planner, RolloutProgress } from "./FleetPlan"
-import { FleetPager, pageSize } from "./FleetPager"
+import { createMemo, createSignal, For, lazy, Loading, onCleanup, onSettled, Show } from "solid-js"
+import { ChevronRight, CircleCheck, TriangleAlert, Wrench } from "@lucide/solid"
+import { createAction, request, RunStart } from "./model"
+import { type Agent, type Diagnostics as DoctorResult, type FleetAPI } from "./fleet"
+import { Planner } from "./FleetPlan"
+import { agentHref } from "./cluster/types"
+import { Badge } from "./cluster/ui"
+import { AgentStatus, Allocations, createPage, Pager } from "./cluster/AgentControls"
+import { accepting, coverage, holds, safeToStop, unique } from "./cluster/agentState"
 import "./fleet.css"
 
 const Extensions = lazy(() => import("./Extensions"))
 const Resources = lazy(() => import("./Resources"))
-const at = (us?: number) => us ? dateTime(us) : "—"
-const cores = (n: number) => (n || 0) / 1000
-const capacity = (n: number) => n ? size(n) : "∞"
-const health = (a: Agent) => a.connected === false ? "Disconnected" : a.healthy == null ? "Registered" : a.healthy ? "Healthy" : "Unhealthy"
-const needsClearance = (action: Action) => action === "release" || action === "exit"
 
-function Details(p: { agent: Agent; api: FleetAPI; inspect: (handler: string) => void }) {
-  const a = () => p.agent
-  const holds = () => [a().manualDrain && "Manual drain", a().quarantined && "Quarantine", a().maintenance && "Maintenance"].filter(Boolean)
-  const controls = (): Action[] => [
-    a().manualDrain ? "undrain" : "drain", a().quarantined ? "release" : "quarantine", a().maintenance ? "exit" : "enter",
-  ]
-  return <div class="fleet-detail" role="group" aria-label={`Details for ${a().id}`}>
-    <Show when={a().problem}><strong class="fleet-issue">{a().problem}</strong></Show>
-    <Show when={a().connected != null}>
-      <strong>Holds: {holds().join(", ") || "None"}</strong>
-      <p role="status" class={!!a().blockers?.length ? "fleet-issue" : ""}>
-        {a().blockers?.length ? `Maintenance blockers: ${a().blockers!.join(" · ")}` : "No maintenance blockers reported."}
-      </p>
-      <p>Holds stop new placements. Wait for the maintenance state before stopping an agent.</p>
-      <div class="fleet-bar">
-        <For each={controls()}>{action =>
-          <button class={action === "quarantine" ? "cluster-danger" : ""}
-            disabled={p.api.disabled() || needsClearance(action) && !!a().blockers?.length}
-            onClick={() => p.api.update(action, [a().id])}>{actions[action]}</button>
-        }</For>
-      </div>
-    </Show>
-    <dl>
-      <div><dt>Platform</dt><dd>{[a().os, a().arch].join(" · ")}</dd>
-        <Show when={a().container || a().containerOnly}>
-          <dd>{a().containerOnly ? "Container only" : "Container"} · {a().network ? "Bridge network" : "No bridge"}</dd>
-        </Show>
-      </div>
-      <div><dt>Labels</dt><dd>{a().labels?.join(", ") || "None"}</dd></div>
-      <div><dt>Handlers</dt><dd>{a().handlers?.join(", ") || "None"}</dd></div>
-      <div><dt>Tasks</dt><dd>{a().running} running · {a().maxConcurrent || "∞"} slots · {a().pins || 0} pins</dd></div>
-      <div><dt>CPU cores</dt><dd>{cores(a().used.cpuMillis)} / {cores(a().capacity.cpuMillis)} · {cores(a().reserved.cpuMillis)} reserved</dd></div>
-      <div><dt>Memory</dt><dd>{size(a().used.memory)} / {capacity(a().capacity.memory)} · {size(a().reserved.memory)} reserved</dd></div>
-      <div><dt>Disk</dt><dd>{size(a().used.disk)} / {capacity(a().capacity.disk)} · {size(a().reserved.disk)} reserved</dd></div>
-      <Show when={a().connected != null}>
-        <div><dt>Version · protocol</dt><dd>{a().version || "Unknown"} · {a().protocol || "—"}</dd></div>
-        <div><dt>{a().connected ? "Connected since" : "Last connected"}</dt><dd>{at(a().since)}</dd></div>
-        <div><dt>Last seen</dt><dd>{at(a().lastSeen)}</dd></div>
-        <div><dt>Fingerprint</dt><dd><code>{a().fingerprint || "—"}</code></dd></div>
-        <div><dt>Certificate expires</dt><dd>{at(a().certExpires)}</dd></div>
-        <div><dt>Outstanding work</dt><dd>{a().pending} pending · {a().receipts} receipts</dd></div>
-      </Show>
-      <Show when={a().extensions?.length}>
-        <div class="fleet-target">
-          <dt>Installed extensions</dt>
-          <For keyed={false} each={a().extensions}>{bundle => <dd class="fleet-installed">
-            <strong>{bundle().name} · {bundle().version}</strong>
-            <code>{bundle().digest}</code>
-            <For each={bundle().handlers}>{name =>
-              <button aria-label={`Inspect handler ${name}`} onClick={() => p.inspect(name)}>{name}</button>
-            }</For>
-          </dd>}</For>
-        </div>
-      </Show>
-    </dl>
-    <Show when={a().connected != null}>
-      <h3>Connection and health history</h3>
-      <For keyed={false} each={a().events} fallback={<p>No events recorded.</p>}>{event =>
-        <p><time>{at(event().at)}</time> · {event().kind}{event().reason && ` · ${event().reason}`}</p>
-      }</For>
-    </Show>
-  </div>
-}
+type Props = { agents: Agent[]; api: FleetAPI }
 
-function Inventory(p: {
-  api: FleetAPI; agents: Agent[]; pools: string[]; selected: Set<string>
-  select: (ids: Set<string>) => void; plan: () => void; inspect: (handler: string) => void
-}) {
-  const [query, setQuery] = createSignal("")
-  const [pool, setPool] = createSignal("")
-  const [tags, setTags] = createSignal("")
-  const [unhealthy, setUnhealthy] = createSignal(false)
-  const [offset, setOffset] = createSignal(0)
-  const [expanded, expand] = createSignal("")
-  const [action, setAction] = createSignal<Action>("drain")
-  const matching = createMemo(() => {
-    const id = query().trim().toLowerCase(), required = labels(tags())
-    return p.agents.filter(a => (!pool() || a.pool === pool()) && (!unhealthy() || a.healthy === false)
-      && (!id || a.id.toLowerCase().includes(id)) && required.every(tag => a.labels?.includes(tag)))
-  })
-  const start = () => offset() < matching().length ? offset() : 0
-  const rows = createMemo(() => matching().slice(start(), start() + pageSize))
-  // Bulk shortcuts never select the coordinator's embedded executor.
-  const remote = createMemo(() => matching().filter(a => a.id !== "local"))
-  const page = createMemo(() => rows().filter(a => a.id !== "local"))
-  const checked = createMemo(() => page().filter(a => p.selected.has(a.id)).length)
-  const blocked = createMemo(() => p.selected.size ? p.agents.filter(a => p.selected.has(a.id) && a.blockers?.length) : [])
-  function PageCheckbox() {
-    let box!: HTMLInputElement
-    createEffect(() => checked() > 0 && checked() < page().length, partial => { box.indeterminate = partial })
-    return <input ref={box} type="checkbox" aria-label="Select remote agents on this page"
-      disabled={p.api.disabled() || !page().length} checked={!!page().length && checked() === page().length}
-      onChange={e => toggle(page(), e.currentTarget.checked)} />
-  }
-  function reset() {
-    setOffset(0)
-    expand("")
-    p.select(new Set())
-  }
-  function toggle(agents: Agent[], on: boolean) {
-    const next = new Set(p.selected)
-    for (const a of agents) on ? next.add(a.id) : next.delete(a.id)
+function Removal(p: Props & { ids: Set<string>; select: (ids: Set<string>) => void }) {
+  const { start, items, move } = createPage(() => p.agents)
+  const impact = createMemo(() => coverage(p.agents, p.ids))
+  function toggle(id: string) {
+    const next = new Set(p.ids)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
     p.select(next)
   }
-  return <>
-    <div class="fleet-bar fleet-filters" onInput={reset}>
-      <input type="search" aria-label="Agent ID" placeholder="Find agent" onInput={e => setQuery(e.currentTarget.value)} />
-      <select aria-label="Pool" value={pool()} onChange={e => setPool(e.currentTarget.value)}>
-        <option value="">All pools</option>
-        <For each={p.pools}>{name => <option>{name}</option>}</For>
-      </select>
-      <input type="search" aria-label="Labels, comma-separated" placeholder="Labels, comma-separated" onInput={e => setTags(e.currentTarget.value)} />
-      <label><input type="checkbox" checked={unhealthy()} onChange={e => setUnhealthy(e.currentTarget.checked)} /> Unhealthy only</label>
-      <FleetPager count={matching().length} start={start()} move={setOffset} />
+  return <section class="sheet ag-panel" aria-label="Removal impact">
+    <h2>Removal impact <small>Read only</small></h2>
+    <p>Choose agents to see which pools, labels, handlers and bindings would lose their last available provider.</p>
+    <div class="ag-chips">
+      <For each={items()} keyed={a => a.id}>{a =>
+        <label><input type="checkbox" checked={p.ids.has(a().id)} onChange={() => toggle(a().id)} />{a().id}</label>
+      }</For>
+      <Show when={p.ids.size}><button class="link" onClick={() => p.select(new Set())}>Clear ({p.ids.size})</button></Show>
+      <Pager count={p.agents.length} start={start()} move={move} subject="removal" />
     </div>
-    <Show when={p.selected.size}>
-      <div class="fleet-bar fleet-bulk">
-        <details>
-          <summary>{p.selected.size} selected</summary>
-          <p>{[...p.selected].join(", ")}</p>
-        </details>
-        <Show when={remote().some(a => !p.selected.has(a.id))}>
-          <button onClick={() => toggle(remote(), true)}>Select all {remote().length} remote</button>
-        </Show>
-        <button onClick={() => p.select(new Set())}>Clear</button>
-        <select aria-label="Bulk action" onChange={e => setAction(e.currentTarget.value as Action)}>
-          <For each={Object.entries(actions)}>{([value, text]) => <option value={value} selected={action() === value}>{text}</option>}</For>
-        </select>
-        <button class={action() === "quarantine" ? "cluster-danger" : ""}
-          disabled={p.api.disabled() || needsClearance(action()) && !!blocked().length}
-          onClick={() => p.api.update(action(), [...p.selected])}>Apply</button>
-        <button onClick={p.plan}>Plan selected</button>
-        <Show when={blocked().length}>
-          <details class="fleet-blocked">
-            <summary>Maintenance and quarantine release blockers ({blocked().length})</summary>
-            <p>{blocked().map(a => `${a.id}: ${a.blockers!.join(", ")}`).join("\n")}</p>
-          </details>
+    <Show when={p.ids.size && !p.api.disabled()}>
+      <div class="ag-impact" role="status">
+        <strong>{impact().count} accepting work after removal</strong>
+        <Show when={impact().warnings.length} fallback={<p>All currently available pools, labels, handlers and bindings retain coverage.</p>}>
+          <For each={impact().warnings}>{([name, lost]) =>
+            <p><TriangleAlert />{name} without a provider: {lost.join(", ")}</p>
+          }</For>
         </Show>
       </div>
     </Show>
-    <Show when={rows().length} fallback={<p class="fleet-pad" role="status">{p.agents.length
-      ? "No matching agents. Try another ID, pool or label, or clear the health filter."
-      : p.api.error() ? "No registered agents to show." : "No agents recorded."}</p>}>
-      <table class="fleet-table" aria-label="Agent inventory">
-        <thead><tr>
-          <th><PageCheckbox /></th>
-          <th>Agent / pool</th><th>Health / state</th>
-          <th class="fleet-resource">CPU cores</th><th class="fleet-resource">Memory</th><th class="fleet-resource">Disk</th>
-          <th class="fleet-tasks">Tasks</th>
-        </tr></thead>
-        <tbody>
-          <For keyed={false} each={rows()}>{a => {
-            const open = () => expanded() === a().id
-            return <>
-              <tr class={open() ? "fleet-open" : ""} data-checked={p.selected.has(a().id) ? "" : undefined}>
-                <td><input type="checkbox" aria-label={`Select ${a().id}`} disabled={p.api.disabled()}
-                  checked={p.selected.has(a().id)} onChange={e => toggle([a()], e.currentTarget.checked)} /></td>
-                <td>
-                  <button class="fleet-id" title="Agent details and controls" aria-expanded={open() ? "true" : "false"} onClick={() => expand(open() ? "" : a().id)}>
-                    <ChevronRight aria-hidden="true" />{a().id}
-                  </button>
-                  <p>{[a().pool, a().version].filter(Boolean).join(" · ")}</p>
-                </td>
-                <td>
-                  <small class={a().healthy ? "fleet-good" : a().healthy === false ? "fleet-bad" : ""}>{health(a())}</small>
-                  <p class="fleet-state">{a().state || (a().draining ? "draining" : "accepting")}
-                    <Show when={a().maintenance && a().blockers?.length}>{n => ` · ${n()} ${n() === 1 ? "blocker" : "blockers"}`}</Show>
-                  </p>
-                </td>
-                <td class="fleet-resource">{cores(a().used.cpuMillis)} / {cores(a().capacity.cpuMillis)}
-                  <progress value={a().used.cpuMillis} max={a().capacity.cpuMillis || 1} aria-label={`${a().id} CPU`} />
-                </td>
-                <td class="fleet-resource">{size(a().used.memory)} / {capacity(a().capacity.memory)}</td>
-                <td class="fleet-resource">{size(a().used.disk)} / {capacity(a().capacity.disk)}</td>
-                <td class="fleet-tasks">{a().running}</td>
-              </tr>
-              <Show when={open()}><tr><td class="fleet-expanded" colspan={7}>
-                <Details api={p.api} agent={a()} inspect={p.inspect} />
-              </td></tr></Show>
-            </>
-          }}</For>
-        </tbody>
-      </table>
+  </section>
+}
+
+export function Maintenance(p: Props & {
+  selected: Set<string>; clear: () => void; local: boolean; removal: Set<string>; preview: (ids: Set<string>) => void
+}) {
+  const held = createMemo(() => p.agents.filter(holds))
+  const { start, items, move } = createPage(held)
+  return <>
+    <h2><Wrench />Active holds <small>{held().length}</small>
+      <Pager count={held().length} start={start()} move={move} subject="hold" />
+    </h2>
+    <div class="cx-table">
+      <For each={items()} keyed={a => a.id} fallback={<p class="ag-empty">{p.api.disabled()
+        ? "Live hold information unavailable." : "No active holds. Open an agent to enter maintenance."}</p>}>{a =>
+        <a class="cx-row ag-check" href={agentHref(a().id, "", "maintenance")}>
+          <div><strong>{a().id}</strong><p>{holds(a())}</p></div>
+          <AgentStatus agent={a()} />
+          <p>{safeToStop(a(), !p.api.disabled()) ? "Safe to stop" : `Not safe to stop${a().blockers?.length ? ` · ${a().blockers?.join(", ")}` : ""}`}</p>
+          <ChevronRight />
+        </a>
+      }</For>
+    </div>
+    <Show when={!p.local && p.api.view()}>
+      <Removal api={p.api} agents={p.agents} ids={p.removal} select={p.preview} />
+      <h2>Maintenance and upgrade planner</h2>
+      <div class="sheet fleet">
+        <Planner api={p.api} pools={unique(p.agents.map(a => a.pool))} selected={p.selected} clear={p.clear} />
+      </div>
     </Show>
   </>
 }
 
 function Doctor() {
-  const [data, setData] = createSignal<Diagnostics>()
+  const [data, setData] = createSignal<DoctorResult>()
   const issues = createMemo(() => data()?.findings?.filter(f => f.level !== "ok").length ?? 0)
   const check = createAction()
   const controller = new AbortController()
   const run = () => check.run(async () => {
     setData(undefined)
-    setData(await request<Diagnostics>("/api/doctor", { signal: controller.signal }))
+    setData(await request<DoctorResult>("/api/doctor", { signal: controller.signal }))
   })
   onSettled(() => { void run() })
   onCleanup(() => controller.abort())
@@ -235,70 +109,103 @@ function Doctor() {
   </div>
 }
 
-export default function FleetPanel(p: { registered: AgentState[] }) {
-  const [tab, setTab] = createSignal<{ value: string; handler?: string }>({ value: "inventory" })
-  const [selected, select] = createSignal(new Set<string>())
-  const api = createFleet(() => tab().value === "inventory")
-  const agents = createMemo<Agent[]>(() => api.view() ? api.view()!.agents || [] : p.registered)
-  const pools = createMemo(() => [...new Set(agents().map(a => a.pool).filter(Boolean))].sort())
-  const unhealthy = createMemo(() => agents().filter(a => a.healthy === false).length)
-  let extensionsTab!: HTMLButtonElement, planTab!: HTMLButtonElement
-  function inspect(handler: string) {
-    setTab({ value: "extensions", handler })
-    extensionsTab.focus()
+// Each tab groups the current snapshot in one pass, including offline
+// providers. Only connected agents contribute to pool capacity.
+function groups(agents: Agent[], keys: (a: Agent) => string[]) {
+  const result = new Map<string, Agent[]>()
+  for (const agent of agents) {
+    for (const name of keys(agent)) {
+      if (!result.has(name)) result.set(name, [])
+      result.get(name)!.push(agent)
+    }
   }
-  function refresh() {
-    const { value } = tab()
-    if (value === "extensions" || value === "resources") setTab({ value })
-    void api.refresh()
-  }
-  return <section class="fleet" aria-labelledby="agents-title">
-    <h2 id="agents-title" tabindex="-1">
-      <Cpu aria-hidden="true" /> Agents
-      <Show when={api.view() && agents().length}>
-        <small class={unhealthy() ? "" : "fleet-good"}>{agents().length - unhealthy()} of {agents().length} healthy</small>
-      </Show>
-      <Show when={unhealthy()}><small class="fleet-bad">{unhealthy()} unhealthy</small></Show>
-      <button class="fleet-refresh" aria-label="Refresh fleet" title="Refresh fleet" disabled={api.change.busy()}
-        onClick={refresh}><RefreshCw aria-hidden="true" /></button>
+  return [...result].sort(([a], [b]) => a.localeCompare(b))
+}
+
+function Providers(p: { agents: Agent[]; handlers?: boolean }) {
+  const rows = createMemo(() => groups(p.agents, a => p.handlers ? a.handlers || [] : [a.version || "Unknown"]))
+  const { start, items, move } = createPage(rows)
+  return <Show when={rows().length}>
+    <h2>{p.handlers ? "Handler providers" : "Agent versions"}
+      <Pager count={rows().length} start={start()} move={move} subject={p.handlers ? "handler group" : "version"} />
     </h2>
-    <Show when={api.error()}>{error => <div class="error" role="status">
-      {api.view() ? "Fleet data may be stale." : "Fleet unavailable. Showing registered agents only."} {error()}
-    </div>}</Show>
-    <Show when={api.change.error()}><div class="error" role="alert">{api.change.error()}</div></Show>
-    <RolloutProgress api={api} />
-    <Tabs.Root class="sheet fleet-panel" value={tab().value} onValueChange={e => { setTab({ value: e.value }); api.poll() }}>
-      <Tabs.List aria-label="Fleet tools">
-        <Tabs.Trigger value="inventory">Inventory</Tabs.Trigger>
-        <Tabs.Trigger value="plan" ref={el => { planTab = el }}>Planner</Tabs.Trigger>
-        <Tabs.Trigger value="doctor"><Stethoscope aria-hidden="true" />Doctor</Tabs.Trigger>
-        <Tabs.Trigger value="extensions" ref={el => { extensionsTab = el }}>Extensions</Tabs.Trigger>
-        <Tabs.Trigger value="resources">Resources</Tabs.Trigger>
-      </Tabs.List>
-      <Tabs.Content value="inventory">
-        <Show when={api.view() || api.error() || agents().length} fallback={<p role="status" class="fleet-pad">Loading agents…</p>}>
-          <Inventory agents={agents()} api={api} pools={pools()} selected={selected()} select={select}
-            plan={() => { setTab({ value: "plan" }); planTab.focus() }} inspect={inspect} />
-        </Show>
-      </Tabs.Content>
-      <Tabs.Content value="plan">
-        <Planner api={api} pools={pools()} selected={selected()} clear={() => select(new Set())} />
-      </Tabs.Content>
-      <Tabs.Content value="doctor"><Doctor /></Tabs.Content>
-      <Tabs.Content value="extensions">
-        <Show when={tab().value === "extensions" && tab()} keyed>{snapshot =>
-          <Loading fallback={<p role="status" class="fleet-pad">Loading extensions…</p>}>
-            <Extensions handler={snapshot.handler} />
-          </Loading>
-        }</Show>
-      </Tabs.Content>
-      <Tabs.Content value="resources">
-        <Show when={tab().value === "resources" && tab()} keyed>{_ =>
-          <Loading fallback={<p role="status" class="fleet-pad">Loading resources…</p>}>
-            <Resources />
-          </Loading>
-        }</Show>
-      </Tabs.Content>
-    </Tabs.Root>
-  </section>
+    <div class="cx-table">
+      <For each={items()} keyed={group => group[0]}>{group => {
+        const ready = createMemo(() => group()[1].filter(accepting).length)
+        const providers = createPage(() => group()[1])
+        return <div class="cx-row ag-providers">
+          <strong>{group()[0]}</strong>
+          <Show when={p.handlers}><Badge tone={ready() ? "green" : "amber"}>{ready()} available</Badge></Show>
+          <div class="ag-chips">
+            <For each={providers.items()} keyed={a => a.id}>{a =>
+              <a class="link" href={agentHref(a().id, "capabilities", p.handlers ? "extensions" : "diagnostics")}>{a().id}</a>
+            }</For>
+            <Pager count={group()[1].length} start={providers.start()} move={providers.move} subject={`${group()[0]} provider`} />
+          </div>
+        </div>
+      }}</For>
+    </div>
+  </Show>
+}
+
+export function Diagnostics(p: Props & { now: number }) {
+  const problems = createMemo(() => p.agents.filter(a => !a.connected || !a.healthy || a.problem || a.pending || a.receipts))
+  const { start, items, move } = createPage(problems)
+  return <>
+    <Show when={p.api.view()}>
+      <h2>Connection and health <small>{problems().length} {problems().length === 1 ? "needs" : "need"} attention</small>
+        <Pager count={problems().length} start={start()} move={move} subject="health" />
+      </h2>
+      <div class="cx-table">
+        <For each={items()} keyed={a => a.id} fallback={
+          <p class="ag-empty"><Show when={p.agents.length && !p.api.disabled()} fallback="No current findings.">
+            <CircleCheck />All agents connected and healthy.
+          </Show></p>
+        }>{a =>
+          <a class="cx-row ag-check" href={agentHref(a().id, "activity", "diagnostics")}>
+            <div><strong>{a().id}</strong><p>Seen <RunStart now={p.now} at={a().lastSeen} /></p></div>
+            <AgentStatus agent={a()} />
+            <p>{a().problem || a().blockers?.join(" · ") || "Check the connection and agent logs."}</p>
+            <ChevronRight />
+          </a>
+        }</For>
+      </div>
+    </Show>
+    <h2>Doctor</h2>
+    <div class="sheet fleet"><Doctor /></div>
+    <Show when={p.api.view()}><Providers agents={p.agents} /></Show>
+  </>
+}
+
+function Reservations(p: { agents: Agent[] }) {
+  const pools = createMemo(() => groups(p.agents, a => [a.pool || "No pool"]))
+  const { start, items, move } = createPage(pools)
+  return <>
+    <h2>Scheduler reservations <Pager count={pools().length} start={start()} move={move} subject="pool" /></h2>
+    <p>Allocated and reserved capacity on connected agents. An unlimited resource has no bar.</p>
+    <div class="ag-pools">
+      <For each={items()} keyed={group => group[0]}>{group => {
+        const agents = createMemo(() => group()[1].filter(a => a.connected))
+        return <section class="sheet ag-panel">
+          <h2>{group()[0]} <small>{agents().length} connected</small></h2>
+          <Show when={agents().length} fallback={<p>No connected agents.</p>}><Allocations agents={agents()} /></Show>
+        </section>
+      }}</For>
+    </div>
+  </>
+}
+
+export function FleetPanel(p: Props & { extensions: boolean; refresh: { handler?: string } }) {
+  return <>
+    <div class="sheet fleet">
+      <Show when={p.refresh} keyed>{snapshot =>
+        <Loading fallback={<p role="status" class="fleet-pad">Loading {p.extensions ? "extensions" : "resources"}…</p>}>
+          <Show when={p.extensions} fallback={<Resources />}><Extensions handler={snapshot.handler} /></Show>
+        </Loading>
+      }</Show>
+    </div>
+    <Show when={p.api.view()}>
+      <Show when={p.extensions} fallback={<Reservations agents={p.agents} />}><Providers agents={p.agents} handlers /></Show>
+    </Show>
+  </>
 }

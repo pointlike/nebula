@@ -12,6 +12,21 @@ type readyBatch struct {
 	after     uint64
 	remaining int
 	index     int
+	unordered bool // retries can arrive out of invocation order
+}
+
+// orderedPrefix returns the length of the next chronological slice of
+// ready work. Normally that's the whole session, regardless of turn count.
+// Backfill preserves the order and contiguity of every timestamp batch.
+func (c *Session) orderedPrefix(ready []*ticket) int {
+	if !c.backdated {
+		return len(ready)
+	}
+	n := ready[0].remaining
+	for n < len(ready) && ready[n-1].QueuedAt <= ready[n].QueuedAt {
+		n += ready[n].remaining
+	}
+	return n
 }
 
 type readyBatches []*readyBatch

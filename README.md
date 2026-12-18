@@ -1629,9 +1629,23 @@ Resource requests account for capacity; they do not sandbox a command.
 
 ### Inspect and control scheduling
 
-Under **Infrastructure**, use **Agents** for fleet health and maintenance
-and **Queues** for admission, active runs and placement decisions.
-Run history records placement and physical attempts.
+Under **Infrastructure**, open **Agents** to check capacity and filter by
+pool, state, platform, health or labels. Select an agent to inspect its work,
+capabilities and recent events. Before stopping a worker, enter maintenance
+and wait for **Safe to stop**. A manual drain alone doesn't grant clearance:
+attempts, pinned workspaces and unacknowledged receipts can still need that
+worker. **Maintenance** also shows active holds, removal impact and the
+upgrade planner.
+
+Open **Queues** to compare running and waiting steps. Select a queue for its
+admission settings and the last 30 minutes of activity, sampled about every
+five seconds since this coordinator started leading. The chart starts fresh
+after a restart or failover. Select a waiting step to see its requirements,
+priority changes and placement decision for each registered agent. Ready
+steps are paged oldest first, 50 at a time; the search applies to that page.
+Steps assigned to an agent still count as queued until execution starts.
+**Live runs** includes runs waiting for admission, even if they don't hold
+any slots. Follow a run link to see its graph, logs and physical attempts.
 The CLI exposes the same controls:
 
 ```sh

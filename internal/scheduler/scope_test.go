@@ -250,6 +250,14 @@ func TestScopeChangesQueueHeadProtection(t *testing.T) {
 	if large.Agent != "a" || len(snap.Waiting) != 1 || snap.Waiting[0].Reason != "collecting capacity on b" || s.Stats().Ready != 2 {
 		t.Fatalf("wrong protection: %+v", s.Snapshot())
 	}
+	// Only the smaller request is behind protected work. The protected
+	// request itself is waiting for the busy lease to release one core.
+	for run, want := range map[string]string{"second": "waiting for free resources", "small": "capacity protected for older work"} {
+		page := scheduler.QueuePage{Queue: "default", SelectedRun: run, Invocation: 1, Attempt: 1}
+		if w := s.InspectCluster(page).Selected; w == nil || w.Blocked["b"] != want {
+			t.Fatalf("placement on b for %q: %+v, want %q", run, w, want)
+		}
+	}
 	s.SetScope("second", a) // moving protection must immediately free b
 	filler := one(t, small)
 	defer filler.Release()
