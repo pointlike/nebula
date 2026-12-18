@@ -274,7 +274,7 @@ function Compare(p: { pipe: Pipeline; digest: string }) {
     return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(k => a[k] !== b[k]).sort()
   })
   return <div class="revision-compare">
-    <strong>{short(p.digest)} → {short(p.pipe.current)} (current)</strong>
+    <strong>{short(p.digest)} <ArrowRight class="inline-arrow" /> {short(p.pipe.current)} (current)</strong>
     <Switch>
       <Match when={files.error}><div class="error" role="alert">{files.error?.message} <button onClick={files.refetch}>Retry</button></div></Match>
       <Match when={files.loading}><p role="status">Loading sources…</p></Match>

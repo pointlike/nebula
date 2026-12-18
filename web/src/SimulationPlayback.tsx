@@ -179,7 +179,7 @@ export function Playback(p: { result: Result; durationUs: number; faults: Draft[
         </div>
         <div class="x-axis">
           <span>{clock(start())}</span>
-          <span class="sim-seek">Drag to seek<Show when={matches().length}> · ← → to step through events</Show></span>
+          <span class="sim-seek">Drag to seek<Show when={matches().length}> · Use arrow keys to step through events</Show></span>
           <span>{clock(end())}</span>
         </div>
       </div>

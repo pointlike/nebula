@@ -40,6 +40,7 @@ function PathSteps(p: { id: string; path: Step[] }) {
         aria-label={`Step ${s.id}, ${s.name}, ${label(s.status)}, ${duration(s.durationUs)}`}>
         <Status value={s.status} /><strong>{s.name}</strong><span>{duration(s.durationUs)}</span>
       </a>
+      <ArrowRight />
     </li>}</For>
     <Show when={p.path.length > count()}><li>
       <button class="link" onClick={() => setCount(n => n + 12)}>Show more · {count()} of {p.path.length}</button>

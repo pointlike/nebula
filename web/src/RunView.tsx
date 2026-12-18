@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, createStore, mapArray, onCleanup, onSettled, reconcile, Show } from "solid-js"
 import {
-  Boxes, ChartNoAxesGantt, ChevronLeft, ChevronRight, ChevronUp, GitFork, Layers, Link2, List, Network, PanelRight, SquareTerminal,
+  Boxes, ChartGantt, ChevronLeft, ChevronRight, ChevronUp, GitFork, Layers, Link2, List, Network, PanelRight, SquareTerminal,
 } from "@lucide/solid"
 import { Detail, elapsed, label, Log, request, Run, runHref, runPhase, Status, Step, stepStatus } from "./model"
 import type { Destination } from "./Navigation"
@@ -354,12 +354,12 @@ function RunWorkspace(p: Props) {
     <Tabs.Root class="workspace" value={tab()} onValueChange={e => switchTab(e.value)}>
       <div class="run-toolbar">
         <Tabs.List aria-label="Run views">
-          <Tabs.Trigger value="Graph"><Network />Graph</Tabs.Trigger>
-          <Tabs.Trigger value="Timeline"><ChartNoAxesGantt />Timeline</Tabs.Trigger>
+          <Tabs.Trigger value="Graph"><GitFork />Graph</Tabs.Trigger>
+          <Tabs.Trigger value="Timeline"><ChartGantt />Timeline</Tabs.Trigger>
           <Tabs.Trigger value="Steps"><List />Steps</Tabs.Trigger>
           <Show when={showLineage()}>
             <Tabs.Trigger value="Lineage">
-              <Show when={lineage.relatedOnly()} fallback={<><GitFork /><span>Lineage</span></>}><Link2 /><span>Related runs</span></Show>
+              <Show when={lineage.relatedOnly()} fallback={<><Network /><span>Lineage</span></>}><Link2 /><span>Related runs</span></Show>
               <Show when={lineage.total()}>{total =>
                 <small title="Completed child runs" aria-label={`${lineage.page.completed ?? 0} of ${total()} child runs complete`}>
                   {lineage.page.completed ?? 0} / {total()}

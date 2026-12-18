@@ -1,14 +1,14 @@
 import type { JSX } from "@solidjs/web"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { Tabs } from "./Tabs"
-import { ArrowRight, ChevronRight, FlaskConical, Folder, History, Pause, Pencil, Play, RefreshCw, Search, Settings2, Trash2, TriangleAlert } from "@lucide/solid"
+import { ArrowRight, ChevronRight, Circle, FlaskConical, Folder, History, Pause, Pencil, Play, RefreshCw, Search, Settings2, Trash2, TriangleAlert } from "@lucide/solid"
 import { key, post } from "./catalog"
 import { createAction, dateTime, label } from "./model"
 import { editable, endpoint, link, liveList, type Source, type Trigger } from "./trigger"
 import "./triggers.css"
 
 export function Badge(p: { status: string }) {
-  return <span class="state badge" data-outcome={p.status}>{label(p.status)}</span>
+  return <span class="state badge" data-outcome={p.status}><Circle fill="currentColor" />{label(p.status)}</span>
 }
 
 export function State(p: { item: Trigger | Source; issue: string }) {

@@ -101,7 +101,7 @@ export function RunTiming(p: { detail: Detail; now: number }) {
   function total(us: number | undefined, ticking: boolean) {
     if (us == null) return
     const at = p.detail.timingAt
-    return duration(us + (ticking && at != null ? Math.max(0, p.now - at) : 0))
+    return duration(us + (ticking && at != null ? Math.max(0, p.now - at) : 0), ticking)
   }
   return <>
     <Show when={p.detail.startedAt}>

@@ -20,7 +20,7 @@
 
 /* Keep text and color together for both live state and delivery outcomes. */
 .triggers .badge { padding: 4px 9px; line-height: 1.4; white-space: nowrap; color: var(--secondary) }
-.triggers .badge::before { content: ""; width: 7px; height: 7px; background: currentColor; border-radius: 50% }
+.triggers .badge[data-outcome] svg { width: 8px; height: 8px }
 .triggers .badge:is([data-outcome="Active"], [data-outcome="matched"], [data-outcome="submitted"], [data-outcome="processed"]) {
   color: var(--green-ink); background: var(--green-bg);
 }

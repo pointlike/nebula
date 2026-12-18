@@ -1,13 +1,13 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import {
-  Bot, Box, ChartSpline, ChevronDown, ChevronRight, ChevronsUpDown, CircleUserRound, Command,
+  Bot, Box, ChartSpline, ChevronDown, ChevronRight, ChevronsUpDown, Circle, CircleUserRound, Command,
   Database, FlaskConical, HardDrive, History, KeyRound, LayoutDashboard, ListOrdered, LockKeyhole,
   LogOut, Menu, MonitorSmartphone, Moon, PanelLeft, Radio, ScrollText, Search, Server, Settings,
   ShieldCheck, ShieldHouse, ShieldUser, SquareDashed, Sun, UserRound, UsersRound, Workflow, X, Zap,
 } from "@lucide/solid"
 import { href, key, type Catalog } from "./catalog"
-import { CopyButton, createAction, dateTime, runHref, runPhase, Status, type Run } from "./model"
+import { CopyButton, createAction, dateTime, runHref, runPhase, RunStart, Status, type Run } from "./model"
 import { runLabel } from "./RunPhase"
 import type { Feed } from "./history"
 import { signOut, type Me } from "./session"
@@ -89,7 +89,6 @@ type Props = {
   pages: Destination[]; page?: Destination; current?: Run; children: JSX.Element
 }
 type Panel = "drawer" | "runs" | "commands"
-const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" })
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"
 
 function NavGroup(p: { name: string; compact?: boolean; active?: string; children: JSX.Element }) {
@@ -202,14 +201,15 @@ function Sidebar(p: Props & { compact: boolean; mobile: boolean; toggle: () => v
       }}</For>
       <Show when={!p.compact}>
         <NavGroup name="Recent runs">
-          <For each={p.feed.runs.slice(0, 6)} fallback={<p>{p.feed.ready ? "No runs yet" : "Loading runs…"}</p>}>{run =>
-            <a href={runHref(run.id)} aria-current={p.current?.id === run.id ? "page" : undefined}
-              title={[run.name, run.id, runLabel(run), run.startedAt && dateTime(run.startedAt)].filter(Boolean).join(" · ")}
-              aria-label={`${run.name} #${run.id}, ${runLabel(run)}`} onClick={p.close}>
-              <Status value={runPhase(run)} /><span>#{run.id}</span>
-              <time>{run.startedAt ? clock.format(run.startedAt / 1000) : ""}</time>
+          <For each={p.feed.runs.slice(0, 7)} fallback={<p>{p.feed.ready ? "No runs yet" : "Loading runs…"}</p>}>{run => {
+            const name = () => run.project && run.pipeline ? key(run) : run.name
+            return <a href={runHref(run.id)} aria-current={p.current?.id === run.id ? "page" : undefined}
+              title={[name(), run.id, runLabel(run), run.startedAt && dateTime(run.startedAt)].filter(Boolean).join(" · ")}
+              aria-label={`${name()} #${run.id}, ${runLabel(run)}`} onClick={p.close}>
+              <Status value={runPhase(run)} /><span>{run.pipeline || run.name || `#${run.id}`}</span>
+              <RunStart at={run.startedAt} now={p.now} />
             </a>
-          }</For>
+          }}</For>
           <button aria-haspopup="dialog" onClick={p.find}>All runs <ChevronRight /></button>
         </NavGroup>
       </Show>
@@ -330,6 +330,7 @@ export function Navigation(p: Props) {
         </Show>
         <Breadcrumbs {...p} find={find} />
         <span class="shell-connection" data-offline={!p.feed.connected ? "" : undefined} role="status" title={p.feed.connected ? "Live" : "Connecting…"}>
+          <Circle fill="currentColor" />
           <span>{p.feed.connected ? "Live" : "Connecting…"}</span>
         </span>
         <button class="shell-find" title={`Command palette (${shortcut})`}

@@ -29,7 +29,7 @@ export function RolloutProgress(p: { api: FleetAPI }) {
     return <section class="fleet-rollout fleet-pad" aria-label="Upgrade rollout" tabindex="-1">
       <div role="status">
         <div class="fleet-bar">
-          <strong>Upgrade {r().plan.current.version} → {r().plan.target?.version}</strong>
+          <strong>Upgrade from {r().plan.current.version} to {r().plan.target?.version}</strong>
           <small class="fleet-state">{r().phase}</small>
           <span>Batch {r().index + 1} of {r().plan.batches.length}</span>
         </div>

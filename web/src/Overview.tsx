@@ -5,8 +5,9 @@ import {
 } from "@lucide/solid"
 import { canRun, href, key, title, type Catalog, type Pipeline } from "./catalog"
 import { createPager, Pager, type Cursor } from "./history"
-import { dateTime, deadline, duration, elapsed, label, request, type Run, runHref, runPhase, Status, time } from "./model"
+import { age, dateTime, deadline, duration, elapsed, label, request, type Run, runHref, runPhase, RunStart, Status, time } from "./model"
 import { runNote } from "./RunPhase"
+import { ProjectIcon } from "./ProjectIcon"
 import { createQuery } from "./query"
 import "./overview.css"
 
@@ -27,13 +28,6 @@ const statuses = ["active", ...phases, "passed", "failed", "canceled", "interrup
 const periods = [[6, "Last 6 hours"], [24, "Last 24 hours"], [168, "Last 7 days"]] as const
 const sources = { manual: UserRound, schedule: Clock3, pipeline: Workflow, submission: Terminal, trigger: Zap, child: GitFork }
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
-
-function age(us: number) {
-  const seconds = Math.max(0, Math.floor(us / 1e6))
-  if (seconds < 60) return `${seconds}s`
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
-  return seconds < 86400 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`
-}
 
 // The shell's SSE feed invalidates this view on meaningful transitions, not
 // log and heartbeat writes. Coalesce bursts and periodically catch changes
@@ -107,7 +101,7 @@ function Pulse(p: { data: Snapshot; project: string; phase: string; filter: (v: 
   function description(phase: typeof phases[number]) {
     const d = p.data
     if (phase === "running") return d.executing ? `${count(d.executing, "step")} executing` : "No active steps"
-    if (phase === "queued") return d.oldest ? `Oldest ${duration(Math.max(0, p.now - d.oldest))}` : "Queue clear"
+    if (phase === "queued") return d.oldest ? `Oldest ${duration(p.now - d.oldest, true)}` : "Queue clear"
     return d.signals ? `${d.signals} awaiting signal` : d.waiting ? "Suspended runs" : "No pending waits"
   }
   return <section class="sheet home-pulse" aria-label="Current activity" data-fleet={p.data.fleet ? "" : undefined}>
@@ -116,7 +110,8 @@ function Pulse(p: { data: Snapshot; project: string; phase: string; filter: (v: 
       return <button aria-pressed={p.phase === phase ? "true" : "false"} onClick={() => p.filter(p.phase === phase ? "" : phase)}
         title={`Filter recent runs by ${phase} status`}>
         <span class={`home-tile ${phase}`}><Icon /></span>
-        <span><span class="home-metric"><b>{p.data[phase]}</b>{label(phase)}</span><small>{description(phase)}</small></span>
+        <span class="home-metric"><b>{p.data[phase]}</b>{label(phase)}</span>
+        <small>{description(phase)}</small>
       </button>
     }}</For>
     <Show when={p.data.fleet}>{fleet => {
@@ -281,8 +276,6 @@ function LocalAccess() {
 }
 
 function RecentRow(p: { run: Run; info?: RunLabel; now: number }) {
-  // Stable visual distinction for arbitrary project names, without a project registry.
-  const color = () => [...(p.run.project || "")].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 5, 0)
   const source = () => p.info?.source && sources[p.info.source]
   const activity = () => {
     if (p.run.canceling) return "Cancel requested"
@@ -295,12 +288,11 @@ function RecentRow(p: { run: Run; info?: RunLabel; now: number }) {
     return runNote(p.run) || "—"
   }
   return <a class="home-run" href={runHref(p.run.id)} title={`${p.run.id} · ${activity()}`}>
-    <span class="home-identity"><span class="home-project" data-color={color()}><Workflow /></span><PipelineName run={p.run} /></span>
+    <span class="home-identity"><ProjectIcon project={p.run.project} /><PipelineName run={p.run} /></span>
     <Status value={runPhase(p.run)} badge />
     <span class="home-note">{activity()}</span>
     <span class="home-source"><Show when={source()} keyed fallback="—">{Icon => <><Icon />{label(p.info!.source!)}</>}</Show></span>
-    <time datetime={p.run.startedAt ? new Date(p.run.startedAt / 1000).toISOString() : undefined}
-      title={p.run.startedAt ? dateTime(p.run.startedAt) : undefined}>{p.run.startedAt ? `${age(p.now - p.run.startedAt)} ago` : "—"}</time>
+    <RunStart at={p.run.startedAt} now={p.now} />
     <span class="home-elapsed">{elapsed(p.run, p.now)}</span>
     <ChevronRight />
   </a>

@@ -1,12 +1,13 @@
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
 import {
-  ChartSpline, ChevronDown, CornerLeftUp, GitCommitHorizontal, History, Radio, ScanSearch, SquareTerminal, Workflow, Zap,
+  ChartSpline, ChevronDown, CornerLeftUp, GitCommitHorizontal, History, Radio, ScanSearch, SquareTerminal, Zap,
 } from "@lucide/solid"
 import { href, short, type Pipeline } from "./catalog"
 import { analysisHref } from "./insightRoutes"
 import { dateTime, label, recoveryCount, runHref, runPhase, Status, type Detail, type Run, type Step } from "./model"
 import type { Destination } from "./Navigation"
 import { RunActions } from "./RunActions"
+import { ProjectIcon } from "./ProjectIcon"
 import { activityTarget, RunActivity, RunTiming } from "./RunPhase"
 
 type Props = {
@@ -66,7 +67,7 @@ export function RunHeader(p: Props) {
   return <section class="summary">
     <div class="run-headline">
       <div class="title">
-        <span class="run-project"><Workflow /></span>
+        <ProjectIcon project={p.run.project} />
         <h1 title={p.run.project ? `${p.run.project} / ${p.run.pipeline}` : p.run.name || p.run.id}>
           <Show when={p.run.project}><span>{p.run.project}</span><i>/</i></Show>
           <strong>{p.run.pipeline || p.run.name || p.run.id}</strong>

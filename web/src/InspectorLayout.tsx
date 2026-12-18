@@ -43,7 +43,7 @@ export function createInspectorLayout() {
   let drag: { x: number; width: number } | undefined
   const splitter = <div class="inspector-grip" role="separator" aria-label="Inspector width"
     aria-orientation="vertical" tabindex={0} aria-valuemin={min} aria-valuemax={max()} aria-valuenow={width()}
-    title="Drag or use ← and → to resize. Double-click or press Enter to reset."
+    title="Drag or use the left and right arrow keys to resize. Double-click or press Enter to reset."
     onKeyDown={e => {
       const step = e.shiftKey ? 48 : 16
       if (e.key === "ArrowLeft") save(width() + step)

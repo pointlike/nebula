@@ -4,7 +4,7 @@ import { Tabs } from "./Tabs"
 import { post } from "./catalog"
 import {
   CopyButton, createAction, dateTime, deadline, Detail, duration, elapsed, label, Resources, runHref, scheduleKind, Selection, size, Status,
-  Step, stepStatus, stepType, time, UsageDetails, UsageDisclosure, Values,
+  queuedSince, Step, stepStatus, stepType, time, UsageDetails, UsageDisclosure, Values,
 } from "./model"
 import { artifacts, Artifacts, RunArtifacts } from "./Artifacts"
 import { LogViewer, type Logs } from "../logs/LogViewer"
@@ -163,10 +163,8 @@ function Facts(p: Selection & { node: Step }) {
   const wait = () => p.node.kind === "child" || p.node.kind === "signal"
   const queueTime = () => {
     if (p.node.startedAt) return duration(p.node.queueUs ?? 0)
-    if (p.run.status === "running" && p.node.queuedAt && (p.node.status === "ready" || p.node.status === "dispatched")) {
-      return duration(p.now - p.node.queuedAt)
-    }
-    return "—"
+    const queued = queuedSince(p.node, p.run)
+    return queued ? duration(p.now - queued, true) : "—"
   }
   const dependencies = createMemo(() => [...new Set([...(p.node.data || []), ...(p.node.control || [])])])
   return <dl class="step-facts">

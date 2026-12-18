@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, createStore, For, onCleanup, onSettled, Show } from "solid-js"
 import {
-  ArrowDown, ArrowUpRight, Check, ChevronDown, ChevronUp, CircleAlert, Clock3, Copy, Download,
+  ArrowDown, ArrowUpRight, Check, ChevronDown, ChevronUp, Circle, CircleAlert, Clock3, Copy, Download,
   Link2, Maximize, Minimize, Search, WrapText, X,
 } from "@lucide/solid"
 import { anchorRow, foldWidth, highlights, includes, indexOutput, key, lineHeight, offsets, rowAt, type LogLine, type LogRange } from "./window"
@@ -387,7 +387,9 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
       <span>{lines().length.toLocaleString("en-US")} {lines().length === 1 ? "line" : "lines"}</span>
       <Show when={live()}>
         <button class="log-live" data-paused={paused() != null} onClick={() => paused() == null ? remember(false) : end()}
-          title={paused() == null ? "Pause following" : "Follow latest output"}>{paused() == null ? "Live" : "Paused"}</button>
+          title={paused() == null ? "Pause following" : "Follow latest output"}>
+          <Circle fill="currentColor" />{paused() == null ? "Live" : "Paused"}
+        </button>
       </Show>
       <Show when={cause() >= 0}>
         <button class="log-error" title="Jump to first error" onClick={() => reveal(cause())}><CircleAlert /><span>First error</span></button>

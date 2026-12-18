@@ -1,100 +1,24 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js"
-import { ChevronDown, ChevronRight, Focus, Layers, LocateFixed, Maximize, Minus, Plus, Zap } from "@lucide/solid"
-import { deadline, elapsed, label, scheduleKind, stepNote, stepStatus, stepTitle, time, Selection, Status, Step } from "./model"
+import { ChevronDown, ChevronRight, Focus, Layers, LocateFixed, Maximize, Minus, Plus, Workflow, Zap } from "@lucide/solid"
+import { deadline, duration, elapsed, label, queuedSince, scheduleKind, stepNote, stepStatus, stepTitle, time, Selection, Status, Step } from "./model"
+import { layout } from "./graphLayout"
 
-// IDs are topological. Live status, clock, selection, zoom and pan don't
-// invalidate the layout.
-function layout(nodes: Step[], vertical: boolean, toggled: Set<number>) {
-  const width = vertical ? 158 : 206, height = vertical ? 56 : 66
-  const row = vertical ? width + 12 : height + 14
-  type Card = { x: number; y: number; node: Step; members?: Step[] }
-  const positions = new Map<number, Card>()
-  const columns: Step[][] = [], depths = new Map<number, number>()
-  const edges: { from: number; to: number; control: boolean }[] = []
-  for (const node of nodes) {
-    let x = 0
-    for (const control of [false, true]) {
-      for (const id of (control ? node.control : node.data) || []) {
-        const from = depths.get(id)
-        if (from == null) continue
-        x = Math.max(x, from + 1)
-        edges.push({ from: id, to: node.id, control })
-      }
-    }
-    depths.set(node.id, x)
-    ;(columns[x] ??= []).push(node)
-  }
-  // Only fold parallel siblings. Keep all member IDs in the position index
-  // so selecting a hidden step still centers its group and shows its edges.
-  const band = vertical && columns.some(stage => stage.length >= 3)
-  const column = vertical ? height + (band ? 48 : 24) : width + 60
-  const cards: Card[] = []
-  const groups: { id: number; count: number; x: number; y: number; width: number; height: number }[] = []
-  const sizes = columns.map((stage, depth) => {
-    let y = 0
-    const add = (node: Step, members?: Step[]) => {
-      const card = { node, members, x: depth * column, y }
-      y += row
-      cards.push(card)
-      for (const item of members ?? [node]) positions.set(item.id, card)
-    }
-    for (let i = 0; i < stage.length;) {
-      const node = stage[i]
-      let end = i + 1
-      while (node.kind === "step" && end < stage.length && stage[end].kind === "step" &&
-        stage[end].parent === node.parent && end - i < 8) end++
-      const members = stage.slice(i, end)
-      if (members.length >= 3 && (stage.length > 5) !== toggled.has(node.id)) add(node, members)
-      else {
-        if (members.length >= 3) {
-          // In a column the heading occupies its own row. In a horizontal
-          // band it fits into the space between dependency levels.
-          groups.push({ id: node.id, count: members.length, x: depth * column, y,
-            width: vertical ? members.length * row - 12 : width,
-            height: vertical ? height + 34 : members.length * row - 14 + 34 })
-          if (!vertical) y += 34
-        }
-        for (const member of members) add(member)
-      }
-      i = end
-    }
-    return y
+function groupSummary(steps: Step[], run: Selection["run"]) {
+  const states = steps.map(s => {
+    const state = stepStatus(s, run)
+    return state === "ready" || state === "dispatched" ? "queued" : state
   })
-  const extent = Math.max(row, ...sizes)
-  for (const pos of [...cards, ...groups]) {
-    pos.y += (extent - sizes[pos.x / column]) / 2
+  const status = ["failed", "unknown", "running", "queued", "waiting"].find(s => states.includes(s))
+    ?? states.find(s => s !== "passed") ?? "passed"
+  const count = states.filter(s => s === status).length
+  const total = count === steps.length ? String(count) : `${count} of ${steps.length}`
+  const caption = `${total} ${label(status).toLowerCase()}`
+  let timing: string | undefined
+  if (count === steps.length && steps.every(s => s.startedAt && s.endedAt)) {
+    const span = Math.max(...steps.map(s => s.endedAt!)) - Math.min(...steps.map(s => s.startedAt!))
+    timing = duration(span)
   }
-
-  // Batch the background into two paths. A selection redraws just its
-  // adjacent edges, even on a dense fan-in/fan-out page.
-  const paths = { data: "", control: "" }
-  const adjacent = new Map<number, typeof paths>()
-  for (const { from, to, control } of edges) {
-    const a = positions.get(from)!, b = positions.get(to)!
-    const x = a.x + (vertical ? height : width), y = a.y + (vertical ? width : height) / 2
-    const end = b.y + (vertical ? width : height) / 2
-    const mid = (x + b.x) / 2, margin = (column - (vertical ? height : width)) / 3
-    // Route skip-level edges outside the intermediate cards.
-    const d = b.x - a.x <= column
-      ? `M${x} ${y} C${mid} ${y},${mid} ${end},${b.x} ${end}`
-      : `M${x} ${y} Q${x + margin} ${y} ${x + margin} -16 L${b.x - margin} -16 Q${b.x - margin} ${end} ${b.x} ${end}`
-    const kind = control ? "control" : "data"
-    paths[kind] += d
-    for (const id of [from, to]) {
-      const connected = adjacent.get(id) ?? { data: "", control: "" }
-      connected[kind] += d
-      adjacent.set(id, connected)
-    }
-  }
-  if (vertical) {
-    for (const pos of [...cards, ...groups]) [pos.x, pos.y] = [pos.y, pos.x]
-    for (const group of groups) group.y -= 34
-  }
-  const depth = Math.max(0, columns.length - 1) * column, breadth = extent - row
-  return {
-    cards, groups, positions, paths, adjacent, width: (vertical ? breadth : depth) + width, height: (vertical ? depth : breadth) + height,
-    cardWidth: width, cardHeight: height,
-  }
+  return { status, caption, timing, target: steps[states.indexOf(status)] }
 }
 
 type Viewport = { x: number; y: number; zoom?: number }
@@ -103,23 +27,37 @@ export function Graph(p: Selection & { focus: number; loading: boolean; follow: 
   let canvas!: HTMLDivElement
   const [bounds, setBounds] = createSignal({ w: 0, h: 0 })
   const vertical = createMemo(() => bounds().w < 545)
+  const compact = createMemo(() => bounds().w < 805 || bounds().h < 410)
   const [toggled, toggle] = createSignal(new Set<number>())
+  const [hovered, highlight] = createSignal<number>()
   function fold(id: number) {
+    highlight()
     const next = new Set(toggled())
     if (!next.delete(id)) next.add(id)
     toggle(next)
+    // Keep the control and its members in view without pinning a different step.
+    onSettled(() => { setView(reveal(view(), id)) })
   }
-  const dag = createMemo(() => layout(p.nodes, vertical(), toggled()))
-  const connected = createMemo(() => dag().adjacent.get(p.selected || 0))
-  const fitScale = () => Math.min(1, Math.max(1, bounds().w - (vertical() ? 32 : 68)) / dag().width,
-    Math.max(1, bounds().h - (dag().groups.length ? 114 : 78)) / dag().height)
-  const autoScale = () => Math.max(vertical() ? .84 : .9, fitScale())
-  const center = (id: number, z: number) => {
+  const dag = createMemo(() => layout(p.nodes, vertical(), compact(), toggled()))
+  const connected = createMemo(() => {
+    const graph = dag(), id = hovered()
+    return graph.adjacent.get(id && graph.positions.has(id) ? id : p.selected ?? 0)
+  })
+  const fitScale = () => Math.min(1, Math.max(1, bounds().w - 38) / dag().width,
+    Math.max(1, bounds().h - 88) / dag().height)
+  const autoScale = () => {
+    const expanded = !vertical() && dag().groups.some(g => toggled().has(g.id))
+    return Math.max(expanded ? .95 : .82, fitScale())
+  }
+  const center = (id: number, z: number, includeGroup = false) => {
     const graph = dag(), card = graph.positions.get(id)
     if (!card) return
+    const frame = includeGroup && card.frame
+    const box = frame && frame.height * z <= bounds().h - 84 && frame.width * z <= bounds().w - 20 ? frame : card
     return {
-      x: (graph.width / 2 - card.x - graph.cardWidth / 2) * z,
-      y: (graph.height / 2 - card.y - graph.cardHeight / 2) * z,
+      x: (graph.width / 2 - box.x - box.width / 2) * z,
+      y: (graph.height / 2 - box.y - box.height / 2) * z,
+      width: box.width * z, height: box.height * z,
     }
   }
 
@@ -129,11 +67,11 @@ export function Graph(p: Selection & { focus: number; loading: boolean; follow: 
     const { w, h } = bounds(), graph = dag()
     if (!id || !w || !h) return position
     const zoom = position.zoom && position.zoom < .6 ? undefined : position.zoom
-    const z = zoom ?? autoScale(), target = center(id, z)
+    const z = zoom ?? autoScale(), target = center(id, z, !force)
     if (!target) return position
-    const dx = (w - graph.cardWidth * z) / 2, dy = (h - graph.cardHeight * z) / 2
+    const dx = (w - target.width) / 2, dy = (h - target.height) / 2
     const clippedX = Math.abs(position.x - target.x) > dx - 10
-    const clippedY = position.y - target.y < 24 - dy || position.y - target.y > dy - 34
+    const clippedY = position.y - target.y < 24 - dy || position.y - target.y > dy - 48
     const pan = (offset: number, center: number, clipped: boolean, limit: number) => {
       if (limit <= 0) return 0
       if (force) return center
@@ -150,17 +88,15 @@ export function Graph(p: Selection & { focus: number; loading: boolean; follow: 
     return reveal(previous ?? { x: 0, y: 0 }, p.selected)
   })
   const scale = createMemo(() => view().zoom ?? autoScale())
-  function caption(node: Step) {
+  function note(node: Step) {
     const at = deadline(node.deadline)
     if (at && node.status === "waiting" && (node.kind === "step" || node.kind === "timer")) {
       return `${node.kind === "timer" ? "Due" : scheduleKind(node.history?.at(-1) ?? node)} ${time(at)}`
     }
-    const note = stepNote(node, p.run)
-    if (note) return note
+    const detail = stepNote(node, p.run)
+    if (detail) return detail
     if (node.kind === "join" || node.kind === "pipeline") return label(node.kind)
     if (node.cache?.status === "hit") return "Cached"
-    const duration = node.startedAt && elapsed(node, node.endedAt || p.now)
-    return label(stepStatus(node, p.run)) + (duration && duration !== "—" ? ` · ${duration}` : "")
   }
   function fit() {
     setView({ x: 0, y: 0, zoom: fitScale() })
@@ -205,7 +141,7 @@ export function Graph(p: Selection & { focus: number; loading: boolean; follow: 
           <g transform={vertical() ? "matrix(0 1 1 0 0 0)" : undefined}>
             <path d={dag().paths.data} />
             <path class="control" d={dag().paths.control} />
-            <g class="connected" data-state={dag().positions.get(p.selected || 0)?.node.status}>
+            <g class="connected">
               <path d={connected()?.data} />
               <path class="control" d={connected()?.control} />
             </g>
@@ -214,41 +150,61 @@ export function Graph(p: Selection & { focus: number; loading: boolean; follow: 
         <For each={dag().groups}>{group =>
           <div class="parallel-group"
             style={{ left: `${group.x}px`, top: `${group.y}px`, width: `${group.width}px`, height: `${group.height}px` }}>
-            <button aria-expanded="true" onClick={() => fold(group.id)}
+            <button aria-expanded="true" title={`Collapse ${group.label}`} onClick={() => fold(group.id)}
               onFocus={e => { if (e.currentTarget.matches(":focus-visible")) setView(reveal(view(), group.id, true)) }}>
-              <ChevronDown />{group.count} parallel steps
+              <Workflow /><strong>{group.label}</strong><ChevronDown />
             </button>
           </div>
         }</For>
         <For each={dag().cards} keyed={card => card.node.id}>{card => {
-          const node = () => card().node
-          const status = () => stepStatus(node(), p.run)
-          const position = () => ({ left: `${card().x}px`, top: `${card().y}px`, width: `${dag().cardWidth}px`, height: `${dag().cardHeight}px` })
-          return <Show when={card().members} fallback={<button class="node" data-state={status()}
-            aria-pressed={p.selected === node().id ? "true" : "false"} title={stepTitle(node(), p.run)}
-            aria-label={`#${node().id} ${stepTitle(node(), p.run)}`}
-            style={position()}
-            onFocus={e => { if (e.currentTarget.matches(":focus-visible")) setView(reveal(view(), node().id)) }}
-            onClick={() => p.select(node().id)}>
-            <span class="node-title"><Status value={status()} /><strong>{node().name}</strong></span>
-            <span class="node-meta">
-              <Show when={node().cache?.status === "hit"}><Zap /></Show>
-              <span>{caption(node())}</span>
-            </span>
-          </button>}>{members => {
-            const failed = () => members().filter(n => n.status === "failed").length
-            return <button class="node parallel" aria-expanded="false" style={position()}
-              data-state={failed() ? "failed" : undefined}
-              title={members().map(n => `#${n.id} ${n.name}`).join("\n")}
-              aria-pressed={members().some(n => n.id === p.selected) ? "true" : "false"}
-              onFocus={e => { if (e.currentTarget.matches(":focus-visible")) setView(reveal(view(), node().id)) }}
-              onClick={() => fold(node().id)}>
-              <span class="node-title"><Layers /><strong>{members().length} parallel steps</strong><ChevronRight /></span>
-              <span class="node-meta"><span>
-                #{node().id}–{members().at(-1)!.id} · {failed() ? `${failed()} failed` : `${members().filter(n => n.status === "passed").length} passed`}
-              </span></span>
+          const members = () => card().members
+          const group = createMemo(() => {
+            const steps = members()
+            return steps && groupSummary(steps, p.run)
+          })
+          const node = () => members()?.find(n => n.id === p.selected) ?? group()?.target ?? card().node
+          const status = () => group()?.status ?? stepStatus(node(), p.run)
+          const name = () => card().label ?? node().name
+          const caption = createMemo(() => group()?.caption ?? note(node()))
+          const timing = createMemo(() => {
+            if (caption()) return group()?.timing
+            const step = node()
+            const queued = queuedSince(step, p.run)
+            if (queued) return duration(p.now - queued, true)
+            if (!step.startedAt) return
+            const value = elapsed(step, step.endedAt || p.now)
+            if (value !== "—") return value
+          })
+          const title = () => members()?.map(n => `#${n.id} ${stepTitle(n, p.run)}`).join("\n") ?? stepTitle(node(), p.run)
+          const description = () => {
+            const batch = group()
+            const step = `#${node().id} ${stepTitle(node(), p.run)}`
+            return batch ? `${name()}, ${batch.caption}${batch.timing ? ` · ${batch.timing}` : ""}. Inspect ${step}` : step
+          }
+          const focus = (e: FocusEvent & { currentTarget: HTMLButtonElement }) => {
+            if (e.currentTarget.matches(":focus-visible")) {
+              highlight()
+              setView(reveal(view(), node().id))
+            }
+          }
+          return <div class="node-box" data-state={status()} data-selected={p.selected === node().id}
+            onPointerEnter={e => { if (e.pointerType === "mouse") highlight(node().id) }} onPointerLeave={() => highlight()}
+            style={{ left: `${card().x}px`, top: `${card().y}px`, width: `${card().width}px`, height: `${card().height}px` }}>
+            <button class="node" aria-pressed={p.selected === node().id ? "true" : "false"} title={title()}
+              aria-label={description()}
+              onFocus={focus} onClick={() => p.select(node().id)}>
+              <span class="node-title"><Status value={status()} /><strong>{name()}</strong></span>
+              <span class="node-meta">
+                <Show when={!group() && node().cache?.status === "hit"}><Zap /></Show>
+                <span>{caption() ?? label(status())}</span>
+                <Show when={timing()}>{value => <><span>·</span><span>{value()}</span></>}</Show>
+              </span>
             </button>
-          }}</Show>
+            <Show when={members()}>
+              <button class="parallel" aria-expanded="false" title={`Expand ${name()}`} onFocus={focus}
+                onClick={() => fold(card().node.id)}><Layers /><ChevronRight /></button>
+            </Show>
+          </div>
         }}</For>
       </div>
       <div class="zoom">
@@ -256,12 +212,12 @@ export function Graph(p: Selection & { focus: number; loading: boolean; follow: 
         <button title="Actual size" onClick={() => magnify(1 / scale())}>{Math.round(scale() * 100)}%</button>
         <button title="Zoom in" disabled={scale() >= 2} onClick={() => magnify(1.25)}><Plus /></button>
         <button title="Fit graph" onClick={fit}><Maximize /></button>
-        <button title="Center selected step" disabled={!p.selected} onClick={() => setView(reveal(view(), p.selected, true))}><LocateFixed /></button>
+        <button title="Center selected step" disabled={!p.selected} onClick={() => setView(reveal(view(), p.selected, true))}><Focus /></button>
       </div>
       <Show when={p.run.status === "running" || p.run.status === "waiting"} fallback={
         <div class="legend"><i />Data<i class="dashed" />Control</div>
       }>
-        <button class="graph-follow" aria-pressed={p.follow ? "true" : "false"} onClick={p.toggleFollow}><Focus />Follow</button>
+        <button class="graph-follow" aria-pressed={p.follow ? "true" : "false"} onClick={p.toggleFollow}><LocateFixed />{p.follow ? "Following" : "Follow"}</button>
       </Show>
     </Show>
   </div>

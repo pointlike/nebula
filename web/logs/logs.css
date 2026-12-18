@@ -103,7 +103,7 @@
 .log-foot > button svg { width: 14px; height: 14px }
 .log-error { color: var(--red) }
 .log-live { color: var(--green) }
-.log-live::before { content: ""; width: 6px; height: 6px; background: currentColor; border-radius: 50% }
+.log-foot .log-live svg { width: 7px; height: 7px }
 .log-live[data-paused] { color: var(--muted) }
 .log-export { margin-left: auto }
 .log-export span { display: none }
@@ -148,7 +148,7 @@
   .log-search kbd { display: none }
 }
 @container logs (max-width: 360px) {
-  .log-foot .log-error span, .log-foot .log-live::before { display: none }
+  .log-foot .log-error span, .log-foot .log-live svg { display: none }
   .log-foot .log-error { width: 24px }
   .log-tools, .log-foot { padding-left: 9px; gap: 5px }
   .log-viewer .picker { padding-inline: 5px; gap: 2px }

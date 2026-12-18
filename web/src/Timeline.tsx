@@ -1,6 +1,7 @@
 import { createEffect, createMemo, For, Show } from "solid-js"
-import { ArrowRight, Search } from "@lucide/solid"
+import { ArrowRight, Clock3, Search } from "@lucide/solid"
 import { duration, elapsed, label, Selection, Status, Step, stepNote, stepStatus, stepTitle } from "./model"
+import { timelineState } from "./timing"
 
 type Rows = Selection & { focus: number }
 
@@ -18,11 +19,20 @@ function timing(node: Step, p: Rows) {
   return elapsed(node, node.endedAt || p.run.endedAt || p.now, wait ? p.run.endedAt : undefined)
 }
 
-function Name(p: { node: Step; run: Rows["run"] }) {
+function Name(p: { node: Step; run: Rows["run"]; timeline?: boolean }) {
+  const kindOnly = () => !p.timeline && (p.node.kind === "signal" || p.node.kind === "child")
+  const note = () => {
+    // Keep the kind on narrow screens where Steps hides its Kind column.
+    if (kindOnly()) return label(p.node.kind)
+    const text = stepNote(p.node, p.run)
+    if (p.timeline || (text && text !== label(stepStatus(p.node, p.run)))) return text
+  }
   return <span class="row-name">
-    <Status value={stepStatus(p.node, p.run)} /><strong>{p.node.name}
-      <Show when={stepNote(p.node, p.run)}>{note => <span>{note()}</span>}</Show>
-    </strong>
+    <Show when={p.timeline}><Status value={stepStatus(p.node, p.run)} /></Show>
+    <span>
+      <strong>{p.node.name}</strong>
+      <Show when={note()}>{text => <span class="row-note" data-compact={kindOnly()}>{text()}</span>}</Show>
+    </span>
   </span>
 }
 
@@ -34,25 +44,28 @@ export function Timeline(p: Rows) {
   const length = createMemo(() => Math.max(1, (p.run.endedAt || p.now) - start()))
   // Only the denominator and open intervals change as the clock advances.
   const interval = (from: number, to: number) => ({
-    left: `calc(${from - start()} * 100% / var(--span))`,
+    left: `min(100% - 2px, ${from - start()} * 100% / var(--span))`,
     width: `calc(${Math.max(0, to - from)} * 100% / var(--span))`,
   })
   return <div class="scroll timeline" ref={view}>
     <Show when={start() && p.nodes.length} fallback={<div class="blank">No step timings were recorded.</div>}>
       <div class="time-grid" style={{ "--span": length() }}>
         <div class="axis"><span>Step</span>
-          <div><For each={[0, .25, .5, .75, 1]}>{part => <span>{duration(Math.round(part * length()))}</span>}</For></div>
-          <span class="row-agent">Agent</span><span>Duration</span>
+          <div class="ticks"><For each={[0, .25, .5, .75, 1]}>{part => <span>{duration(Math.round(part * length()))}</span>}</For></div>
+          <span class="row-agent">Agent</span><span role="img" aria-label="Duration" title="Duration"><Clock3 /></span>
         </div>
         <For each={p.nodes}>{node => {
-          const wait = () => node.kind === "signal" || node.kind === "child"
           const end = () => node.endedAt || p.run.endedAt || (live() ? p.now : undefined)
-          const queueEnd = () => node.startedAt || (live() && (node.status === "dispatched" || node.status === "ready") ? p.now : undefined)
+          const queueEnd = () => {
+            if (!node.queuedAt) return
+            if (node.startedAt) return node.startedAt > node.queuedAt ? node.startedAt : undefined
+            if (live() && (node.status === "dispatched" || node.status === "ready")) return p.now
+          }
           return <button class="execution-row" data-state={stepStatus(node, p.run)} aria-pressed={p.selected === node.id ? "true" : "false"}
             onClick={() => p.select(node.id)} title={stepTitle(node, p.run)}>
-            <Name node={node} run={p.run} />
+            <Name node={node} run={p.run} timeline />
             <span class="track">
-              <For each={!wait() && node.history?.filter(a => a.startedAt && a.endedAt && a.number < (node.attempts || 0))}>{attempt => <>
+              <For each={node.history?.filter(a => a.startedAt && a.endedAt && a.number < (node.attempts || 0))}>{attempt => <>
                 <Show when={attempt.queuedAt && attempt.queuedAt < attempt.startedAt!}>
                   <i class="queue" title={`Attempt ${attempt.number} · Queued ${duration(attempt.startedAt! - attempt.queuedAt!)}`}
                     style={interval(attempt.queuedAt!, attempt.startedAt!)} />
@@ -60,19 +73,24 @@ export function Timeline(p: Rows) {
                 <i class={`bar ${attempt.status}`} title={`Attempt ${attempt.number} · ${elapsed(attempt, attempt.endedAt!)}`}
                   style={interval(attempt.startedAt!, attempt.endedAt!)} />
               </>}</For>
-              <Show when={!wait() && node.queuedAt && queueEnd()}>{until =>
+              <Show when={queueEnd()}>{until =>
                 <i class="queue" title={`Queued ${duration(node.queueUs ?? (until() - node.queuedAt!))}`} style={interval(node.queuedAt!, until())} />
               }</Show>
               <Show when={node.startedAt && end()}>{until =>
-                <i class={`bar ${wait() ? node.kind : node.status}`} title={`${node.name} · ${timing(node, p)}`} style={interval(node.startedAt!, until())} />
+                <i class={`bar ${timelineState(node)}`} title={`${node.name} · ${timing(node, p)}`} style={interval(node.startedAt!, until())} />
               }</Show>
             </span>
-            <span class="row-agent">{node.agent || "—"}</span><span>{timing(node, p)}</span>
+            <span class="row-agent" title={node.agent}>{node.agent}</span><span>{timing(node, p)}</span>
           </button>
         }}</For>
-        <div class="time-key"><i class="queue" />Queued<i class="bar" />Execution<i class="bar failed" />Failed
-          <Show when={p.nodes.some(node => node.kind === "signal")}><i class="bar signal" />Signal wait</Show>
-          <Show when={p.nodes.some(node => node.kind === "child")}><i class="bar child" />Child run wait</Show>
+        <div class="time-key">
+          <span><i class="queue" />Queued</span>
+          <span><i class="bar passed" />Execution</span>
+          <Show when={p.nodes.some(node => node.status === "running")}><span><i class="bar running" />Running</span></Show>
+          <span><i class="bar failed" />Failed</span>
+          <Show when={p.nodes.some(node => node.kind === "signal")}><span><i class="bar signal" />Signal wait</span></Show>
+          <Show when={p.nodes.some(node => node.kind === "child")}><span><i class="bar child" />Child run wait</span></Show>
+          <Show when={p.nodes.some(node => node.kind === "timer")}><span><i class="bar timer" />Sleep</span></Show>
         </div>
       </div>
     </Show>
@@ -111,7 +129,7 @@ export function Steps(p: Rows & { search: string; setSearch: (q: string) => void
             onClick={() => p.select(node.id)} title={stepTitle(node, p.run)}>
             <span>{node.id}</span>
             <Name node={node} run={p.run} />
-            <span>{node.cache?.status === "hit" ? "Cached" : label(stepStatus(node, p.run))}</span>
+            <Status value={node.cache?.status === "hit" ? "cached" : stepStatus(node, p.run)} badge />
             <span class="row-kind">{label(node.kind)}</span>
             <span class="row-agent">{node.agent || "—"}</span>
             <span class="row-attempts">{node.attempts || "—"}</span>

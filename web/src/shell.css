@@ -9,15 +9,15 @@
 .shell-sidebar > * { flex: none }
 .shell-brand, .shell-profile, .shell-header, .shell-crumbs, .shell-crumbs a, .shell-connection,
 .finder-head, .finder-tools { display: flex; align-items: center; gap: 9px }
-.shell-brand { height: 66px; padding-left: 9px; color: var(--text); font-size: 19px; letter-spacing: -.045em }
-.shell-brand img { width: 26px; height: 26px }
-.shell-brand strong { font-weight: 680 }
+.shell-brand { height: 66px; padding-left: 7px; gap: 7px; color: var(--text); font-size: 21px; letter-spacing: -.055em }
+.shell-brand img { width: 29px; height: 29px }
+.shell-brand strong { font-weight: 690 }
 .shell-brand button { margin-left: auto }
 .shell-find {
-  height: 33px; border-radius: 6px; border: 1px solid var(--edge); background: var(--paper); box-shadow: var(--shadow);
-  justify-content: start; padding: 0 8px 0 10px; color: var(--mute); font-size: 12px; font-weight: 460;
+  height: 34px; border-radius: 7px; border: 1px solid var(--edge); background: var(--paper); box-shadow: var(--shadow);
+  justify-content: start; padding: 0 10px; color: var(--mute); font-size: 12.5px; font-weight: 450;
 }
-.shell-find svg { width: 16px; height: 16px }
+.shell-find svg { width: 15px; height: 15px }
 .shell-find kbd { font: 11px/16px var(--mono); color: var(--mute); padding-inline: 4px; background: var(--paper); border: 1px solid var(--edge); border-radius: 4px; margin-left: auto }
 .shell-sidebar .shell-find { margin: 4px 3px 8px }
 .shell-links {
@@ -35,16 +35,17 @@
 .shell-group nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px }
 .shell-sidebar nav :is(a,button) {
   display: flex; align-items: center; justify-content: start; gap: 10px; padding: 8px 11px;
-  min-height: 36px; border-radius: 6px; font-weight: 510;
+  min-height: 37px; border-radius: 7px; font-weight: 510;
 }
 .shell-sidebar nav :is(a,button):hover, .shell-group h2 button:hover, button.shell-profile:hover,
-.shell-profile[aria-expanded=true], .shell-find:hover { background: var(--hover); color: var(--text) }
+.shell-profile[aria-expanded=true], .shell-find:hover { background: color-mix(in srgb, var(--edge) 54%, transparent); color: var(--text) }
 .shell-sidebar nav a[aria-current], .shell-sidebar button[data-current] { color: var(--accent); background: var(--tint); font-weight: 610 }
-.shell-sidebar .shell-recent { gap: 1px; font-size: 12.5px }
+.shell-sidebar .shell-recent { font-size: 12.5px }
+.shell-sidebar .shell-recent a { min-height: 32px }
 .shell-recent .state svg { width: 14px; height: 14px }
 .shell-recent a > span + span, .shell-identity > *, .shell-run span,
 .finder-list :is(strong,div > span), .finder-time time { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.shell-recent time { margin-left: auto; font-size: 11px; color: var(--mute); font-weight: 460 }
+.shell-recent time { margin-left: auto; white-space: nowrap; font-size: 11px; color: var(--mute); font-weight: 430 }
 .shell-recent p { color: var(--mute); padding: 8px 11px }
 .shell-recent button { color: var(--mute); font-size: 12px; margin-top: 4px }
 .shell-recent button svg { margin-left: auto; width: 15px }
@@ -88,8 +89,8 @@
 .shell-crumbs .icon { margin-left: -6px }
 .shell-crumbs .icon svg { width: 14px }
 .shell-connection { margin-left: auto; font-size: 12px; flex: none }
-.shell-connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px var(--green-bg) }
-.shell-connection[data-offline]::before { background: var(--mute); box-shadow: none }
+.shell-connection svg { width: 9px; height: 9px; color: var(--green) }
+.shell-connection[data-offline] svg { color: var(--mute) }
 
 .shell-dialog {
   margin: 7.5dvh auto auto; padding: 0; width: min(568px, 94vw); max-width: none; max-height: 85dvh; overscroll-behavior: contain;
@@ -138,7 +139,6 @@
 @media (min-width: 761px) and (max-height: 820px) {
   .shell-header { height: 47px }
   .shell-brand { height: 52px }
-  .shell-recent a:nth-of-type(n+5) { display: none }
 }
 @media (max-width: 1000px) {
   .shell-header { gap: 10px }
@@ -165,7 +165,4 @@
   .finder-list a { gap: 8px; padding-inline: 7px }
   .finder-time { max-width: 48%; font-size: 11px }
   .finder-time time { font-size: 10.5px }
-}
-@media (prefers-reduced-motion: reduce) {
-  :is(.shell-sidebar,.shell-dialog) .spin { animation: none }
 }

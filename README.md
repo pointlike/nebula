@@ -2031,19 +2031,22 @@ go run ./cmd/nebula run --db runs.db --id build-01 --jobs 2 --previews \
   --allow-exec --source examples/hello --artifacts ./objects examples/build.ts
 ```
 
-The standalone dashboard follows the newest run. Pick a recent run in the
-sidebar to keep it open, or press `/` to search **All runs** by pipeline
-name or run ID. Filter by phase and use **Older** and **Newer** to browse
-50 runs at a time. The selected run stays live even after it leaves the
-page. Choose **Runs** to follow the newest run again.
+The standalone dashboard follows the newest run. **Recent runs** shows
+pipeline names and relative start times. Hover over a name for the run ID
+and exact start time. Select a run to keep it open, or press `/` to search
+**All runs** by pipeline name or run ID. Filter by phase and use **Older**
+and **Newer** to browse 50 runs at a time. The selected run stays live
+even after it leaves the page. Choose **Runs** to follow the newest run again.
 
 The standalone dashboard reads the journal and worker heartbeats. Open
 a run for step counts and timing. For live queue filters and placement
 reasons, use the [coordinator dashboard](#manage-pipelines-from-the-dashboard).
 
 - **Graph** opens on the failing step when there is one. Solid lines show
-  data dependencies and dashed lines show control dependencies. Expand a
-  group of parallel steps, drag to pan, scroll to zoom or use **Fit graph**.
+  data dependencies and dashed lines show control dependencies. Select a
+  group to inspect a step, or use the layers button to expand the group
+  without changing your selection. Drag to pan, scroll to zoom or use
+  **Fit graph**.
   Selecting a step pins it across views. Choose **Follow** to track live
   work again, even when the next step is on another page.
 - **Timeline** shows queue and execution times. **Steps** lets you search
@@ -2076,7 +2079,7 @@ heartbeat. A lost heartbeat marks an active run **Interrupted**. Check its
 history before resuming.
 
 The server binds to loopback. `--db` defaults to `runs.db`; `--port 0` selects
-a free port. The binary includes the UI, icons and font. No Node installation
+a free port. The binary includes the UI, icons and fonts. No Node installation
 or internet access is required to use it.
 
 ## Simulate capacity and failures
@@ -2794,6 +2797,8 @@ was taken.
 The [Solid.js 2 and Zag source](web/src/main.tsx) builds into
 `internal/dashboard/dist`, embedded by Go. Building requires Node.js 22.12+
 and npm. Use Node.js 22.18+ to run the tests directly against TypeScript.
+Use named imports from `@lucide/solid` for all dashboard icons. The build
+bundles the icons locally so the dashboard works offline.
 
 ```sh
 npm ci --prefix web

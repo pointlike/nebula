@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { ChevronLeft, Clock3, Radio, Search, Webhook } from "@lucide/solid"
+import { ArrowRight, ChevronLeft, Clock3, Radio, Search, Webhook } from "@lucide/solid"
 import { key } from "./catalog"
 import { CopyButton, dateTime, label, size } from "./model"
 import { auth, endpoint, link, liveList, type Delivery, type SignalRoute, type Source, type TestResult, type Trigger } from "./trigger"
@@ -71,7 +71,7 @@ function Configuration(p: Subscriptions) {
         <div class="source-line">
           <strong>{route.name}</strong>
           <code>{event}</code>
-          <p>→ {s.project}/{route.pipeline}</p>
+          <p><ArrowRight class="inline-arrow" /> {s.project}/{route.pipeline}</p>
           <code>{route.signal}</code>
         </div>}
       </For>
@@ -115,7 +115,7 @@ function Events(p: Subscriptions) {
         <Show when={event.signal}>{route =>
           <div class="source-line">
             <strong>{route().name}</strong>
-            <p>Sent <code>{route().signal}</code> → {p.source.project}/{route().pipeline}</p>
+            <p>Sent <code>{route().signal}</code> to {p.source.project}/{route().pipeline}</p>
           </div>}
         </Show>
         <For each={event.deliveries} fallback={<Show when={!event.signal}><p>{event.status === "pending" ? "Awaiting processing." : "No deliveries."}</p></Show>}>
@@ -156,7 +156,7 @@ function DryRun(p: Subscriptions) {
       <Show when={result.error}><div class="error">{result.error}</div></Show>
       <Show when={result.event}><div><strong>Normalized event</strong><pre>{JSON.stringify(result.event, null, 2)}</pre></div></Show>
       <Show when={result.event && s.signals && Object.hasOwn(s.signals, result.event.type) && s.signals[result.event.type]}>{route =>
-        <p>Signal <code>{route().signal}</code> → {s.project}/{route().pipeline}. The target run is checked on delivery.</p>
+        <p>Signal <code>{route().signal}</code> to {s.project}/{route().pipeline}. The target run is checked on delivery.</p>
       }</Show>
       <For each={result.results} fallback={<Show when={!s.signals}><p>No subscriptions evaluated.</p></Show>}>{r =>
         <div class="source-line">

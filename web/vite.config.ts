@@ -8,13 +8,14 @@ export default defineConfig({
   plugins: [
     solid(),
     {
-      name: "inter-license",
+      name: "font-licenses",
       generateBundle() {
-        this.emitFile({
-          type: "asset",
-          fileName: "inter-license.txt",
-          source: readFileSync(new URL("./node_modules/@fontsource-variable/inter/LICENSE", import.meta.url)),
-        })
+        for (const [fileName, path] of [
+          ["inter-license.txt", "./node_modules/@fontsource-variable/inter/LICENSE"],
+          ["jetbrains-mono-license.txt", "./fonts/JetBrainsMono-OFL.txt"],
+        ]) {
+          this.emitFile({ type: "asset", fileName, source: readFileSync(new URL(path, import.meta.url)) })
+        }
       },
     },
   ],

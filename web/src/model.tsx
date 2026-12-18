@@ -1,9 +1,11 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
-  Ban, Check, Circle, CircleHelp, Clock3, ClockAlert, Copy, Folder, GitFork, GitMerge, Hourglass, LoaderCircle, Package, Radio,
-  SquareFunction, Terminal, Workflow, X,
+  Ban, Check, Circle, CircleCheck, CircleDashed, CircleHelp, CirclePause, CircleX, Clock3, ClockAlert,
+  Copy, Folder, GitFork, GitMerge, Package, Radio, SquareFunction, Terminal, Workflow, Zap,
 } from "@lucide/solid"
 import { checkSession } from "./session"
+import { age, duration } from "./timing"
+export { age, duration, elapsed, queuedSince } from "./timing"
 
 export type Times = { startedAt?: number; endedAt?: number; status: string }
 export type RunState = {
@@ -84,20 +86,6 @@ export function createAction() {
   return { busy, error, run }
 }
 
-export function duration(us?: number) {
-  if (us == null) return "—"
-  if (us < 1000) return `${Math.max(0, us)} µs`
-  if (us < 1e6) return `${+(us / 1000).toFixed(1)} ms`
-  if (us < 60e6) return `${+(us / 1e6).toFixed(2)} s`
-  if (us < 3600e6) return `${Math.floor(us / 60e6)}m ${Math.floor(us / 1e6) % 60}s`
-  return `${Math.floor(us / 3600e6)}h ${Math.floor(us / 60e6) % 60}m`
-}
-
-export function elapsed(item: Times, now: number, fallbackEnd?: number) {
-  const end = item.endedAt || fallbackEnd || (item.status === "running" || item.status === "waiting" ? now : undefined)
-  return item.startedAt && end ? duration(end - item.startedAt) : "—"
-}
-
 export function size(bytes?: number) {
   if (bytes == null) return "—"
   const units = ["B", "KiB", "MiB", "GiB", "TiB"]
@@ -145,6 +133,12 @@ export function UsageDisclosure(p: { usage: Usage; summary: string; open?: boole
 
 export const dateTime = (us: number) => new Date(us / 1000).toLocaleString()
 export const time = (us: number) => new Date(us / 1000).toLocaleTimeString("en-GB")
+
+export function RunStart(p: { at?: number; now: number }) {
+  return <time datetime={p.at ? new Date(p.at / 1000).toISOString() : undefined}
+    title={p.at ? dateTime(p.at) : undefined}>{p.at ? `${age(p.now - p.at)} ago` : "—"}</time>
+}
+
 // A child-only wait has no clock deadline. Its wake time can be a sentinel.
 const noDeadline = Date.UTC(9999, 0, 1) * 1000
 export const deadline = (us?: number) => us != null && us > 0 && us < noDeadline ? us : undefined
@@ -195,14 +189,15 @@ export function Status(p: { value: string; badge?: boolean }) {
   return <span class={`state ${queued() ? "queued" : p.value} ${p.badge ? "badge" : ""}`} title={label(p.value)}
     role={p.badge ? undefined : "img"} aria-label={p.badge ? undefined : label(p.value)}>
     <Switch fallback={<Circle />}>
-      <Match when={p.value === "passed" || p.value === "received"}><Check /></Match>
+      <Match when={p.value === "passed" || p.value === "received"}><CircleCheck /></Match>
+      <Match when={p.value === "cached"}><Zap /></Match>
       <Match when={p.value === "unknown"}><CircleHelp /></Match>
       <Match when={p.value === "timeout"}><ClockAlert /></Match>
-      <Match when={p.value === "failed"}><X /></Match>
-      <Match when={queued()}><Hourglass /></Match>
-      <Match when={p.value === "running"}><LoaderCircle class="spin" /></Match>
+      <Match when={p.value === "failed"}><CircleX /></Match>
+      <Match when={queued()}><Clock3 /></Match>
+      <Match when={p.value === "running"}><CircleDashed /></Match>
       <Match when={["blocked", "canceled", "interrupted"].includes(p.value)}><Ban /></Match>
-      <Match when={p.value === "waiting"}><Clock3 /></Match>
+      <Match when={p.value === "waiting"}><CirclePause /></Match>
     </Switch>
     <Show when={p.badge}>{label(p.value)}</Show>
   </span>

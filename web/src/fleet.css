@@ -2,7 +2,7 @@
   border: 1px solid var(--edge); border-radius: var(--radius); min-height: 32px; padding: 0 10px;
   font-size: 12.5px; background: var(--paper);
 }
-.fleet button:enabled:hover { color: var(--accent); background: var(--tint) }
+.fleet button:not(.primary):enabled:hover { color: var(--accent); background: var(--tint) }
 .fleet { font-size: 13px; overflow-wrap: anywhere }
 .fleet h2, .fleet-bar, .fleet-filters label, .fleet-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
 .fleet-rollout { border: 1px solid var(--edge); border-radius: var(--radius-lg); background: var(--paper) }
@@ -20,7 +20,6 @@
 .fleet .fleet-warning { background: var(--tint); color: var(--accent) }
 .fleet .fleet-refresh { margin-left: auto; width: 34px; min-height: 34px; padding: 0 }
 .fleet-state::first-letter { text-transform: uppercase }
-.fleet .primary:enabled:hover { color: white; background: color-mix(in srgb, var(--button) 88%, black) }
 .fleet-bar > *, .fleet input, .fleet select { min-width: 0; max-width: 100% }
 .fleet :is(input,textarea)::placeholder { color: var(--mute); opacity: 1 }
 .fleet :is(div,p) + .fleet-bar { margin-top: 12px }

@@ -7,20 +7,24 @@
   place-content: center; cursor: col-resize; touch-action: none; user-select: none;
 }
 .inspector-grip::before { content: ""; position: absolute; inset: 0 5px; background: var(--edge) }
-.inspector-grip svg { position: relative; height: 30px; background: var(--paper); border: 1px solid var(--edge); border-radius: 5px; color: var(--mute) }
-.inspector-grip:is(:focus-visible,:hover,:active)::before { background: var(--accent) }
+.inspector-grip svg { position: relative; height: 30px; background: var(--paper); border: 1px solid var(--edge); border-radius: 5px; color: var(--faint) }
+.inspector-grip:is(:focus-visible,:hover,:active)::before { inset-inline: 4px; background: var(--bar) }
 .inspector-grip:is(:focus-visible,:hover,:active) svg { color: var(--accent) }
 .inspector-body { display: flex; flex-direction: column; min-height: 0; flex: 1 }
 .inspector-body > [data-part=content] { flex: 1; overscroll-behavior: contain }
-.inspect-top { display: flex; align-items: center; padding: 12px 10px 0 var(--pad); color: var(--mute); gap: 2px; font-size: 12px }
+.inspect-top { display: flex; align-items: center; padding: 13px 12px 0 var(--pad); color: var(--mute); gap: 2px; font-size: 12px; font-weight: 480 }
 .inspect-top span { margin-right: auto }
 .inspect-top .icon:last-child { margin-left: 5px }
 .inspector .step-title { padding: 5px var(--pad) 9px; gap: 9px; flex-wrap: wrap }
-.step-title strong { letter-spacing: -.025em; font-size: 17px }
+.step-title strong {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+  letter-spacing: -.025em; font-size: 17px; font-weight: 630; line-height: 1.45;
+}
 .inspector .step-title .badge, .step-peek .badge { padding: 4px 8px; font-size: 11.5px; border-radius: 7px }
 .inspector [data-part=list] {
-  height: 43px; flex: none; gap: 14px; padding: 0 var(--pad); overflow-x: auto; box-shadow: inset 0 -1px var(--edge);
+  height: 43px; flex: none; gap: 24px; padding: 0 var(--pad); overflow-x: auto; box-shadow: inset 0 -1px var(--edge);
 }
+.inspector [data-part=list]:has(> :nth-child(4)) { justify-content: space-between; gap: 8px }
 .inspector [data-part=trigger] { font-size: 12.5px; color: var(--mute) }
 .inspector [data-part=trigger][data-selected]::after { bottom: 0 }
 .step-sheet {
@@ -39,7 +43,10 @@
   display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px var(--pad);
   font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; border-bottom: 1px solid var(--edge);
 }
-.step-error { background: var(--red-bg); color: var(--red); white-space: pre-wrap }
+.step-error {
+  margin: 18px var(--pad) 12px; padding: 12px 14px; border: 0; border-radius: 9px;
+  background: color-mix(in srgb, var(--red-bg) 60%, var(--paper)); color: var(--red); white-space: pre-wrap;
+}
 .step-error .icon { color: currentColor }
 .step-blocked { background: var(--side); color: var(--secondary); padding: 14px var(--pad); overflow-wrap: anywhere }
 .step-blocked button { margin-left: 8px; text-align: left }
@@ -55,15 +62,15 @@
 .inspector :is(.step-facts,.environment,.usage-details) > div {
   display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0;
 }
-.inspector dt { margin: 0; flex: none; max-width: 45% }
-.inspector dd { font-size: 12.5px; min-width: 0; text-align: right; justify-content: flex-end }
+.inspector dt { margin: 0; flex: none; max-width: 45%; font-size: 12.5px; font-weight: 480 }
+.inspector dd { font-size: 12.5px; font-weight: 510; min-width: 0; text-align: right; justify-content: flex-end }
 .step-facts .icon { height: 24px; width: 24px; margin-block: -3px }
 .step-facts .link { text-align: right; gap: 4px }
 .step-facts .link svg { width: 14px; height: 14px }
 .step-facts code { white-space: pre-wrap }
-.step-details .step-facts + .step-facts, .inspector .environment { border-top: 1px solid var(--edge) }
+.step-details .step-facts + .step-facts, .inspector .environment { border-top: 1px solid var(--rule) }
 .child-id dd { flex-wrap: nowrap }
-.step-details h3 { font-size: 13px; border-top: 1px solid var(--edge); padding: 15px var(--pad) 0 }
+.step-details h3 { font-size: 13px; letter-spacing: -.015em; border-top: 1px solid var(--rule); padding: 15px var(--pad) 0 }
 .deadline, .attempts > li {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px var(--pad);
   font-size: 12.5px; overflow-wrap: anywhere; border-bottom: 1px solid var(--edge);
@@ -92,17 +99,15 @@
 .catalog.signal-form form { display: flex; flex-wrap: wrap; align-items: flex-end }
 .signal-form form label { flex: 1 1 170px }
 .catalog.signal-form .error { margin: 8px 0 0 }
-@container inspector (max-width: 370px) {
-  .inspector [data-part=list] { gap: 10px; padding-inline: 12px }
+@container inspector (max-width: 320px) {
+  .inspector [data-part=list] { padding-inline: 12px }
   .inspector [data-part=trigger] { font-size: 11.5px }
   .inspect-top { padding-inline: 12px 6px }
 }
-@container inspector (min-width: 450px) { .inspector [data-part=list] { gap: 25px } }
 
 .workspace .log-viewer {
-  --violet: var(--accent); --bar: #9678ee; --ink: var(--text); --body: var(--secondary); --bg: var(--canvas);
-  --amber: light-dark(#995902,#ffc167); --amber-bg: light-dark(#fff3da,#43311e);
-  --muted: var(--mute); --rule: var(--edge); --faint: var(--mute);
+  --violet: var(--accent); --ink: var(--text); --body: var(--secondary); --bg: var(--canvas);
+  --muted: var(--mute); --line: var(--edge);
 }
 .log-search kbd { font: 11px/17px var(--mono); border: 1px solid var(--edge); padding: 0 5px; border-radius: 4px }
 .log-viewer button { font-size: 12px }
