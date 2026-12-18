@@ -666,6 +666,42 @@ filtered search opens a separate stream only while needed. A policy
 change ends the subscription. Refreshing the session disposes protected
 run data even when the user's name and journal version stay the same.
 
+Run summaries keep the journal's `status` for lifecycle operations.
+The [execution projection](internal/runs/execution.go) adds a display
+`phase` and a bounded reason code. On the coordinator, each visible
+page samples [worker activity](internal/scheduler/activity.go) in one
+batch. Offers count as queued until a worker starts. An executing sibling
+wins over queued work; with no executing siblings, prior execution
+distinguishes a capacity wait from an initial queue. A new scheduler
+session restores that fact from replay. Pipeline admission gates precede
+worker placement. Durable waits carry the next wake reason in the
+suspension event so list requests need no graph reads. Standalone
+inspection uses journal and heartbeat evidence without a live scheduler.
+The coordinator also merges the [recorder's](internal/runs/record.go)
+in-memory observations into the selected trace. A step can therefore
+show its actual start before the next heartbeat write. Only matching
+invocation and attempt numbers can update a dispatched step.
+
+`GET /api/runs` and `/api/events` accept `phase` for display filtering
+or `status` for lifecycle filtering. Phase searches scan authorized
+candidate pages until one extra match proves there is a next page.
+Optional `executing` and `queued` counts describe steps. `phaseSince`
+records the queue timestamp of the representative pending request.
+[Run timing](internal/runs/timing.go) merges attempt intervals before
+windowing the graph. `executionUs` covers the union of measured worker
+execution, `queueUs` the remaining time with outstanding step requests.
+Orchestration and durable waits are included in total elapsed time.
+When `timingAt` is present the browser advances one live counter from
+that sample. Insights instead sums attempt times to measure total work.
+
+On a local i7-1165G7, `BenchmarkActivities` sampled two runs in
+0.41–0.44 µs with either one or 100,000 pending requests (624 bytes,
+two allocations). In four interleaved before/after samples, median
+time to read 100 summaries from 1,000 SQLite runs went from 1.22 to
+1.25 ms. A 200-step window on a 1,000-step run went from 3.77 to
+3.98 ms including timing across the whole run. These figures describe
+the benchmark fixtures, not a latency guarantee.
+
 The [run workspace](web/src/RunView.tsx) shares one invocation ID across
 the graph, timeline, step list and inspector. The URL pins an explicit
 selection. Otherwise the server's [run-wide summary](internal/dashboard/detail.go)

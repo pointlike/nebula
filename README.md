@@ -274,6 +274,22 @@ latest 50 you can see. Administrators also get a fleet summary with
 links to the agents and system metrics. Press `Ctrl+K` (`⌘K` on Mac)
 to jump to a page, pipeline or recent run.
 
+**Queued** means the run is waiting to start its first step. **Running**
+means work is underway, even if other steps are queued. If a run has
+already done work and needs a worker again, it shows **Waiting** with
+the reason. A pipeline waiting for a signal, timer, retry or child also
+shows **Waiting**. Open the run for details, or use `nebula explain RUN`.
+
+The run header separates elapsed time from time spent in the worker
+queue and time executing steps. Parallel steps count once: if two steps
+run for ten seconds while a third queues, that's ten seconds of execution.
+Approval waits and retry delays add to elapsed time only.
+
+For a named local run, `nebula inspect --db runs.db --id RUN` includes
+`queueUs` and `executionUs` in microseconds. The coordinator's
+`nebula explain RUN --json` also reports the current phase and step
+counts. Use `phase` when present and fall back to `status` for display.
+
 The sidebar groups pages by purpose. **Workspace** contains pipelines,
 runs, insights and simulations. **Automation** contains triggers and sources.
 **Infrastructure** covers agents, queues and storage. **Administration**
@@ -1310,7 +1326,8 @@ go run ./cmd/nebula serve --db runs.db
 ```
 
 Once only timers or external waits remain, a named run saves its deadlines, prints
-`{"status":"waiting","wakeAt":…}` and exits successfully. `wakeAt` is the
+`{"status":"waiting","wakeAt":…,"reason":"sleep"}` and exits successfully.
+`reason` identifies a sleep, retry, signal or child run. `wakeAt` is the
 next deadline in Unix microseconds. `serve` watches the database and wakes
 due workflows, even if you start it after the deadline. After the reminder
 appears, stop the service with Ctrl+C. To retrieve the final JSON result:
@@ -1754,7 +1771,7 @@ Holds and queue pauses survive coordinator restarts.
 | Launch returns 429 | `maxRuns` (default 128) limits active runs, including group waiters. Honor `Retry-After`. Accepted restart work gets the next available slots. |
 | Restart requires a higher `maxRuns` | Restore at least the reported number of slots so owners of outstanding remote permits can reconcile before other work runs. |
 | `scheduler ready limit exceeded` | A batch would exceed `maxReady` (default 100,000 ready attempts). Bound fan-out with `map` or reduce competing work. |
-| Running but no progress | `nebula explain RUN` shows placement constraints. Check agent grants, paused queues, labels and capacity. |
+| Queued or waiting for a worker | `nebula explain RUN` shows placement constraints. Check agent grants, paused queues, labels and capacity. |
 | A signal arrived but nothing resumed | Inspect `--tree` for the owning child, key and deadline. Check that the service has the original grants and access to the same database. |
 | Uncertain effect or missing artifact | Check the external system using the invocation's idempotency key. Run `nebula verify --db runs.db --artifacts objects` and follow the [recovery rules](#recover-an-interrupted-step). |
 
@@ -2011,9 +2028,13 @@ go run ./cmd/nebula run --db runs.db --id build-01 --jobs 2 --previews \
 
 The standalone dashboard follows the newest run. Pick a recent run in the
 sidebar to keep it open, or press `/` to search **All runs** by pipeline
-name or run ID. Filter by status and use **Older** and **Newer** to browse
+name or run ID. Filter by phase and use **Older** and **Newer** to browse
 50 runs at a time. The selected run stays live even after it leaves the
 page. Choose **Runs** to follow the newest run again.
+
+The standalone dashboard reads the journal and worker heartbeats. Open
+a run for step counts and timing. For live queue filters and placement
+reasons, use the [coordinator dashboard](#manage-pipelines-from-the-dashboard).
 
 - **Graph** opens on the failing step when there is one. Solid lines show
   data dependencies and dashed lines show control dependencies. Drag to pan,

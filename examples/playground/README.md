@@ -48,6 +48,12 @@ You can also launch a single pipeline and open its printed run link:
 ./scenario.sh run storefront/deploy   # waits for your approval
 ```
 
+To see the difference between **Queued** and **Running**, launch
+`media/transcode` twice with one media worker. Open the second run.
+It waits for capacity until the first finishes or you add a worker
+with `./scale.sh media 2`. Watch its queue time stop increasing as
+execution begins.
+
 In quiet mode, `storefront/build` finishes without starting `staging`,
 and `media/transcode` finishes without starting `publish`. The explicit
 `./scenario.sh alert` event still works. Pauses survive a restart.
