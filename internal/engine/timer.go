@@ -115,6 +115,41 @@ func (t *Trace) deadline() int64 {
 	return 0
 }
 
+// Public suspension codes contain no invocation names or signal keys.
+const (
+	WaitReasonSignal = "signal"
+	WaitReasonSleep  = "sleep"
+	WaitReasonRetry  = "retry"
+	WaitReasonChild  = "child"
+)
+
+// WaitReason describes a durable suspension by its next scheduled wake.
+// Signals win deadline ties; a child is the fallback when no deadline exists.
+// Live workers can have pending timers too, but the run isn't suspended yet.
+func (t *Trace) WaitReason() string {
+	if t.Status != Waiting {
+		return ""
+	}
+	if len(t.signals) != 0 && t.signals[0].Deadline == t.WakeAt {
+		return WaitReasonSignal
+	}
+	if len(t.timers) != 0 {
+		id := t.timers[0].Invocation
+		if int(id) > len(t.Nodes) || t.Nodes[id-1].ID != id {
+			return "" // The inspector may have windowed the graph.
+		}
+		switch t.Nodes[id-1].Kind {
+		case "timer":
+			return WaitReasonSleep
+		case "step":
+			return WaitReasonRetry
+		}
+	} else if t.children != 0 {
+		return WaitReasonChild
+	}
+	return ""
+}
+
 func (t *Trace) schedule(timer Timer, at int64) error {
 	id := timer.Invocation
 	if id < 1 || int(id) > len(t.Nodes) || timer.Deadline < at || timer.Deadline-at > maxDelayMs*1000 {

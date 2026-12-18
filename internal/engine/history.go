@@ -108,6 +108,7 @@ type Event struct {
 	Signal         *SignalResolution `json:"signal,omitempty"`
 	Children       []ChildRequest    `json:"children,omitempty"`
 	WakeAt         int64             `json:"wakeAt,omitempty"`
+	WaitReason     string            `json:"waitReason,omitempty"`
 	// Adapter data is private and is never part of the journal.
 	Input       json.RawMessage `json:"-"`
 	ChildOutput json.RawMessage `json:"-"`
@@ -230,6 +231,11 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 			defer stop()
 		}
 		event.Private = j.private
+		if event.Kind == Waiting {
+			// A display hint only. Replay checks WakeAt and the actual waits,
+			// including for journals written before this field existed.
+			event.WaitReason = j.trace.WaitReason()
+		}
 		if event.Kind != ChildCompleted {
 			for i := range event.Results {
 				r := &event.Results[i]

@@ -167,6 +167,16 @@ func (s *execution) enqueue(commands []Command) error {
 			return err
 		}
 		w.session, w.grants = session, session.Wake()
+		if s.run.Resume {
+			// A durable wait or restart replaces the scheduler registration.
+			// Replaying a ready command alone does not prove execution.
+			for i := range s.trace.Nodes {
+				if s.trace.Nodes[i].CompletedAttempts != 0 {
+					session.MarkStarted()
+					break
+				}
+			}
+		}
 		w.offers = make(chan proposal)
 		s.pending = make(map[ID]Command)
 	}
