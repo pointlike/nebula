@@ -19,6 +19,20 @@ export const includes = (range: LogRange | undefined, line: LogLine) =>
 type Row = { line: LogLine; index: number; count: number; open: boolean; locked: boolean; matches: number[]; first: number }
 type Hit = { row: number; column: number }
 
+// A single minified line can have hundreds of thousands of hits. Bound the
+// number of mark elements while keeping the whole text and search index.
+export function highlights(row: Row, hit: number) {
+  const limit = 512
+  if (row.matches.length <= limit) return row.matches
+  const start = Math.max(0, Math.min(row.matches.length - limit, hit - row.first - limit / 2))
+  return row.matches.slice(start, start + limit)
+}
+
+export function anchorRow(rows: Row[], saved: LogLine) {
+  return rows.findIndex(({ line, count, open }) => line.id === saved.id &&
+    (line.number === saved.number || !open && line.number < saved.number && line.number + count > saved.number))
+}
+
 // Keep the originals for exports. A match or a permalink into a folded group
 // exposes every original number, even if the group has never been opened.
 export function indexOutput(lines: LogLine[], query: string, expanded: Set<string>, range?: LogRange) {

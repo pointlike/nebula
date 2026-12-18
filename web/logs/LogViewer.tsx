@@ -3,7 +3,7 @@ import {
   ArrowDown, ArrowUpRight, Check, ChevronDown, ChevronUp, CircleAlert, Clock3, Copy, Download,
   Link2, Maximize, Minimize, Search, WrapText, X,
 } from "@lucide/solid"
-import { foldWidth, includes, indexOutput, key, lineHeight, offsets, rowAt, type LogLine, type LogRange } from "./window"
+import { anchorRow, foldWidth, highlights, includes, indexOutput, key, lineHeight, offsets, rowAt, type LogLine, type LogRange } from "./window"
 import "./logs.css"
 
 type Anchor = { line: LogLine; offset: number; left: number }
@@ -87,7 +87,7 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
     return { attempts: [...attempts].sort((a, b) => a - b), streams: [...streams] }
   })
   const attempts = () => options().attempts
-  const attempt = () => state.attempt ?? (scope != null && attempts().length > 1 ? attempts().at(-1)! : 0)
+  const attempt = () => state.attempt ?? (scope != null ? attempts().at(-1) ?? 0 : 0)
   const phase = () => p.logs.phase(scope, attempt())
   const lines = createMemo(() => {
     const n = attempt(), stream = state.stream
@@ -96,6 +96,7 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
   const index = createMemo(() => indexOutput(lines(), state.query, page.expanded(), range()))
   const hits = () => index().hits
   const hit = () => Math.min(state.hit, hits().length - 1)
+  const currentHit = createMemo(() => hits()[hit()])
   const cause = createMemo(() => index().rows.findIndex(row => row.line.tone === "error"))
   const [paused, pause] = createSignal(page.seen)
   const unread = () => lines().length - (paused() ?? lines().length)
@@ -149,7 +150,9 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
     const link = linkKey(range())
     if (range() && page.link !== link) {
       jump = "link"
-      if (!rows.some(row => includes(range(), row.line)) && (attempt() || state.stream)) {
+      // A shared range can cross retries or contain more than one stream.
+      if ((attempt() || state.stream) && source().some(line => includes(range(), line) &&
+          (attempt() && line.attempt !== attempt() || state.stream && line.stream !== state.stream))) {
         update(s => { s.stream = ""; s.attempt = 0 })
         return
       }
@@ -173,8 +176,7 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
     }
     const saved = page.anchor
     if (!saved) return end()
-    const row = rows.findIndex(({ line, count }) => line.id === saved.line.id &&
-      line.number <= saved.line.number && line.number + count > saved.line.number)
+    const row = anchorRow(rows, saved.line)
     if (row < 0 || (page.seen ?? 0) > lines().length) return end()
     const lastWrap = y()[row + 1] - y()[row] - lineHeight
     viewport.scrollTop = inset + y()[row] + Math.min(saved.offset, lastWrap + saved.offset % lineHeight)
@@ -200,7 +202,7 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
     if (range()) location.hash = href(scope, undefined, p.inspector)
   }
   function keydown(e: KeyboardEvent) {
-    if (e.isComposing || p.logs.modal?.()) return
+    if (e.isComposing || p.logs.modal?.() || e.target instanceof Element && e.target.closest("textarea,select,[contenteditable]")) return
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" ||
         e.key === "/" && !(e.target instanceof HTMLInputElement)) {
       e.preventDefault()
@@ -339,9 +341,10 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
         <div class="log-surface" style={{ height: `${height()}px`, "--longest": `${index().longest}ch`, "--columns": `${size().columns}ch` }}>
           <For each={visible()}>{row => {
             const { line } = row
+            const matches = createMemo(() => highlights(row, hit()))
             const single = { id: line.id, from: line.number, to: line.number }
             return <div class="log-line" data-tone={line.tone} data-stream={line.stream} data-selected={includes(range(), line)}
-              data-current={hits()[hit()]?.row === row.index} style={{ top: `${y()[row.index]}px` }}>
+              data-current={currentHit()?.row === row.index} style={{ top: `${y()[row.index]}px` }}>
               <a class="log-number" href={href(scope, single, p.inspector)} tabindex={first() === row.index ? 0 : -1}
                 title={`${name(line.id)} · Attempt ${line.attempt} · ${line.stream} · ${stamp(line.at)} UTC\nLink to line ${line.number} · Shift-click for a range`}
                 onClick={e => select(e, line)}>{line.number}</a>
@@ -358,10 +361,10 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
               </Show>
               <code title={line.progress ? "Latest progress update" : undefined}>
                 <Show when={row.matches.length} fallback={line.text}>
-                  {line.text.slice(0, row.matches[0])}
-                  <For each={row.matches}>{(at, n) => <>
-                    <mark data-active={hit() === row.first + n()}>{line.text.slice(at, at + state.query.length)}</mark>
-                    {line.text.slice(at + state.query.length, row.matches[n() + 1])}
+                  {line.text.slice(0, matches()[0])}
+                  <For each={matches()}>{(at, n) => <>
+                    <mark data-active={currentHit()?.row === row.index && currentHit()?.column === at}>{line.text.slice(at, at + state.query.length)}</mark>
+                    {line.text.slice(at + state.query.length, matches()[n() + 1])}
                   </>}</For>
                 </Show>
               </code>
