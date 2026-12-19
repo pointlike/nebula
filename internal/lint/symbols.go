@@ -23,10 +23,14 @@ const (
 	workspaceHandle
 	taskValue
 	collectionFunc // map and mapSettled return eager Promises
+	taskArray      // array literal with at least one known Task
+	globalObject
+	nativePromise
+	promiseJoin
 )
 
-// Only an SDK import can introduce a known symbol. Keep SDK combinators
-// distinct from user-declared steps with the same handler name.
+// Only an SDK import can introduce a Task. Keep SDK combinators distinct
+// from native Promise methods and user steps with the same handler name.
 type symbol struct {
 	name   string
 	kind   kind
@@ -38,6 +42,15 @@ func (v symbol) createsTask() bool {
 }
 
 func (v symbol) member(key string) symbol {
+	if v.kind == globalObject && key == "Promise" {
+		return symbol{kind: nativePromise}
+	}
+	if v.kind == nativePromise {
+		switch key {
+		case "all", "allSettled", "race", "any":
+			return symbol{kind: promiseJoin, name: key}
+		}
+	}
 	if v.kind == workspaceHandle && (key == "exec" || key == "snapshot") {
 		return symbol{kind: buildFunc, name: "workspace." + key}
 	}
@@ -163,6 +176,22 @@ func (s *scope) resolve(e ast.Expression) symbol {
 				}
 			}
 			return b.symbol
+		}
+		switch n.Name {
+		case "globalThis":
+			return symbol{kind: globalObject}
+		case "Promise":
+			return symbol{kind: nativePromise}
+		}
+	case *ast.ArrayLiteral:
+		for _, item := range n.Value {
+			if spread, ok := item.(*ast.SpreadElement); ok {
+				if s.resolve(spread.Expression).kind == taskArray {
+					return symbol{kind: taskArray}
+				}
+			} else if s.resolve(item).kind == taskValue {
+				return symbol{kind: taskArray}
+			}
 		}
 	case *ast.DotExpression:
 		return s.resolve(n.Left).member(n.Identifier.Name.String())

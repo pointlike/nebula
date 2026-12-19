@@ -1,6 +1,6 @@
 import type { Retry } from "../internal/orchestration/durable.ts"
 import { isEnvironment } from "../internal/orchestration/environment.ts"
-import type { schedule as key, Kind, RecoveryPolicy, Task, createResolver } from "../internal/orchestration/sdk.ts"
+import type { schedule as key, Control, Kind, RecoveryPolicy, Task, createResolver } from "../internal/orchestration/sdk.ts"
 
 export const handler = Symbol("handler")
 
@@ -11,7 +11,7 @@ export type Host = {
   policy: (options: { jobs?: number, queueTimeoutMs?: number }) => void
   resolve: ReturnType<typeof createResolver>
   tasks: WeakMap<Task<unknown>, Task<unknown>>
-  scope: (next?: number) => number
+  scope: (next?: Control) => Control
   declare: (kind: Kind, name: string, parent: number, data: number[], control: number[], handler: string) => number
   settle: (id: number, status: "passed" | "failed" | "blocked") => void
   observe: (record: string) => void
@@ -36,7 +36,7 @@ export const hooks = {
   get __nebulaRunID() { return runtime.current()?.runId },
   __nebulaSchedule(id: number, options: string) { current().schedule(id, options) },
   __nebulaPolicy(options: string) { current().policy(JSON.parse(options)) },
-  get __nebulaScope() { return current().scope },
+  get __nebulaScope() { return runtime.current()?.scope },
   get __nebulaDeclare() { return current().declare },
   get __nebulaSettle() { return current().settle },
   get __nebulaObserve() { return current().observe },
@@ -86,8 +86,8 @@ export function bindTasks(schedule: typeof key, _create: typeof createResolver):
   ): Task<T> {
     const reusable = kind === "pipeline" && !runtime.current()
     const task: Task<T> = {
-      [schedule](parent) {
-        return bind()[schedule](parent)
+      [schedule](demand) {
+        return bind()[schedule](demand)
       },
       get then() {
         return bind().then

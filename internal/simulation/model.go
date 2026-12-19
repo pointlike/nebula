@@ -180,12 +180,20 @@ type Options struct {
 	Flow        Factory
 }
 
-// Optional local-only dynamic orchestration. Advance(0,"") starts a run;
+// Outcome is a final delivery to dynamic orchestration. A queue timeout
+// has no physical attempt, even if an earlier attempt scheduled a retry.
+type Outcome struct {
+	Status  string
+	Attempt int
+	Failure *engine.Failure
+}
+
+// Optional local-only dynamic orchestration. Advance(0, Outcome{}) starts a run;
 // subsequent calls deliver a final step outcome by its 1-based append index.
 // A nonempty terminal status ends the flow after previously issued work drains.
 type Factory func(context.Context, Run) (Flow, error)
 type Flow interface {
-	Advance(index int, status string) (issued []Step, terminal string, err error)
+	Advance(index int, outcome Outcome) (issued []Step, terminal string, err error)
 	Close()
 }
 

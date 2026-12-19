@@ -1,6 +1,6 @@
 import { hooks } from "../../sdk/runtime.ts"
 import type { Artifact, Build } from "./build.ts"
-import { input, lazy, request, schedule, type Task } from "./sdk.ts"
+import { input, lazy, request, schedule, type Demand, type Task } from "./sdk.ts"
 import { configure, type Scheduling } from "./scheduling.ts"
 import { checkEnvironment, type Environment } from "./environment.ts"
 
@@ -45,14 +45,14 @@ export function workspace<T>(
   if (environment !== undefined) checkEnvironment(environment)
   return lazy<T>("pipeline", "workspace", [tree], async (id, values) => {
     const ref = await input(id, values) as Artifact
-    const owner = hooks.__nebulaScope
-    owner(id)
+    const owner = hooks.__nebulaScope!
+    owner({ parent: id })
     let closed = false
     let busy = false
     let conflict: Error | undefined
 
     function check(parent?: number) {
-      if (closed || hooks.__nebulaScope !== owner || (parent ?? owner()) !== id) escaped()
+      if (closed || hooks.__nebulaScope !== owner || (parent ?? owner().parent) !== id) escaped()
     }
 
     function operation<O>(name: string, handler: string, args: WorkspaceExec | WorkspaceSnapshot, placement = options): Task<O> {
@@ -75,7 +75,7 @@ export function workspace<T>(
             throw conflict
           }
           if (placement) configure(step, placement, [], environment)
-          return await request<O>(step, name, args)
+          return await request<O>(step, name, args, 1)
         } finally {
           busy = false
           conflict = undefined
@@ -84,11 +84,11 @@ export function workspace<T>(
       // Check both native await and direct task dependencies, including a
       // second observation of an already memoized task outside its owner.
       const scoped = {
-        [schedule](parent: number) {
+        [schedule](demand: Demand) {
           // A join schedules dependencies in a later thenable job. Its
           // captured parent, not the current job, is the consumer.
-          check(parent)
-          return task[schedule](parent)
+          check(demand.parent)
+          return task[schedule](demand)
         },
         get then() {
           check()

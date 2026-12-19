@@ -21,13 +21,33 @@ type reply struct {
 	resolve, reject func(any) error
 }
 
-// The VM saves the current pipeline ID when registering promise reactions.
-// Each reaction restores its own scope, even across parallel child pipelines.
-type scopes struct{ current engine.ID }
+// Never expose a Go Result or Failure to the VM. Project only the public
+// fields from the delivered outcome, identically for live runs and replay.
+func requestFailure(result engine.Result) map[string]any {
+	reason := map[string]any{"message": result.Error, "kind": "unknown", "attempt": result.Attempt}
+	if f := result.Failure; f != nil && f.Kind != "" {
+		reason["kind"] = f.Kind
+		if f.Kind == "process" && f.ExitCode != nil {
+			reason["exitCode"] = *f.ExitCode
+		}
+	}
+	return reason
+}
+
+// Promise reactions restore the SDK's control scope. Parallel map callbacks
+// have distinct scopes but still belong to the same pipeline invocation.
+type scopes struct{ root, current *sobek.Object }
 
 func (s *scopes) Grab() any         { return s.current }
-func (s *scopes) Resumed(value any) { s.current = value.(engine.ID) }
-func (s *scopes) Exited()           { s.current = 0 }
+func (s *scopes) Resumed(value any) { s.current = value.(*sobek.Object) }
+func (s *scopes) Exited()           { s.current = s.root }
+
+func (s *scopes) parent() engine.ID {
+	if parent := s.current.Get("parent"); parent != nil {
+		return engine.ID(parent.ToInteger())
+	}
+	return 0
+}
 
 func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.Registry) (json.RawMessage, error) {
 	return p.Execute(ctx, input, engine.Run{Steps: steps})
@@ -233,7 +253,12 @@ func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejec
 }
 
 func (p *Program) bindEntry(ctx context.Context, vm *sobek.Runtime, unhandled rejections, run *engine.Run, limits *Metadata) (engine.Advance, error) {
-	var scope scopes
+	// A plain async default export never enters a pipeline invocation.
+	rootScope := vm.NewObject()
+	if err := rootScope.Set("parent", 0); err != nil {
+		return nil, err
+	}
+	scope := scopes{root: rootScope, current: rootScope}
 	vm.SetAsyncContextTracker(&scope)
 	// String conversion can itself execute JS and throw. Keep it inside the VM.
 	describe, _ := sobek.AssertFunction(vm.Get("String"))
@@ -294,10 +319,11 @@ func (p *Program) bindEntry(ctx context.Context, vm *sobek.Runtime, unhandled re
 			return nil, initError(err)
 		}
 		if err := vm.Set("__nebulaProgress", func(call sobek.FunctionCall) sobek.Value {
-			if scope.current < 1 || scope.current > lastID {
+			parent := scope.parent()
+			if parent < 1 || parent > lastID {
 				panic(vm.NewTypeError("Report progress inside a pipeline"))
 			}
-			turn.ReportProgress(scope.current, progressSample(vm, call))
+			turn.ReportProgress(parent, progressSample(vm, call))
 			return sobek.Undefined()
 		}); err != nil {
 			return nil, initError(err)
@@ -311,9 +337,9 @@ func (p *Program) bindEntry(ctx context.Context, vm *sobek.Runtime, unhandled re
 	pending := make(map[engine.ID]reply)
 	if err := vm.Set("__nebulaScope", func(call sobek.FunctionCall) sobek.Value {
 		if len(call.Arguments) != 0 {
-			scope.current = engine.ID(call.Arguments[0].ToInteger())
+			scope.current = call.Arguments[0].ToObject(vm)
 		}
-		return vm.ToValue(int(scope.current))
+		return scope.current
 	}); err != nil {
 		return nil, initError(err)
 	}
@@ -450,7 +476,7 @@ func (p *Program) bindEntry(ctx context.Context, vm *sobek.Runtime, unhandled re
 				delete(pending, result.Invocation)
 				var err error
 				if result.Error != "" {
-					err = call.reject(result.Error)
+					err = call.reject(requestFailure(result))
 				} else {
 					err = call.resolve(string(result.Output))
 				}

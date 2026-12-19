@@ -60,10 +60,9 @@ on stderr. Node.js is optional.
 import { all, pipeline } from "@nebula/sdk"
 import { lineCount, readText, sha256 } from "@nebula/sdk/steps"
 
-export default pipeline("inspect", async () => {
+export default pipeline("inspect", () => {
   const text = readText()
-  const [digest, lines] = await all([sha256(text), lineCount(text)])
-  return { digest, lines }
+  return all({ digest: sha256(text), lines: lineCount(text) })
 })
 ```
 
@@ -1176,16 +1175,36 @@ tail. Inspect the full run to check for older unresolved attempts.
 
 ### Collect failures in parallel
 
-`all` waits for every branch and throws an `AggregateError` on failure.
-`map` bounds concurrency and stops taking new items on failure.
+Use `all` to wait for every branch, or `settled` to inspect each outcome
+even if some branches fail. Both take an array or an object of tasks.
+Object keys become result names, with each field's TypeScript type inferred
+independently. The join is lazy and passing the same task twice shares its
+work.
+
+```ts
+const image = build(commit)
+const checks = await settled({ unit: unit(image), lint: lint(image) })
+if (checks.unit.status === "failed") throw checks.unit.error
+if (checks.lint.status === "failed") throw checks.lint.error
+return publish(await image)
+```
+
+Both checks are dependencies of `publish`, even though the last `await`
+reads the earlier build result again. A selective rerun of either check
+also reruns publication. `all` throws an `AggregateError` after all branches
+settle if any failed. Native `Promise.all` can reject earlier and does not
+record a join. `nebula check` warns about native Promise combinators when
+it recognizes an array of tasks.
 
 `Promise.race` selects a value without canceling the other branches.
 A successful run waits for already dispatched work, including child runs
 and pending retries. Returning with new, unjoined requests fails the run.
 
-`settled([a, b])` is a lazy join that preserves tuple types. `mapSettled`
-keeps taking items up to the concurrency limit even when earlier items
-fail. Both return outcomes in input order:
+For larger lists, `map` bounds concurrency and stops taking new items on
+failure. `mapSettled` keeps taking items up to the concurrency limit even
+when earlier items fail. Awaiting the completed collection makes later
+steps depend on every item. Independent items remain reusable even if
+they ran in the same worker slot. Results are in input order:
 
 ```ts
 const outcomes = await mapSettled(targets, { concurrency: 4 },
@@ -1417,6 +1436,29 @@ and process failures. `when.kinds` selects `"handler"`, `"process"` or
 both. `exitCodes` alone selects process failures; together with both kinds
 it narrows only process failures. Lists must be nonempty and distinct, with
 exit codes from 1 to 255. Mutable workspace commands do not support retries.
+
+### Handle a step failure
+
+Import `isStepError` from `@nebula/sdk` to narrow a caught error or the
+`error` of a failed `settled` outcome. The error describes the final
+attempt after retries. For example, handle a specific process exit while
+letting other failures propagate:
+
+```ts
+try {
+  await exec("diff", { argv: ["diff", "expected", "actual"], input: tree })
+  return { changed: false }
+} catch (error) {
+  if (!isStepError(error) || error.kind !== "process" || error.exitCode !== 1) throw error
+  return { changed: true, step: error.step, attempt: error.attempt }
+}
+```
+
+`exitCode` is optional. Attempts start at one; a queue timeout before
+execution has attempt zero. A step timeout (`"timeout"`) is distinct from
+waiting too long for a worker (`"queue-timeout"`). An ordinary handler
+failure has kind `"handler"`. A failed `child()` reports a separate run's
+failure, so `isStepError` returns false in the parent.
 
 ### Recover an interrupted step
 

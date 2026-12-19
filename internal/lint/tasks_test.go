@@ -52,6 +52,34 @@ export default pipeline("test", async () => {
 	}
 }
 
+func TestNativePromiseJoins(t *testing.T) {
+	const source = `import { step, all } from "@nebula/sdk"
+const check = step("check")
+const tasks = [check(), check()]
+const P = Promise
+async function job() {
+  await Promise.all(tasks)
+  await P["allSettled"]([check(), check()])
+  await Promise.race([check(), Promise.resolve(false)])
+  await Promise.any(tasks)
+  await globalThis.Promise.all([...tasks])
+  await all(tasks)
+  await Promise.all([Promise.resolve(1), 2])
+  await Promise.resolve(check())
+}
+function shadow(Promise) { return Promise.all(tasks) }
+function local(globalThis) { return globalThis.Promise.all(tasks) }`
+	ds := Analyze("check.ts", source)
+	if len(ds) != 5 {
+		t.Fatalf("diagnostics: %+v", ds)
+	}
+	for i, d := range ds {
+		if d.Line != 6+i || d.Code != "NB1009" || d.Severity != "warning" || d.Hint == "" {
+			t.Errorf("diagnostic %d: %+v", i, d)
+		}
+	}
+}
+
 func TestInvalidTaskCalls(t *testing.T) {
 	const source = `import * as sdk from "@nebula/sdk"
 import {readText} from "@nebula/sdk/steps"
@@ -75,6 +103,32 @@ export default sdk.pipeline("main", async () => {
 		if d.Line != 7+i || d.Code != "NB1005" || d.Severity != "error" || d.Hint == "" {
 			t.Errorf("diagnostic %d: %+v", i, d)
 		}
+	}
+}
+
+func TestNamedTaskJoins(t *testing.T) {
+	const source = `import { all as join, settled, step } from "@nebula/sdk"
+const check = step("check")
+async function job(other) {
+  const task = check(), alias = check
+  await join({task, again: task})
+  await settled({one: check(), ...other})
+  await join({})
+  await join({task, wrong: alias})
+  await settled({check})
+  await join(task)
+}`
+	ds := Analyze("joins.ts", source)
+	if len(ds) != 3 {
+		t.Fatalf("diagnostics: %+v", ds)
+	}
+	for i, d := range ds {
+		if d.Line != 8+i || d.Code != "NB1005" || d.Severity != "error" || d.Hint == "" {
+			t.Errorf("diagnostic %d: %+v", i, d)
+		}
+	}
+	if !strings.Contains(ds[2].Message, "array or object") {
+		t.Errorf("expected both join forms: %+v", ds[2])
 	}
 }
 

@@ -91,7 +91,7 @@ func TestLoadScenarioRestrictions(t *testing.T) {
 
 func advanceFlow(t *testing.T, f simulation.Flow, index int, status, terminal string, names ...string) []simulation.Step {
 	t.Helper()
-	steps, got, err := f.Advance(index, status)
+	steps, got, err := f.Advance(index, simulation.Outcome{Status: status})
 	if err != nil || got != terminal || len(steps) != len(names) {
 		t.Fatalf("advance(%d, %q): steps=%+v terminal=%q err=%v", index, status, steps, got, err)
 	}
@@ -252,11 +252,11 @@ func TestSimulationFlowInputAndCancellation(t *testing.T) {
 	if step := advanceFlow(t, f, 0, "", "", "sleep")[0]; !step.Wait || step.DurationUs != 42000 {
 		t.Fatal(step)
 	}
-	if _, _, err := f.Advance(2, "passed"); err == nil {
+	if _, _, err := f.Advance(2, simulation.Outcome{Status: "passed"}); err == nil {
 		t.Fatal("accepted completion for a nonexistent step")
 	}
 	cancel()
-	if _, _, err := f.Advance(1, "passed"); !errors.Is(err, context.Canceled) {
+	if _, _, err := f.Advance(1, simulation.Outcome{Status: "passed"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled flow: %v", err)
 	}
 }
@@ -290,7 +290,7 @@ func TestSimulationFlowErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _, err = f.Advance(0, "")
+		_, _, err = f.Advance(0, simulation.Outcome{})
 		f.Close()
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("expected %q, got %v", tc.want, err)

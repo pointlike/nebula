@@ -1,4 +1,4 @@
-import { child } from "@nebula/sdk"
+import { all, child, isStepError, pipeline, settled, type StepError } from "@nebula/sdk"
 import { exec } from "@nebula/sdk/build"
 import { fakeConnector } from "@nebula/sdk/connector"
 import { lineCount, readText } from "@nebula/sdk/steps"
@@ -24,6 +24,21 @@ const result = await simulate(summary(), {
 })
 if (result.status === "failed") throw result.error
 if (result.output.label !== "packed:2" || result.measurements[0].value !== 1) throw new Error("Simulation failed")
+
+const source = readText()
+export const checks = settled({ summary: all({ source, lines: lineCount(source) }), lint: exec("lint", { argv: ["lint"] }) })
+const inspect = pipeline("inspect", async () => {
+  const { summary, lint } = await checks
+  if (summary.status !== "passed" || summary.value.lines !== 1 || summary.value.source !== "ok" ||
+      lint.status !== "failed" || !isStepError(lint.error)) throw Error("Named joins failed")
+  const failure: StepError = lint.error
+  return [failure.kind, failure.exitCode]
+})
+const checked = await simulate(inspect(), {
+  overrides: [mock(readText, "ok"), mock(lineCount, count), mock(exec, Object.assign(Error("lint"), { exitCode: 2 }))],
+})
+if (checked.status === "failed") throw checked.error
+if (checked.output[0] !== "process" || checked.output[1] !== 2) throw Error("Missing step error metadata")
 
 const sent = await simulate(report(` ${result.output.label} `), {
   overrides: [mock(report, label => label.length)],

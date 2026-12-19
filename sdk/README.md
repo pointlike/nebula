@@ -44,6 +44,36 @@ references across the boundary. `settled([a, b])` and
 the parent, use `mockChild(build, "digest")` from `/testing`. Inspect
 `result.calls(build)` or check `assertChildRuns(result, build, 1)`.
 
+### Named parallel results and step errors
+
+Give `all` or `settled` an object of tasks to keep their names and types.
+Both joins are lazy. `all` waits for every task and throws an `AggregateError`
+if any fail. With `settled`, inspect each result independently:
+
+```ts
+import { all, isStepError, pipeline, settled } from "@nebula/sdk"
+import { lineCount, readText, sha256 } from "@nebula/sdk/steps"
+
+export default pipeline("inspect", async () => {
+  const { file } = await settled({ file: readText() })
+  if (file.status === "failed") {
+    if (!isStepError(file.error)) throw file.error
+    const { step, kind, attempt } = file.error
+    return { step, kind, attempt }
+  }
+  return all({ digest: sha256(file.value), lines: lineCount(file.value) })
+})
+```
+
+`isStepError` also narrows a `catch` variable to `StepError`. Check
+`error.kind` and the optional `error.exitCode` instead of parsing messages.
+`error.step` is the step name and `error.attempt` is the final attempt
+number (zero if it never started). Convert errors to plain JSON fields
+before returning them. A `StepError` propagates through inline calls;
+`child()` reports a run failure instead. Use `all` or `settled` to record
+the dependency on every branch for selective reruns. Reading a shared
+task again after the join preserves that dependency.
+
 ### Typed inputs and execution limits
 
 ```ts

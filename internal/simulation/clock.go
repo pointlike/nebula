@@ -4,6 +4,8 @@ import (
 	"container/heap"
 	"fmt"
 	"time"
+
+	"nebula/internal/engine"
 )
 
 type alarmKind uint8
@@ -132,9 +134,10 @@ func (s *simulator) run() error {
 				}
 				s.dequeue(&r.nodes[a.id-1])
 				s.record("completed", r, a.id, "", "queue-timeout")
-				err = s.settle(r, a.id, "queue-timeout", r.flow == nil)
+				outcome := Outcome{Status: "queue-timeout", Failure: &engine.Failure{Kind: "queue-timeout"}}
+				err = s.settle(r, a.id, outcome, r.flow == nil)
 			case waitDone:
-				err = s.settle(a.run, a.id, "passed", false)
+				err = s.settle(a.run, a.id, Outcome{Status: "passed"}, false)
 			case tailDone:
 				s.finish(a.run)
 			case ready:

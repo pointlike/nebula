@@ -162,11 +162,12 @@ func (s *simulator) receive(c *command) error {
 	c.release()
 	s.record("completed", r, id, c.agent.spec.ID, c.status)
 	if c.status == "passed" {
-		return s.settle(r, id, "passed", false)
+		return s.settle(r, id, Outcome{Status: "passed", Attempt: n.attempts}, false)
 	}
 	s.result.WastedUs += c.spent
 	var delay int64
 	var event string
+	var failure *engine.Failure
 	switch c.status {
 	case "interrupted":
 		// Never infer success or reconstruct a lost mutable workspace.
@@ -187,7 +188,7 @@ func (s *simulator) receive(c *command) error {
 		s.result.Preemptions++
 		event = "preempted"
 	case "failed":
-		failure := c.failure
+		failure = c.failure
 		if failure == nil {
 			failure = &engine.Failure{Kind: "handler"}
 		}
@@ -199,6 +200,10 @@ func (s *simulator) receive(c *command) error {
 			event = "retry"
 		}
 	case "timeout", "canceled": // Neither outcome consumes an ordinary retry.
+		if r.flow != nil {
+			// A deadline may have superseded a sampled process failure.
+			failure = &engine.Failure{Kind: c.status}
+		}
 	default:
 		return fmt.Errorf("unknown attempt outcome %q", c.status)
 	}
@@ -206,7 +211,8 @@ func (s *simulator) receive(c *command) error {
 		// A recorded terminal failure may have been caught. Stopping in
 		// the middle of its retry chain, however, is a new failure.
 		recorded := c.sampled && n.attempts == len(n.Attempts) && r.Outcome != ""
-		return s.settle(r, id, "failed", r.flow == nil && !recorded)
+		outcome := Outcome{Status: "failed", Attempt: n.attempts, Failure: failure}
+		return s.settle(r, id, outcome, r.flow == nil && !recorded)
 	}
 	if c.sampled && n.attempts < len(n.Attempts) {
 		delay = cmp.Or(n.Attempts[n.attempts-1].BackoffUs, delay)

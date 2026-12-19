@@ -236,9 +236,9 @@ type branchFlow struct {
 	cancel   context.CancelFunc
 }
 
-func (f *branchFlow) Advance(id int, status string) ([]Step, string, error) {
+func (f *branchFlow) Advance(id int, outcome Outcome) ([]Step, string, error) {
 	f.calls = append(f.calls, id)
-	f.outcomes = append(f.outcomes, status)
+	f.outcomes = append(f.outcomes, outcome.Status)
 	if f.cancel != nil {
 		f.cancel()
 	}
@@ -246,7 +246,7 @@ func (f *branchFlow) Advance(id int, status string) ([]Step, string, error) {
 	case 0:
 		return []Step{{Name: "primary", DurationUs: 1, Retry: &engine.Retry{Attempts: 2}}, {Name: "slow", DurationUs: 10}}, "", nil
 	case 1:
-		if status == "failed" {
+		if outcome.Status == "failed" {
 			return []Step{{Name: "backup", DurationUs: 2}}, "", nil
 		}
 	case 3:

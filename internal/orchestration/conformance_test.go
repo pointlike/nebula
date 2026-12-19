@@ -47,7 +47,7 @@ const conformanceDir = "testdata/conformance"
 func TestSimulatorConformance(t *testing.T) {
 	scenarios := []string{
 		"native", "grouped", "failures", "retry", "jitter-🌍", "exhausted", "recovery",
-		"signals", "children", "settled", "timers", "race", "backoff",
+		"signals", "children", "settled", "timers", "race", "backoff", "named", "mapped",
 	}
 	simulated := simulateInNode(t, scenarios)
 	program, err := orchestration.CompileFS(os.DirFS(conformanceDir), "pipeline.ts")

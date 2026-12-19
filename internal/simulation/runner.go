@@ -174,7 +174,7 @@ func (s *simulator) arrive(i int) error {
 	r.pipeline.Arrivals++
 	s.record("arrival", r, 0, "", "")
 	if r.flow != nil {
-		return s.resume(r, 0, "")
+		return s.resume(r, 0, Outcome{})
 	}
 	r.terminal = cmp.Or(spec.Outcome, "passed")
 	return s.issue(r, spec.Steps, 0)
@@ -187,11 +187,11 @@ func (r *simRun) closeFlow() {
 	}
 }
 
-func (s *simulator) resume(r *simRun, id int, status string) error {
+func (s *simulator) resume(r *simRun, id int, outcome Outcome) error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	issued, terminal, err := r.flow.Advance(id, status)
+	issued, terminal, err := r.flow.Advance(id, outcome)
 	if err != nil {
 		return err
 	}
@@ -427,7 +427,7 @@ func (s *simulator) dispatch() error {
 // Settle delivers exactly one final result. Recorded failures may have been
 // caught; only a new failure blocks a static dependency. Flow decides this
 // itself and can issue fallback work or settle before a sibling drains.
-func (s *simulator) settle(r *simRun, id int, status string, failed bool) error {
+func (s *simulator) settle(r *simRun, id int, outcome Outcome, failed bool) error {
 	n := &r.nodes[id-1]
 	n.done = true
 	r.remaining--
@@ -462,7 +462,7 @@ func (s *simulator) settle(r *simRun, id int, status string, failed bool) error 
 		}
 	}
 	if r.flow != nil && r.terminal == "" {
-		return s.resume(r, id, status)
+		return s.resume(r, id, outcome)
 	}
 	return s.drained(r)
 }

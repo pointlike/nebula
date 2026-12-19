@@ -169,8 +169,8 @@ func (r stepRules) wrap(factory Factory, targets stepTargets) Factory {
 	}
 }
 
-func (f *modifiedFlow) Advance(index int, status string) ([]Step, string, error) {
-	steps, terminal, err := f.Flow.Advance(index, status)
+func (f *modifiedFlow) Advance(index int, outcome Outcome) ([]Step, string, error) {
+	steps, terminal, err := f.Flow.Advance(index, outcome)
 	if err != nil {
 		return nil, "", err
 	}

@@ -1,6 +1,11 @@
 package lint
 
-import "github.com/grafana/sobek/ast"
+import (
+	"maps"
+	"slices"
+
+	"github.com/grafana/sobek/ast"
+)
 
 type operand struct {
 	scope   *scope
@@ -23,19 +28,12 @@ func (op operand) check(report reporter) {
 			Message: "Awaiting a function does not call it",
 			Hint:    "Call the function with its arguments, then await the returned Task.",
 		})
-	case op.awaited:
-		if arr, ok := op.expr.(*ast.ArrayLiteral); ok {
-			for _, item := range arr.Value {
-				if op.scope.resolve(item).kind == taskValue {
-					report(arr.Idx0(), Diagnostic{
-						Severity: "warning", Code: "NB1004",
-						Message: "Awaiting an array does not run its Tasks",
-						Hint:    "Use await all([...]) or await settled([...]) from @nebula/sdk.",
-					})
-					break
-				}
-			}
-		}
+	case op.awaited && v.kind == taskArray:
+		report(op.expr.Idx0(), Diagnostic{
+			Severity: "warning", Code: "NB1004",
+			Message: "Awaiting an array does not run its Tasks",
+			Hint:    "Use await all([...]) or await settled([...]) from @nebula/sdk.",
+		})
 	}
 }
 
@@ -55,6 +53,21 @@ func (c call) check(fn symbol, report reporter) Requirement {
 				Severity: "warning", Code: "NB1006",
 				Message: "Unjoined " + fn.name + "() may outlive the pipeline",
 				Hint:    "Await or return its Promise to wait for the results and handle failures.",
+			})
+		}
+	case promiseJoin:
+		if len(args) != 0 && c.scope.resolve(args[0]).kind == taskArray {
+			hint := "Use all() from @nebula/sdk to wait for every branch before returning or throwing."
+			switch fn.name {
+			case "allSettled":
+				hint = "Use settled() from @nebula/sdk for a recorded join with passed/failed outcomes."
+			case "race", "any":
+				hint = "Keep the race if intentional. Use all() or settled() if later work depends on every branch."
+			}
+			report(c.node.Idx0(), Diagnostic{
+				Severity: "warning", Code: "NB1009",
+				Message: "Promise." + fn.name + "() does not record a Task join for selective reruns",
+				Hint:    hint,
 			})
 		}
 	case taskValue:
@@ -110,15 +123,19 @@ func (c call) validArguments(name string, report reporter) bool {
 		}
 	case "all", "settled":
 		if len(args) != 1 || first.kind == taskValue || first.createsTask() || primitive(args[0]) {
-			message = name + "() expects one array of Tasks"
-			hint = "Pass the Tasks together, e.g. await " + name + "([a(), b()])."
-		} else if array, ok := args[0].(*ast.ArrayLiteral); ok {
-			for _, item := range array.Value {
-				if c.scope.resolve(item).createsTask() {
-					message = name + "() received a function instead of a Task"
-					hint = "Call each function inside the array to create a Task."
-					break
-				}
+			message = name + "() expects one array or object of Tasks"
+			hint = "Pass the Tasks together, e.g. " + name + "([a(), b()]) or " + name + "({a: a(), b: b()})."
+			break
+		}
+		items := maps.Values(properties(args[0]))
+		if array, ok := args[0].(*ast.ArrayLiteral); ok {
+			items = slices.Values(array.Value)
+		}
+		for item := range items {
+			if c.scope.resolve(item).createsTask() {
+				message = name + "() received a function instead of a Task"
+				hint = "Call each function to create a Task."
+				break
 			}
 		}
 	case "sleep":

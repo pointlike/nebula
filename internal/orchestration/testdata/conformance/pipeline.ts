@@ -1,4 +1,4 @@
-import { all, child, mapSettled, pipeline, settled, sleep, step } from "@nebula/sdk"
+import { all, child, isStepError, mapSettled, pipeline, settled, sleep, step } from "@nebula/sdk"
 import { run, signal } from "@nebula/sdk/events"
 
 // Each physical attempt fails until its number exceeds the second argument.
@@ -42,6 +42,22 @@ export default pipeline("conformance", async (scenario: string) => {
     case "grouped":
     case "failures":
       return work(checks(scenario === "failures" ? 1 : 0), 0)
+    case "named": {
+      const key = Symbol("source")
+      const build = await all({ source, unit: work(source, 0), [key]: source, ["__proto__"]: source })
+      if (build[key] !== build.source || build.__proto__ !== build.source) throw Error("lost task key")
+      const { result, lint } = await settled({ result: source, lint: publish("lint", 3) })
+      if (result.status !== "passed" || lint.status !== "failed" || !isStepError(lint.error)) {
+        throw Error("expected a shared result and an exhausted step")
+      }
+      const { step, kind, attempt, message } = lint.error
+      return { build, step, kind, attempt, message, result: await work(await source, 0) }
+    }
+    case "mapped": {
+      const items = await mapSettled(["a", "b", "c"], { concurrency: 2 },
+        label => work(label, label === "b" ? 1 : 0))
+      return work(items.map(item => item.status).join(","), 0)
+    }
     case "retry": {
       sleep("30d")
       const shared = publish("v1", 2)

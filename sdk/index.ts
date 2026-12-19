@@ -5,7 +5,7 @@ import type { Args, Inputs, Task } from "../internal/orchestration/sdk.ts"
 import { handler } from "./runtime.ts"
 
 export { sleep, type Duration, type ExtensionOptions, type RetryOptions, type RetryWhen, type StepOptions } from "../internal/orchestration/durable.ts"
-export { all, settled, type Settled, type Task } from "../internal/orchestration/sdk.ts"
+export { all, settled, isStepError, StepError, type Settled, type Task } from "../internal/orchestration/sdk.ts"
 export {
   input, type Schema as InputSchema, type Supplied as SuppliedInputs, type Params as InputParams,
 } from "../internal/orchestration/inputs.ts"

@@ -311,6 +311,12 @@ sorting results by request ID or worker timestamps. `--jobs` limits active
 handlers, not the number of tasks a pipeline can construct. TypeScript
 signatures are erased and do not verify a handler's schema.
 
+When a step ultimately fails, the promise bridge uses the recorded failure
+kind, optional process exit code and attempt number. The SDK attaches the
+display name to the error. `isStepError` exposes those fields to `catch` and
+`settled` without parsing text. Retry decisions remain with the engine.
+The same branch must run on replay without consulting the handler again.
+
 Sobek fits a single Go binary and lets us control the host interface. This is
 for trusted local code. A context deadline can interrupt running JavaScript;
 Go handlers must cooperate with cancellation. There is no process or heap
@@ -376,8 +382,10 @@ Either way, the caller owns the work until it settles.
 
 `Task<T>` implements `PromiseLike<T>`. Normal JavaScript resolution rules
 apply: returning a task from an `async` function, `Promise.resolve(task)` and
-`Promise.all([task])` all request results. Use Nebula's `all` when the graph
-needs a recorded join.
+`Promise.all([task])` all request results. Nebula's `all` and `settled`
+record a join. An array preserves positions; an object preserves names.
+Both use the same tasks and edges. Names belong to the result shape, not
+the identity of an invocation.
 
 | Authoring construct | Use it to | Result when called |
 | --- | --- | --- |
@@ -437,11 +445,25 @@ the outcome in history. Do not infer either kind of edge from timestamps or
 by comparing raw values after an `await`.
 
 The embedded SDK schedules direct task inputs before declaring their consumer.
-Sobek's async context tracker restores the current pipeline ID across promise
-reactions. Each pipeline tracks its most recent explicit observation. A join
-captures its branches once, so later steps need only one edge to the join.
-Use `all` for concurrent branches: arbitrary native promise combinators do not
-describe their full causal graph to Nebula.
+Sobek's async context tracker and Node's `AsyncLocalStorage` restore the
+pipeline and its control dependencies across promise reactions. A newly
+scheduled task captures its predecessors; its result can stand in for them.
+Reading an earlier result again must preserve later control
+dependencies. In particular, `await all([unit(image), integration(image)])`
+followed by `publish(await image)` still gates publication on both checks.
+This matters even if the image bytes are unchanged: selective reruns use
+the recorded edges to decide which work to repeat.
+
+`map` and `mapSettled` start each callback with the same incoming dependencies.
+Reusing a concurrency slot does not make one item depend on the previous
+occupant. The collection joins completed items in input order so the next
+wave can depend on one node. If `map` rejects early, work still in flight
+cannot change the dependencies of the caller's recovery path.
+
+Use `all` or `settled` for concurrent tasks. Arbitrary native promise
+combinators do not describe their full causal graph to Nebula. `nebula check`
+warns on recognizable task arrays passed to `Promise.all`, `allSettled`,
+`race` or `any`; the native operations retain their JavaScript semantics.
 
 ## Local history and replay
 

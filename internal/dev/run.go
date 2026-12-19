@@ -57,9 +57,10 @@ type Call struct {
 
 type request struct {
 	*Call
-	cmd   engine.Command
-	order int
-	reply Reply
+	cmd     engine.Command
+	order   int
+	reply   Reply
+	failure *engine.Failure
 }
 
 type session struct {

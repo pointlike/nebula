@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { all, pipeline, type Task } from "@nebula/sdk"
+import { all, isStepError, pipeline, type Task } from "@nebula/sdk"
 import { snapshot, workspace, type Artifact, type Workspace } from "@nebula/sdk/build"
 import { mock, simulate, type Invocation } from "@nebula/sdk/testing"
 import build from "../examples/workspace.ts"
@@ -70,6 +70,7 @@ test("a failed command is observable and recoverable in the same scope", async (
     try {
       await ws.exec("check", ["false"])
     } catch (error) {
+      assert.ok(isStepError(error) && error.step === "check" && error.kind === "handler")
       assert.match(String(error), /check: broken/)
       return ws.snapshot(["failure.log"])
     }

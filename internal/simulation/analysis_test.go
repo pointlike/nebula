@@ -167,11 +167,11 @@ type studyFlow struct {
 	closed bool
 }
 
-func (f *studyFlow) Advance(index int, status string) ([]Step, string, error) {
+func (f *studyFlow) Advance(index int, outcome Outcome) ([]Step, string, error) {
 	if index == 0 {
 		return f.steps, "", nil
 	}
-	return nil, status, nil
+	return nil, outcome.Status, nil
 }
 func (f *studyFlow) Close() { f.closed = true }
 

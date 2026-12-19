@@ -14,13 +14,16 @@ import (
 
 func TestCatchAttemptTimeout(t *testing.T) {
 	p := compile(t, `
-		import { pipeline, step, extension } from "@nebula/sdk"
+		import { pipeline, step, extension, isStepError } from "@nebula/sdk"
 		import { exec, workspace } from "@nebula/sdk/build"
 		const limits = { timeout:"10ms", retry:{attempts:3} }
 		const slow = step("slow", limits)
 		const deploy = extension("test.deploy", {...limits, input:x=>x, output:x=>x})
 		async function caught(task) {
-			try { await task } catch (e) { return String(e) }
+			try { await task } catch (e) {
+				if (!isStepError(e) || e.kind !== "timeout" || e.attempt !== 1) throw e
+				return String(e)
+			}
 		}
 		export default pipeline("demo", async () => [
 			await caught(slow()),

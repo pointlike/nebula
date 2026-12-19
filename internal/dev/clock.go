@@ -39,6 +39,7 @@ func (s *session) schedule(ctx context.Context, r *request) {
 	}
 	v := s.nodes[r.ID-1]
 	reply, found := s.Fixtures.next(v, s.cursors)
+	var failure *engine.Failure
 	r.Source = "fixture"
 	if list := s.Overrides[r.ID]; r.Attempts < len(list) && !list[r.Attempts].Missing {
 		reply, found = list[r.Attempts], true
@@ -52,8 +53,10 @@ func (s *session) schedule(ctx context.Context, r *request) {
 				reply.Output, found, r.Source = res.Output, true, "builtin"
 				if err != nil {
 					reply.Error = err.Error()
-					if engine.IsInvalidInput(err) || engine.IsInvalidResult(err) {
-						r.cmd.Retry = nil
+					if engine.IsInvalidInput(err) {
+						failure = &engine.Failure{Kind: "invalid-input"}
+					} else if engine.IsInvalidResult(err) {
+						failure = &engine.Failure{Kind: "invalid-result"}
 					}
 				}
 			}
@@ -80,12 +83,18 @@ func (s *session) schedule(ctx context.Context, r *request) {
 	} else if opts := r.cmd.Options; r.Kind == "step" && opts != nil && opts.TimeoutMs > 0 && arrival-s.NowMs >= opts.TimeoutMs {
 		r.DueMs = s.NowMs + opts.TimeoutMs
 		reply = Reply{Error: engine.ErrAttemptTimeout.Error()}
-		r.cmd.Retry = nil
+		failure = &engine.Failure{Kind: "timeout"}
 	} else {
 		r.DueMs = arrival
 	}
+	if r.Kind == "step" && reply.Error != "" && failure == nil {
+		failure = &engine.Failure{Kind: "handler", ExitCode: reply.ExitCode}
+		if failure.ExitCode != nil {
+			failure.Kind = "process"
+		}
+	}
 	r.Status = "waiting"
-	r.reply = reply
+	r.reply, r.failure = reply, failure
 	heap.Push(&s.queue, r)
 }
 
@@ -104,20 +113,19 @@ func (s *session) next(ctx context.Context) []engine.Result {
 		if r.Kind == "step" {
 			r.Attempts++
 		}
-		if r.reply.Error != "" && r.cmd.Retry != nil {
-			failure := &engine.Failure{Kind: "handler", ExitCode: r.reply.ExitCode}
-			if failure.ExitCode != nil {
-				failure.Kind = "process"
-			}
+		if r.failure != nil && r.cmd.Retry != nil {
 			seed := r.cmd.Retry.JitterSeed(cmp.Or(s.From, "dev"), r.ID)
-			if delay, ok := r.cmd.Retry.Backoff(r.Attempts, failure, seed); ok {
+			if delay, ok := r.cmd.Retry.Backoff(r.Attempts, r.failure, seed); ok {
 				r.Status = "retrying"
 				r.DueMs += delay.Milliseconds()
 				heap.Push(&s.queue, r)
 				continue
 			}
 		}
-		result := engine.Result{Invocation: r.ID, Output: r.reply.Output, Error: r.reply.Error}
+		result := engine.Result{
+			Invocation: r.ID, Output: r.reply.Output, Error: r.reply.Error,
+			Attempt: r.Attempts, Failure: r.failure,
+		}
 		s.complete(r, result)
 		return []engine.Result{result}
 	}

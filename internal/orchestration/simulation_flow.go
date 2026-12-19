@@ -129,7 +129,7 @@ func (f *simulationFlow) Close() {
 	}
 }
 
-func (f *simulationFlow) Advance(index int, status string) ([]simulation.Step, string, error) {
+func (f *simulationFlow) Advance(index int, outcome simulation.Outcome) ([]simulation.Step, string, error) {
 	if f.next == nil {
 		return nil, "", errors.New("simulation flow is closed")
 	}
@@ -138,13 +138,13 @@ func (f *simulationFlow) Advance(index int, status string) ([]simulation.Step, s
 	}
 	var delivery []engine.Result
 	if f.nextStep == 0 {
-		if index != 0 || status != "" {
-			return nil, "", errors.New("start the simulation flow with Advance(0, \"\")")
+		if index != 0 || outcome != (simulation.Outcome{}) {
+			return nil, "", errors.New("start the simulation flow with Advance(0, Outcome{})")
 		}
 		f.nextStep = 1
 	} else {
 		reply, ok := f.pending[index]
-		if !ok || status == "" {
+		if !ok || outcome.Status == "" {
 			return nil, "", fmt.Errorf("invalid result for simulated step %d", index)
 		}
 		delete(f.pending, index)
@@ -152,9 +152,11 @@ func (f *simulationFlow) Advance(index int, status string) ([]simulation.Step, s
 			// A rejected Promise.all can leave previously issued siblings.
 			return nil, f.terminal, nil
 		}
-		delivery = []engine.Result{{Invocation: reply.id, Output: reply.output}}
-		if status != "passed" {
-			delivery[0].Error = status
+		delivery = []engine.Result{{Invocation: reply.id, Attempt: outcome.Attempt, Failure: outcome.Failure}}
+		if outcome.Status == "passed" {
+			delivery[0].Output = reply.output
+		} else {
+			delivery[0].Error = outcome.Status
 		}
 	}
 

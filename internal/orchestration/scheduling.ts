@@ -1,5 +1,5 @@
 import { hooks, pipelines, registerPipeline } from "../../sdk/runtime.ts"
-import { input, lazy, pipeline as compose, request, type Args, type Inputs, type Settled, type Task } from "./sdk.ts"
+import { collection, input, lazy, pipeline as compose, request, type Args, type Inputs, type Settled, type Task } from "./sdk.ts"
 import { schema, validate, type Arguments, type Params, type Schema } from "./inputs.ts"
 import type { Environment } from "./environment.ts"
 import type { BindingRequest } from "./bindings.ts"
@@ -129,7 +129,7 @@ export function pipeline<A extends unknown[], O>(name: string, body: (...args: A
     }
     // Both the group selector and the body see the same validated defaults.
     // Nested pipelines inherit their owning run's scheduling policy.
-    if (hooks.__nebulaScope() === 1) {
+    if (hooks.__nebulaScope!().parent === 1) {
       hooks.__nebulaPolicy(JSON.stringify({
         priority, queue, queueTimeoutMs, jobs,
         group: concurrency && group(concurrency.group, args), policy: concurrency?.policy,
@@ -162,30 +162,46 @@ export function child<A extends unknown[], O>(pipeline: Pipeline<A, O>, ...args:
 
 /** Run up to `concurrency` operations at once and return results in input order.
  * Stops requesting new work on failure. Use `mapSettled` to continue after failures. */
-export async function map<I, O>(items: readonly I[], options: { concurrency: number }, fn: (item: I, index: number) => O | PromiseLike<O>): Promise<O[]> {
+export function map<I, O>(items: readonly I[], options: { concurrency: number }, fn: (item: I, index: number) => O | PromiseLike<O>): Promise<O[]> {
+  return collect("map", items, options, fn)
+}
+
+async function collect<I, O>(name: string, items: readonly I[], options: { concurrency: number }, fn: (item: I, index: number) => O | PromiseLike<O>): Promise<O[]> {
   const count = positive(options.concurrency, "map concurrency")
   const results: O[] = []
+  const group = items.length ? collection(name) : undefined
   let index = 0
   let stopped = false
   async function lane() {
     while (!stopped && index < items.length) {
       const i = index++
+      const item = group?.start()
       try {
         results[i] = await fn(items[i], i)
       } catch (error) {
         stopped = true
         throw error
+      } finally {
+        if (group && item) group.completed[i] = item
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(count, items.length) }, lane))
+  const lanes = Array.from({ length: Math.min(count, items.length) }, lane)
+  // The synchronous prefixes of the lanes entered item scopes. Restore the
+  // caller before yielding, including when it starts another collection.
+  group?.restore()
+  try {
+    await Promise.all(lanes)
+  } finally {
+    group?.finish(stopped)
+  }
   return results
 }
 
 /** Run up to `concurrency` operations at once. Continue after failures and
  * return each value or original error in input order. */
 export function mapSettled<I, O>(items: readonly I[], options: { concurrency: number }, fn: (item: I, index: number) => O | PromiseLike<O>): Promise<Settled<O>[]> {
-  return map<I, Settled<O>>(items, options, async (item, index) => {
+  return collect<I, Settled<O>>("mapSettled", items, options, async (item, index) => {
     try {
       return { status: "passed", value: await fn(item, index) }
     } catch (error) {

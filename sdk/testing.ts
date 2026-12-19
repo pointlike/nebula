@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { hash } from "node:crypto"
-import { createResolver, type Args, type Kind, type RecoveryPolicy, type Task } from "../internal/orchestration/sdk.ts"
+import { createResolver, type Args, type Control, type Kind, type RecoveryPolicy, type StepFailure, type Task } from "../internal/orchestration/sdk.ts"
 import { milliseconds, type Duration, type Retry } from "../internal/orchestration/durable.ts"
 import { checkSignalName, checkSignalText, type Signal } from "../internal/orchestration/events.ts"
 import { checkEnvironment, local, type EnvironmentOverride, type EnvironmentSpec, type LocalEnvironment } from "../internal/orchestration/environment.ts"
@@ -190,7 +190,7 @@ function callsFor(history: History, children?: ChildHistory) {
   return calls
 }
 
-const context = new AsyncLocalStorage<{ host: Host, parent: number }>()
+const context = new AsyncLocalStorage<{ host: Host, control: Control }>()
 runtime.current = () => context.getStore()?.host
 
 type Request = {
@@ -206,7 +206,7 @@ type Request = {
   payload: string
   arity: number
   resolve: (output: string) => void
-  reject: (reason: string) => void
+  reject: (reason: StepFailure) => void
 }
 
 type ChildRequest = {
@@ -251,16 +251,32 @@ function childFailure(name: string, error: unknown, mocked: boolean) {
   }
 }
 
-// Plain mock rejections model handler failures. An exitCode models a
-// process exit; never infer one from a message or the handler name.
-function retryMatches({ kinds, exitCodes }: Retry, error: unknown) {
-  const failure = error as { name?: string, kind?: string, exitCode?: number } | null
-  if (failure?.name === "AbortError" || failure?.name === "TimeoutError") return false
-  const code = failure?.exitCode
-  const kind = failure?.kind ?? (code === undefined ? "handler" : "process")
+// Use the same classification for retries and the final rejection. The
+// original mock error (including its stack and custom fields) stays in calls.
+type MockFailure = Pick<StepFailure, "kind" | "exitCode">
+function mockFailure(error: unknown): MockFailure {
+  try {
+    const failure = error as { name?: string, kind?: string, exitCode?: number } | null
+    if (failure?.name === "AbortError") return { kind: "canceled" }
+    if (failure?.name === "TimeoutError") return { kind: "timeout" }
+    const exitCode = failure?.exitCode
+    const kind = failure?.kind ?? (exitCode === undefined ? "handler" : "process")
+    switch (kind) {
+      case "process": return { kind, exitCode: Number.isSafeInteger(exitCode) ? exitCode : undefined }
+      case "handler": case "timeout": case "queue-timeout": case "canceled":
+      case "indeterminate": case "invalid-input": case "invalid-result":
+        return { kind }
+      default: return { kind: "unknown" }
+    }
+  } catch {
+    return { kind: "unknown" }
+  }
+}
+
+function retryMatches({ kinds, exitCodes }: Retry, { kind, exitCode }: MockFailure) {
   if (kind === "handler") return kinds ? kinds.includes("handler") : !exitCodes
   return kind === "process" && (!kinds || kinds.includes("process")) &&
-    (!exitCodes || code !== undefined && exitCodes.includes(code))
+    (!exitCodes || exitCode !== undefined && exitCodes.includes(exitCode))
 }
 
 function retryDelay(retry: Retry, attempt: number, runId: string, id: number) {
@@ -314,12 +330,19 @@ async function invoke(request: Request, run: StepOverride["run"], history: Histo
       row.status = "failed"
       return error
     }
+    const failure: MockFailure = eligible ? mockFailure(error) : { kind: "invalid-result" }
     const attempt = request.attempt - (request.recovered ? 1 : 0)
-    if (eligible && retry && attempt < retry.attempts && retryMatches(retry, error)) {
+    if (retry && attempt < retry.attempts && retryMatches(retry, failure)) {
       return retryDelay(retry, attempt, runId, id)
     }
     row.status = "failed"
-    reject(error instanceof Error ? error.message : String(error))
+    let message: string
+    try {
+      message = String(error instanceof Error ? error.message : error) || "step failed"
+    } catch {
+      message = "step failed with an unprintable rejection"
+    }
+    reject({ ...failure, message, attempt: failure.kind === "queue-timeout" ? 0 : request.attempt })
   }
 }
 
@@ -399,8 +422,8 @@ async function simulateRun<T>(
     tasks: new WeakMap(),
     resolve: createResolver(),
     scope(next) {
-      if (next !== undefined) context.enterWith({ host, parent: next })
-      return context.getStore()!.parent
+      if (next) context.enterWith({ host, control: next })
+      return context.getStore()!.control
     },
     declare(kind, name, parent, data, control, handler) {
       if (closed) throw new Error("Simulation has finished")
@@ -413,7 +436,7 @@ async function simulateRun<T>(
     },
     progress(completed, total, unit) {
       if (closed) throw new Error("Simulation has finished")
-      const row = trace[host.scope() - 1]
+      const row = trace[host.scope().parent - 1]
       if (row?.kind !== "pipeline") throw new Error("Report progress inside a pipeline")
       if (row.status === "pending") row.progress = unit === undefined ? { completed, total } : { completed, total, unit }
     },
@@ -751,7 +774,7 @@ async function simulateRun<T>(
   }
 
   parent?.addEventListener("abort", stop)
-  if (!clock.canceled) void context.run({ host, parent: 0 }, async () => {
+  if (!clock.canceled) void context.run({ host, control: { parent: 0 } }, async () => {
     try {
       const result = JSON.stringify((await root()) ?? null)
       if (result === undefined) throw new TypeError("Pipeline did not return JSON")
