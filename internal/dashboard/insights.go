@@ -32,6 +32,18 @@ func (i Insights) routes(mux *http.ServeMux) {
 		if !ok {
 			return
 		}
+		params := r.URL.Query()
+		if mode := params.Get("recent"); mode == "1" || mode == "recovered" {
+			q.RecoveredOnly = mode == "recovered"
+			recent, err := i.Service.Recent(r.Context(), q)
+			respondRun(w, r, map[string][]insights.Run{"recent": recent}, err)
+			return
+		}
+		if params.Get("explore") == "1" {
+			report, err := i.Service.Explore(r.Context(), q, params.Get("previous") == "1")
+			respondRun(w, r, report, err)
+			return
+		}
 		report, err := i.Service.Overview(r.Context(), q)
 		respond(w, report, err)
 	})
@@ -51,6 +63,15 @@ func (i Insights) routes(mux *http.ServeMux) {
 		}
 		report, err := i.Service.Analyze(r.Context(), id)
 		respond(w, report, err)
+	})
+	mux.HandleFunc("GET /api/insights/previous", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			http.Error(w, "expected a run ID", 400)
+			return
+		}
+		previous, err := i.Service.Store.PreviousSuccess(r.Context(), id)
+		respondRun(w, r, map[string]string{"id": previous}, err)
 	})
 	mux.HandleFunc("GET /api/insights/compare", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

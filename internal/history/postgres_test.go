@@ -32,6 +32,7 @@ func TestPostgres(t *testing.T) {
 		{"Lineage", testLineageWindow},
 		{"Artifacts", testLineageArtifactReferences},
 		{"Projection", testExecutionStatsBackfillAndRestart},
+		{"Investigations", testInvestigations},
 		{"BrokenHistory", testBadHistoryDoesNotStarveOtherRuns},
 		{"Revision", testAnalyticsWritesDoNotInvalidateRunList},
 		{"Samples", testSystemSampleRollup},

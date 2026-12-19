@@ -3,6 +3,8 @@ package insights
 import (
 	"cmp"
 	"slices"
+
+	"nebula/internal/engine"
 )
 
 const (
@@ -64,6 +66,12 @@ type Projection struct {
 type Distribution struct {
 	Counters
 	Durations []int64 `json:"durations,omitempty"`
+
+	// Optional in older projections. For repeated calls, link to the worst
+	// outcome and separately track the highest measured peak/request ratio.
+	Invocation       engine.ID `json:"invocation,omitempty"`
+	MemoryPercent    *float64  `json:"memoryPercent,omitempty"`
+	MemoryInvocation engine.ID `json:"memoryInvocation,omitempty"`
 }
 
 func project(a Analysis) Projection {
@@ -74,9 +82,34 @@ func project(a Analysis) Projection {
 	}
 	p := Projection{Run: a.Run, Steps: make(map[string]*Distribution)}
 	for _, step := range a.Steps {
-		group(p.Steps, step.Name).record(step.Status, step.Work, step.DurationUs, step.timed)
+		d := group(p.Steps, step.Name)
+		status := d.status()
+		d.record(step.Status, step.Work, step.DurationUs, step.Timed)
+		if d.status() != status {
+			d.Invocation = step.ID
+		}
+		if step.Attempts > 0 && step.memoryRequest > 0 && step.PeakMemoryBytes != nil {
+			percent := 100 * float64(*step.PeakMemoryBytes) / float64(step.memoryRequest)
+			if d.MemoryPercent == nil || percent > *d.MemoryPercent {
+				d.MemoryPercent, d.MemoryInvocation = new(percent), step.ID
+			}
+		}
 	}
 	return p
+}
+
+func (d *Distribution) status() string {
+	switch {
+	case d.Failed > 0:
+		return "failed"
+	case d.Canceled > 0:
+		return "canceled"
+	case d.Blocked > 0:
+		return "blocked"
+	case d.Passed > 0:
+		return "passed"
+	}
+	return ""
 }
 
 func group[K comparable](groups map[K]*Distribution, key K) *Distribution {
@@ -132,78 +165,126 @@ func (d *Distribution) stats() Stats {
 
 type pipelineKey struct{ project, pipeline string }
 
-type rollup struct {
+func comparePipeline(a, b pipelineKey) int {
+	return cmp.Or(cmp.Compare(a.project, b.project), cmp.Compare(a.pipeline, b.pipeline))
+}
+
+// Keep a small, sorted prefix without materializing every candidate.
+func retain[T any](list []T, item T, limit int, compare func(T, T) int) []T {
+	if len(list) == limit {
+		if compare(item, list[limit-1]) >= 0 {
+			return list
+		}
+		list = list[:limit-1]
+	}
+	at, _ := slices.BinarySearchFunc(list, item, compare)
+	return slices.Insert(list, at, item)
+}
+
+type pipelineGroup struct {
+	Distribution
+	trend
+	evidence *evidence
+}
+
+// Both reports share the time series, run and pipeline statistics and
+// legacy alerts. Their step grouping and drill-down data differ.
+type window struct {
 	query     Query
 	width     int64
+	limit     int
 	totals    Distribution
 	series    []Distribution
-	pipelines map[pipelineKey]*Distribution
-	trends    map[pipelineKey]*trend
-	steps     map[string]*Distribution
+	pipelines map[pipelineKey]*pipelineGroup
 	recent    []Run
 }
 
-func newRollup(q Query) *rollup {
+func newWindow(q Query, buckets int64, limit int) window {
 	span := q.To - q.From
-	width := 1 + (span-1)/maxBuckets
-	return &rollup{
+	width := 1 + (span-1)/buckets
+	return window{
 		query: q, width: width, series: make([]Distribution, 1+(span-1)/width),
-		pipelines: make(map[pipelineKey]*Distribution), trends: make(map[pipelineKey]*trend),
-		steps: make(map[string]*Distribution), recent: []Run{},
+		pipelines: make(map[pipelineKey]*pipelineGroup), limit: limit, recent: []Run{},
 	}
 }
 
 // ScanStats supplies only matching runs, newest first.
-func (r *rollup) add(p Projection) {
-	if len(r.recent) < topLimit {
-		r.recent = append(r.recent, p.Run)
+func (r *window) addRun(p Run) (pipelineKey, *pipelineGroup) {
+	if len(r.recent) < r.limit {
+		r.recent = append(r.recent, p)
 	}
 	bucket := &r.series[(p.StartedAt-r.query.From)/r.width]
 	key := pipelineKey{p.Project, p.Pipeline}
-	pipeline := group(r.pipelines, key)
-	if r.trends[key] == nil {
-		r.trends[key] = &trend{}
+	pipeline := r.pipelines[key]
+	if pipeline == nil {
+		pipeline = &pipelineGroup{}
+		r.pipelines[key] = pipeline
 	}
-	r.trends[key].add(p.Run)
-	for _, d := range []*Distribution{&r.totals, bucket, pipeline} {
+	pipeline.trend.add(p)
+	for _, d := range []*Distribution{&r.totals, bucket, &pipeline.Distribution} {
 		d.record(p.Status, p.Work, p.DurationUs, true)
 	}
+	return key, pipeline
+}
+
+func (r *window) buckets() []Bucket {
+	series := make([]Bucket, len(r.series))
+	for i := range r.series {
+		series[i] = Bucket{r.query.From + int64(i)*r.width, r.series[i].stats()}
+	}
+	return series
+}
+
+// Sort durations only for the groups that will actually be displayed.
+func (r *window) busiest() ([]pipelineKey, []Alert) {
+	compare := func(a, b pipelineKey) int {
+		return cmp.Or(cmp.Compare(r.pipelines[b].Count, r.pipelines[a].Count), comparePipeline(a, b))
+	}
+	keys := make([]pipelineKey, 0, min(len(r.pipelines), r.limit))
+	for key := range r.pipelines {
+		keys = retain(keys, key, r.limit, compare)
+	}
+	alerts := []Alert{}
+	for _, key := range keys[:min(len(keys), topLimit)] {
+		alerts = r.pipelines[key].alerts(key, alerts)
+	}
+	return keys, alerts
+}
+
+type rollup struct {
+	window
+	steps map[string]*Distribution
+}
+
+func newRollup(q Query) *rollup {
+	return &rollup{window: newWindow(q, maxBuckets, topLimit), steps: make(map[string]*Distribution)}
+}
+
+func (r *rollup) add(p Projection) {
+	r.addRun(p.Run)
 	for name, step := range p.Steps {
 		group(r.steps, name).merge(step)
 	}
 }
 
 func (r *rollup) overview() Overview {
+	keys, alerts := r.busiest()
 	o := Overview{
-		Alerts: []Alert{},
+		Alerts: alerts,
 		From:   r.query.From, To: r.query.To, Totals: r.totals.stats(), Recent: r.recent,
-		Series: make([]Bucket, len(r.series)), Pipelines: []PipelineStats{}, Steps: []StepStats{},
+		Series: r.buckets(), Pipelines: []PipelineStats{}, Steps: []StepStats{},
 	}
-	for i := range r.series {
-		o.Series[i] = Bucket{r.query.From + int64(i)*r.width, r.series[i].stats()}
-	}
-	// Most active pipelines and most expensive steps first. Sort durations
-	// only for the groups that will actually be displayed.
-	keys := make([]pipelineKey, 0, len(r.pipelines))
-	for key := range r.pipelines {
-		keys = append(keys, key)
-	}
-	slices.SortFunc(keys, func(a, b pipelineKey) int {
-		return cmp.Or(cmp.Compare(r.pipelines[b].Count, r.pipelines[a].Count),
-			cmp.Compare(a.project, b.project), cmp.Compare(a.pipeline, b.pipeline))
-	})
-	for _, key := range keys[:min(len(keys), topLimit)] {
+	for _, key := range keys {
 		o.Pipelines = append(o.Pipelines, PipelineStats{key.project, key.pipeline, r.pipelines[key].stats()})
-		o.Alerts = r.trends[key].alerts(key, o.Alerts)
 	}
-	names := make([]string, 0, len(r.steps))
-	for name := range r.steps {
-		names = append(names, name)
-	}
-	slices.SortFunc(names, func(a, b string) int {
+	compare := func(a, b string) int {
 		return cmp.Or(cmp.Compare(r.steps[b].ExecutionUs, r.steps[a].ExecutionUs), cmp.Compare(a, b))
-	})
-	for _, name := range names[:min(len(names), topLimit)] {
+	}
+	names := make([]string, 0, min(len(r.steps), topLimit))
+	for name := range r.steps {
+		names = retain(names, name, topLimit, compare)
+	}
+	for _, name := range names {
 		o.Steps = append(o.Steps, StepStats{name, r.steps[name].stats()})
 	}
 	return o

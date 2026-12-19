@@ -14,11 +14,11 @@ func TestRollupUsesIndividualSamplesAndDecidedOutcomes(t *testing.T) {
 		}}
 		if i == 100 {
 			a.Status = "failed"
-			a.Steps = []Step{{Name: "call", Status: "failed", DurationUs: 1_000, timed: true}}
+			a.Steps = []Step{{Name: "call", Status: "failed", DurationUs: 1_000, Timed: true}}
 		} else if i == 99 {
 			a.Status = "canceled"
 			for j := range 99 {
-				a.Steps = append(a.Steps, Step{Name: "call", Status: "passed", DurationUs: int64(j), timed: true})
+				a.Steps = append(a.Steps, Step{Name: "call", Status: "passed", DurationUs: int64(j), Timed: true})
 			}
 			// A blocked step has a status but no observed latency.
 			a.Steps = append(a.Steps, Step{Name: "call", Status: "blocked"})

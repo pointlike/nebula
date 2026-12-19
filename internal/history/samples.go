@@ -64,8 +64,9 @@ func (s *Store) Sample(ctx context.Context, p insights.Sample) error {
 }
 
 // Samples chooses one resolution for the whole window and coalesces points
-// for plotting. A partially overlapping first bucket includes older samples.
-func (s *Store) Samples(ctx context.Context, from, to int64) ([]insights.Sample, error) {
+// for plotting. Return the actual grouping interval for gap detection and
+// zooming. A partially overlapping first bucket includes older samples.
+func (s *Store) Samples(ctx context.Context, from, to int64) ([]insights.Sample, int64, error) {
 	tier := resolutions[len(resolutions)-1]
 	for _, r := range resolutions {
 		if time.Since(time.UnixMicro(from)) <= r.keep {
@@ -85,7 +86,7 @@ func (s *Store) Samples(ctx context.Context, from, to int64) ([]insights.Sample,
 		FROM system_samples WHERE width=? AND at>=? AND at<? GROUP BY at/? ORDER BY 1`,
 		width, from/width*width, to, step)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	points := []insights.Sample{}
@@ -94,11 +95,11 @@ func (s *Store) Samples(ctx context.Context, from, to int64) ([]insights.Sample,
 		err := rows.Scan(&p.At, &p.Ready, &p.Running, &p.Agents, &p.HeapBytes, &p.Goroutines,
 			&p.PendingEvents, &p.PendingBytes, &p.CPUMilli, &p.ReservedCPUMilli, &p.MemoryBytes, &p.ReservedMemory)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		points = append(points, p)
 	}
-	return points, rows.Err()
+	return points, step, rows.Err()
 }
 
 // Backlog reads durable counters even after a coordinator restart. Never

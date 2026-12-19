@@ -72,9 +72,9 @@ func testSystemSampleRollup(t *testing.T, path string) {
 			t.Fatal(err)
 		}
 	}
-	got, err := s.Samples(ctx, at.UnixMicro(), now.Add(time.Second).UnixMicro())
-	if err != nil || len(got) != 2 || got[0].Agents != 2 || got[0].HeapBytes != 3<<30 || got[1].MemoryBytes != 32<<30 {
-		t.Fatalf("rollup: %+v %v", got, err)
+	got, interval, err := s.Samples(ctx, at.UnixMicro(), now.Add(time.Second).UnixMicro())
+	if err != nil || interval != (4*time.Minute).Microseconds() || len(got) != 2 || got[0].Agents != 2 || got[0].HeapBytes != 3<<30 || got[1].MemoryBytes != 32<<30 {
+		t.Fatalf("rollup: %+v interval %d %v", got, interval, err)
 	}
 	var old int
 	if err := s.db.QueryRow("SELECT count(*) FROM system_samples WHERE at<?", now.AddDate(-1, 0, 0).UnixMicro()).Scan(&old); err != nil || old != 0 {

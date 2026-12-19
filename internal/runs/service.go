@@ -28,6 +28,7 @@ type Store interface {
 	RequestCancel(context.Context, string, int64) (bool, error)
 	AppendLogs(context.Context, string, []Log) error
 	Logs(context.Context, string, int64) (LogPage, error)
+	AttemptOutput(context.Context, string, int, int) (Output, error)
 }
 
 type Service struct {
@@ -132,6 +133,11 @@ type Log struct {
 type LogPage struct {
 	Cursor int64 `json:"cursor"`
 	Logs   []Log `json:"logs"`
+}
+
+type Output struct {
+	Logs      []Log `json:"logs"`
+	Truncated bool  `json:"truncated"`
 }
 
 type Detail struct {

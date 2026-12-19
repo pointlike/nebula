@@ -3,7 +3,6 @@ import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid
 import { Folder, Radio, RefreshCw, Workflow } from "@lucide/solid"
 import { dateTime, duration, request, time, type Run } from "./model"
 
-export { runHref } from "./model"
 const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 })
 export const number = (n: number) => numbers.format(n)
 export const stamp = (at: number) => `${time(at)}.${String(Math.floor(at / 1000) % 1000).padStart(3, "0")}`
@@ -95,9 +94,6 @@ export function Measures(p: { items: [string, JSX.Element, JSX.Element?][] }) {
   </dl>
 }
 
-export type Work = {
-  queueUs: number; executionUs: number; retries: number; recoveries?: number; preemptions: number
-}
 export type SignalStats = { signalWaitUs?: number; signalsReceived?: number; signalsTimedOut?: number }
 
 export function SignalSummary(p: { stats: SignalStats }) {
@@ -129,13 +125,6 @@ export function DataTable<T>(p: {
       </Show>
     </Show>
   </div>
-}
-
-// Keep bars on the same scale even when a table is filtered or paged.
-export function TimingBar(p: { us: number; max: number; muted?: boolean }) {
-  return <span aria-hidden="true" class="timing-bar">
-    <i class={p.muted ? "muted" : ""} style={{ width: `${p.max ? p.us / p.max * 100 : 0}%` }} />
-  </span>
 }
 
 type Line<T> = [label: string, color: string, value: (row: T) => number]

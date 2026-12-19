@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { Search, X } from "@lucide/solid"
+import { ChartSpline, Search, SquareTerminal, X } from "@lucide/solid"
+import type { View } from "./insights/types"
 import { CopyButton, dateTime, label } from "./model"
 import { DataTable, Measures, number, stamp, Trend } from "./InsightUI"
 
@@ -35,8 +36,7 @@ function Metric(p: { samples: Observation[] }) {
   </>
 }
 
-export function AppMetrics(p: { entries: Observation[] }) {
-  const [selected, select] = createSignal(0)
+export function AppMetrics(p: { entries: Observation[]; view: View }) {
   const groups = new Map<string, Observation[]>()
   for (const sample of p.entries) {
     const labels = Object.entries(sample.labels || {}).sort(([a],[b]) => a.localeCompare(b))
@@ -45,10 +45,15 @@ export function AppMetrics(p: { entries: Observation[] }) {
     groups.get(key)!.push(sample)
   }
   const series = [...groups.values()]
+  const selected = createMemo(() => {
+    const value = p.view.query.get("series")
+    const index = series.findIndex(([s], i) => value === String(i) || value === s.name)
+    return Math.max(0, index)
+  })
   return <Show when={series.length} fallback={<p class="missing">No application metrics recorded for this run.</p>}>
-    <div class="section-tools">
-      <h2>App metrics <small>{number(series.length)} series</small></h2>
-      <select aria-label="Metric and labels" onChange={e => select(Number(e.currentTarget.value))}>
+    <div class="ia-tools">
+      <h2><ChartSpline />App metrics <small>{number(series.length)} series</small></h2>
+      <select aria-label="Metric and labels" value={selected()} onChange={e => location.replace(p.view.href({ series: e.currentTarget.value }))}>
         <For each={series}>{([s],i) =>
           <option value={i()}>{s.name} · {label(s.kind)} {Object.entries(s.labels || {}).map(([k,v]) => `${k}=${v}`).join(", ")}</option>
         }</For>
@@ -58,10 +63,11 @@ export function AppMetrics(p: { entries: Observation[] }) {
   </Show>
 }
 
-export function StructuredLogs(p: { entries: Observation[] }) {
-  const [query, search] = createSignal("")
-  const [level, setLevel] = createSignal("")
-  const [field, setField] = createSignal("")
+export function StructuredLogs(p: { entries: Observation[]; view: View }) {
+  const query = createMemo(() => p.view.query.get("logSearch") || "")
+  const level = createMemo(() => p.view.query.get("level") || "")
+  const field = createMemo(() => p.view.query.get("field") || "")
+  const update = (values: Record<string, string>) => location.replace(p.view.href(values))
   const [count, setCount] = createSignal(50)
   const levels = new Set<string>(), fields = new Set<string>()
   const entries = p.entries.map(log => {
@@ -78,22 +84,22 @@ export function StructuredLogs(p: { entries: Observation[] }) {
     const q = query().toLowerCase().trim(), key = field(), severity = level()
     return entries.filter(e => (!severity || e.level === severity) && (!key || Object.hasOwn(e.context, key)) && e.text.includes(q))
   })
-  function clear() { search(""); setLevel(""); setField("") }
+  function clear() { update({ logSearch: "", field: "", level: "" }) }
   return <Show when={entries.length} fallback={<p class="missing">No structured logs recorded for this run.</p>}>
-    <div class="section-tools structured-tools" role="group" aria-label="Filter structured logs">
+    <div class="ia-tools structured-tools" role="group" aria-label="Filter structured logs">
+      <h2><SquareTerminal />Structured logs <small role="status">{number(visible().length)} of {number(entries.length)}</small></h2>
       <label class="search"><Search /><input type="search" aria-label="Search structured logs" placeholder="Search messages and fields…"
-        value={query()} onInput={e => search(e.currentTarget.value)} /></label>
-      <select aria-label="Log level" value={level()} onChange={e => setLevel(e.currentTarget.value)}>
+        value={query()} onInput={e => update({ logSearch: e.currentTarget.value })} /></label>
+      <select aria-label="Log level" value={level()} onChange={e => update({ level: e.currentTarget.value })}>
         <option value="">All levels</option>
         <For each={[...levels].sort()}>{s => <option>{s}</option>}</For>
       </select>
       <Show when={fields.size}>
-        <select aria-label="Log field" value={field()} onChange={e => setField(e.currentTarget.value)}>
+        <select aria-label="Log field" value={field()} onChange={e => update({ field: e.currentTarget.value })}>
           <option value="">All fields</option>
           <For each={[...fields].sort()}>{name => <option>{name}</option>}</For>
         </select>
       </Show>
-      <span role="status">{number(visible().length)} of {number(entries.length)}</span>
       <Show when={level() || query() || field()}>
         <button class="link" onClick={clear} title="Clear log filters">Clear filters <X /></button>
       </Show>

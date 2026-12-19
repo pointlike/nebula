@@ -46,6 +46,38 @@ func (s *Store) RunIdentity(ctx context.Context, id string) (insights.Identity, 
 	return v, err
 }
 
+// PreviousSuccess looks up the candidate in the journal so even an active or
+// just-finished run can be compared. Seek backward in its projection scope,
+// excluding all ties at the candidate's start time.
+func (s *Store) PreviousSuccess(ctx context.Context, id string) (string, error) {
+	page, err := s.Page(ctx, runs.PageQuery{ID: id, Limit: 1})
+	if err != nil {
+		return "", err
+	}
+	if len(page.Runs) == 0 {
+		return "", runs.ErrNotFound
+	}
+	r := page.Runs[0]
+	if r.Pipeline == "" {
+		r.Pipeline = r.Name
+	}
+	if err := s.initStats(ctx); err != nil {
+		return "", err
+	}
+	status := `json_extract(CAST(value AS TEXT),'$.status')`
+	if s.pg {
+		status = `history_event(value)->>'status'`
+	}
+	var prior string
+	err = s.readers.QueryRowContext(ctx, `SELECT run FROM execution_stats
+		WHERE project=? AND pipeline=? AND started<? AND `+status+`='passed'
+		ORDER BY started DESC,run DESC LIMIT 1`, r.Project, r.Pipeline, r.StartedAt).Scan(&prior)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return prior, err
+}
+
 // ScanStats streams one compact projection per matching run, newest first.
 // Include just the requested predicates to seek into the matching
 // time index without sorting or reading unrelated windows.
@@ -53,7 +85,7 @@ func (s *Store) ScanStats(ctx context.Context, q insights.Query, visit func(insi
 	if err := s.initStats(ctx); err != nil {
 		return err
 	}
-	query := `SELECT value FROM execution_stats WHERE started>=? AND started<?`
+	query := `SELECT started,value FROM execution_stats WHERE started>=? AND started<?`
 	args := []any{q.From, q.To}
 	if q.Project != "" {
 		query += ` AND project=?`
@@ -63,21 +95,41 @@ func (s *Store) ScanStats(ctx context.Context, q insights.Query, visit func(insi
 		query += ` AND pipeline=?`
 		args = append(args, q.Pipeline)
 	}
-	rows, err := s.readDB().QueryContext(ctx, query+` ORDER BY started DESC,run DESC`, args...)
+	if q.RecoveredOnly {
+		// Filter before LIMIT so a rare recovery isn't buried by newer runs.
+		if s.pg {
+			query += ` AND CAST(history_event(value)->>'recoveries' AS BIGINT)>0`
+		} else {
+			query += ` AND json_extract(CAST(value AS TEXT),'$.recoveries')>0`
+		}
+	}
+	query += ` ORDER BY started DESC,run DESC`
+	if q.Limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, q.Limit)
+	}
+	rows, err := s.readDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	var started int64
+	var data sql.RawBytes
 	for rows.Next() {
-		var data sql.RawBytes
-		if err := rows.Scan(&data); err != nil {
+		if err := rows.Scan(&started, &data); err != nil {
 			return err
 		}
 		var p insights.Projection
-		if err := json.Unmarshal(data, &p); err != nil {
+		// Avoid allocating step maps and per-call durations for the preceding
+		// period and for drill-downs that only need the list of runs.
+		var dst any = &p
+		if started < q.StepsFrom {
+			dst = &p.Run
+		}
+		if err := json.Unmarshal(data, dst); err != nil {
 			return err
 		}
-		if p.StartedAt < q.From || p.StartedAt >= q.To {
+		if p.StartedAt != started {
 			return fmt.Errorf("run %q: invalid statistics timestamp", p.ID)
 		}
 		for _, step := range p.Steps {

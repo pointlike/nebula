@@ -159,11 +159,11 @@ func (o *observation) live(report *insights.System) {
 	if oldest := o.oldest.Load(); oldest > 0 && time.Since(time.UnixMicro(oldest)) > 5*time.Minute {
 		alert("backlog", "A delivery has been pending for more than five minutes. Check paused subscriptions and run capacity.")
 	}
+	report.Recovery = &insights.RecoveryStats{
+		Retries: s.Steps.Retries, Recoveries: s.Steps.Recoveries,
+		Indeterminate: s.Steps.Indeterminate, Refusals: s.RecoveryRefusals,
+	}
 	if s.Steps.Indeterminate > 0 || s.RecoveryRefusals > 0 {
-		report.Recovery = &insights.RecoveryStats{
-			Retries: s.Steps.Retries, Recoveries: s.Steps.Recoveries,
-			Indeterminate: s.Steps.Indeterminate, Refusals: s.RecoveryRefusals,
-		}
 		alert("recovery", "Attempts with uncertain outcomes recorded since startup. Inspect affected runs before repeating work.")
 	}
 	if s.Dropped > 0 {

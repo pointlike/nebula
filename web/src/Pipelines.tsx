@@ -54,12 +54,17 @@ function Settings(p: Selected) {
   </form>
 }
 
+function Header(p: Selected & { page: string }) {
+  const maintain = () => p.admin || p.catalog.permissions?.[key(p.pipe)]?.includes("maintain")
+  const tabs = createMemo(() => ["overview", "runs", ...(p.admin ? ["insights"] : []), "revisions",
+    ...(p.admin ? ["triggers"] : []), ...(maintain() ? ["settings"] : [])])
+  return <PipelineHeader {...p} tabs={tabs()} />
+}
+
 function Details(p: Selected) {
   const page = createMemo(() => p.hash.split("?")[0].split("/")[3] || "overview")
   const revisionClock = createMemo(() => Math.floor(p.now / 1e6) * 1e6)
   const maintain = () => p.admin || p.catalog.permissions?.[key(p.pipe)]?.includes("maintain")
-  const tabs = createMemo(() => ["overview", "runs", ...(p.admin ? ["insights"] : []), "revisions",
-    ...(p.admin ? ["triggers"] : []), ...(maintain() ? ["settings"] : [])])
   // Only the revision list follows publications. A launch stays pinned to
   // the revision and schema that the user started editing.
   const source = createMemo(() => {
@@ -71,14 +76,12 @@ function Details(p: Selected) {
     ({ route, current, list: await request<Revision[]>(url) }))
   return <>
     <Show when={page() !== "run"}>
-      <PipelineHeader {...p} page={page()} tabs={tabs()} />
+      <Header {...p} page={page()} />
     </Show>
     <Switch fallback={<PipelineHistory pipe={p.pipe} overview now={p.now} />}>
       <Match when={page() === "runs"}><PipelineHistory pipe={p.pipe} overview={false} now={p.now} /></Match>
       <Match when={page() === "insights"}>
-        <Show when={p.admin} fallback={<p>Insights require administrator access.</p>}>
-          <Insights hash={p.hash} runs={p.runs} pipe={p.pipe} coordinator />
-        </Show>
+        <p>Insights require administrator access.</p>
       </Match>
       <Match when={page() === "triggers" && p.admin}><Triggers catalog={p.catalog} hash={p.hash} pipe={p.pipe} /></Match>
       <Match when={page() === "settings" && maintain()}><Settings {...p} /></Match>
@@ -97,7 +100,8 @@ function Details(p: Selected) {
       </Match>
       <Match when={page() === "revisions"}>
         <Show when={entries.data} fallback={<p role="status">Loading revisions…</p>}>{list =>
-          <PipelineRevisions {...p} entries={list().list} now={revisionClock()} />
+          <PipelineRevisions {...p} entries={list().list} now={revisionClock()}
+            revision={new URLSearchParams(p.hash.split("?")[1]).get("revision") || undefined} />
         }</Show>
       </Match>
     </Switch>
@@ -112,19 +116,25 @@ export default function Pipelines(p: Props) {
   })
   const pipe = createMemo(() => p.catalog.pipelines.find(item => key(item) === selection()))
   let scroll!: HTMLDivElement
-  createEffect(route, () => { scroll.scrollTop = 0 })
-  return <div ref={scroll} class={route().startsWith("@pipelines") ? "catalog scroll pipelines" : "catalog scroll"}>
-    <div class="catalog-body">
-      <For each={p.catalog.diagnostics}>{message => <div class="error">{message}</div>}</For>
-      <Switch fallback={<PipelineCatalog {...p} />}>
-        <Match when={p.admin && route() === "@triggers"}><Triggers catalog={p.catalog} hash={p.hash} /></Match>
-        <Match when={p.admin && route() === "@sources"}><Sources hash={p.hash} /></Match>
-        <Match when={selection()}>
-          <Show when={pipe() && selection()} keyed fallback={<p>Pipeline not found. <a href="#@pipelines">Browse pipelines</a></p>}>{_id =>
-            <Details {...p} pipe={pipe()!} />
-          }</Show>
-        </Match>
-      </Switch>
+  createEffect(route, () => { if (scroll) scroll.scrollTop = 0 })
+  return <Show when={p.admin && route().split("/")[3] === "insights" && pipe()} fallback={
+    <div ref={scroll} class={route().startsWith("@pipelines") ? "catalog scroll pipelines" : "catalog scroll"}>
+      <div class="catalog-body">
+        <For each={p.catalog.diagnostics}>{message => <div class="error">{message}</div>}</For>
+        <Switch fallback={<PipelineCatalog {...p} />}>
+          <Match when={p.admin && route() === "@triggers"}><Triggers catalog={p.catalog} hash={p.hash} /></Match>
+          <Match when={p.admin && route() === "@sources"}><Sources hash={p.hash} /></Match>
+          <Match when={selection()}>
+            <Show when={pipe() && selection()} keyed fallback={<p>Pipeline not found. <a href="#@pipelines">Browse pipelines</a></p>}>{_id =>
+              <Details {...p} pipe={pipe()!} />
+            }</Show>
+          </Match>
+        </Switch>
+      </div>
     </div>
-  </div>
+  }>{entry =>
+    <Insights hash={p.hash} runs={p.runs} pipe={entry()} coordinator>
+      <Header {...p} pipe={entry()} page="insights" />
+    </Insights>
+  }</Show>
 }

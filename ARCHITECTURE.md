@@ -782,7 +782,18 @@ never application log messages or metric labels.
 The overview scans the indexed start-time window newest first. It retains
 individual durations for exact nearest-rank percentiles, so memory scales
 with matching samples. It returns at most 60 time buckets and 20 rows per
-ranking. A step's attempt history includes its latest result: aggregate
+ranking. [Trends](internal/insights/explore.go) shares the same accumulators
+but qualifies each step by pipeline, retains 12 example runs per group and
+returns up to 100 rows per ranking. A single scan includes the optional
+preceding period, decoding only run totals for that interval. The
+[finding rules](internal/insights/findings.go) compare each pipeline's latest
+ten decisions or successes. They keep representative run and invocation IDs
+for drill-downs. Only the top 20 findings are returned. Chart intervals and
+recovery lists can seek directly into the run index without recomputing
+rankings. Step inspectors request one invocation and a log tail limited to
+128 recent batches, 512 writes and 16 KiB, under the usual log grant.
+
+A step's attempt history includes its latest result: aggregate
 either that history or the single result. CPU, storage I/O and worker time
 add across attempts; peak memory is the maximum measured attempt peak.
 The [critical path](internal/insights/path.go) follows settlement order with
@@ -797,7 +808,10 @@ count to four resolutions and expires old buckets. Queries divide sums by
 counts so sparse periods are not overweighted. Retention is six hours at
 five seconds, seven days at one minute, 90 days at one hour and a year at
 one day. The dashboard reads a single resolution per window and coalesces
-points for plotting. Reservations are distinct from measured consumption.
+points for plotting. It uses the returned grouping interval to identify
+gaps without interpolating across missing readings. Coordinator recovery
+counters are cumulative since startup, independent of the selected history.
+Reservations are distinct from measured consumption.
 The run list and projection sweep poll `data_version` on the analytics
 connection. Its own writes cannot trigger a new sweep or full run-list refresh.
 

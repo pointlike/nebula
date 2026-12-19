@@ -6,8 +6,10 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"modernc.org/sqlite"
 
@@ -383,4 +385,55 @@ func (s *Store) Logs(ctx context.Context, id string, after int64) (runs.LogPage,
 		page.Logs = append(page.Logs, batch...)
 	}
 	return page, rows.Err()
+}
+
+// AttemptOutput is a bounded tail, not a second full log reader. Journal
+// batches can interleave steps and retries. Bound unrelated work too, and
+// indicate when the complete log viewer may have earlier output.
+func (s *Store) AttemptOutput(ctx context.Context, id string, invocation, attempt int) (runs.Output, error) {
+	const maxBatches, maxWrites, maxBytes = 128, 512, 16 << 10
+	var out runs.Output
+	rows, err := s.readers.QueryContext(ctx, `SELECT body FROM logs WHERE run=? ORDER BY seq DESC LIMIT ?`, id, maxBatches+1)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	remaining := maxBytes
+	for n := 0; rows.Next(); n++ {
+		if n == maxBatches {
+			out.Truncated = true
+			break
+		}
+		var data sql.RawBytes
+		var batch []runs.Log
+		if err := rows.Scan(&data); err != nil {
+			return out, err
+		}
+		if err := json.Unmarshal(data, &batch); err != nil {
+			return out, err
+		}
+		for _, line := range slices.Backward(batch) {
+			if int(line.ID) != invocation || max(1, line.Attempt) != attempt {
+				continue
+			}
+			if len(out.Logs) == maxWrites || remaining == 0 {
+				out.Truncated = true
+				break
+			}
+			if len(line.Text) > remaining {
+				line.Text = line.Text[len(line.Text)-remaining:]
+				for len(line.Text) > 0 && !utf8.RuneStart(line.Text[0]) {
+					line.Text = line.Text[1:]
+				}
+				out.Truncated = true
+			}
+			out.Logs = append(out.Logs, line)
+			remaining -= len(line.Text)
+		}
+		if out.Truncated {
+			break
+		}
+	}
+	slices.Reverse(out.Logs)
+	return out, rows.Err()
 }

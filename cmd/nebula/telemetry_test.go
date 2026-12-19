@@ -111,7 +111,8 @@ func TestInsightsAndMetricsAccess(t *testing.T) {
 	if !strings.Contains(report, `"message":"measured"`) || !strings.Contains(report, `"value":3`) {
 		t.Fatal(report)
 	}
-	if system := query("admin", "/api/insights/system", "", 200); !strings.Contains(system, `"agents":1`) {
+	if system := query("admin", "/api/insights/system", "", 200); !strings.Contains(system, `"agents":1`) ||
+		!strings.Contains(system, `"recoveries":0`) || strings.Contains(system, `"kind":"recovery"`) {
 		t.Fatal(system)
 	}
 	var result bytes.Buffer

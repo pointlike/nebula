@@ -1,0 +1,179 @@
+/* Shared run identity and totals for Analysis and Compare. */
+.ia-run, .cmp-compare { container-type: inline-size; min-width: 0 }
+.ia-heading, .ia-identity, .ia-meta, .ia-tools, .ia-counts, .ia-trouble {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.ia-heading { justify-content: space-between; margin-bottom: 16px }
+.ia-identity { font-size: 19px; letter-spacing: -.035em; margin-bottom: 7px }
+.ia-meta { gap: 5px 15px; color: var(--secondary) }
+.ia-meta a, .ia-meta > span, .catalog .ia-meta time {
+  display: inline-flex; gap: 5px; align-items: center; font-size: 12px; line-height: 1.5; min-width: 0;
+}
+.ia-meta a:first-child { font-weight: 550 }
+.ia-meta svg { color: var(--mute); width: 14px; height: 14px }
+.ia-meta a:hover svg { color: inherit }
+.catalog .ia-totals, .catalog .ia-table { padding: 0; overflow: hidden }
+.ia-measures {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; background: var(--rule);
+}
+.ia-measures > div { background: var(--paper); padding: 15px clamp(10px, 1.45cqi, 18px); display: grid; align-content: start; gap: 6px }
+.ia-measure-title, .ia-delta, .ia-values, .ia-counts span, .ia-counts b { display: flex; align-items: center; gap: 6px }
+.ia-measure-title { font-size: 12.5px; color: var(--secondary); font-weight: 540 }
+.ia-measure-title span {
+  display: grid; place-items: center; flex: none; width: 25px; height: 25px; border-radius: 7px;
+  color: var(--ink); background: var(--wash);
+}
+.ia-measure-title svg { width: 15px; height: 15px; stroke-width: 2 }
+.ia-measures strong { font-size: clamp(18px, 2cqi, 23px); font-weight: 650; letter-spacing: -.04em }
+.ia-delta { color: var(--ink); flex-wrap: wrap; gap: 4px 7px }
+.ia-delta small { color: var(--ink); background: var(--wash); font-weight: 600; padding: 3px 5px }
+.ia-values { font-size: 12px; color: var(--mute); flex-wrap: wrap; gap: 3px }
+.ia-counts { color: var(--mute); background: var(--canvas); font-size: 12px; padding: 11px 16px; gap: 8px 26px }
+.ia-totals .ia-counts { border-top: 1px solid var(--rule) }
+.ia-counts b { color: var(--secondary); gap: 4px }
+.ia-values svg, .ia-counts svg { width: 13px; height: 13px; color: var(--mute) }
+
+.ia-tabs > [data-part=list] {
+  box-shadow: inset 0 -1px var(--edge); margin: 10px 0 16px; min-height: 43px; gap: 25px; overflow-x: auto;
+}
+.ia-tabs [data-part=trigger] { font-size: 12.5px; gap: 6px }
+.ia-tabs [data-part=trigger][data-selected]::after { bottom: 0 }
+.ia-trouble {
+  margin-bottom: 12px; font-size: 13px; padding: 11px 14px; gap: 6px;
+  background: var(--wash); color: var(--ink); border-radius: var(--radius);
+}
+.ia-trouble svg:last-child { margin-left: auto }
+.ia-highlights { display: grid; gap: 14px; grid-template-columns: minmax(0, 1.7fr) minmax(270px, 1fr) }
+.catalog .ia-highlights .sheet { padding: 16px 18px }
+.catalog .ia-highlights h2, .catalog .ia-tools h2 { margin: 0 }
+.catalog .ia-highlights h2 { margin-bottom: 6px }
+.ia-highlights h2 small { background: var(--tint); color: var(--accent) }
+.ia-slow { display: flex; align-items: center; gap: 8px; font-size: 13px }
+.ia-slow { padding-block: 9px }
+.ia-slow + .ia-slow { border-top: 1px solid var(--rule) }
+.ia-slow:last-child { padding-bottom: 0 }
+.ia-slow strong { margin-left: auto; font-size: 12px; white-space: nowrap }
+.ia-slow > svg { width: 15px; height: 15px; color: var(--mute) }
+
+/* The same color order on the weighted path and its keyboard-accessible legend. */
+.ia-path { margin-top: 14px }
+.ia-segments { display: flex; overflow: hidden; border-radius: 5px }
+.ia-segments a { height: 18px; flex-basis: 0; background: var(--segment) }
+.ia-segments a + a { box-shadow: inset 2px 0 var(--paper) }
+.ia-path :is(.ia-segments, ol) > :nth-child(5n+1) { --segment: var(--bar) }
+.ia-path :is(.ia-segments, ol) > :nth-child(5n+2) { --segment: #6596ea }
+.ia-path :is(.ia-segments, ol) > :nth-child(5n+3) { --segment: #36b296 }
+.ia-path :is(.ia-segments, ol) > :nth-child(5n+4) { --segment: #e7aa56 }
+.ia-path :is(.ia-segments, ol) > :nth-child(5n+5) { --segment: #b97ccf }
+.ia-segments:has([data-active=true]) a:not([data-active=true]) { opacity: .48 }
+.ia-path ol { margin: 9px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 0 14px }
+.ia-path ol a { display: flex; align-items: center; gap: 5px; padding: 4px 0; font-size: 12px; color: var(--secondary) }
+.ia-path ol a::before { content: ""; flex: none; width: 9px; height: 9px; background: var(--segment); border-radius: 3px }
+.ia-path ol b { font-size: 11.5px; white-space: nowrap }
+.ia-path li[data-active=true] a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px }
+
+.ia-tools { margin: 22px 0 10px; gap: 9px 12px }
+.catalog .ia-tools h2 { margin-right: auto }
+.ia-tools .search { max-width: 340px; min-width: min(230px, 100%) }
+.ia-tools select { height: 33px; font-size: 12px; max-width: 100% }
+.ia-switch {
+  display: flex; gap: 2px; padding: 3px; border: 1px solid var(--edge); border-radius: 9px; background: var(--side);
+}
+.ia-switch button { padding: 6px 10px; border-radius: 6px; font-size: 12px; color: var(--secondary); line-height: 1.25 }
+.ia-switch button:hover { color: var(--accent) }
+.ia-switch button[aria-pressed=true] {
+  background: var(--paper); color: var(--accent); box-shadow: 0 1px 3px #10142a18, 0 0 0 1px var(--edge);
+}
+.ia-note { margin: 0 0 10px }
+.ia-table table { table-layout: fixed; width: 100%; border-collapse: collapse; text-align: right; color: var(--secondary); font-size: 13px }
+.ia-table th, .ia-table td { padding: 10px clamp(8px, 1.35cqi, 16px) }
+.ia-table thead th { background: var(--side); font-size: 12px; font-weight: 530; color: var(--mute) }
+.ia-table th:first-child { text-align: left }
+.ia-table tbody tr { border-top: 1px solid var(--rule) }
+.ia-table tbody tr:is(:hover, :focus-within) { background: var(--hover) }
+.ia-table tr[data-selected=true] { background: color-mix(in srgb, var(--tint) 62%, var(--paper)) }
+.ia-table tbody th { color: var(--text); font-weight: 560 }
+.ia-table th a, .ia-table tbody th > div, .ia-table tbody th > div span { display: flex; align-items: center; gap: 7px }
+.ia-table a:hover { text-decoration: underline; text-underline-offset: 3px }
+.ia-table tbody th > div {
+  margin: 4px 0 0 23px; color: var(--mute); font-size: 11.5px; flex-wrap: wrap; gap: 4px 9px; font-weight: 450;
+}
+.ia-table tbody th > div span { gap: 4px; color: var(--accent) }
+.ia-table tbody th > div svg { width: 13px; height: 13px }
+.ia-table td .cx-meter { margin: 5px 0 0 auto; max-width: 100px; height: 4px }
+
+.ia-actions, .ia-tools .link { display: flex; flex-wrap: wrap; align-items: center; gap: 7px }
+.ia-actions, .ia-actions .launch-link { max-width: 100% }
+.ia-actions .launch-link { white-space: normal; min-height: 34px; height: auto; padding-block: 6px }
+.ia-actions .launch-link.icon, .ia-tools .launch-link.icon { padding-inline: 8px; width: 34px }
+.ia-definitions, .ia-run .error, .cmp-compare .error { margin-block: 10px }
+.ia-tabs [data-part=trigger] { padding-block: 12px }
+.ia-tools select { min-width: 0; text-overflow: ellipsis }
+.ia-tools .link { font-size: 12px }
+.ia-tabs .structured-tools .search { height: 33px; font-size: 12px }
+.ia-tabs .structured pre, .ia-tabs .structured code { overflow-wrap: anywhere }
+.ia-tabs .insights .measures { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-flow: row }
+.ia-tabs .insights .trend .x-axis { flex-wrap: wrap }
+.ia-tabs .insights .trend-grid { grid-template-columns: fit-content(36%) minmax(0,1fr) }
+.ia-segments span { background: var(--edge); border-left: 2px solid var(--paper); flex-basis: 0 }
+.ia-more { display: block; font-size: 12px; padding-block: 8px 0 }
+.ia-table .ia-more { width: 100%; padding: 12px; border-top: 1px solid var(--edge) }
+.ia-table .ia-more:hover { background: var(--tint) }
+.ia-table tbody th span, .ia-path li, .ia-path li span, .ia-slow span:not(.state) { min-width: 0 }
+.ia-table th:first-child { width: 32% }
+.ia-counts b { flex-wrap: wrap }
+
+@container (max-width: 965px) {
+  .ia-delta { flex-direction: column; align-items: start }
+  .ia-measures > div { padding: 12px 10px }
+  .ia-measure-title, .ia-values { font-size: 11.5px }
+}
+@container (max-width: 765px) {
+  .ia-run .ia-table :is(table, tbody) { display: block }
+  .ia-run .ia-table thead { display: none }
+  .ia-run .ia-table tr { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; padding: 14px; text-align: left }
+  .ia-run .ia-table tr:has(:nth-child(6)) { grid-template-columns: repeat(3, minmax(0,1fr)) }
+  .ia-run .ia-table th { width: auto; grid-column: 1 / -1 }
+  .ia-run .ia-table :is(th,td) { padding: 0 }
+  .ia-run .ia-table td::before { content: attr(data-label); display: block; font-size: 11.5px; color: var(--mute); margin-bottom: 4px }
+  .ia-run .ia-table td .cx-meter { margin-left: 0 }
+}
+@container (max-width: 700px) {
+  .ia-tabs .insights .measures { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .ia-highlights { grid-template-columns: minmax(0,1fr) }
+  .ia-measures { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .ia-measures > div:first-child {
+    grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
+  }
+  .ia-measures > div { padding: 12px 14px }
+  .ia-measure-title, .ia-values { font-size: 12px }
+  .ia-delta { flex-direction: row; align-items: center }
+  .ia-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding-inline: 14px }
+  .ia-counts span { flex-wrap: wrap; gap: 3px 6px }
+  .ia-tools h2 { flex-basis: 100% }
+}
+@container (max-width: 490px) {
+  .ia-tabs [data-part=trigger] small { display: none }
+  .ia-tabs .structured-tools .search { flex-basis: 100%; max-width: none }
+  .ia-tabs > [data-part=list] { gap: 12px; justify-content: space-between }
+  .ia-tabs [data-part=trigger] { white-space: normal; min-width: 0; font-size: 12px; text-align: left }
+  .ia-tabs [data-part=trigger] svg { display: none }
+  .ia-run .ia-table tr, .ia-run .ia-table tr:has(:nth-child(6)) { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .catalog .ia-highlights .sheet { padding: 14px }
+  .ia-tools .search { flex: 1 1 155px; min-width: 0 }
+  .ia-switch { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100% }
+  .ia-switch button { padding: 5px 0; font-size: 11.5px }
+}
+@container (max-width: 385px) {
+  .ia-tabs > [data-part=list] { gap: 6px }
+  .ia-tabs [data-part=trigger] { font-size: 11.5px }
+  .ia-tools h2, .ia-highlights h2 { flex-wrap: wrap }
+  .ia-switch { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .ia-switch button { min-height: 30px }
+  .ia-counts span { flex-direction: column; align-items: start }
+  .ia-measures > div { padding-inline: 10px }
+  .ia-measure-title { font-size: 11.5px; gap: 4px }
+  .ia-measure-title span { width: 21px; height: 21px }
+  .ia-measure-title svg { width: 13px; height: 13px }
+  .ia-actions .launch-link { letter-spacing: -.01em; font-size: 12px; padding-inline: 8px }
+}

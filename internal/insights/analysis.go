@@ -49,7 +49,8 @@ type Step struct {
 	Attempts   int       `json:"attempts"`
 	Agent      string    `json:"agent,omitempty"`
 	Work
-	timed bool
+	Timed         bool `json:"timed"`
+	memoryRequest int64
 }
 
 type Observation struct {
@@ -98,7 +99,7 @@ func (s *Step) attempt(queued int64, t *engine.Timing, u *resource.Usage) {
 			s.QueueUs += max(0, t.StartedAt-queued)
 		}
 		if t.EndedAt != 0 {
-			s.timed = true
+			s.Timed = true
 			s.ExecutionUs += max(0, t.EndedAt-t.StartedAt)
 		}
 	}
@@ -151,6 +152,9 @@ func summarize(id string, identity Identity, trace engine.Trace) Analysis {
 			continue
 		}
 		step := Step{ID: n.ID, Name: prefix[n.Parent] + escape.Replace(n.Name), Status: n.Status, Attempts: n.CompletedAttempts, Agent: n.Agent}
+		if n.Options != nil {
+			step.memoryRequest = n.Options.Resources.Memory
+		}
 		step.Preemptions = n.Preemptions
 		step.Recoveries = n.Recoveries
 		// History, when present, includes the latest completed attempt even

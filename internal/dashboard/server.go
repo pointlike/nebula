@@ -149,6 +149,17 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 			forbidden(w)
 			return
 		}
+		if q.Has("invocation") || q.Has("attempt") {
+			invocation, e1 := strconv.Atoi(q.Get("invocation"))
+			attempt, e2 := strconv.Atoi(q.Get("attempt"))
+			if e1 != nil || e2 != nil || invocation < 1 || attempt < 1 || q.Has("after") {
+				http.Error(w, "expected a positive invocation and attempt without a cursor", http.StatusBadRequest)
+				return
+			}
+			output, err := service.Store.AttemptOutput(r.Context(), id, invocation, attempt)
+			respondRun(w, r, output, err)
+			return
+		}
 		page, err := service.Store.Logs(r.Context(), id, after)
 		respondRun(w, r, page, err)
 	})

@@ -288,6 +288,7 @@ func TestRunResourceAccess(t *testing.T) {
 	}
 	request(t, h, a, "run?id=build&view=artifacts", 403)
 	request(t, h, a, "logs?id=build", 403)
+	request(t, h, a, "logs?id=build&invocation=1&attempt=1", 403)
 	request(t, h, a, "cancel?id=live&actor=alice", 403)
 	if canceled, err := db.CancelRequested(t.Context(), "live"); err != nil || canceled {
 		t.Fatalf("unauthorized cancellation: %t %v", canceled, err)
@@ -295,6 +296,12 @@ func TestRunResourceAccess(t *testing.T) {
 	grant.CanReadArtifacts = true
 	request(t, h, a, "run?id=build&view=artifacts", 403)
 	grant.CanReadLogs, grant.CanCancel = true, true
+	request(t, h, a, "logs?id=build&invocation=1", 400)
+	request(t, h, a, "logs?id=build&invocation=0&attempt=1", 400)
+	request(t, h, a, "logs?id=build&invocation=1&attempt=1&after=0", 400)
+	if body := request(t, h, a, "logs?id=build&invocation=1&attempt=1", 200); !strings.Contains(body, "private-log") {
+		t.Fatal(body)
+	}
 	if body := request(t, h, a, "logs?id=build", 200); !strings.Contains(body, "private-log") {
 		t.Fatal(body)
 	}

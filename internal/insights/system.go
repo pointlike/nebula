@@ -23,10 +23,11 @@ type Alert struct {
 }
 
 type System struct {
-	Live     *Sample        `json:"live,omitempty"`
-	Series   []Sample       `json:"series"`
-	Alerts   []Alert        `json:"alerts"`
-	Recovery *RecoveryStats `json:"recovery,omitempty"`
+	IntervalUs int64          `json:"intervalUs"`
+	Live       *Sample        `json:"live,omitempty"`
+	Series     []Sample       `json:"series"`
+	Alerts     []Alert        `json:"alerts"`
+	Recovery   *RecoveryStats `json:"recovery,omitempty"`
 }
 
 // Coordinator counters since startup, separate from the sampled gauge series.

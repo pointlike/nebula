@@ -16,6 +16,7 @@ type Store interface {
 	Activity(context.Context, string) (runs.Activity, error)
 	LaunchFailure(context.Context, string) (runs.Detail, error)
 	RunIdentity(context.Context, string) (Identity, error)
+	PreviousSuccess(context.Context, string) (string, error)
 	ScanStats(context.Context, Query, func(Projection)) error
 }
 
@@ -24,16 +25,27 @@ type Service struct{ Store Store }
 type Query struct {
 	From, To          int64 // startedAt in [From, To), Unix microseconds
 	Project, Pipeline string
+	RecoveredOnly     bool
+	// Scan hints for run-only summaries. Zero requests all matching projections.
+	StepsFrom int64
+	Limit     int
 }
 
 var ErrInvalidRange = errors.New("expected 0 <= from < to")
 
-func (s Service) Overview(ctx context.Context, q Query) (Overview, error) {
+func (q *Query) validate() error {
 	if q.To == 0 {
 		q.To = time.Now().UnixMicro()
 	}
 	if q.From < 0 || q.To <= q.From {
-		return Overview{}, ErrInvalidRange
+		return ErrInvalidRange
+	}
+	return nil
+}
+
+func (s Service) Overview(ctx context.Context, q Query) (Overview, error) {
+	if err := q.validate(); err != nil {
+		return Overview{}, err
 	}
 	rollup := newRollup(q)
 	if err := s.Store.ScanStats(ctx, q, rollup.add); err != nil {

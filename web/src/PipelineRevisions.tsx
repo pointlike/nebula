@@ -115,6 +115,7 @@ function Confirm(p: { original: Pipeline; digest: string; close: () => void; don
 
 export function PipelineRevisions(p: {
   pipe: Pipeline; catalog: Catalog; admin: boolean; entries: Revision[]; refresh: () => void; now: number
+  revision?: string
 }) {
   let input!: HTMLInputElement
   let list!: HTMLDivElement
@@ -122,6 +123,7 @@ export function PipelineRevisions(p: {
   const [limit, setLimit] = createSignal(batchSize)
   const [comparing, compare] = createSignal("")
   const [pending, setPending] = createSignal<{ original: Pipeline; digest: string }>()
+  createEffect(() => p.revision, digest => filter(digest || ""))
   const canCompare = () => p.admin || p.catalog.permissions?.[key(p.pipe)]?.some(a => a === "publish" || a === "sources")
   const current = createMemo(() => p.entries.some(r => r.digest === p.pipe.current) && p.pipe.current)
   const matches = createMemo(() => {

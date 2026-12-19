@@ -106,7 +106,8 @@ function App(p: { me?: Me }) {
       </Match>
       <Match when={section() === "@insights"}>
         <Loading fallback={<div class="blank">Loading insights…</div>}>
-          <Insights hash={hash()} runs={data.runs} coordinator={data.coordinator} />
+          <Insights hash={hash()} runs={data.runs} coordinator={!!data.coordinator}
+            pipelines={catalog.error ? undefined : catalog.data?.pipelines} />
         </Loading>
       </Match>
       <Match when={section() === "@simulations"}>

@@ -161,8 +161,8 @@ func startInsights(parent context.Context, path string, logs io.Writer, obs *obs
 		if obs != nil {
 			obs.live(&report)
 		}
-		series, err := db.Samples(ctx, from, to)
-		report.Series = series
+		series, interval, err := db.Samples(ctx, from, to)
+		report.Series, report.IntervalUs = series, interval
 		return report, err
 	}
 	return api, func() {

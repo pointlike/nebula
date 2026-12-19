@@ -26,6 +26,10 @@ func (t *trend) add(r Run) {
 	}
 }
 
+func regression(now, before int64) bool {
+	return before > 0 && now-before >= 100_000 && float64(now) >= float64(before)*1.3
+}
+
 func (t trend) alerts(p pipelineKey, list []Alert) []Alert {
 	name := p.pipeline
 	if p.project != "" {
@@ -38,7 +42,7 @@ func (t trend) alerts(p pipelineKey, list []Alert) []Alert {
 		slices.Sort(t.durations[:5])
 		slices.Sort(t.durations[5:])
 		now, before := t.durations[2], t.durations[7]
-		if before > 0 && now-before >= 100_000 && float64(now) >= float64(before)*1.3 {
+		if regression(now, before) {
 			list = append(list, Alert{"regression", fmt.Sprintf("%s: median duration increased %.0f%% over the previous five successful runs.", name, 100*float64(now-before)/float64(before))})
 		}
 	}
