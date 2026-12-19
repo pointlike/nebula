@@ -11,7 +11,6 @@ import (
 	"nebula/internal/access"
 	"nebula/internal/fleet"
 	"nebula/internal/insights"
-	"nebula/internal/scheduler"
 	"nebula/internal/simulation"
 )
 
@@ -120,15 +119,10 @@ func (c *coordinator) withFleet(ctx context.Context, forecast bool, since string
 		// policy. Avoid loading months of obsolete topology snapshots.
 		end := time.Now().UnixMicro()
 		q := insights.Query{From: end - window.Microseconds(), To: end}
-		policy := scheduler.Config{Queues: c.cfg.Queues, MaxReady: c.cfg.MaxReady, PreemptForCritical: c.cfg.PreemptForCritical}
-		_, states, paused := c.scheduler.Inventory(0)
-		initial := simulation.FleetChange{AtUs: q.From, Config: policy, Paused: paused}
-		for _, state := range states {
-			initial.Agents = append(initial.Agents, state.Agent)
-			if state.Draining {
-				initial.Drained = append(initial.Drained, state.ID)
-			}
-		}
+		c.mu.Lock()
+		initial := fleetSnapshot(c.scheduler, c.schedulerConfig(), 0)
+		c.mu.Unlock()
+		initial.AtUs = q.From
 		var err error
 		history, err = simulation.Capture(ctx, study.db, q, []simulation.FleetChange{initial}, 100000)
 		if err != nil {

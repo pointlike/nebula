@@ -32,7 +32,7 @@ func databasePlan(ctx context.Context, db *sql.DB, path string, p Policy, now ti
 
 	// Coordinator and analytics tables need not exist in a standalone journal.
 	present := make(map[string]bool)
-	for _, table := range []string{"run_pins", "submissions", "child_runs", "step_inputs", "run_policies", "execution_stats", "system_samples",
+	for _, table := range []string{"run_pins", "submissions", "child_runs", "step_inputs", "run_policies", "run_configurations", "execution_stats", "system_samples",
 		"bundles", "trigger_programs", "trigger_configs", "trigger_deliveries", "source_events"} {
 		ok, err := tableExists(ctx, tx, pg, table)
 		if err != nil {
@@ -165,6 +165,9 @@ func reportPayloads(ctx context.Context, tx *sql.Tx, plan *Plan, p Policy, mappe
 	}
 	if present["run_policies"] {
 		sources = append(sources, runPayload{categoryHistory, "run_policies", "policy", whole})
+	}
+	if present["run_configurations"] {
+		sources = append(sources, runPayload{categoryHistory, "run_configurations", "configuration", whole})
 	}
 	if present["child_runs"] {
 		sources = append(sources, runPayload{categoryCheckpoints, "child_runs", "", whole})

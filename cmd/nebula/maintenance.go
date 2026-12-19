@@ -243,12 +243,40 @@ func printStorage(out io.Writer, r maintenance.Report) error {
 	return w.Flush()
 }
 
-// Keep scheduled maintenance independent of the trigger timer and journal
-// writer. A canceled pass can start over from committed batches next time.
 func startRetention(parent context.Context, s maintenance.Service, logs io.Writer) func() {
 	if !s.Retention.Enabled() {
 		return func() {}
 	}
+	return retentionLoop(parent, s, logs, func() maintenance.Settings { return s.Retention })
+}
+
+func (c *coordinator) currentRetention() maintenance.Settings {
+	return maintenance.Settings(*c.management().Config.Retention)
+}
+
+// Inspect the current policy on every GET. The embedded Plan method continues
+// to preview a complete replacement on a copy, independent of live settings.
+type managedStorage struct {
+	maintenance.Service
+	c *coordinator
+}
+
+func (c *coordinator) storageReports(s maintenance.Service) managedStorage {
+	return managedStorage{Service: s, c: c}
+}
+
+func (s managedStorage) Inspect(ctx context.Context) (maintenance.Report, error) {
+	s.Retention = s.c.currentRetention()
+	return s.Service.Inspect(ctx)
+}
+
+func (c *coordinator) startManagedRetention(ctx context.Context, s maintenance.Service, logs io.Writer) func() {
+	return retentionLoop(ctx, s, logs, c.currentRetention)
+}
+
+// Snapshot the entire policy once per pass, even when initially disabled.
+// A canceled pass can start over from committed batches next time.
+func retentionLoop(parent context.Context, s maintenance.Service, logs io.Writer, settings func() maintenance.Settings) func() {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
@@ -260,6 +288,11 @@ func startRetention(parent context.Context, s maintenance.Service, logs io.Write
 			case <-ctx.Done():
 				return
 			case <-t.C:
+				s.Retention = settings()
+				if !s.Retention.Enabled() {
+					t.Reset(time.Hour)
+					continue
+				}
 				r, err := s.Prune(ctx, true)
 				if err != nil && ctx.Err() == nil {
 					fmt.Fprintln(logs, "retention:", err)

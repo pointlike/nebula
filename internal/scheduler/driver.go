@@ -47,19 +47,12 @@ func (d *Driver) TakeInterruption() *Lease {
 // queue service history or pins on surviving agents. Callers reconcile lost
 // agents first. Omitted queues stop admitting work until they reappear.
 func (d *Driver) ConfigureFleet(config Config, agents []Agent, drained, paused []string) error {
-	d.maxReady, d.preemptForCritical = config.MaxReady, config.PreemptForCritical
 	for name, q := range d.queues {
 		_, ok := config.Queues[name]
 		q.paused = !ok && name != "default"
 	}
 	d.queues["default"].Queue = Queue{Weight: 1}
-	for name, policy := range config.Queues {
-		if d.queues[name] == nil {
-			d.queues[name] = &queue{name: name}
-		}
-		policy.Weight = max(1, policy.Weight)
-		d.queues[name].Queue = policy
-	}
+	d.reconfigure(config)
 	for _, name := range paused {
 		if q := d.queues[name]; q != nil {
 			q.paused = true

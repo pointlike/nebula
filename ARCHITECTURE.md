@@ -1270,11 +1270,56 @@ failover without losing acknowledged commits requires synchronous replication
 and exclusion of the old primary. Two independently writable copies cannot
 fence each other.
 
+### Live administration
+
+The [administrative SDK](internal/orchestration/admin.ts) has its own entry
+point and [local evaluator](internal/orchestration/admin.go). The CLI bundles
+static relative imports and evaluates the module in a restricted VM without
+workflow or host hooks. Only normalized data crosses the management API.
+Workflow publication cannot apply it. Database connectivity, TLS, identity
+bootstrap, secrets, worker capabilities and hard execution ceilings remain
+deployment inputs.
+
+The dashboard, CLI and declarative client share the [planner](internal/admin/plan.go)
+and [coordinator commit path](cmd/nebula/management.go). A plan binds the
+normalized edits and reviewable changes to a persisted installation ID and
+revision. Apply verifies the plan against current resources, including access
+grants, and checks pool membership and active catalog references again before
+commit. Resources have stable keys. Adoption is explicit; omission retains
+the previous resource. Archival closes new admission but preserves a queue
+for earlier submissions. Pauses and maintenance holds have separate lifetimes.
+
+The lock order is coordinator admission, access policy fence, ledger writer.
+The version check, state and ownership update, grant changes, audit records
+and change history commit together on SQLite or the fenced PostgreSQL writer.
+Readers use immutable snapshots. On election or restart load those snapshots
+before restoring holds and recovering runs; deployment defaults seed the
+first installation only. A scheduler update modifies queue objects in place,
+preserving ready heaps, virtual service, permits and leases. It makes no
+storage calls. Recorded scheduling changes feed the same driver used by
+historical simulation. Retention takes a policy snapshot per cleanup pass.
+
+[Registration](cmd/nebula/agent_registry.go) exchanges an invitation bound to
+one worker ID and pool for a worker-generated credential. Consuming the token,
+checking capacity and recording the identity are one transaction. Only
+credential digests are stored on the coordinator. Connection setup verifies
+the current registration under the hub lock. Moves and revocations require
+an idle, drained or offline generation; disabling closes placement but allows
+already authorized results to return. Retired IDs cannot fall back to shared
+credentials. Project pool restrictions narrow existing execution permissions,
+which are checked again at the durable authorization boundary.
+
 ### Admission and fairness
 
 The coordinator saves a submitted module graph, input and grant profile before
-replying. Admission bounds active VMs including group waiters. The root SDK
-hook sets defaults after resolving arguments and before the first command.
+replying. Admission bounds active VMs including group waiters. The
+[launch resolver](internal/catalog/configuration.go) supplies both previews
+and admissions. The inbox transaction records effective limits, sources,
+identity and policy versions without copying inputs into the inspector.
+Wake and recovery reuse recorded launch values. The root SDK hook resolves
+input-dependent groups before the first command. Child scheduling defaults
+come from the verified module's declaration table, without adding fields to
+the replay-pinned command or changing the executable bundle.
 Compilation can run in parallel. Group admission follows submission order so
 a slower earlier bundle cannot supersede a newer run.
 A new priority changes selection without changing the definition digest.
@@ -1288,9 +1333,9 @@ On [restart](cmd/nebula/restart_test.go), read the accepted IDs and journal
 tails, excluding sleepers. Inspect interrupted histories one at a time and
 restore outstanding remote permits before starting any VM. If the backlog
 exceeds `maxRuns`, admit permit owners first, preserving order within each
-class. Reject an unsafe limit smaller than the number of such owners before
-starting effects: otherwise every slot could wait for a permit held by a
-run that cannot enter. Load each pinned program only as a slot opens.
+class. Only these owners may temporarily exceed a reduced `maxRuns`: otherwise
+every slot could wait for a permit held by a run that cannot enter. Load each
+remaining pinned program only as a slot opens.
 The remaining queue holds IDs and event kinds; the journal owns the payloads.
 
 On [shutdown](cmd/nebula/shutdown_test.go), close admission and readiness

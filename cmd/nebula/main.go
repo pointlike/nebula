@@ -151,11 +151,24 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			return simulateCommand(ctx, args[1:], out, logs)
 		case "publish":
 			return publish(ctx, args[1:], out, logs)
+		case "admin":
+			return adminCommand(ctx, args[1:], out, logs)
+		case "queue", "pool":
+			return resourceCommand(ctx, args, out, logs)
+		case "config":
+			return configCommand(ctx, args[1:], out, logs)
 		case "pipelines", "launch":
 			return launchCommand(ctx, args, out, logs)
 		case "agent":
-			if len(args) > 1 && args[1] == "inspect" {
-				return fleetCommand(ctx, args, out, logs)
+			if len(args) > 1 {
+				switch args[1] {
+				case "enroll":
+					return enrollCommand(ctx, args[2:], out, logs)
+				case "inspect":
+					return fleetCommand(ctx, args, out, logs)
+				case "invite", "move", "enable", "disable", "revoke":
+					return registrationCommand(ctx, args[1:], out, logs)
+				}
 			}
 			return agentCommand(ctx, args[1:], logs)
 		case "version", "agents", "maintenance", "upgrade", "quarantine", "unquarantine", "drain", "undrain":
@@ -197,6 +210,11 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula access list | check ACCOUNT PROJECT/PIPELINE | set SCOPE [flags] | clear SCOPE")
 		fmt.Fprintln(logs, "       nebula audit [--q TEXT] [--before ID]")
 		fmt.Fprintln(logs, "       nebula publish [DIR] | publish --project NAME pipeline.ts")
+		fmt.Fprintln(logs, "       nebula admin check|describe|plan|apply|export|history [FILE] [flags]")
+		fmt.Fprintln(logs, "       nebula queue | pool <command> [flags]")
+		fmt.Fprintln(logs, "       nebula config explain PROJECT/PIPELINE | --run ID")
+		fmt.Fprintln(logs, "       nebula agent enroll --server URL --name NAME --token-env VAR")
+		fmt.Fprintln(logs, "       nebula agent invite|move ID --pool POOL | agent disable|enable|revoke ID")
 		fmt.Fprintln(logs, "       nebula pipelines | launch [flags] PROJECT/PIPELINE")
 		fmt.Fprintln(logs, "       nebula agent --connect URL [--name NAME] [--allow-exec]")
 		fmt.Fprintln(logs, "       nebula extension check|test DIR | extensions | extension inspect HANDLER [--agent ID] [--since 24h]")

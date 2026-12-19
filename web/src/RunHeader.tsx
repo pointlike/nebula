@@ -7,6 +7,7 @@ import { analysisHref } from "./insightRoutes"
 import { dateTime, label, recoveryCount, runHref, runPhase, Status, type Detail, type Run, type Step } from "./model"
 import type { Destination } from "./Navigation"
 import { RunActions } from "./RunActions"
+import { RunConfiguration } from "./LaunchConfiguration"
 import { RunAttempts } from "./RunAttempts"
 import type { RerunDraft } from "./rerun"
 import { ProjectIcon } from "./ProjectIcon"
@@ -146,6 +147,7 @@ export function RunHeader(p: Props) {
         </Show>
         <Show when={p.detail.error}><p>{p.detail.error}</p></Show>
       </div>
+      <Show when={p.coordinator && p.admin && p.detail.status}><RunConfiguration id={p.run.id} /></Show>
     </Show>
     <Show when={p.error}><div class="error" role="alert">{p.error} <button class="link" onClick={p.refresh}>Refresh</button></div></Show>
   </section>

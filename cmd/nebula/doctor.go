@@ -42,7 +42,21 @@ func (c *coordinator) doctor(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		d.add("agents", "error", "Fleet inventory unavailable.", "Check database connectivity and coordinator logs.")
 	} else {
-		d.agents(agents, c.cfg.Agents)
+		grants := make(map[string]agentGrant)
+		registry := c.registry()
+		for id, a := range registry.byID {
+			if id != "local" && a.Source != "revoked" {
+				grants[id] = agentGrant{Pool: a.Pool, Disabled: a.Disabled}
+			}
+		}
+		if registry.shared != "" {
+			for _, a := range agents {
+				if _, named := registry.byID[a.ID]; !named {
+					grants[a.ID] = agentGrant{Pool: "general"}
+				}
+			}
+		}
+		d.agents(agents, grants)
 		if len(c.hub.Extensions) > 0 {
 			d.extensions(fleet.Extensions(c.hub.Extensions, agents))
 		}
@@ -58,7 +72,12 @@ func (c *coordinator) doctor(w http.ResponseWriter, r *http.Request) {
 				"Compare nebula resources with the --bindings and --extension grants on each agent.")
 		}
 	}
-	d.scheduling(c.scheduler.Stats())
+	stats := c.scheduler.Stats()
+	d.scheduling(stats)
+	limits := c.management().Config.Settings
+	d.warnIf("admission", limits.MaxRuns > 0 && stats.Runs >= limits.MaxRuns || limits.MaxReady > 0 && stats.Ready >= limits.MaxReady,
+		fmt.Sprintf("Admitted runs: %d of %d. Ready attempts: %d of %d.", stats.Runs, limits.MaxRuns, stats.Ready, limits.MaxReady),
+		"Check queue holds and worker capacity before raising maxRuns or maxReady.")
 	d.artifacts(ctx, c)
 	catalogResponse(w, http.StatusOK, d.Diagnostics, nil)
 }

@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, lazy, Match, Show, Switch,
 import { api, canRun, href, key, post, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { label, request, type Run } from "./model"
 import { ExecutionDefaults, LaunchForm } from "./Launch"
+import { PipelineConfiguration } from "./LaunchConfiguration"
 import { PipelineCatalog } from "./PipelineCatalog"
 import { PipelineHeader, PipelineHistory } from "./PipelineDetails"
 import { PipelineRevisions } from "./PipelineRevisions"
@@ -82,7 +83,10 @@ function Details(p: Selected) {
       <Match when={page() === "insights"}>
         <p>Insights require administrator access.</p>
       </Match>
-      <Match when={page() === "settings" && maintain()}><Settings {...p} /></Match>
+      <Match when={page() === "settings" && maintain()}>
+        <Show when={p.admin}><PipelineConfiguration pipe={p.pipe} /></Show>
+        <Settings {...p} />
+      </Match>
       <Match when={page() === "run" && !canRun(p.pipe, p.admin)}>
         <p>Launching is unavailable for this pipeline. <a class="link" href={href(p.pipe)}>Back to pipeline</a></p>
       </Match>

@@ -3,10 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"sync"
 	"time"
 
 	"nebula/internal/access"
+	"nebula/internal/catalog"
 	"nebula/internal/engine"
 	"nebula/internal/orchestration"
 )
@@ -34,11 +34,20 @@ func (c *coordinator) launchChildren(available int) (int, error) {
 	}
 	// All siblings use the same verified immutable program. Each gets a
 	// fresh VM, its own policy, arguments, journal and scheduler session.
-	a := admission{fresh: true, parent: batch.Parent, compile: sync.OnceValues(func() (*orchestration.Program, error) {
-		return c.compile(parent)
-	})}
+	program, initErr := c.compile(parent)
+	if initErr == nil {
+		initErr = parent.InspectChildren(c.ctx, program)
+	}
+	a := admission{fresh: true, parent: batch.Parent, program: program}
 	for i, req := range batch.Requests {
-		child, err := parent.Child(req.Input)
+		if c.ctx.Err() != nil {
+			return i, c.ctx.Err()
+		}
+		var child orchestration.Snapshot
+		err := initErr
+		if err == nil {
+			child, err = parent.Child(req.Input)
+		}
 		if err != nil {
 			if err := c.store.FailChild(c.ctx, req.ID, err); err != nil {
 				return i, err
@@ -49,7 +58,7 @@ func (c *coordinator) launchChildren(available int) (int, error) {
 		switch {
 		case errors.Is(err, errCapacity), errors.Is(err, engine.ErrConflict):
 			return i, nil
-		case errors.Is(err, access.ErrDenied):
+		case errors.Is(err, access.ErrDenied), errors.Is(err, catalog.ErrForbidden):
 			if err := c.store.FailChild(c.ctx, req.ID, err); err != nil {
 				return i, err
 			}

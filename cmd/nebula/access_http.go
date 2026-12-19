@@ -199,7 +199,8 @@ func (c *coordinator) serveAs(w http.ResponseWriter, r *http.Request, u access.P
 			if resp.status == http.StatusAccepted {
 				return // admitted reruns already recorded a launch in the inbox transaction
 			}
-		case "POST /api/fleet", "POST /api/fleet/rollout":
+		case "POST /api/fleet", "POST /api/fleet/rollout", "POST /api/admin/agents", "POST /api/admin/agents/enroll",
+			"POST /api/admin", "POST /api/admin/apply":
 			return // recorded with the actual operation and targets
 		case "POST /auth/password", "POST /api/access", "POST /api/submit", "POST " + pipelinePath + "/run", "POST /api/control", "POST /api/signal", "POST /api/publish":
 			return // already recorded with the actual operation and target
@@ -437,11 +438,20 @@ type agentView struct {
 
 func (c *coordinator) agentViews(u access.Principal) []agentView {
 	byID := map[string]agentView{}
-	for id, g := range c.cfg.Agents {
+	named := c.registry().byID
+	for id, g := range named {
+		if g.Source == "revoked" {
+			continue
+		}
 		byID[id] = agentView{ID: id, Pool: g.Pool, Disabled: g.Disabled}
 	}
 	for _, a := range c.scheduler.Agents() {
-		byID[a.ID] = agentView{ID: a.ID, Pool: a.Pool, Online: true, Draining: a.Draining, Capacity: &a.Capacity, Used: &a.Used}
+		g, ok := named[a.ID]
+		if ok && g.Pool != a.Pool {
+			continue
+		}
+		byID[a.ID] = agentView{ID: a.ID, Pool: a.Pool, Disabled: g.Disabled, Online: true,
+			Draining: g.Disabled || a.Draining, Capacity: &a.Capacity, Used: &a.Used}
 	}
 	out := []agentView{}
 	for _, id := range slices.Sorted(maps.Keys(byID)) {
@@ -449,7 +459,8 @@ func (c *coordinator) agentViews(u access.Principal) []agentView {
 		if !u.Agent(u.Name, "view", id, a.Pool) {
 			continue
 		}
-		a.CanUse = !a.Disabled && u.Agent(u.Name, "use", id, a.Pool) && (id == "local" || c.cfg.Agents != nil || u.Admin())
+		_, registered := named[id]
+		a.CanUse = !a.Disabled && u.Agent(u.Name, "use", id, a.Pool) && (registered || u.Admin())
 		a.CanManage = u.Agent(u.Name, "manage", id, a.Pool)
 		out = append(out, a)
 	}

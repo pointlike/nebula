@@ -1,4 +1,5 @@
 import { all, child, isStepError, pipeline, settled, type StepError } from "@nebula/sdk"
+import { defineAdmin, pool, queue, type AdminConfig } from "@nebula/sdk/admin"
 import { exec } from "@nebula/sdk/build"
 import { fakeConnector } from "@nebula/sdk/connector"
 import { lineCount, readText } from "@nebula/sdk/steps"
@@ -7,6 +8,17 @@ import {
   type BindingRequest, type Fixture,
 } from "@nebula/sdk/testing"
 import { format, hourly, npm, peak, publish, registry, report, summary } from "./pipeline.js"
+
+export const ci = queue("ci", { weight: 3 })
+export const builders = pool("builders", { description: "CI workers" })
+export const admin = defineAdmin({
+  queues: [ci], pools: [builders], settings: { defaultQueue: ci },
+  projects: { shop: { allowedQueues: [ci, "default"], allowedPools: [builders] } },
+} as const satisfies AdminConfig)
+const defaultQueue: "ci" = admin.settings.defaultQueue
+if (admin.queues[defaultQueue].weight !== 3 || admin.projects.shop.allowedPools[0] !== "builders") {
+  throw Error("Admin declaration failed")
+}
 
 if (peak.workload?.summary.priority !== "high") throw new Error("Scenario failed")
 if (simulateTrigger(hourly).status !== "matched") throw new Error("Trigger failed")
@@ -64,6 +76,8 @@ const receipt = await sink.emit({ id: "1", type: "done", data: result.output })
 if (receipt.status !== "accepted" || sink.events[0].data.digest !== "source") throw new Error("Connector failed")
 
 function invalidCalls() {
+  // @ts-expect-error a pool cannot be used as a queue
+  defineAdmin({ settings: { defaultQueue: builders } })
   mock(exec, (command, info) => {
     // @ts-expect-error binding metadata is not part of exec input
     command.secretFiles

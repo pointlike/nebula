@@ -1,4 +1,4 @@
-import { createMemo, createSignal, flush, For, Match, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, flush, For, Match, Show, Switch } from "solid-js"
 import { ChevronDown, ChevronLeft, GitCommitHorizontal, Play, SlidersHorizontal } from "@lucide/solid"
 import { api, canRun, href, key, launch, priorities, short, title, type Catalog, type Launch, type Pipeline, type Revision } from "./catalog"
 import { Parameters } from "./Parameters"
@@ -6,18 +6,24 @@ import { parseInput } from "./pipelineInput"
 import { age, dateTime, label, request, runHref } from "./model"
 import { createQuery } from "./query"
 import { PipelineForecast } from "./PipelineForecast"
+import { ConfigurationTable, createConfiguration, previewURL } from "./LaunchConfiguration"
 
 export function ExecutionDefaults(p: { entry: Revision; queues: string[]; queue?: string; priority?: string; settings?: Pipeline }) {
+  const queue = () => p.settings?.queue || p.entry.metadata.queue
+  const priority = () => p.settings?.priority || p.entry.metadata.priority
   return <div class="form-pair">
     <label>Queue
       <select name="queue">
-        <option value="">Inherit ({p.settings?.queue || p.entry.metadata.queue || "default"})</option>
+        <option value="">{queue() ? `Inherit (${queue()})` : "Inherit"}</option>
+        <Show when={p.queue && !p.queues.includes(p.queue)}>
+          <option value={p.queue} defaultSelected>{p.queue} (unavailable)</option>
+        </Show>
         <For each={p.queues}>{q => <option value={q} defaultSelected={q === p.queue}>{q}</option>}</For>
       </select>
     </label>
     <label>Priority
       <select name="priority">
-        <option value="">Inherit ({label(p.settings?.priority || p.entry.metadata.priority || "normal")})</option>
+        <option value="">{priority() ? `Inherit (${label(priority()!)})` : "Inherit"}</option>
         <For each={priorities}>{level => <option value={level} defaultSelected={level === p.priority}>{label(level)}</option>}</For>
       </select>
     </label>
@@ -39,37 +45,34 @@ function execution(data: FormData) {
 function ExecutionOptions(p: { pipe: Pipeline; catalog: Catalog; admin: boolean; entry: Revision; defaults?: Launch }) {
   let details!: HTMLDetailsElement
   const reveal = () => { details.open = true }
-  const inherited = () => Math.min(p.entry.metadata.timeoutMs || Infinity, p.catalog.timeoutMs)
-  const timeout = () => Math.min(p.defaults?.timeoutMs || inherited(), p.catalog.timeoutMs)
-  const [overrideMs, setOverrideMs] = createSignal<number>()
   const [values, update] = createSignal<ReturnType<typeof execution>>()
+  const [options, preview] = createSignal<ReturnType<typeof execution>>()
+  createEffect(values, overrides => {
+    if (!overrides) return
+    const timer = setTimeout(() => preview(overrides), 180)
+    return () => clearTimeout(timer)
+  })
+  const data = createConfiguration(() => p.admin && previewURL(key(p.pipe), p.entry.digest, options() ?? p.defaults), () => p.pipe)
   const summary = createMemo(() => {
-    const overrides = values()
-    const options = overrides ?? p.defaults
-    const queue = options?.queue && p.catalog.queues.includes(options.queue)
-      ? options.queue : p.pipe.queue || p.entry.metadata.queue || "default"
-    const priority = options?.priority || p.pipe.priority || p.entry.metadata.priority || "normal"
-    const items = [`Queue: ${queue}`, `Priority: ${label(priority)}`]
-    const jobs = options?.jobs || p.entry.metadata.jobs
-    if (jobs) items.push(`${jobs} parallel ${jobs === 1 ? "step" : "steps"}`)
-    const timeoutMs = overrides ? overrides.timeoutMs || inherited() : timeout()
-    items.push(`${timeoutMs / 1000}s timeout`)
+    const cfg = data.current()
+    if (!cfg) return data.query.error ? "Preview unavailable" : "Loading configuration…"
+    if (cfg.blocked) return `Launch blocked: ${cfg.blocked}`
+    const jobs = cfg.jobs.effective
+    const items = [`Queue: ${cfg.queue.effective}`, `Priority: ${label(cfg.priority.effective)}`,
+      `${jobs} parallel ${jobs === 1 ? "step" : "steps"}`, `${cfg.timeoutMs.effective / 1000}s timeout`]
     if (p.entry.metadata.queueTimeoutMs) items.push(`${p.entry.metadata.queueTimeoutMs / 1000}s queue timeout`)
-    if (options?.previews) items.push("Store previews")
+    if ((values() ?? p.defaults)?.previews) items.push("Store previews")
     return items.join(" · ")
   })
   return <>
-    <PipelineForecast pipe={p.pipe} revision={p.entry.digest}
-      timeoutMs={overrideMs() ?? timeout()} />
+    <PipelineForecast pipe={p.pipe} revision={p.entry.digest} timeoutMs={data.current()?.timeoutMs.effective} />
     <Show when={p.admin} fallback={
       <div class="execution-summary">
         <h2><SlidersHorizontal />Execution</h2>
-        <p class="hint">{summary()}</p>
+        <p class="hint">The coordinator applies pipeline defaults and project limits at launch.</p>
       </div>
     }>
-      <details ref={details} onToggle={() => {
-        if (!details.open) update(execution(new FormData(details.closest("form")!)))
-      }}>
+      <details ref={details} onInput={() => update(execution(new FormData(details.closest("form")!)))}>
         <summary>
           <SlidersHorizontal />Execution options<ChevronDown />
           <span class="hint">{summary()}</span>
@@ -77,15 +80,15 @@ function ExecutionOptions(p: { pipe: Pipeline; catalog: Catalog; admin: boolean;
         <ExecutionDefaults entry={p.entry} settings={p.pipe} queues={p.catalog.queues} queue={p.defaults?.queue} priority={p.defaults?.priority} />
         <div class="form-pair">
           <label>Parallel steps
-            <input name="jobs" type="number" min="1" max="1000000" step="1" placeholder={String(p.entry.metadata.jobs || "Automatic")} defaultValue={p.defaults?.jobs || ""} onInvalid={reveal} />
+            <input name="jobs" type="number" min="1" max="1000000" step="1" placeholder="Inherit" defaultValue={p.defaults?.jobs || ""} onInvalid={reveal} />
           </label>
           <label>Timeout (seconds)
-            <input name="timeout" type="number" min="0.001" max={p.catalog.timeoutMs / 1000} step="0.001"
-              onInput={e => setOverrideMs(e.currentTarget.valueAsNumber * 1000 || inherited())}
-              defaultValue={timeout() / 1000} placeholder={String(inherited() / 1000)} onInvalid={reveal} />
+            <input name="timeout" type="number" min="0.001" step="0.001"
+              defaultValue={p.defaults?.timeoutMs ? p.defaults.timeoutMs / 1000 : ""} placeholder="Inherit" onInvalid={reveal} />
           </label>
         </div>
         <label class="inline"><input name="previews" type="checkbox" defaultChecked={p.defaults?.previews} /><span>Store small input and output previews</span></label>
+        <ConfigurationTable data={data} />
       </details>
     </Show>
   </>

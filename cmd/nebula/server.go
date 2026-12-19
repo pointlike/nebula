@@ -151,8 +151,9 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 			return err
 		}
 	}
-	policy := scheduler.Config{Queues: cfg.Queues, MaxReady: cfg.MaxReady, PreemptForCritical: cfg.PreemptForCritical}
-	sch := scheduler.New(policy)
+	// Load queues from the durable snapshot before recovery. Starting from
+	// the bootstrap file here would resurrect file-only queues on failover.
+	sch := scheduler.New(scheduler.Config{})
 	if err := sch.Register(embedded); err != nil {
 		return err
 	}
@@ -241,6 +242,9 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 		c.obs.Runs.LaunchFailures.Add(1)
 		c.obs.completedRun(id)
 	}
+	if err := c.openManagement(ctx); err != nil {
+		return fmt.Errorf("coordinator configuration: %w", err)
+	}
 	// Restore holds before sampling the initial fleet or publishing work.
 	if err := hub.RestoreHolds(ctx); err != nil {
 		if parent.Err() != nil {
@@ -249,13 +253,13 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 		return err
 	}
 	if options.recordSimulation {
-		c.obs.simulation = newSimulationRecorder(c.obs, policy)
+		c.obs.simulation = newSimulationRecorder(c.obs, c.schedulerConfig())
 	}
 	api, closeInsights := startInsights(ctx, path, logs, c.obs)
 	defer closeInsights()
-	storage := maintenance.Service{Path: path, Artifacts: host.artifacts, Retention: cfg.Retention}
+	storage := maintenance.Service{Path: path, Artifacts: host.artifacts, Retention: c.currentRetention()}
 	if api != nil {
-		api.Storage = storage
+		api.Storage = c.storageReports(storage)
 		c.forecasts = api.Forecast.Profiles
 		api.Forecast.Hints = c.forecastHints
 	}
@@ -266,6 +270,9 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 		displayDB = "PostgreSQL"
 	}
 	mux := catalog.routes(displayDB, true, api)
+	c.managementRoutes(mux)
+	c.agentAdminRoutes(mux)
+	c.configurationRoutes(mux)
 	if err := c.obs.routes(c, mux, options.telemetry); err != nil {
 		return err
 	}
@@ -323,17 +330,18 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 		if !bearer {
 			key = ""
 		}
-		if r.URL.Path == "/api/agent" || strings.HasPrefix(r.URL.Path, "/api/artifacts/") {
+		if r.URL.Path == "/api/agent" || r.URL.Path == "/api/agent/enroll" || strings.HasPrefix(r.URL.Path, "/api/artifacts/") {
 			if options.agentCA != "" && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
 				http.Error(w, "agent certificate required", http.StatusUnauthorized)
 				return
 			}
-			name := r.Header.Get("X-Nebula-Agent")
-			g := agentGrant{Pool: "general", TokenEnv: "NEBULA_AGENT_TOKEN"}
-			if cfg.Agents != nil {
-				g = cfg.Agents[name]
+			if r.URL.Path == "/api/agent/enroll" && r.Method == http.MethodPost {
+				c.redeemEnrollment(w, r)
+				return
 			}
-			if name == "" || g.Disabled || g.TokenEnv == "" || !check(os.Getenv(g.TokenEnv), key) {
+			name := r.Header.Get("X-Nebula-Agent")
+			pool, ok := c.authenticateWorker(name, key, strings.HasPrefix(r.URL.Path, "/api/artifacts/"))
+			if !ok {
 				http.Error(w, "invalid agent credential", 401)
 				return
 			}
@@ -349,7 +357,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 				c.wg.Add(1)
 				c.mu.Unlock()
 				defer c.wg.Done()
-				hub.ServeAgent(w, r, g.Pool, handlers)
+				hub.ServeAgent(w, r, pool, handlers)
 				return
 			}
 			agents.ServeHTTP(w, r)
@@ -394,7 +402,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	if !stopStartup() {
 		return nil
 	}
-	stopRetention := startRetention(ctx, storage, logs)
+	stopRetention := c.startManagedRetention(ctx, storage, logs)
 	defer stopRetention()
 	if len(options.projects) > 0 {
 		catalog.refresh()
@@ -446,23 +454,36 @@ func (c *coordinator) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := principal(r)
-	allowed := u.Admin()
-	switch op.Action {
-	case "drain", "undrain":
-		allowed = u.Agent(u.Name, "manage", op.ID, c.agentPool(op.ID))
-	case "cancel":
-		allowed = c.canRunAction(r.Context(), u, op.ID, "operate")
-	}
-	if !allowed || !u.Valid() {
+	if err := c.controlAs(r.Context(), u, op); errors.Is(err, access.ErrDenied) {
 		http.Error(w, "access denied", 403)
 		return
-	}
-	if err := c.change(r.Context(), op); err != nil {
+	} else if err != nil {
 		http.Error(w, err.Error(), 409)
 		return
 	}
 	c.audit(u.Name, op.Action, op.ID, "ok")
 	catalogResponse(w, 200, true, nil)
+}
+
+func (c *coordinator) controlAs(ctx context.Context, u access.Principal, op change) error {
+	allowed := u.Admin()
+	switch op.Action {
+	case "drain", "undrain":
+		// Enrollment can turn an unknown shared worker into a named one.
+		// Fence both that transition and grant/membership changes until
+		// the hold commits. Fleet actions do not acquire c.mu themselves.
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, release := c.ledger.Access.Fence()
+		defer release()
+		allowed = u.Agent(u.Name, "manage", op.ID, c.agentPool(op.ID))
+	case "cancel":
+		allowed = c.canRunAction(ctx, u, op.ID, "operate")
+	}
+	if !allowed || !u.Valid() {
+		return access.ErrDenied
+	}
+	return c.change(ctx, op)
 }
 
 func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
@@ -554,7 +575,12 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	done, err := c.launch(b.ID, b.Program, admission{caller: principal(r), fresh: true, attach: !b.Detach, link: r.Header.Get("traceparent")})
+	a := admission{caller: principal(r), fresh: true, attach: !b.Detach, link: r.Header.Get("traceparent")}
+	query := r.URL.Query()
+	if query.Get("timeout") == "inherit" {
+		b.Program.Timeout = 0
+	}
+	done, err := c.launchSubmission(r.Context(), b, a, query.Get("selectors") == "captured")
 	if errors.Is(err, access.ErrDenied) {
 		http.Error(w, "access denied", 403)
 		return

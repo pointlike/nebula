@@ -170,7 +170,8 @@ func (c *coordinator) ingest(kind string) http.HandlerFunc {
 			http.Error(w, "invalid event envelope or headers", 400)
 			return
 		}
-		receipt, err := store.Ingest(ctx, src, key, raw, trigger.Limits{Events: c.cfg.MaxPendingEvents, Bytes: c.cfg.MaxPendingBytes})
+		settings := c.management().Config.Settings
+		receipt, err := store.Ingest(ctx, src, key, raw, trigger.Limits{Events: settings.MaxPendingEvents, Bytes: settings.MaxPendingBytes})
 		switch {
 		case err == nil:
 			if receipt.Signaled {

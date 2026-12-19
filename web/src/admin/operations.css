@@ -1,0 +1,48 @@
+/* Live coordinator settings and project policies */
+.access .op-project {
+  grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px;
+}
+.op-project p { grid-column: 1 / -1 }
+.op-project .primary { min-height: 38px }
+.op-heading, .op-heading .link, .op-owner, .op-saved, .op-editor .form-end .link, .op-fields .ac-links a {
+  display: flex; align-items: center; gap: 7px;
+}
+.op-heading { flex-wrap: wrap; gap: 6px 16px }
+.op-heading > a { flex-basis: 100%; width: fit-content }
+.catalog .op-heading h2 { margin: 0 auto 0 0; font-size: 16px; min-width: 0 }
+.op-heading button, .op-editor .form-end .link { min-height: 32px }
+.op-heading svg, .op-editor .form-end .link svg, .op-saved svg, .op-owner svg { width: 15px; height: 15px }
+.op-owner, .op-preview { background: var(--side); border-radius: var(--radius); padding: 12px 14px; line-height: 1.5 }
+.op-owner { align-items: start; color: var(--secondary) }
+.op-owner svg { margin-top: 2px; color: var(--accent) }
+.op-preview { display: grid; gap: 5px; background: var(--tint) }
+.op-fields, .op-list { margin: 0; border: 0; padding: 0; min-width: 0 }
+.op-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px }
+.op-fields p { max-width: 90ch }
+.op-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px 20px; align-items: start }
+.op-grid > label, .op-project label { min-width: 0 }
+.op-grid > .hint { align-self: end; padding-block: 4px }
+.op-grid select { text-overflow: ellipsis }
+.op-fields:disabled :is(input, select) { color: var(--secondary); background: var(--side); opacity: 1; cursor: default }
+.op-list { display: grid; gap: 8px; align-content: start; background: var(--side); padding: 12px; border-radius: var(--radius) }
+.op-list legend { float: left; padding: 0; margin-bottom: 4px }
+.op-checks { display: flex; gap: 6px 12px; flex-wrap: wrap }
+.op-grid .op-checks label:has(input) {
+  flex-wrap: nowrap; gap: 7px; padding: 6px 9px; max-width: 100%; border: 1px solid var(--edge);
+  background: var(--paper); border-radius: var(--radius); font-weight: 450; cursor: pointer;
+}
+.op-checks label:has(input:checked) { border-color: var(--ring); color: var(--accent) }
+.op-checks label:has(input:disabled) { cursor: default }
+.op-editor .form-end { flex-wrap: wrap; gap: 8px 16px }
+.op-editor .form-end .access-danger { margin-right: auto; min-height: 34px }
+.op-saved { margin-right: auto; color: var(--green-ink); font-weight: 540 }
+.op-editor .error { margin: 0 }
+
+@container (max-width: 640px) {
+  .op-grid, .access .op-project { grid-template-columns: minmax(0,1fr); gap: 12px }
+  .op-project .primary { justify-self: start }
+  .op-heading { gap: 6px 12px }
+  .op-heading h2, .op-saved { flex-basis: 100% }
+  .op-grid > .hint { padding: 0 }
+  .catalog form .op-grid :is(input, select), .catalog form.op-project input { font-size: 16px }
+}

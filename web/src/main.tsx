@@ -17,6 +17,7 @@ import "./shell.css"
 const Overview = lazy(() => import("./Overview"))
 const Pipelines = lazy(() => import("./Pipelines"))
 const Cluster = lazy(() => import("./Cluster"))
+const Pools = lazy(() => import("./Pools"))
 const Resources = lazy(() => import("./Resources"))
 const Simulations = lazy(() => import("./Simulations"))
 const Storage = lazy(() => import("./Storage"))
@@ -131,6 +132,9 @@ function App(p: { me?: Me }) {
             </Loading>
           }</Show>
         </Errored>
+      </Match>
+      <Match when={section() === "@pools" && admin()}>
+        <Loading fallback={<div class="blank">Loading worker pools…</div>}><Pools /></Loading>
       </Match>
       <Match when={section() === "@cluster" && clusterMemory()}>{memory =>
         <Loading fallback={<div class="blank">Loading cluster…</div>}>

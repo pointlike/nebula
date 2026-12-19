@@ -27,6 +27,9 @@ type Service struct {
 	readers *sql.DB
 	gate    sync.RWMutex
 	current atomic.Pointer[version]
+
+	// Set at startup. Check ownership under the same fence as adoption.
+	GrantOwner func(Grant) string
 }
 
 type version struct{ *Policy }
@@ -236,6 +239,9 @@ func (s *Service) apply(ctx context.Context, u Principal, c Change) (any, error)
 		err = identity.Revoke(ctx, tx, c.ID, owner)
 	case "team", "add", "remove", "grant", "revoke", "boundary", "clear-boundary":
 		g := Grant{Subject: c.Subject, Role: c.Role, Scope: c.Scope}
+		if c.Op == "revoke" && s.GrantOwner != nil && s.GrantOwner(g) != "" {
+			return nil, ErrManagedGrant
+		}
 		m := Member{Team: c.Team, Name: c.Name}
 		b := Boundary{Scope: c.Scope, Pools: c.Pools, Agents: c.Agents, RunAs: c.RunAs, Revision: c.Revision}
 		switch c.Op {

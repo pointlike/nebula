@@ -77,18 +77,46 @@ var priorities = [...]string{"idle", "low", "normal", "high", "critical"}
 
 func New(config Config) *Scheduler {
 	s := &Scheduler{
-		clock: config.Now, preemptForCritical: config.PreemptForCritical,
+		clock:  config.Now,
 		queues: make(map[string]*queue), runs: make(map[string]*run), agents: make(map[string]*runner),
-		groups: make(map[string]*group), active: make(map[*Lease]struct{}), maxReady: config.MaxReady,
+		groups: make(map[string]*group), active: make(map[*Lease]struct{}),
 	}
+	s.reconfigure(config)
+	return s
+}
+
+// Reconfigure updates placement policy in one pass. Queues are never replaced:
+// runs, ready heaps and outstanding leases all refer to the same queue, including
+// after admission to it closes. Pauses and the scheduler clock are independent.
+// Returns whether the effective policy changed.
+func (s *Scheduler) Reconfigure(config Config) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.reconfigure(config) {
+		return false
+	}
+	s.inventoryChanged()
+	s.schedule()
+	return true
+}
+
+func (s *Scheduler) reconfigure(config Config) bool {
+	changed := s.maxReady != config.MaxReady || s.preemptForCritical != config.PreemptForCritical
+	s.maxReady, s.preemptForCritical = config.MaxReady, config.PreemptForCritical
 	for name, policy := range config.Queues {
 		policy.Weight = max(1, policy.Weight)
-		s.queues[name] = &queue{name: name, Queue: policy}
+		if q := s.queues[name]; q == nil {
+			s.queues[name] = &queue{name: name, Queue: policy}
+			changed = true
+		} else if q.Queue != policy {
+			q.Queue = policy
+			changed = true
+		}
 	}
 	if s.queues["default"] == nil {
 		s.queues["default"] = &queue{name: "default", Queue: Queue{Weight: 1}}
 	}
-	return s
+	return changed
 }
 
 func (s *Scheduler) now() time.Time {

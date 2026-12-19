@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -74,8 +75,20 @@ func (a *catalogAPI) repeat(w http.ResponseWriter, r *http.Request, req rerunReq
 	}
 	s, launch, err := a.rerunProgram(ctx, source, req.Source, start.ResumeData)
 	var diagnostic *engine.RunPolicy
-	if err == nil && plan.Only {
-		diagnostic, err = a.c.ledger.RunPolicy(ctx, req.Source)
+	// Older raw submissions could record authored selectors separately,
+	// at the first VM turn. Check them against current policy on every
+	// kind of rerun, including ones that will not execute the original VM.
+	legacy := launch == nil && (s.Queue == "" || s.Priority == "")
+	if err == nil && (plan.Only || legacy) {
+		var saved *engine.RunPolicy
+		saved, err = a.c.ledger.RunPolicy(ctx, req.Source)
+		if err == nil && legacy {
+			s.Queue = cmp.Or(s.Queue, saved.Queue, "default")
+			s.Priority = cmp.Or(s.Priority, saved.Priority, "normal")
+		}
+		if plan.Only {
+			diagnostic = saved
+		}
 	}
 	if err != nil {
 		catalogResponse(w, 0, nil, err)
@@ -90,13 +103,20 @@ func (a *catalogAPI) repeat(w http.ResponseWriter, r *http.Request, req rerunReq
 	if !u.Valid() {
 		err = access.ErrDenied
 	}
+	if err == nil && req.DryRun {
+		who := u.ForLaunch(u.Name, source.Scope, source.Revision)
+		_, cfg := a.c.resolveAdmission(s, admission{launch: launch, rerun: &plan.Rerun, diagnostic: diagnostic}, who, u.Policy)
+		if cfg.Blocked != "" {
+			launchError(w, errors.New(cfg.Blocked))
+			return
+		}
+	}
 	if err != nil || req.DryRun {
 		catalogResponse(w, http.StatusOK, plan, err)
 		return
 	}
 	a.accept(w, r, req.ID, s, admission{
-		launch: launch, rerun: &plan.Rerun, diagnostic: diagnostic,
-		compile: func() (*orchestration.Program, error) { return p, nil },
+		launch: launch, rerun: &plan.Rerun, diagnostic: diagnostic, program: p,
 	})
 }
 

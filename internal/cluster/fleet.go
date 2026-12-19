@@ -169,26 +169,35 @@ func (h *Hub) reportHealth(ctx context.Context, p *peer, sample *agentHealth) er
 // after a planned restart. A new process cannot inherit the old session.
 func (h *Hub) replaceable(p *peer) bool {
 	g := h.holds[p.id]
-	if p.conn != nil || p.disconnected == nil || !p.registered || !(g.maintenance || g.quarantine || g.manual) ||
-		len(p.pending) != 0 || p.adopted != 0 || len(p.draining) != 0 || p.unchecked || h.records[p.id].Receipts != 0 {
+	return p.conn == nil && p.disconnected != nil && p.registered && (g.maintenance || g.quarantine || g.manual) && h.idle(p.id)
+}
+
+func (h *Hub) idle(id string) bool {
+	p := h.peers[id]
+	// A handshake isn't offline: its previous session can still resume.
+	if p != nil && (p.retiring || !p.ready && p.disconnected == nil ||
+		len(p.pending) != 0 || p.adopted != 0 || len(p.draining) != 0 || p.unchecked) {
+		return false
+	}
+	if a := h.records[id]; a != nil && a.Receipts != 0 {
 		return false
 	}
 	for _, m := range h.missing {
-		if m.agent == p.id {
+		if m.agent == id {
 			return false
 		}
 	}
 	for _, owner := range h.owners {
-		if owner == p {
+		if owner.id == id {
 			return false
 		}
 	}
 	for _, a := range h.Scheduler.Agents() {
-		if a.ID == p.id {
-			return a.Running == 0 && a.Pins == 0
+		if a.ID == id {
+			return a.Draining && a.Running == 0 && a.Pins == 0
 		}
 	}
-	return false
+	return p == nil || !p.registered
 }
 
 // Fleet snapshots the in-memory index and registered capacity in one pass.
@@ -266,6 +275,13 @@ func (h *Hub) fleetLocked() []fleet.Agent {
 	for i := range agents {
 		a := &agents[i]
 		p := h.peers[a.ID]
+		// The last advertisement can predate an offline pool move.
+		if h.Registration != nil {
+			if pool, disabled := h.Registration(a.ID); pool != "" {
+				a.Pool = pool
+				a.Draining = a.Draining || disabled
+			}
+		}
 		if p != nil {
 			a.Connected = p.ready && p.conn != nil && p.conn.ctx.Err() == nil
 			a.Pending += len(p.pending) + len(p.draining)

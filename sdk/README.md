@@ -17,6 +17,32 @@ nebula check build.ts
 nebula run build.ts
 ```
 
+### Administrative declarations
+
+Use a separate `.ts` or `.js` entry for shared resources:
+
+```ts
+// nebula.admin.ts
+import { defineAdmin, queue, pool } from "@nebula/sdk/admin"
+
+const ci = queue("ci", { weight: 3, maxConcurrentRuns: 6 })
+const builders = pool("builders", { maxAgents: 8 })
+
+export default defineAdmin({
+  queues: [ci],
+  pools: [builders],
+  projects: { shop: { defaultQueue: ci, allowedPools: [builders] } },
+})
+```
+
+Run `nebula admin check nebula.admin.ts`, then
+`nebula admin plan nebula.admin.ts --out plan.json`. Apply the reviewed
+data with `nebula admin apply plan.json`. Publishing workflows never
+changes administrative resources. A pool reference limits placement;
+workers still need to register and execution identities need access.
+
+### Testing pipelines
+
 Tests run in Node.js 22.18+ and can use any test runner:
 
 ```ts

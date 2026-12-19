@@ -8,9 +8,11 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nebula/internal/access"
+	"nebula/internal/admin"
 	"nebula/internal/artifact"
 	"nebula/internal/catalog"
 	"nebula/internal/cluster"
@@ -27,32 +29,35 @@ import (
 // All admission is bounded, including runs blocked on an exclusive group.
 // Queueing for a run gate reserves no agent capacity or execution permits.
 type coordinator struct {
-	bindings    bindingCatalog
-	certExpires int64
-	tokenAuth   bool
-	artifacts   string
-	objects     *artifact.Store
-	term        *leaderTerm
-	obs         *observation
-	ctx         context.Context
-	store       *history.Store
-	ledger      *cluster.Ledger
-	profile     engine.Run
-	hub         *cluster.Hub
-	scheduler   *scheduler.Scheduler
-	forecasts   *forecast.Service
-	timeout     time.Duration
-	logs        io.Writer
-	cfg         serverConfig
-	mu          sync.Mutex
-	live        map[string]*running
-	attached    map[string]chan reply // HTTP clients awaiting a root result across child-only suspensions
-	groups      map[string][]*running
-	admitting   []*running        // submissions whose root policy is still unknown
-	restarts    []cluster.Pending // accepted before this coordinator started
-	drained     chan struct{}     // non-nil after admission closes
-	wg          sync.WaitGroup
-	wake        chan struct{}
+	bindings      bindingCatalog
+	certExpires   int64
+	tokenAuth     bool
+	artifacts     string
+	objects       *artifact.Store
+	term          *leaderTerm
+	obs           *observation
+	ctx           context.Context
+	store         *history.Store
+	ledger        *cluster.Ledger
+	profile       engine.Run
+	hub           *cluster.Hub
+	scheduler     *scheduler.Scheduler
+	forecasts     *forecast.Service
+	timeout       time.Duration
+	logs          io.Writer
+	cfg           serverConfig
+	adminState    atomic.Pointer[admin.State]
+	registrations atomic.Pointer[agentRegistry]
+	mu            sync.Mutex
+	live          map[string]*running
+	inspecting    int                   // bounded pre-admission discovery for older submitters
+	attached      map[string]chan reply // HTTP clients awaiting a root result across child-only suspensions
+	groups        map[string][]*running
+	admitting     []*running        // submissions whose root policy is still unknown
+	restarts      []cluster.Pending // accepted before this coordinator started
+	drained       chan struct{}     // non-nil after admission closes
+	wg            sync.WaitGroup
+	wake          chan struct{}
 }
 
 type running struct {
@@ -92,13 +97,14 @@ type admission struct {
 	attach     bool
 	resume     bool
 	startup    bool
+	ownsPermit bool // only for startup reconciliation
 	version    int
 	launch     *catalog.Launch
 	rerun      *engine.Rerun
 	diagnostic *engine.RunPolicy
 	startData  []byte
 	parent     string
-	compile    func() (*orchestration.Program, error)
+	program    *orchestration.Program // already verified by child, rerun or legacy submission planning
 }
 
 var errCapacity = errors.New("active run admission limit reached")
@@ -133,7 +139,7 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	if (a.rerun != nil && a.rerun.Only) != (a.diagnostic != nil) {
 		return nil, errors.New("invalid diagnostic policy")
 	}
-	if id == "" || len(id) > 256 || s.Timeout <= 0 || s.Jobs < 0 || s.Jobs > orchestration.MaxJobs || !json.Valid([]byte(s.Input)) {
+	if id == "" || len(id) > 256 || s.Timeout < 0 || s.Timeout == 0 && !a.fresh || s.Jobs < 0 || s.Jobs > orchestration.MaxJobs || !json.Valid([]byte(s.Input)) {
 		return nil, errors.New("invalid submission")
 	}
 	if s.ChildDepth < 0 || s.ChildDepth > engine.MaxChildDepth || engine.IsChildID(id) != (s.ChildDepth > 0) ||
@@ -149,7 +155,8 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	if c.live[id] != nil {
 		return nil, engine.ErrConflict
 	}
-	if len(c.live) >= c.cfg.MaxRuns || len(c.restarts) != 0 && !a.startup {
+	full := c.runSlotsLocked() == 0 && !(a.startup && a.ownsPermit)
+	if full || len(c.restarts) != 0 && !a.startup {
 		// Internal wakeups, children and trigger deliveries stay queued.
 		if c.obs != nil && c.obs.simulation != nil && a.fresh && a.parent == "" && (a.launch == nil || a.launch.Delivery == nil) {
 			c.obs.simulation.reject()
@@ -162,6 +169,16 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	if err != nil {
 		return nil, err
 	}
+	// Only new admissions see management changes. Restarts and durable
+	// wakes already carry the exact settings saved with their submission.
+	var config catalog.Configuration
+	if a.fresh {
+		s, config = c.resolveAdmission(s, a, who, p)
+		if config.Blocked != "" {
+			return nil, fmt.Errorf("%w: %s", catalog.ErrForbidden, config.Blocked)
+		}
+		config.Run = id
+	}
 	policy := scheduler.Policy{Queue: s.Queue, Priority: s.Priority}
 	scope := c.agentScope(p, who)
 	if err := c.scheduler.BeginScoped(id, policy, scope); err != nil {
@@ -169,11 +186,12 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	}
 	if a.fresh {
 		data, err := json.Marshal(inboxProgram{Snapshot: s, Rerun: a.rerun, Diagnostic: a.diagnostic})
-		if err == nil && a.parent != "" {
-			err = c.ledger.SubmitChild(c.ctx, a.parent, id, c.profile.ResumeKey, data, who)
-		} else if err == nil {
-			err = c.ledger.SubmitAs(c.ctx, id, c.profile.ResumeKey, data, s.Priority, a.launch, who, a.rerun)
-			if a.launch == nil {
+		if err == nil {
+			err = c.ledger.Admit(c.ctx, cluster.Admission{
+				ID: id, Profile: c.profile.ResumeKey, Data: data, Priority: s.Priority, Parent: a.parent,
+				Launch: a.launch, Who: who, Rerun: a.rerun, Configuration: &config,
+			})
+			if a.launch == nil && a.parent == "" {
 				a.startData = data
 			}
 		}
@@ -404,7 +422,9 @@ func (c *coordinator) finishLocked(ctx context.Context, r *running, err error) e
 	}
 	c.admitted(r) // failed compilation, initialization or cancellation
 	c.scheduler.End(r.ID)
-	if len(c.live) == c.cfg.MaxRuns || engine.IsChildID(r.ID) {
+	// With excess live runs, only the transition from full to available
+	// opens an admission slot.
+	if len(c.live) == c.management().Config.Settings.MaxRuns || engine.IsChildID(r.ID) {
 		c.notifyWake()
 	}
 	delete(c.live, r.ID)
@@ -514,13 +534,13 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 		}
 		defer release()
 	}
-	compile := a.compile
-	if compile == nil {
-		compile = func() (*orchestration.Program, error) { return c.compile(s) }
-	}
-	p, err := compile()
-	if err != nil {
-		return reply{err: err}
+	p := a.program
+	if p == nil {
+		var err error
+		p, err = c.compile(s)
+		if err != nil {
+			return reply{err: err}
+		}
 	}
 	run := c.profile
 	run.ID, run.Resume, run.ExpectedVersion = r.ID, a.resume, a.version
@@ -663,13 +683,14 @@ func (c *coordinator) recover() error {
 		}
 		pending = append(pending, item)
 	}
+	if len(pending) == 0 {
+		return nil
+	}
 	// Never queue a restored permit behind work that might require it.
-	// Check the limit before starting any VM, while no effects can run.
-	if len(pending) > c.cfg.MaxRuns {
-		owners := c.hub.PermitOwners()
-		if len(owners) > c.cfg.MaxRuns {
-			return fmt.Errorf("restart requires maxRuns of at least %d to reconcile outstanding remote permits", len(owners))
-		}
+	// A persisted maxRuns reduction can leave more permit owners than
+	// slots. Only those owners may exceed the new limit, and only here.
+	owners := c.hub.PermitOwners()
+	if len(owners) != 0 {
 		slices.SortStableFunc(pending, func(a, b cluster.Pending) int {
 			if owners[a.ID] == owners[b.ID] {
 				return 0
@@ -680,16 +701,13 @@ func (c *coordinator) recover() error {
 			return 1
 		})
 	}
-	if len(pending) == 0 {
-		return nil
-	}
 	c.restarts = pending
-	return c.recoverAvailable()
+	return c.recoverAvailable(owners)
 }
 
 // Only startup and then the wake loop refill this queue. Unadmitted work
 // remains durable across another restart and consumes no VM or worker.
-func (c *coordinator) recoverAvailable() error {
+func (c *coordinator) recoverAvailable(owners map[string]bool) error {
 	for len(c.restarts) != 0 {
 		next := c.restarts[0]
 		item, err := c.ledger.Submission(c.ctx, c.profile.ResumeKey, next.ID)
@@ -701,7 +719,7 @@ func (c *coordinator) recoverAvailable() error {
 			return err
 		}
 		s.Priority = item.Priority
-		a := admission{resume: next.Kind != "", startup: true, rerun: s.Rerun, diagnostic: s.Diagnostic}
+		a := admission{resume: next.Kind != "", startup: true, ownsPermit: owners[next.ID], rerun: s.Rerun, diagnostic: s.Diagnostic}
 		if !a.resume {
 			a.startData = item.Data
 		}
@@ -713,9 +731,15 @@ func (c *coordinator) recoverAvailable() error {
 				c.restarts = nil
 			}
 		}
-		full := len(c.live) == c.cfg.MaxRuns
+		full := c.runSlotsLocked() == 0
+		moreOwners := len(c.restarts) != 0 && owners[c.restarts[0].ID]
 		c.mu.Unlock()
-		if err != nil || full {
+		if errors.Is(err, errCapacity) {
+			// A lower ceiling may have landed during the submission read.
+			// Leave this entry first in line until a slot opens.
+			return nil
+		}
+		if err != nil || full && !moreOwners {
 			return err
 		}
 	}
@@ -738,13 +762,13 @@ func (c *coordinator) watch() error {
 	budget := batch
 	for c.ctx.Err() == nil {
 		c.mu.Lock()
-		available := c.cfg.MaxRuns - len(c.live)
+		available := c.runSlotsLocked()
 		draining := c.drained != nil
 		c.mu.Unlock()
 		if draining {
 			return nil
 		}
-		if available <= 0 {
+		if available == 0 {
 			// finish signals when capacity opens. Leave due wakes in place.
 			select {
 			case <-c.ctx.Done():
@@ -754,7 +778,7 @@ func (c *coordinator) watch() error {
 			}
 		}
 		if len(c.restarts) != 0 {
-			if err := c.recoverAvailable(); err != nil {
+			if err := c.recoverAvailable(nil); err != nil {
 				return err
 			}
 			continue

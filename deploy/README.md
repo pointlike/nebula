@@ -60,15 +60,28 @@ BUILDER_TOKEN=BUILDER_SECRET
 ```
 
 `builder.env` contains only `NEBULA_AGENT_TOKEN=BUILDER_SECRET`. Generate
-independent admin and worker tokens (`openssl rand -hex 32` per token). For
-each additional agent add a unique name and `tokenEnv` in `agents` on every
-replica, a new credential and a private persistent `--dir` for receipts.
+independent admin and worker tokens (`openssl rand -hex 32` per token).
+Give each worker its own identity and private persistent `--dir` for receipts.
 Never scale copies of the same identity.
+
+To [enroll more workers](../README.md#enroll-a-worker-in-a-live-pool) without
+restarting replicas, use the routed coordinator URL for both enrollment and
+connection. Keep the resulting credential in that worker's `--dir`. For a
+fleet with only live enrollments, configure `"agents": {}`. Deployment-managed
+agents instead require a unique name and `tokenEnv` on every replica. Create
+their destination pools before adding them to an existing installation.
+
+PostgreSQL persists enrollments, [operational settings](../README.md#manage-a-coordinator)
+and management history. Queue definitions and operational limits in `config.json`
+seed the first startup. Use `nebula admin plan` and `nebula admin apply` for
+subsequent updates. A reviewed plan remains valid across a leadership change
+if the installation and revision still match and its dependencies are valid.
 
 For agent mTLS, mount a dedicated client CA bundle on the coordinators and add
 `--agent-ca /etc/nebula/agent-ca.crt` to `serve`. Mount an individual client
 certificate and key only on its agent. Add `--tls-cert /etc/nebula/client.crt`
-and `--tls-key /etc/nebula/client.key` to `agent`. The token is still required.
+and `--tls-key /etc/nebula/client.key` to `agent` and `agent enroll`.
+The worker still needs its own credential.
 
 ## Deploy
 

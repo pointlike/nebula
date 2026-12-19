@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"runtime"
+	"sync"
 	"time"
 
 	"nebula/internal/history"
@@ -11,23 +12,25 @@ import (
 	"nebula/internal/simulation"
 )
 
-// The insights worker owns sampling, encoding, retention and storage. Producers
-// only hand off immutable admission inputs; no step or lease hooks are needed.
+// The insights worker owns encoding, retention and storage. Producers only
+// hand off immutable snapshots; no step or lease hooks are needed.
 type simulationRecorder struct {
 	obs        *observation
-	config     scheduler.Config
 	admissions chan history.SimulationAdmission
-	initial    *simulation.FleetChange
 	last       int64
 	nextPrune  time.Time
+
+	mu      sync.Mutex
+	config  scheduler.Config
+	pending []simulation.FleetChange
 }
 
 func newSimulationRecorder(obs *observation, cfg scheduler.Config) *simulationRecorder {
 	r := &simulationRecorder{
-		obs: obs, config: cfg, admissions: make(chan history.SimulationAdmission, 1024),
+		obs: obs, admissions: make(chan history.SimulationAdmission, 1024),
 	}
 	// Enable the inventory clock before accepting submissions.
-	r.initial = r.fleet()
+	r.recordPolicy(cfg)
 	return r
 }
 
@@ -69,38 +72,59 @@ func (r *simulationRecorder) offer(a history.SimulationAdmission) {
 	}
 }
 
-func (r *simulationRecorder) fleet() *simulation.FleetChange {
-	at, states, paused := r.obs.scheduler.Inventory(r.last)
-	if at == 0 {
-		return nil
-	}
-	f := simulation.FleetChange{AtUs: at, Config: r.config, Paused: paused, Agents: make([]scheduler.Agent, 0, len(states))}
+func fleetSnapshot(s *scheduler.Scheduler, cfg scheduler.Config, after int64) simulation.FleetChange {
+	at, states, paused := s.Inventory(after)
+	f := simulation.FleetChange{AtUs: at, Config: cfg, Paused: paused, Agents: make([]scheduler.Agent, 0, len(states))}
 	for _, a := range states {
 		f.Agents = append(f.Agents, a.Agent)
 		if a.Draining {
 			f.Drained = append(f.Drained, a.ID)
 		}
 	}
-	return &f
+	return f
+}
+
+// A run may have been submitted between two edits in the same sampling
+// interval. Keep those policies separately, bounded even if storage stalls.
+// Called before startup or with mu held through scheduler reconfiguration.
+func (r *simulationRecorder) recordPolicy(cfg scheduler.Config) {
+	r.config = cfg
+	if len(r.pending) == 8 {
+		// Prefer the latest snapshot on overflow, preserving the initial one.
+		r.pending = r.pending[:len(r.pending)-1]
+		r.obs.Dropped.Add(1)
+	}
+	r.pending = append(r.pending, fleetSnapshot(r.obs.scheduler, cfg, 0))
+}
+
+func (r *simulationRecorder) fleetChanges() []simulation.FleetChange {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	changes := r.pending
+	r.pending = nil
+	after := r.last
+	if len(changes) > 0 {
+		after = changes[len(changes)-1].AtUs
+	}
+	if f := fleetSnapshot(r.obs.scheduler, r.config, after); f.AtUs != 0 {
+		changes = append(changes, f)
+	}
+	return changes
 }
 
 func (r *simulationRecorder) flush(db *history.Store) {
 	now := time.Now()
-	f := r.initial
-	r.initial = nil
-	if f == nil {
-		f = r.fleet()
-	}
+	changes := r.fleetChanges()
 	n := len(r.admissions) // Bound this drain even under continuous submissions.
-	if f == nil && n == 0 && now.Before(r.nextPrune) {
+	if len(changes) == 0 && n == 0 && now.Before(r.nextPrune) {
 		return
 	}
 	// Coordinator cancellation precedes the final drain. Bound even an
 	// in-progress flush separately, still subject to the PostgreSQL fence.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if f != nil {
-		if err := db.RecordSimulationFleet(ctx, *f); err != nil {
+	for _, f := range changes {
+		if err := db.RecordSimulationFleet(ctx, f); err != nil {
 			r.obs.Dropped.Add(1)
 		} else {
 			r.last = f.AtUs

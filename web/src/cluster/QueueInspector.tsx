@@ -2,7 +2,7 @@ import { createMemo, For, Show } from "solid-js"
 import { ArrowUp, ArrowUpRight, ChevronRight, Clock3, Pause, Play, Server, Workflow } from "@lucide/solid"
 import { priorities } from "../catalog"
 import { dateTime, duration, label, runHref, size, time, UsageDetails } from "../model"
-import { agentHref, bindingNames, cores, executing, queueHref, type Queue, type View, type Work, type Worker } from "./types"
+import { agentHref, bindingNames, cores, executing, poolHref, queueHref, type Queue, type View, type Work, type Worker } from "./types"
 import { Badge } from "./ui"
 import { localPage, Pager } from "./QueueList"
 import { estimate } from "./capacity"
@@ -128,7 +128,7 @@ function Request(p: { work: Work }) {
     </dl>
     <div class="q-needs">
       <Show when={options().preferredCPUMillis}>{n => <>Preferred CPU <strong>{cores(n())}</strong></>}</Show>
-      Pool <strong>{req()?.pool || "Any"}</strong>
+      Pool <strong><Show when={req()?.pool} fallback="Any">{name => <a class="link" href={poolHref(name())}>{name()}</a>}</Show></strong>
       <Show when={req()?.os || options().environment?.pin?.os}>{os => <>OS <strong>{os()}</strong></>}</Show>
       <Show when={req()?.arch || options().environment?.pin?.arch}>{arch => <>Arch <strong>{arch()}</strong></>}</Show>
       <Show when={options().environment?.name}>{env => <>Environment <strong>{env()}</strong></>}</Show>

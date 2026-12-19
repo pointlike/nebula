@@ -44,6 +44,9 @@ export function PipelineHeader(p: { pipe: Pipeline; catalog: Catalog; admin: boo
     <Show when={p.catalog.permissions?.[key(p.pipe)]}>{actions =>
       <div class="pd-access">
         <details><summary>Your access</summary><p>{actions().join(", ")}</p></details>
+        <Show when={p.admin && p.page !== "settings"}>
+          <a class="link" href={href(p.pipe) + "/settings"}>Effective configuration</a>
+        </Show>
         <Show when={p.admin && p.managed}>
           <a class="link" href={permissionsHref("explorer", "", key(p.pipe))}>Check access</a>
           <a class="link" href={boundaryHref(key(p.pipe))}>Execution boundary</a>

@@ -1,12 +1,12 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import {
-  Bot, Box, ChartSpline, ChevronDown, ChevronRight, ChevronsUpDown, Circle, CirclePause, CircleUserRound, Command,
+  Bot, Box, Boxes, ChartSpline, ChevronDown, ChevronRight, ChevronsUpDown, Circle, CirclePause, CircleUserRound, Command,
   Database, FlaskConical, HardDrive, History, KeyRound, LayoutDashboard, ListOrdered, LockKeyhole,
   Layers3, LogOut, Menu, MonitorSmartphone, Moon, PanelLeft, Radio, ScrollText, Search, Server, Settings,
   ShieldCheck, ShieldHouse, ShieldUser, SquareDashed, Sun, UserRound, UsersRound, Workflow, X, Zap,
 } from "@lucide/solid"
-import { permissionViews } from "./admin/routes"
+import { permissionViews, settingsViews } from "./admin/routes"
 import { href, key, type Catalog } from "./catalog"
 import { CopyButton, createAction, dateTime, runHref, runPhase, RunStart, Status, type Run } from "./model"
 import { runLabel } from "./RunPhase"
@@ -28,6 +28,7 @@ const routes = [
 
   { group: "Infrastructure", path: "@cluster", name: "Agents", icon: Server, needs: "admin" },
   { group: "Infrastructure", path: "@access/agents", name: "Agents", icon: Server, needs: "scoped" },
+  { group: "Infrastructure", path: "@pools", name: "Worker pools", icon: Boxes, needs: "admin" },
   { group: "Infrastructure", path: "@cluster/queues", name: "Queues", icon: ListOrdered, needs: "admin" },
   { group: "Infrastructure", path: "@storage", name: "Storage", icon: HardDrive, needs: "reports", views: [
     { id: "pipelines", name: "Storage by pipeline", icon: Workflow },
@@ -42,7 +43,7 @@ const routes = [
   { group: "Administration", path: "@access/tokens?all", name: "All tokens and sessions", icon: KeyRound, needs: "manage", parent: "@access/accounts" },
   { group: "Administration", path: "@resources", name: "Secrets & resources", icon: LockKeyhole, needs: "admin" },
   { group: "Administration", path: "@access/audit", name: "Audit log", icon: ScrollText, needs: "admin" },
-  { group: "Administration", path: "@access/settings", name: "Settings", icon: Settings, needs: "admin" },
+  { group: "Administration", path: "@access/settings", name: "Settings", icon: Settings, needs: "admin", views: settingsViews },
 
   { group: "Account", path: "@access", name: "My profile", icon: CircleUserRound, needs: "account" },
   { group: "Account", path: "@access/password", name: "Change password", icon: LockKeyhole, needs: "password" },

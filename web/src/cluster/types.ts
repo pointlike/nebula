@@ -45,7 +45,7 @@ export type View = {
 }
 
 export const pageSize = 50
-export const executing = (w: Work) => w.state === "running" || w.state === "stopping"
+export const executing = (w: Pick<Work, "state">) => w.state === "running" || w.state === "stopping"
 export const cores = (milli: number) => `${milli / 1000} ${milli === 1000 ? "core" : "cores"}`
 export const bindingNames = (bindings: Worker["bindings"]) => bindings?.map(b => `${b.name} (${b.type || "secret"})`).join(", ")
 const identity = (w: Attempt) => JSON.stringify([w.run, w.invocation, w.attempt])
@@ -90,10 +90,11 @@ function query(values: Record<string, string>) {
 }
 
 export const agentsHref = (tool = "") => "#@cluster" + query({ tool })
+export const poolHref = (pool = "") => "#@pools" + query({ pool })
 export const agentHref = (agent: string, tab = "", tool = "") => "#@cluster" + query({ tool, agent, tab })
 export const queueHref = (name = "", tab = "", offset = 0) =>
   "#@cluster/queues" + (name ? "/" + encodeURIComponent(name) : "") + (tab ? "/" + tab : "") + (offset ? `?offset=${offset}` : "")
-export const workHref = (w: Work, tab = executing(w) ? "running" : "queued", offset = 0) =>
+export const workHref = (w: Attempt & Pick<Work, "queue" | "state">, tab = executing(w) ? "running" : "queued", offset = 0) =>
   queueHref(w.queue, tab) + query({ offset: offset ? String(offset) : "", run: w.run, invocation: String(w.invocation), attempt: String(w.attempt) })
 
 export function clusterRoute(hash: string) {

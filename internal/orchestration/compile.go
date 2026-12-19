@@ -20,14 +20,15 @@ import (
 )
 
 type Program struct {
-	code      *sobek.Program
-	locations sourceMap
-	digest    [sha256.Size]byte
-	telemetry bool
-	events    bool
-	children  bool
-	packages  bool
-	modules   moduleLoader
+	code              *sobek.Program
+	locations         sourceMap
+	digest            [sha256.Size]byte
+	telemetry         bool
+	events            bool
+	children          bool
+	childDeclarations string
+	packages          bool
+	modules           moduleLoader
 }
 
 // Compile takes the entry as data. It cannot resolve local imports.
@@ -221,6 +222,9 @@ func buildBundle(m moduleLoader, plugin api.Plugin, diagnostics map[string]api.L
 		code: code, digest: sha256.Sum256([]byte(script)),
 		locations: newSourceMap(m.entry, script, mapping),
 		children:  children,
+	}
+	if children && footer == childEntry {
+		p.childDeclarations = strings.TrimSuffix(script, footer)
 	}
 	m.pinPackages(p)
 	return p, nil

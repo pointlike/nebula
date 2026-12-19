@@ -11,26 +11,33 @@ import { QueueChart } from "./QueueChart"
 import { QueueAction } from "./QueueInspector"
 import { listSearch, localPage, Pager, SearchBox } from "./QueueList"
 import { Runs, Steps, type QueueView } from "./QueueWork"
+import { ConfigWarning, Related, Reload, ResourceActions, ResourceInfo, type Management } from "./ResourceControls"
 import "./queues.css"
 
 export { WorkInspector } from "./QueueInspector"
 
-type Detail = QueueView & { queue: Queue }
+type Props = QueueView & { admin: Management }
+type Detail = Props & { queue: Queue }
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
 const wait = (now: number, q?: Queue) => duration(q?.oldestAt ? now - q.oldestAt : undefined, true)
-const filters = { all: "All queues", active: "Active", paused: "Paused", running: "With running steps", queued: "With queued steps" }
+const filters = { all: "All queues", active: "Active", paused: "Paused", archived: "Archived", running: "With running steps", queued: "With queued steps" }
 type Filter = keyof typeof filters
 
-function QueueStatus(p: { queue: Queue }) {
-  return <Badge tone={p.queue.paused ? "amber" : "green"}>{p.queue.paused ? "Paused" : "Active"}</Badge>
+function QueueStatus(p: { queue: Queue; admin: Management }) {
+  const archived = () => p.admin.policy(p.queue.name)?.archived
+  return <Badge tone={archived() ? "neutral" : p.queue.paused ? "amber" : "green"}>
+    {archived() ? "Archived" : p.queue.paused ? "Paused" : "Active"}
+  </Badge>
 }
 
-function Inventory(p: QueueView) {
+function Inventory(p: Props) {
   const field = listSearch(p.memory, queueHref)
   const [filter, set] = createSignal<Filter>(() => (p.memory.get("queue-filter") as Filter) || "all")
   const queues = () => p.data.queues
   const single = () => queues().length === 1
   const totals = createMemo(() => queueTotals(queues()))
+  const archived = createMemo(() => new Set(Object.entries(p.admin.state()?.config.queues || {})
+    .filter(([, q]) => q.archived).map(([name]) => name)))
   const status = () => totals().paused ? "paused" : "active"
   const agents = createMemo(() => {
     const ids = new Set<string>()
@@ -47,7 +54,9 @@ function Inventory(p: QueueView) {
     if (key === "all" && !field.term()) return queues()
     const result = queues().filter(q => {
       if (!field.matches(q.name)) return false
-      if (key === "active" || key === "paused") return q.paused === (key === "paused")
+      if (key === "archived") return archived().has(q.name)
+      if (key === "active") return !q.paused && !archived().has(q.name)
+      if (key === "paused") return q.paused
       return key === "all" || (key === "queued" ? q.waiting : q.running) > 0
     })
     if (key === "running") result.sort((a, b) => b.running - a.running)
@@ -77,13 +86,15 @@ function Inventory(p: QueueView) {
     <div class="catalog-title">
       <h1>Queues</h1>
       <div class="cluster-actions">
+        <Reload admin={p.admin} refresh={p.refresh} />
         <a class="launch-link" href={agentsHref()}><Cpu />Agents</a>
         <a class="launch-link" href="#@insights/system"><Activity />System metrics</a>
+        <ResourceActions admin={p.admin} />
       </div>
     </div>
     <div class="cx-metrics">
       <Metric icon={Layers3} label="Queues" value={queues().length} active={active(status())} onClick={() => toggle(status())}
-        note={`${queues().length - totals().paused} active · ${totals().paused} paused`} />
+        note={archived().size ? `${totals().paused} paused · ${archived().size} archived` : `${queues().length - totals().paused} active · ${totals().paused} paused`} />
       <Metric icon={CirclePlay} label="Running steps" tone="blue" value={totals().running}
         note={`On ${count(agents(), "agent")}`} active={active("running")} onClick={() => toggle("running")} />
       <Metric icon={ListOrdered} label="Queued steps" tone="amber" value={totals().queued}
@@ -113,10 +124,13 @@ function Inventory(p: QueueView) {
             <button class="link" onClick={() => toggle("all")}>Clear filters</button>
           </div>}>{q => {
             const runs = () => live().get(q().name) || 0
-            return <a class="cx-row" href={queueHref(q().name)} aria-label={`${q().name}, ${q().paused ? "paused" : "active"}, ${
+            const owner = () => p.admin.owner(q().name)
+            return <a class="cx-row" href={queueHref(q().name)} aria-label={`${q().name}, ${archived().has(q().name) ? "archived" : q().paused ? "paused" : "active"}, ${
               q().activeRuns} active runs, ${runs()} live, ${q().running} running, ${q().waiting} queued, oldest wait ${wait(p.now, q())}`}>
-              <strong><span class="glyph"><Layers3 /></span><span title={q().name}>{q().name}</span></strong>
-              <QueueStatus queue={q()} />
+              <strong><span class="glyph"><Layers3 /></span><span title={q().name}>{q().name}
+                <Show when={p.admin.policy(q().name)}><span class="mg-owner" title={owner()}>{owner() || "Manual"}</span></Show>
+              </span></strong>
+              <QueueStatus queue={q()} admin={p.admin} />
               <span data-label="Active runs" title="Active runs hold agent slots. Live runs include those waiting for admission.">
                 {q().activeRuns}<Show when={runs() > q().activeRuns}><span class="q-live">{runs()} live</span></Show>
               </span>
@@ -179,9 +193,14 @@ function QueuePage(p: Detail) {
     .sort((a, b) => a.queuedAt - b.queuedAt), { lazy: true })
   return <>
     <div class="catalog-title q-title">
-      <div><span class="glyph"><Layers3 /></span><h1 title={p.name}>{p.name}</h1><QueueStatus queue={p.queue} /></div>
-      <QueueAction view={p} queue={p.queue} />
+      <div><span class="glyph"><Layers3 /></span><h1 title={p.name}>{p.name}</h1><QueueStatus queue={p.queue} admin={p.admin} /></div>
+      <div class="cluster-actions">
+        <Reload admin={p.admin} refresh={p.refresh} />
+        <ResourceActions admin={p.admin} name={p.name} />
+        <QueueAction view={p} queue={p.queue} />
+      </div>
     </div>
+    <ResourceInfo admin={p.admin} name={p.name} />
     <nav class="subnav q-tabs" aria-label="Queue">
       <a href={queueHref(p.name)} aria-current={!p.tab ? "page" : undefined}><LayoutDashboard />Overview</a>
       <a href={queueHref(p.name, "queued")} aria-current={p.tab === "queued" ? "page" : undefined}>
@@ -200,6 +219,7 @@ function QueuePage(p: Detail) {
           <QueueChart queue={p.queue} history={p.data.history} capacity={p.stale ? undefined : p.data.capacity} />
           <Scheduling {...p} />
           <Steps {...p} kind={p.queue.waiting ? "ready" : "running"} items={p.queue.waiting ? oldest() : running()} />
+          <Show when={p.admin.policy(p.name)}><Related admin={p.admin} name={p.name} /></Show>
         </div>
       </Match>
       <Match when={p.tab === "queued"}>
@@ -212,8 +232,9 @@ function QueuePage(p: Detail) {
   </>
 }
 
-export function Queues(p: QueueView) {
+export function Queues(p: Props) {
   return <div class="q-page">
+    <ConfigWarning admin={p.admin} />
     <Show when={p.name} fallback={<Inventory {...p} />}>
       <Show when={p.data.queues.find(q => q.name === p.name)}
         fallback={<p class="missing">Queue unavailable. <a class="link" href={queueHref()}>All queues</a></p>}>

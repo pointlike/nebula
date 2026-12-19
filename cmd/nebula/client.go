@@ -220,9 +220,18 @@ func submit(ctx context.Context, server, id, entry, root, input, priority, queue
 	if jobsSet {
 		p.Jobs = jobs
 	}
-	p.Timeout, p.Previews = cmp.Or(timeout, p.Timeout, orchestration.DefaultTimeout), previews
-	p.Queue, p.Priority = queue, priority
-	return client(ctx, server, "/api/submit", submission{id, p, detach}, out)
+	p.Timeout, p.Previews = cmp.Or(timeout, p.Timeout), previews
+	p.Queue, p.Priority = cmp.Or(queue, p.Queue), cmp.Or(priority, p.Priority)
+	// Missing selectors now mean "inherit". An older client omitted
+	// authored selectors as well and relied on the run VM to find them.
+	path := "/api/submit?selectors=captured"
+	if p.Timeout == 0 {
+		// Older coordinators require a positive budget and ignore the
+		// query. New ones can distinguish inheritance from --timeout 30s.
+		p.Timeout = orchestration.DefaultTimeout
+		path += "&timeout=inherit"
+	}
+	return client(ctx, server, path, submission{id, p, detach}, out)
 }
 
 type change struct {

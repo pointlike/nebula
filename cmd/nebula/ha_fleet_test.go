@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"nebula/internal/catalog"
 	"nebula/internal/engine"
 	"nebula/internal/pgtest"
 )
@@ -40,7 +42,11 @@ func testHAFleet(t *testing.T, pause bool) {
 	t.Setenv("BUILDER_TOKEN", "worker")
 	dir := t.TempDir()
 	config := filepath.Join(dir, "config.json")
-	fleetCheck(t, os.WriteFile(config, []byte(`{"agents":{"builder":{"pool":"build","tokenEnv":"BUILDER_TOKEN"}}}`), 0600))
+	bootstrap := `{"agents":{"builder":{"pool":"build","tokenEnv":"BUILDER_TOKEN"}}}`
+	if pause {
+		bootstrap = `{"agents":{}}` // Exercise durable enrollment as well as static credentials.
+	}
+	fleetCheck(t, os.WriteFile(config, []byte(bootstrap), 0600))
 	start := func(replica string) (string, *os.Process, func()) {
 		t.Helper()
 		t.Chdir(t.TempDir())
@@ -62,9 +68,26 @@ func testHAFleet(t *testing.T, pause bool) {
 	t.Chdir(t.TempDir())
 	t.Setenv("NEBULA_CONFIG_DIR", t.TempDir())
 	t.Setenv("NEBULA_POSTGRES_URL", "")
-	t.Setenv("NEBULA_AGENT_TOKEN", "worker")
 	endpoint := fleetHAEndpoint(t, ctx, leader, standby)
-	_, log := fleetProcess(t, ctx, "agent", "--name", "builder", "--slots", "1", "--dir", t.TempDir(),
+	agentDir := t.TempDir()
+	var savedPlan string
+	if pause {
+		manage := coordinatorQuery(t, ctx, leader)
+		plan := manage("root", "/api/admin/plan", `{"owner":"infra","adopt":true,"config":{
+			"queues":{"deploy":{"weight":3}},"pools":{"build":{"maxAgents":1}},"settings":{"defaultQueue":"deploy"}
+		}}`, 200)
+		manage("root", "/api/admin/apply", plan, 200)
+		savedPlan = manage("root", "/api/admin/plan", `{"owner":"infra","config":{"queues":{"deploy":{"weight":5}}}}`, 200)
+		var invite enrollment
+		fleetCheck(t, json.Unmarshal([]byte(manage("root", "/api/admin/agents/enroll", `{"pool":"build","id":"builder"}`, 200)), &invite))
+		t.Setenv("NEBULA_TEST_INVITE", invite.Token)
+		fleetCheck(t, run(ctx, []string{"agent", "enroll", "--name", "builder", "--dir", agentDir,
+			"--server", endpoint, "--token-env", "NEBULA_TEST_INVITE"}, io.Discard, io.Discard))
+		t.Setenv("NEBULA_TEST_INVITE", "")
+	} else {
+		t.Setenv("NEBULA_AGENT_TOKEN", "worker")
+	}
+	_, log := fleetProcess(t, ctx, "agent", "--name", "builder", "--slots", "1", "--dir", agentDir,
 		"--connect", endpoint, "--allow-exec")
 	log("Agent builder connected")
 
@@ -118,6 +141,15 @@ func testHAFleet(t *testing.T, pause bool) {
 		stale := coordinatorQuery(t, ctx, leader)
 		stale("", "/livez", "", 204)
 		stale("root", "/api/submit", `{}`, 503)
+		stale("root", "/api/admin/apply", savedPlan, 503)
+		// A plan belongs to the installation, not an individual term.
+		query("root", "/api/admin/apply", savedPlan, 200)
+		query("root", "/api/admin/apply", savedPlan, 409)
+		var recorded catalog.Configuration
+		fleetCheck(t, json.Unmarshal([]byte(query("root", "/api/admin/config?run=active", "", 200)), &recorded))
+		if recorded.Version != 2 || recorded.Queue.Effective != "deploy" {
+			t.Fatalf("lost launch configuration across failover: %+v", recorded)
+		}
 	}
 	// A socket upgrade alone could race completion and exercise only spool
 	// replay. The new leader drains the builder while it owns the live job.

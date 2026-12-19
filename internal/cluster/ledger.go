@@ -65,6 +65,9 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
  CREATE TABLE IF NOT EXISTS run_policies(
   run TEXT PRIMARY KEY REFERENCES run_access(run) ON DELETE CASCADE, policy BLOB NOT NULL
  ) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS run_configurations(
+  run TEXT PRIMARY KEY REFERENCES run_access(run) ON DELETE CASCADE, configuration BLOB NOT NULL
+ ) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS submissions(
   run TEXT PRIMARY KEY, profile TEXT NOT NULL, payload BLOB NOT NULL, priority TEXT NOT NULL,
   created INTEGER NOT NULL
@@ -74,7 +77,9 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 	} else {
 		// SQLite maintenance connections don't enable foreign keys.
 		schema += `CREATE TRIGGER IF NOT EXISTS retire_run_policy AFTER DELETE ON run_access
-			BEGIN DELETE FROM run_policies WHERE run=OLD.run; END;`
+			BEGIN DELETE FROM run_policies WHERE run=OLD.run; END;
+			CREATE TRIGGER IF NOT EXISTS retire_run_configuration AFTER DELETE ON run_access
+			BEGIN DELETE FROM run_configurations WHERE run=OLD.run; END;`
 	}
 	_, err = db.ExecContext(ctx, schema)
 	if err != nil {
@@ -107,6 +112,11 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 	}, nil
 }
 func (l *Ledger) Close() error { return errors.Join(l.readers.Close(), l.db.Close()) }
+
+// Management shares the coordinator's term-fenced databases. Readers must
+// not consume the single writer needed for leases and admission.
+func (l *Ledger) AdminDB() *sql.DB     { return l.db }
+func (l *Ledger) AdminReader() *sql.DB { return l.readers }
 
 // A successor can have a different wall clock. Store PostgreSQL deadlines
 // in the primary's time domain, just like leadership itself.
@@ -257,13 +267,24 @@ func (l *Ledger) Submit(ctx context.Context, run, profile string, data []byte, p
 }
 
 func (l *Ledger) SubmitAs(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch, who access.Run, rerun *engine.Rerun) error {
-	if engine.IsChildID(run) {
-		return errors.New("child run IDs are reserved")
-	}
-	return l.submit(ctx, run, profile, data, priority, launch, who, "", rerun)
+	return l.Admit(ctx, Admission{ID: run, Profile: profile, Data: data, Priority: priority, Launch: launch, Who: who, Rerun: rerun})
 }
 
-func (l *Ledger) submit(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch, who access.Run, parent string, rerun *engine.Rerun) error {
+// Admission is a coordinator decision, never a client wire format.
+type Admission struct {
+	ID, Profile, Priority, Parent string
+	Data                          []byte
+	Launch                        *catalog.Launch
+	Who                           access.Run
+	Rerun                         *engine.Rerun
+	Configuration                 *catalog.Configuration
+}
+
+func (l *Ledger) Admit(ctx context.Context, a Admission) error {
+	run, profile, parent, rerun := a.ID, a.Profile, a.Parent, a.Rerun
+	if engine.IsChildID(run) != (parent != "") {
+		return errors.New("child run IDs are reserved")
+	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -272,7 +293,7 @@ func (l *Ledger) submit(ctx context.Context, run, profile string, data []byte, p
 	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO submissions(run,profile,payload,priority,created)
  SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM events WHERE run=?1)
  AND NOT EXISTS (SELECT 1 FROM pipeline_runs WHERE run=?1)
- AND NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?1)`, run, profile, data, priority, time.Now().UnixMicro())
+ AND NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?1)`, run, profile, a.Data, a.Priority, time.Now().UnixMicro())
 	if err != nil {
 		return err
 	}
@@ -297,18 +318,37 @@ func (l *Ledger) submit(ctx context.Context, run, profile string, data []byte, p
 		}
 	}
 	if parent != "" {
-		if err := recordChild(ctx, tx, parent, run, profile, who); err != nil {
+		if err := recordChild(ctx, tx, parent, run, profile, a.Who); err != nil {
 			return err
 		}
-	} else if launch != nil {
-		if err := launch.Record(ctx, tx, run); err != nil {
+	} else if a.Launch != nil {
+		if err := a.Launch.Record(ctx, tx, run); err != nil {
 			return err
 		}
 	}
-	if err := who.Record(ctx, tx, run); err != nil {
+	if err := a.Who.Record(ctx, tx, run); err != nil {
 		return err
 	}
+	if a.Configuration != nil {
+		data, err := json.Marshal(a.Configuration)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO run_configurations(run,configuration) VALUES(?,?)`, run, data); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func (l *Ledger) Configuration(ctx context.Context, id string) (catalog.Configuration, error) {
+	var data []byte
+	var cfg catalog.Configuration
+	err := l.readers.QueryRowContext(ctx, `SELECT configuration FROM run_configurations WHERE run=?`, id).Scan(&data)
+	if err == nil {
+		err = json.Unmarshal(data, &cfg)
+	}
+	return cfg, err
 }
 func (l *Ledger) Priority(ctx context.Context, id, priority string) error {
 	_, err := l.db.ExecContext(ctx, `UPDATE submissions SET priority=? WHERE run=?`, priority, id)

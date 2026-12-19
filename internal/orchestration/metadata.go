@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -311,7 +312,35 @@ func (s *Snapshot) Pin(ctx context.Context) (Metadata, error) {
 		return Metadata{}, err
 	}
 	s.Digest = hex.EncodeToString(p.digest[:])
+	// A one-off submission, unlike a published definition, must carry its
+	// root defaults through admission before a scheduling session starts.
+	if s.Input != "" {
+		s.applyDefaults(m)
+	}
 	return m, nil
+}
+
+func (s *Snapshot) applyDefaults(m Metadata) {
+	s.Queue, s.Priority = cmp.Or(s.Queue, m.Queue), cmp.Or(s.Priority, m.Priority)
+	s.Jobs = cmp.Or(s.Jobs, m.Jobs)
+	s.Timeout = cmp.Or(s.Timeout, time.Duration(m.TimeoutMs)*time.Millisecond)
+}
+
+// InspectSubmission fills missing fields from a verified root. Legacy clients
+// always supplied a positive timeout and resolved jobs (including --jobs 0).
+func (s *Snapshot) InspectSubmission(ctx context.Context, p *Program) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	m, err := p.describe(ctx)
+	if err != nil {
+		return err
+	}
+	if s.Timeout == 0 {
+		s.applyDefaults(m)
+	} else {
+		s.Queue, s.Priority = cmp.Or(s.Queue, m.Queue), cmp.Or(s.Priority, m.Priority)
+	}
+	return nil
 }
 
 // Bound work before entering the compiler, which has no VM interrupt.

@@ -25,7 +25,11 @@ func (h *Hub) gate(id string) scheduler.Gate {
 	hard := g.manual || g.quarantine
 	if p != nil {
 		a := h.records[id]
-		hard = hard || !p.ready || p.adopted > 0 || len(p.draining) > 0 ||
+		if h.Registration != nil {
+			_, disabled := h.Registration(id)
+			hard = hard || disabled
+		}
+		hard = hard || p.retiring || !p.ready || p.adopted > 0 || len(p.draining) > 0 ||
 			p.conn.ctx.Err() != nil || !a.Healthy || healthProblem(a, time.Now().UnixMicro()) != ""
 	}
 	return scheduler.Gate{ID: id, Hard: hard, Maintenance: g.maintenance}
@@ -42,7 +46,7 @@ func (h *Hub) blocked(p *peer, m frame) bool {
 	if g.manual || g.quarantine || g.maintenance && h.owners[scopeKey{m.Run, m.Scope}] != p {
 		return true
 	}
-	if p.ready {
+	if p.ready || h.Registration != nil {
 		// A busy socket can keep carrying logs after health reports stop.
 		if gate := h.gate(p.id); gate.Hard {
 			h.Scheduler.ApplyGates([]scheduler.Gate{gate})

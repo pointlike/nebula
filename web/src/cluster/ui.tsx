@@ -28,14 +28,15 @@ export function Meter(p: { used: number; total: number; tone?: Tone }) {
   </span>
 }
 
-export function Dialog(p: { label: string; close: () => void; class: string; children: JSX.Element }) {
+export function Dialog(p: { label: string; close: () => void; class: string; children: JSX.Element; busy?: boolean }) {
   let modal!: HTMLDialogElement
   onSettled(() => {
     modal.showModal()
     return () => modal.close()
   })
-  return <dialog ref={modal} class={`shell-dialog ${p.class}`} aria-label={p.label} onCancel={p.close}
-    onClick={e => { if (e.target === modal) p.close() }}>
+  return <dialog ref={modal} class={`shell-dialog ${p.class}`} aria-label={p.label}
+    onCancel={e => { if (p.busy) e.preventDefault(); else p.close() }}
+    onClick={e => { if (e.target === modal && !p.busy) p.close() }}>
     {p.children}
   </dialog>
 }

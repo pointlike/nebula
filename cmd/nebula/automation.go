@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"modernc.org/sqlite"
@@ -25,10 +24,11 @@ func (c *coordinator) schedules() {
 	for c.ctx.Err() == nil {
 		now := time.Now()
 		if !now.Before(sweep) {
-			if err := c.ledger.Access.Expire(c.ctx, now.AddDate(0, 0, -c.cfg.AuditRetentionDays)); err != nil && c.ctx.Err() == nil {
+			settings := c.management().Config.Settings
+			if err := c.ledger.Access.Expire(c.ctx, now.AddDate(0, 0, -settings.AuditRetentionDays)); err != nil && c.ctx.Err() == nil {
 				fmt.Fprintln(c.logs, "audit retention:", err)
 			}
-			if err := s.Expire(c.ctx, now.AddDate(0, 0, -c.cfg.DeliveryRetentionDays)); err != nil && c.ctx.Err() == nil {
+			if err := s.Expire(c.ctx, now.AddDate(0, 0, -settings.DeliveryRetentionDays)); err != nil && c.ctx.Err() == nil {
 				fmt.Fprintln(c.logs, "trigger retention:", err)
 			}
 			sweep = now.Add(time.Hour)
@@ -61,7 +61,7 @@ func (c *coordinator) deliveries() {
 	defer tick.Stop()
 	for c.ctx.Err() == nil {
 		c.mu.Lock()
-		full := c.drained != nil || len(c.restarts) != 0 || len(c.live) >= c.cfg.MaxRuns
+		full := c.drained != nil || len(c.restarts) != 0 || c.runSlotsLocked() == 0
 		c.mu.Unlock()
 		if !full {
 			w, err := s.Pending(c.ctx)
@@ -94,13 +94,8 @@ func (c *coordinator) prepareDelivery(ctx context.Context, w trigger.Work) (*cat
 	if err != nil {
 		return nil, err
 	}
-	if plan.Program.Queue != "default" {
-		if _, ok := c.cfg.Queues[plan.Program.Queue]; !ok {
-			return nil, errors.New("unknown queue")
-		}
-	}
-	if !slices.Contains([]string{"idle", "low", "normal", "high", "critical"}, plan.Program.Priority) {
-		return nil, errors.New("invalid priority")
+	if cfg := plan.Resolve(c.management(), c.timeout, "trigger"); cfg.Blocked != "" {
+		return nil, errors.New(cfg.Blocked)
 	}
 	return plan, nil
 }
@@ -130,6 +125,9 @@ func (c *coordinator) deliver(w trigger.Work) error {
 		a.link = otlp.EventParent("nebula.delivery", w.ID)
 	}
 	_, err = c.launch(newRunID(), plan.Program, a)
+	if errors.Is(err, catalog.ErrForbidden) {
+		return c.ledger.Catalog.Triggers.Reject(c.ctx, w, "invalid", err.Error())
+	}
 	if errors.Is(err, access.ErrDenied) {
 		return c.ledger.Catalog.Triggers.Reject(c.ctx, w, "invalid", "execution identity or revision not authorized")
 	}

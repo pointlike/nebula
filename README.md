@@ -311,7 +311,7 @@ counts. Use `phase` when present and fall back to `status` for display.
 
 The sidebar groups pages by purpose. **Workspace** contains pipelines,
 runs, insights and simulations. **Automation** contains triggers and sources.
-**Infrastructure** covers agents, queues and storage. **Administration**
+**Infrastructure** covers agents, worker pools, queues and storage. **Administration**
 contains account management, permissions, secrets and resources, the audit
 log and coordinator settings. Expand a group to see the pages available
 to you. The browser remembers collapsed groups and opens the relevant
@@ -476,6 +476,145 @@ on writes, a JSON object such as `{"input":{"arch":"arm64"}}`, and a bearer
 token when authentication is enabled. A successful launch returns HTTP 202.
 For unregistered one-offs, `nebula run pipeline.ts` still needs no service.
 
+## Manage a coordinator
+
+Pipeline authors choose what to run in `nebula.ts`. Administrators decide
+what capacity is available and who may use it. Use the dashboard for a
+manual change, or review the same resources as [TypeScript](examples/admin/nebula.admin.ts)
+or JavaScript. `nebula publish` never applies administrative configuration.
+
+Try this with the [local catalog](#manage-pipelines-from-the-dashboard)
+running in a separate terminal:
+
+```sh
+nebula admin check examples/admin/nebula.admin.ts
+nebula admin describe examples/admin/nebula.admin.ts
+nebula admin plan examples/admin/nebula.admin.ts --out plan.json
+nebula admin apply plan.json
+nebula config explain catalog/release
+nebula launch catalog/release
+```
+
+The example creates two queues, registers a pool and sets a default queue
+and limits for the `catalog` project. A queue controls **when** eligible work
+starts. A pool limits **where** it can run. Neither grants execution rights.
+
+### Write a declaration
+
+Use plain object maps or the SDK's typed `queue()` and `pool()` references.
+The same module works with a `.js` extension:
+
+```js
+import { defineAdmin } from "@nebula/sdk/admin"
+
+const teams = ["storefront", "analytics"]
+export default defineAdmin({
+  queues: Object.fromEntries(teams.map(team => [
+    `${team}-ci`, { weight: 3, maxConcurrentRuns: 6 },
+  ])),
+  projects: Object.fromEntries(teams.map(team => [
+    team, { defaultQueue: `${team}-ci`, limits: { maxParallelism: 8 } },
+  ])),
+})
+```
+
+The CLI evaluates the entry and its relative imports locally with the
+embedded compiler and restricted VM. No Node installation is needed.
+Use functions, loops and explicit environment-specific entry files. Keep
+credentials out of declarations: the result is plain data, visible to
+administrators in plans and history. `check` (also called `validate`) validates
+the local definition; `plan` also checks the coordinator's current resources
+and permissions. Pass a JavaScript entry explicitly, for example
+`nebula admin plan nebula.admin.js`. The default entry is `nebula.admin.ts`.
+
+| Resource | What it controls |
+| --- | --- |
+| `queues` | Relative scheduling `weight`, `maxConcurrentRuns` (zero means unlimited), description and archival. |
+| `pools` | Pool description, registration limit (`maxAgents`) and archival. |
+| `projects` | Default queue and priority, allowed queues and pools, `limits.maxParallelism` and `limits.maxTimeout`. |
+| `settings` | Run and ready-step capacity, critical preemption, execution defaults and limits, audit and delivery retention, event backlog limits. |
+| `retention` | [Cleanup rules](#set-a-retention-policy) for runs, logs, previews, revisions and unused artifacts. |
+| `grants` | Existing users, teams or service accounts and their roles, for example `{ subject: "team:engineering", role: "runner", scope: "catalog" }`. |
+
+### Review and apply
+
+`nebula admin plan` shows the difference without applying it. `apply` can
+take a declaration directly or a saved plan. A saved plan contains resolved
+data: changing a source file after review does not change the apply. Plans
+are bound to the installation and configuration version. If either changes,
+generate and review a new plan. Reapplying the same declaration produces
+no further changes. `nebula admin status --json` includes current owners.
+
+With [simulation history](#simulate-capacity-and-failures) recorded, use
+`nebula admin plan nebula.admin.ts --simulate --since 7d` to compare the
+recorded workload with the proposed queue weights, concurrency, ready-step
+limit and critical preemption. This models scheduling of recorded arrivals;
+it cannot predict changes to admissions, defaults, archiving or pool membership.
+
+For manual resources, use **Infrastructure → Queues**, **Worker pools** or
+**Administration → Settings**. Export a starting point for code review with
+`nebula admin export --format ts > nebula.admin.ts`. Use `--adopt` when
+planning an intentional transfer from manual to declarative management.
+Choose a stable `--owner` for each independently deployed declaration.
+Other owners and manual editors cannot overwrite managed resources.
+Operational actions such as pausing a queue are independent of ownership.
+
+Treat each named resource as a complete definition. In `settings`, omitted
+required capacities, retention day counts and the preemption switch keep
+their current values; omitted optional defaults and ceilings are cleared.
+Omitting a whole resource leaves it alone. To remove a project policy or
+grant, drop it from the declaration and explicitly include its key:
+
+```sh
+nebula admin plan nebula.admin.ts --remove projects/shop \
+  --remove 'grants/team:engineering runner shop' --out removal.json
+nebula admin apply removal.json
+nebula admin history --key projects/shop
+```
+
+Queue and pool names are permanent. Archive a resource with `archived: true`
+and restore it with `archived: false`. First remove policy references, move
+active pipelines off the queue and move or revoke pool registrations.
+The `default` queue always exists. For a manually managed resource:
+
+```sh
+nebula queue create nightly --weight 2 --max-concurrent-runs 4
+nebula queue update nightly --weight 1
+nebula queue get nightly
+nebula admin history queues/nightly
+nebula queue archive nightly
+nebula queue unarchive nightly
+```
+
+### Inspect launch settings
+
+For each applicable field the first supplied value wins: run override,
+pipeline settings, pipeline definition, project default, system default,
+then the built-in fallback. System and project ceilings can lower parallelism
+and timeout. The coordinator's `--timeout` remains a hard limit. Nonempty
+project allowlists restrict the chosen queue and eligible worker pools.
+An excluded queue blocks the launch; a pool restriction intersects with
+execution grants and step requirements.
+
+```sh
+nebula config explain catalog/release --jobs 12 --timeout 5m
+nebula config explain --run RUN_ID --json
+```
+
+Queue weight changes affect future scheduling decisions. Reducing the run
+limit lets existing reservations drain. A changed launch default affects new
+runs. Administrators can preview the requested and effective values, sources
+and limits in the pipeline settings or launch form. Run details show what
+was recorded at admission, even after a restart. Older runs without a record
+show that history is unavailable. Use **Queues** or `nebula explain RUN_ID`
+for current placement. Live permissions are checked before new work starts.
+
+The JSON passed to `serve --config` seeds the initial scheduling and
+retention settings. Subsequent restarts and PostgreSQL leadership changes
+restore the persisted configuration, enrollments and holds before recovery.
+Keep database and TLS configuration, identity providers, static agent
+credentials and host execution grants in deployment configuration.
+
 ## Users, teams and execution access
 
 Standalone `nebula run` and `nebula ui` need no account. A fresh loopback
@@ -597,8 +736,8 @@ and agent tokens. Named accounts use explicit grants instead of this switch.
 `view`, `use` and `manage` apply to `pool:NAME` or `agent:ID`. Both `use`
 and `manage` imply view; managing a worker permits drain/undrain without
 granting execution. A pool grant covers **all** its machines. Grant individual
-agents instead for a subset. Enroll restricted workers with the named
-[`agents` configuration](#add-an-agent). The embedded agent is `agent:local`.
+agents instead for a subset. Give restricted workers a [named enrollment](#add-an-agent)
+or an individual `agents` entry. The embedded agent is `agent:local`.
 
 ```sh
 nebula grant team:engineering use agent:large-01
@@ -1052,7 +1191,7 @@ replayable; for other events opt in with `keepPayload: true`. By default raw
 payloads are cleared once processed. Resulting pipeline inputs are still
 stored privately with the run as for a manual launch.
 
-`deliveryRetentionDays` in the coordinator's `--config` JSON sets the retention
+`settings.deliveryRetentionDays` in the [coordinator configuration](#manage-a-coordinator) sets the retention
 and deduplication window (default 30 days, range 1–3650). The hourly sweep
 excludes pending requests. After expiry the same key can create a new run.
 
@@ -1742,6 +1881,55 @@ The coordinator and agents negotiate **v6** or **v5**. Both send command
 inputs only at authorized start and scope artifact transfers to that
 assignment. Offers still carry the pinned execution environment.
 
+#### Enroll a worker in a live pool
+
+Open **Infrastructure → Worker pools** or use an administrator session:
+
+```sh
+nebula pool create build --max-agents 8
+nebula agent invite builder-01 --pool build --ttl 15m
+```
+
+The second command prints a single-use token for that name and pool. The
+default lifetime is 15 minutes, at most one hour. Reissuing replaces the
+previous invitation. Deliver the token privately to the worker as
+`NEBULA_ENROLL_TOKEN`. On the worker:
+
+```sh
+nebula agent enroll --server https://ci.example.org --name builder-01 \
+  --token-env NEBULA_ENROLL_TOKEN --dir ./builder-state
+unset NEBULA_ENROLL_TOKEN
+nebula agent --connect https://ci.example.org --name builder-01 \
+  --dir ./builder-state --cpu 4 --labels gcc --allow-exec
+```
+
+Reuse that private directory and coordinator URL on restart. The worker keeps
+its own credential in `agent-credentials.json`. If client certificates are
+required, supply `--tls-cert` and `--tls-key` to both commands. Worker
+capabilities still depend on host flags. For PostgreSQL replicas using only
+live enrollment, set `"agents": {}` in each deployment's bootstrap file.
+
+To reassign an enrolled worker, put it in maintenance and wait for its work,
+workspace pins and receipts to clear. The pool change forces a new handshake
+and preserves existing holds:
+
+```sh
+nebula pool create testing
+nebula maintenance enter builder-01 --wait
+nebula agent move builder-01 --pool testing
+nebula maintenance exit builder-01
+```
+
+`nebula agent disable builder-01` blocks new connections and work. An existing
+connection can finish authorized attempts. `nebula agent enable builder-01`
+restores eligibility. Offline and disabled registrations still count toward
+`maxAgents` (zero means unlimited). To retire a worker, wait for clearance,
+disable it and run `nebula agent revoke builder-01`. This releases its seat
+and permanently invalidates the credential. Reusing the ID requires a fresh
+invitation and a new private directory.
+
+#### Deployment-managed credentials
+
 For a two-process build on one machine, set the same `NEBULA_AGENT_TOKEN`
 in both terminals. Use a fresh private directory for each agent. This example
 keeps the checkout on the coordinator and runs all processes on the worker:
@@ -1769,8 +1957,8 @@ The submitting client supplies code, not execution grants.
 For different machines, use HTTPS. A non-loopback listener requires
 `--tls-cert`, `--tls-key` and `NEBULA_TOKEN`. Set `NEBULA_TOKEN` on the
 submitting client or use `nebula login`. Agent credentials are separate.
-A coordinator `--config` can
-restrict agent IDs, credentials and pools and set scheduling limits:
+A coordinator `--config` can restrict agent IDs, credentials and pools
+and seed [scheduling limits](#manage-a-coordinator):
 
 ```json
 {
@@ -1968,7 +2156,7 @@ Holds and queue pauses survive coordinator restarts.
 | Symptom | What to check |
 | --- | --- |
 | Launch returns 429 | `maxRuns` (default 128) limits active runs, including group waiters. Honor `Retry-After`. Accepted restart work gets the next available slots. |
-| Restart requires a higher `maxRuns` | Restore at least the reported number of slots so owners of outstanding remote permits can reconcile before other work runs. |
+| Active runs exceed `maxRuns` | Lowering the limit lets accepted work drain. At restart, owners of outstanding remote permits may temporarily exceed the limit to reconcile receipts. Other work waits for a slot. |
 | `scheduler ready limit exceeded` | A batch would exceed `maxReady` (default 100,000 ready attempts). Bound fan-out with `map` or reduce competing work. |
 | Queued or waiting for a worker | `nebula explain RUN` shows placement constraints. Check agent grants, paused queues, labels and capacity. |
 | A signal arrived but nothing resumed | Inspect `--tree` for the owning child, key and deadline. Check that the service has the original grants and access to the same database. |
@@ -3101,8 +3289,10 @@ usually leaves the database file the same size.
 
 ### Set a retention policy
 
-Automatic cleanup is **off by default**. Add `retention` to the JSON file
-passed to `serve --config` to apply the rules at startup and then hourly.
+Automatic cleanup is **off by default**. Configure it under **Administration
+→ Settings**, in a declaration, or seed `retention` in the JSON file
+passed to `serve --config` on first startup. Cleanup runs at startup and
+then hourly. Offline commands use their own explicit configuration.
 For example, save this as `policy.json`:
 
 ```json

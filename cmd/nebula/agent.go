@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"maps"
 	"math"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,7 +141,7 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 	keyFile := f.String("tls-key", "", "client private key")
 	defaultName, _ := os.Hostname()
 	name := f.String("name", defaultName, "unique agent identity")
-	dir := f.String("dir", ".nebula-agent", "private agent state and object directory")
+	dir := f.String("dir", defaultAgentDir, "private agent credentials, state and object directory")
 	var host grants
 	host.processFlags(f)
 	host.extensions.flag(f)
@@ -156,10 +154,29 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 	if err != nil {
 		return err
 	}
-	key := os.Getenv("NEBULA_AGENT_TOKEN")
-	if key == "" || f.NArg() != 0 || *name == "local" {
-		return errors.New("agent requires NEBULA_AGENT_TOKEN, --connect URL and a non-local name")
+	if f.NArg() != 0 || *dir == "" || hasFlag(f, "name") && (*name == "" || *name == "local") {
+		return errors.New("agent requires --connect URL, a private directory and a non-local name")
 	}
+	var requested string
+	if hasFlag(f, "name") {
+		requested = *name
+	}
+	saved, err := loadAgentCredentials(*dir, endpoint, requested)
+	if err != nil {
+		return err
+	}
+	key := os.Getenv("NEBULA_AGENT_TOKEN")
+	if saved.Key != "" {
+		*name, key = saved.ID, saved.Key
+	}
+	if key == "" || *name == "local" {
+		return errors.New("agent requires enrollment in --dir or NEBULA_AGENT_TOKEN and a non-local name")
+	}
+	client, err := agentHTTPClient(endpoint, *cert, *keyFile)
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
 	if err := host.extensions.load(io.Discard, false); err != nil {
 		return err
 	}
@@ -190,21 +207,7 @@ func agentCommand(ctx context.Context, args []string, logs io.Writer) error {
 	}
 	a := cluster.Agent{Server: endpoint, Key: key, Dir: abs, Info: info, Steps: run.Steps, Workspace: run.Scopes["workspace"], Store: store, Logs: &lockedWriter{out: logs}}
 	a.Extensions = host.extensions.descriptors
-	if *cert != "" || *keyFile != "" {
-		if *cert == "" || *keyFile == "" || !strings.HasPrefix(endpoint, "https://") {
-			return errors.New("agent mTLS requires HTTPS and both --tls-cert and --tls-key")
-		}
-		pair, err := tls.LoadX509KeyPair(*cert, *keyFile)
-		if err != nil {
-			return err
-		}
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.TLSClientConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
-		defer transport.CloseIdleConnections()
-		a.Client = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
-	}
+	a.Client = client
 	governor, err := local.NewGovernor(cap.cgroup, info.Capacity.CPUMillis)
 	if err != nil {
 		return err

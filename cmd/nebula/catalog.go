@@ -31,7 +31,6 @@ import (
 type catalogAPI struct {
 	c           *coordinator
 	store       *catalog.Store
-	queues      []string
 	dirs        []string
 	loaded      map[string]watchedProject
 	mu          sync.Mutex
@@ -45,16 +44,15 @@ type watchedProject struct {
 }
 
 func newCatalogAPI(c *coordinator, dirs []string) *catalogAPI {
-	queues := slices.Sorted(maps.Keys(c.cfg.Queues))
-	if !slices.Contains(queues, "default") {
-		queues = append([]string{"default"}, queues...)
-	}
-	a := &catalogAPI{c: c, store: c.ledger.Catalog, queues: queues, dirs: dirs, loaded: make(map[string]watchedProject)}
+	a := &catalogAPI{c: c, store: c.ledger.Catalog, dirs: dirs, loaded: make(map[string]watchedProject)}
 	a.generation.Store(uint64(time.Now().UnixMicro()))
 	return a
 }
 
-func (a *catalogAPI) version() uint64 { return a.generation.Load() + a.store.Version() }
+func (a *catalogAPI) version() uint64 {
+	// Queue choices can change without a new pipeline revision.
+	return a.generation.Load() + a.store.Version() + uint64(a.c.management().Version)
+}
 
 // Keep the previous good revision runnable on errors. The filesystem is
 // consulted only for directories explicitly granted at coordinator startup.
@@ -145,7 +143,7 @@ func catalogResponse(w http.ResponseWriter, status int, data any, err error) {
 			http.Error(w, "pipeline, revision, run or trigger not found", http.StatusNotFound)
 		case errors.Is(err, access.ErrDenied), errors.Is(err, catalog.ErrForbidden), errors.Is(err, trigger.ErrOwner):
 			http.Error(w, err.Error(), http.StatusForbidden)
-		case errors.Is(err, access.ErrLastAdmin), errors.Is(err, trigger.ErrConflict), errors.Is(err, catalog.ErrConflict), errors.Is(err, catalog.ErrDisabled), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrIndeterminate):
+		case errors.Is(err, access.ErrLastAdmin), errors.Is(err, access.ErrManagedGrant), errors.Is(err, trigger.ErrConflict), errors.Is(err, catalog.ErrConflict), errors.Is(err, catalog.ErrDisabled), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrIndeterminate):
 			http.Error(w, err.Error(), http.StatusConflict)
 		default:
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -240,7 +238,7 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 			issues = a.diagnostics
 			a.mu.Unlock()
 		}
-		catalogResponse(w, 200, map[string]any{"pipelines": items, "permissions": permissions, "queues": a.queues, "diagnostics": issues, "timeoutMs": a.c.timeout.Milliseconds()}, err)
+		catalogResponse(w, 200, map[string]any{"pipelines": items, "permissions": permissions, "queues": a.c.availableQueues(), "diagnostics": issues, "timeoutMs": a.c.timeout.Milliseconds()}, err)
 	})
 	mux.HandleFunc("GET /api/pipelines/latest", func(w http.ResponseWriter, r *http.Request) {
 		items, err := a.store.List(r.Context())
@@ -416,16 +414,22 @@ func (a *catalogAPI) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	var cfg catalog.Settings
 	err := decodeBody(w, r, 4096, &cfg)
-	if err == nil && cfg.Queue != "" && !slices.Contains(a.queues, cfg.Queue) {
-		err = errors.New("unknown queue")
-	}
 	if err == nil && cfg.Priority != "" && !slices.Contains([]string{"idle", "low", "normal", "high", "critical"}, cfg.Priority) {
 		err = errors.New("invalid priority")
 	}
-	if err == nil && u.Admin() {
-		err = a.c.ledger.Access.UpdateSettings(u, pipelineScope(r), cfg.AllowRun, func() error {
+	// Check under the same access fence as the write: a queue can be
+	// archived between decoding the request and acquiring the fence.
+	update := func() error {
+		if cfg.Queue != "" && !a.c.queueAvailable(cfg.Queue) {
+			return errors.New("unknown queue")
+		}
+		if u.Admin() {
 			return a.store.Update(r.Context(), r.PathValue("project"), r.PathValue("pipeline"), cfg)
-		})
+		}
+		return a.store.Maintain(r.Context(), r.PathValue("project"), r.PathValue("pipeline"), cfg)
+	}
+	if err == nil && u.Admin() {
+		err = a.c.ledger.Access.UpdateSettings(u, pipelineScope(r), cfg.AllowRun, update)
 		if err == nil {
 			a.c.refreshAccess()
 		}
@@ -434,7 +438,7 @@ func (a *catalogAPI) settings(w http.ResponseWriter, r *http.Request) {
 		if !u.Valid() || u.Binding(pipelineScope(r)).RunAs != "" {
 			err = access.ErrDenied
 		} else {
-			err = a.store.Maintain(r.Context(), r.PathValue("project"), r.PathValue("pipeline"), cfg)
+			err = update()
 		}
 		release()
 	}
@@ -498,6 +502,7 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 		catalogResponse(w, 0, nil, err)
 		return
 	}
+	launch.FromRun = req.From != ""
 	a.accept(w, r, req.ID, launch.Program, admission{launch: launch})
 }
 
@@ -507,6 +512,11 @@ func (a *catalogAPI) accept(w http.ResponseWriter, r *http.Request, id string, s
 	}
 	adm.caller, adm.fresh, adm.link = principal(r), true, r.Header.Get("traceparent")
 	if _, err := a.c.launch(id, s, adm); err != nil {
+		if !adm.caller.Admin() && errors.Is(err, catalog.ErrForbidden) {
+			// Project constraints and queue lifecycle are admin-only.
+			catalogResponse(w, 0, nil, catalog.ErrForbidden)
+			return
+		}
 		if errors.Is(err, access.ErrDenied) {
 			catalogResponse(w, 0, nil, err)
 			return

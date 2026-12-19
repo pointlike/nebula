@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"nebula/internal/access"
@@ -52,34 +53,34 @@ func (c *coordinator) executionIdentity(id string, p *access.Policy, a admission
 }
 
 func (c *coordinator) agentPool(id string) string {
-	if id == "local" {
-		return c.cfg.LocalPool
-	}
-	if c.cfg.Agents == nil {
-		return "general"
-	}
-	return c.cfg.Agents[id].Pool
+	return c.registry().lookup(id).Pool
 }
 
 func (c *coordinator) allowed(p *access.Policy, r access.Run, id string) bool {
-	if c.cfg.Agents[id].Disabled {
+	a := c.registry().lookup(id)
+	if a.Disabled || a.Pool == "" {
+		return false
+	}
+	cfg := c.management().Config
+	pool, exists := cfg.Pools[a.Pool]
+	if !exists || pool.Archived {
 		return false
 	}
 	if r.Scope == "" {
 		return p.Admin(r.RunAs)
 	}
-	pool := c.agentPool(id)
-	if pool == "" {
+	project, _, _ := strings.Cut(r.Scope, "/")
+	if pools := cfg.Projects[project].AllowedPools; len(pools) > 0 && !slices.Contains(pools, a.Pool) {
 		return false
 	}
 	if !c.requiresLogin(p) && r.RunAs == access.Automation {
-		return p.Allowed(access.Admin, r.Scope, id, pool)
+		return p.Allowed(access.Admin, r.Scope, id, a.Pool)
 	}
 	// Shared enrollment authenticates a pool, never an individual machine.
-	if id != "local" && c.cfg.Agents == nil && !p.Admin(r.RunAs) {
+	if a.Source == "shared" && !p.Admin(r.RunAs) {
 		return false
 	}
-	return p.Allowed(r.RunAs, r.Scope, id, pool)
+	return p.Allowed(r.RunAs, r.Scope, id, a.Pool)
 }
 
 func (c *coordinator) agentScope(p *access.Policy, r access.Run) *scheduler.Scope {
@@ -88,14 +89,12 @@ func (c *coordinator) agentScope(p *access.Policy, r access.Run) *scheduler.Scop
 	}
 	project, _, _ := strings.Cut(r.Scope, "/")
 	if (p.Admin(r.RunAs) || !c.requiresLogin(p) && r.RunAs == access.Automation) &&
-		p.Binding(project).Scope == "" && p.Binding(r.Scope).Scope == "" {
+		p.Binding(project).Scope == "" && p.Binding(r.Scope).Scope == "" &&
+		len(c.management().Config.Projects[project].AllowedPools) == 0 {
 		return nil
 	}
 	scope := &scheduler.Scope{Agents: make(map[string]string), BindingUses: p.BindingUses(r.RunAs)}
-	if c.allowed(p, r, "local") {
-		scope.Agents["local"] = c.cfg.LocalPool
-	}
-	for id, g := range c.cfg.Agents {
+	for id, g := range c.registry().byID {
 		if c.allowed(p, r, id) {
 			scope.Agents[id] = g.Pool
 		}
@@ -108,6 +107,10 @@ func (c *coordinator) agentScope(p *access.Policy, r access.Run) *scheduler.Scop
 func (c *coordinator) refreshAccess() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.refreshAccessLocked()
+}
+
+func (c *coordinator) refreshAccessLocked() {
 	p := c.ledger.Access.Policy()
 	for id, r := range c.live {
 		c.scheduler.SetScope(id, c.agentScope(p, r.who))

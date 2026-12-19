@@ -55,7 +55,7 @@ func (l *Ledger) NextChildren(ctx context.Context, profile string, limit int) (C
 }
 
 func (l *Ledger) SubmitChild(ctx context.Context, parent, id, profile string, data []byte, who access.Run) error {
-	return l.submit(ctx, id, profile, data, "", nil, who, parent, nil)
+	return l.Admit(ctx, Admission{ID: id, Profile: profile, Parent: parent, Data: data, Who: who})
 }
 
 // Recheck ownership under the same writer lock as inbox insertion. An

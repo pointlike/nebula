@@ -8,6 +8,7 @@ import { Agents } from "./cluster/Agents"
 import { Queues, WorkInspector } from "./cluster/Queues"
 import { Inspector } from "./cluster/Inspector"
 import { createPoll } from "./cluster/poll"
+import { createManagement } from "./cluster/ResourceControls"
 import { Dialog } from "./cluster/ui"
 import {
   clusterRoute, executing, pageSize, queueHref, selectedWork, snapshot, workHref,
@@ -35,6 +36,10 @@ export default function Cluster(p: Props) {
     }
   }, () => p.backlog([]))
   const current = () => answer()?.url === route().url
+  const queues = createManagement("queues", () => route().queues, name => {
+    if (name !== route().name) location.hash = queueHref(name)
+    else void refresh()
+  })
   // Keep the list and its focus mounted while opening or closing a step.
   const data = createMemo(() => answer()?.list === route().list ? answer()?.data : undefined)
   // Use the coordinator's clock for wait times. Do not advance stale readings.
@@ -113,7 +118,7 @@ export default function Cluster(p: Props) {
           <Agents {...view} memory={p.memory} tab={route().tab} selected={route().selected} detail={route().detail} close={close} />
         }>
           <div class="catalog scroll"><div class="catalog-body cluster">
-            <Queues {...view} memory={p.memory} name={route().name} tab={route().tab} selected={route().selected} offset={route().offset} />
+            <Queues {...view} admin={queues} memory={p.memory} name={route().name} tab={route().tab} selected={route().selected} offset={route().offset} />
           </div></div>
           <Inspector open={route().selected} title={work()?.step || "Step details"} agent={false} close={close}>
             {warning()}

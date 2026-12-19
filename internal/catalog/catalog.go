@@ -250,6 +250,41 @@ func (s *Store) CommitPublication(ctx context.Context, p *Publication, source st
 	return refs, nil
 }
 
+// QueueInUse checks the current active revisions without loading their code
+// or retaining a catalog-wide list. The caller can repeat the check in the
+// transaction that archives the queues, serialized with catalog changes.
+func QueueInUse(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, queues map[string]bool) (scope, queue string, err error) {
+	if len(queues) == 0 {
+		return "", "", nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT p.project,p.pipeline,p.queue,b.metadata FROM pipelines p
+		JOIN bundles b ON b.digest=p.current WHERE p.state='active'`)
+	if err != nil {
+		return "", "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var project, pipeline string
+		var data []byte
+		if err := rows.Scan(&project, &pipeline, &queue, &data); err != nil {
+			return "", "", err
+		}
+		if queue == "" {
+			var metadata struct{ Queue string }
+			if err := json.Unmarshal(data, &metadata); err != nil {
+				return "", "", err
+			}
+			queue = metadata.Queue
+		}
+		if queues[queue] {
+			return project + "/" + pipeline, queue, nil
+		}
+	}
+	return "", "", rows.Err()
+}
+
 func (s *Store) List(ctx context.Context) ([]Pipeline, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT p.project,p.pipeline,p.version,p.state,p.queue,p.priority,p.allow_run,
 		p.current,r.created,r.source,b.entry,b.metadata FROM pipelines p

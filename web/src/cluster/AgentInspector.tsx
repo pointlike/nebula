@@ -1,7 +1,7 @@
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { ArrowUpRight, ChevronRight, CircleCheck, CircleDot, Info, Timer, TriangleAlert } from "@lucide/solid"
 import { dateTime, duration, label, runHref, RunStart, size } from "../model"
-import { agentHref, agentsHref, bindingNames, executing, workHref, type Snapshot, type Worker } from "./types"
+import { agentHref, agentsHref, bindingNames, executing, poolHref, workHref, type Snapshot, type Worker } from "./types"
 import { AgentStatus, Allocations, createPage, HoldButton, Pager, type AgentView } from "./AgentControls"
 import { accepting, holds, platform, safeToStop } from "./agentState"
 import { estimate } from "./capacity"
@@ -145,7 +145,9 @@ function Activity(p: Detail) {
 
 export function AgentInspector(p: Detail & { tab: string; inspect: (name: string) => void }) {
   return <div class="ag-inspector">
-    <div class="ag-context"><AgentStatus agent={p.agent} />{p.agent.pool || "No pool"} · {platform(p.agent)}</div>
+    <div class="ag-context"><AgentStatus agent={p.agent} />
+      <Show when={p.agent.pool} fallback="No pool">{name => <a class="link" href={poolHref(name())}>{name()}</a>}</Show> · {platform(p.agent)}
+    </div>
     <nav class="subnav" aria-label="Agent details">
       <For each={["", "work", "capabilities", "activity"]}>{tab =>
         <a href={agentHref(p.agent.id, tab, p.page)} aria-current={p.tab === tab ? "page" : undefined}>{label(tab || "overview")}</a>

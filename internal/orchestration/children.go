@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/grafana/sobek"
+
 	"nebula/internal/engine"
 )
 
@@ -25,11 +27,14 @@ type childRecorder interface {
 }
 
 // A child can narrow the inherited launch budget. Keep these optional limits
-// alongside target and args in the private, replay-checked request, so the
-// coordinator can admit a child without evaluating another copy of the bundle.
-func (l portableLimits) child(input json.RawMessage) (portableLimits, error) {
-	var request struct{ Jobs, TimeoutMs positiveLimit }
-	if err := json.Unmarshal(input, &request); err != nil || request.Jobs > MaxJobs {
+// alongside target and args in the private, replay-checked request.
+type childSettings struct {
+	Target          int
+	Jobs, TimeoutMs positiveLimit
+}
+
+func (l portableLimits) child(input json.RawMessage, request *childSettings) (portableLimits, error) {
+	if err := json.Unmarshal(input, request); err != nil || request.Jobs > MaxJobs {
 		return portableLimits{}, errors.New("invalid child pipeline limits")
 	}
 	if jobs := int(request.Jobs); jobs > 0 && (l.jobs == 0 || jobs < l.jobs) {
@@ -42,14 +47,53 @@ func (l portableLimits) child(input json.RawMessage) (portableLimits, error) {
 }
 
 func (s Snapshot) Child(input json.RawMessage) (Snapshot, error) {
-	limits, err := (portableLimits{s.Jobs, s.Timeout}).child(input)
+	var request childSettings
+	limits, err := (portableLimits{s.Jobs, s.Timeout}).child(input, &request)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	s.Input, s.Queue, s.Priority = string(input), "", ""
+	if s.childPolicies != nil {
+		if request.Target < 1 || request.Target > len(s.childPolicies) {
+			return Snapshot{}, errors.New("invalid child pipeline target")
+		}
+		policy := s.childPolicies[request.Target-1]
+		s.Queue, s.Priority = policy.Queue, policy.Priority
+	}
 	s.Jobs, s.Timeout = limits.jobs, limits.timeout
 	s.ChildDepth++
 	return s, nil
+}
+
+type childPolicy struct{ Queue, Priority string }
+
+// InspectChildren reads the same one-based declaration table as childEntry.
+// The command input and executable bundle are replay-pinned: adding fields
+// to either would invalidate existing journals. Inspect the verified module
+// once per batch in a hook-free VM, without invoking any pipeline or group.
+func (s *Snapshot) InspectChildren(ctx context.Context, p *Program) error {
+	if p.childDeclarations == "" {
+		return errors.New("missing child pipeline declarations")
+	}
+	const inspect = `
+		JSON.stringify(__nebulaEntries.map(fn => {
+			const {queue, priority} = Object.getOwnPropertyDescriptor(fn, "__nebulaMetadata").value;
+			return {queue, priority};
+		}))
+	}`
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	vm, unhandled, stop := newVM(ctx)
+	defer stop()
+	value, err := vm.RunScript(p.modules.entry, p.childDeclarations+inspect)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	data, ok := value.(sobek.String)
+	if err != nil || len(unhandled) != 0 || !ok || data.Length() > 1<<20 || json.Unmarshal([]byte(data.String()), &s.childPolicies) != nil {
+		return errors.New("invalid or oversized child pipeline metadata")
+	}
+	return nil
 }
 
 // A standalone tree shares the compiled bundle and host grants. Each node
@@ -315,7 +359,7 @@ func (c *localChildren) stop() {
 }
 
 func (t *localTree) child(ctx context.Context, depth int, request engine.ChildRequest) childOutcome {
-	limits, err := t.limits.child(request.Input)
+	limits, err := t.limits.child(request.Input, &childSettings{})
 	if err != nil {
 		return childOutcome{err: err}
 	}

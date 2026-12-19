@@ -1,6 +1,6 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js"
+import { createMemo, createSignal, For, lazy, onSettled, Show } from "solid-js"
 import {
-  Activity, ChevronRight, CircleUserRound, Clock3, HardDrive, KeyRound, LockKeyhole, LogOut,
+  Activity, ChevronRight, CircleUserRound, Clock3, KeyRound, LockKeyhole, LogOut,
   MonitorSmartphone, Plus, RefreshCw, Server, Settings as SettingsIcon, ShieldCheck, ShieldUser, UsersRound,
 } from "@lucide/solid"
 import type { AccessState, Token } from "../AdminAccess"
@@ -13,8 +13,11 @@ import { ChangePassword, Profile } from "../Profile"
 import { createQuery } from "../query"
 import { signOut, type Me } from "../session"
 import { AdminInspector, AdminPage } from "./Layout"
+import { settingsHref, settingsViews } from "./routes"
 import { agentStatus, canToggle, credentialCounts, credentials, expiry, noFilters, type CredentialFilters, type VisibleAgent } from "./accountState"
 import "./account.css"
+
+const Operations = lazy(() => import("./Operations"))
 
 type Props = {
   page: string; hash: string; me: Me; catalog?: Catalog; admin?: AccessState; tokens?: Token[]
@@ -422,10 +425,27 @@ function Diagnostics(p: { catalog?: Catalog }) {
 }
 
 function Settings(p: Props) {
-  const server = p.server ?? location.origin
+  const query = createMemo(() => new URLSearchParams(p.hash.split("?")[1]))
+  const view = createMemo(() => settingsViews.find(tab => tab.id === query().get("view"))?.id)
   return <AdminPage title="Settings" icon={SettingsIcon} actions={
     <a class="launch-link" href="#@access/audit">Audit log <ChevronRight /></a>
+  } tabs={
+    <nav class="subnav" aria-label="Settings">
+      <a href="#@access/settings" aria-current={!view() ? "page" : undefined}><ShieldCheck />General</a>
+      <For each={settingsViews}>{tab =>
+        <a href={settingsHref(tab.id)} aria-current={view() === tab.id ? "page" : undefined}><tab.icon />{tab.name}</a>
+      }</For>
+    </nav>
   }>
+    <Show when={view() && p.hash} keyed fallback={<General {...p} />}>{_hash =>
+      <Operations view={view()!} project={query().get("project") || ""} catalog={p.catalog} />
+    }</Show>
+  </AdminPage>
+}
+
+function General(p: Props) {
+  const server = p.server ?? location.origin
+  return <>
     <div class="ac-settings">
       <section class="sheet ac-setting">
         <h2><ShieldCheck />Authentication</h2>
@@ -473,12 +493,13 @@ function Settings(p: Props) {
     <h2>Operations</h2>
     <div class="ac-settings">
       <section class="sheet ac-setting">
-        <h2><HardDrive />Storage and retention</h2>
-        <p>Set <code>retention</code> in the JSON file passed to <code>serve --config</code>. Cleanup runs at startup and hourly. Omitted rules are disabled.</p>
-        <p>Review the active policy, disk usage and cleanup impact in Storage.</p>
-        <a class="link" href="#@storage">View storage and retention <ChevronRight /></a>
+        <h2><SettingsIcon />Live settings</h2>
+        <p>Change operational policies without restarting the coordinator. Settings managed in TypeScript are read-only here.</p>
+        <For each={settingsViews}>{tab =>
+          <a class="link" href={settingsHref(tab.id)}><tab.icon />{tab.name} <ChevronRight /></a>
+        }</For>
       </section>
       <Diagnostics catalog={p.catalog} />
     </div>
-  </AdminPage>
+  </>
 }

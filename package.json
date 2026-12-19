@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./sdk/index.ts",
+    "./admin": "./sdk/admin.ts",
     "./build": "./sdk/build.ts",
     "./connector": "./sdk/connector.ts",
     "./events": "./sdk/events.ts",

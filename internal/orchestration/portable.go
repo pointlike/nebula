@@ -19,14 +19,15 @@ type Snapshot struct {
 	Entry   string            `json:"entry"`
 	Sources map[string]string `json:"sources"`
 	// Digest pins the compiler's output, including the embedded SDK.
-	Digest     string        `json:"digest,omitempty"`
-	Input      string        `json:"input"`
-	Jobs       int           `json:"jobs"`
-	Timeout    time.Duration `json:"timeout"`
-	Previews   bool          `json:"previews,omitempty"`
-	Queue      string        `json:"queue,omitempty"`
-	Priority   string        `json:"priority,omitempty"`
-	ChildDepth int           `json:"childDepth,omitempty"`
+	Digest        string        `json:"digest,omitempty"`
+	Input         string        `json:"input"`
+	Jobs          int           `json:"jobs"`
+	Timeout       time.Duration `json:"timeout"`
+	Previews      bool          `json:"previews,omitempty"`
+	Queue         string        `json:"queue,omitempty"`
+	Priority      string        `json:"priority,omitempty"`
+	ChildDepth    int           `json:"childDepth,omitempty"`
+	childPolicies []childPolicy // derived locally, never trusted from a submitter
 }
 
 // Capture bundles only the static module closure; a submitter never grants
@@ -61,7 +62,7 @@ func CaptureSubmission(ctx context.Context, filename, root, input string) (Snaps
 	}
 	s := p.snapshot()
 	s.Input = input
-	s.Jobs, s.Timeout = m.Jobs, time.Duration(m.TimeoutMs)*time.Millisecond
+	s.applyDefaults(m)
 	return s, nil
 }
 

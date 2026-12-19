@@ -12,6 +12,7 @@ import {
 } from "./admin/permissions"
 import { grantIndex, pipelineRights, pipelineSources } from "./admin/rights"
 import { boundaryHref, permissionsHref, permissionViews, type PermissionView } from "./admin/routes"
+import { grantOwner, type AdminState } from "./admin/settings"
 import { key, short, type Catalog } from "./catalog"
 import { agentHref } from "./cluster/types"
 import { Metric } from "./cluster/ui"
@@ -439,6 +440,8 @@ function Review(p: { grant: Grant; state: AccessState }) {
 }
 
 function GrantEditor(p: Editor & { subject: string; role: string }) {
+  const admin = createQuery(() => true, () => request<AdminState>("/api/admin", { cache: "no-store" }))
+  const owner = (g: Grant) => !admin.error && admin.data && grantOwner(admin.data, g)
   const subjects = createMemo(() => [...p.state.accounts.map(a => a.name), ...(p.state.teams || []), "system:automation"])
   const [subject, setSubject] = createSignal(subjects().includes(p.subject) ? p.subject : "")
   const automation = () => subject() === "system:automation"
@@ -465,6 +468,7 @@ function GrantEditor(p: Editor & { subject: string; role: string }) {
     const grant = { subject: data.subject, role: data.role, scope: data.scope.trim() }
     const error = !subjects().includes(grant.subject) ? "Choose an account or team." : grantProblem(grant)
     if (error) return setProblem(error)
+    if (owner(grant)) return setProblem(`This grant is managed by ${owner(grant)}.`)
     if (p.state.grants?.some(g => g.subject === grant.subject && g.scope === grant.scope && g.role === grant.role)) {
       return setProblem("This direct grant already exists.")
     }
@@ -494,6 +498,11 @@ function GrantEditor(p: Editor & { subject: string; role: string }) {
     </form>
     <RoleGuide />
     <h2>Current grants</h2>
+    <Show when={admin.error}>{error =>
+      <div class="error" role="alert">Couldn’t check grant ownership. {error().message}{" "}
+        <button class="link" onClick={admin.refetch}>Retry</button>
+      </div>
+    }</Show>
     <AdminTable label="Grants" rows={p.state.grants || []} columns={["Subject", "Role", "Scope", "Actions"]} empty="No grants yet."
       filter={filter} placeholder="Search subject, role or scope…" searchText={g => `${g.subject} ${g.role} ${g.scope}`}>{g => <>
       <td><Subject name={g.subject} /></td>
@@ -503,8 +512,10 @@ function GrantEditor(p: Editor & { subject: string; role: string }) {
         <Show when={!g.scope.includes(":")}>
           <a class="link" href={permissionsHref("matrix", g.subject, g.scope)}>Matrix</a>
         </Show>
-        <button class="access-danger" aria-label={`Revoke ${g.role} on ${g.scope} from ${g.subject}`}
-          disabled={p.busy} onClick={() => revoke(g)}>Revoke</button>
+        <Show when={owner(g)} fallback={
+          <button class="access-danger" aria-label={`Revoke ${g.role} on ${g.scope} from ${g.subject}`}
+            disabled={p.busy || admin.loading || !!admin.error} onClick={() => revoke(g)}>Revoke</button>
+        }>{source => <span class="hint">Managed by <strong>{source()}</strong></span>}</Show>
       </div></td>
     </>}</AdminTable>
   </PermissionPage>

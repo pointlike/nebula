@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,10 @@ type Hub struct {
 	Verify     func(context.Context, string, json.RawMessage) error
 	Extensions []extension.Descriptor // immutable coordinator grants, including remote-only bundles
 	Bindings   []binding.Capability   // immutable, name-sorted grants, including remote-only bindings
+	// Lock-free coordinator snapshots. Recheck after the network handshake:
+	// enrollment, disable or move can race the initial HTTP authentication.
+	Authenticate func(id, key string) (pool string, ok bool)
+	Registration func(id string) (pool string, disabled bool)
 	// Set together before serving. The epoch is immutable for this hub.
 	Epoch     int64
 	Authority func() bool
@@ -51,6 +56,7 @@ type peer struct {
 	bindings     bindingList
 	fingerprint  string
 	registered   bool
+	retiring     bool // moved; remove this idle generation on detach
 	ready        bool
 	unchecked    bool // receipt arrived since the last spool report
 	reason       string
@@ -128,6 +134,13 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 	}
 	fp := fingerprint(a, hello.Extensions...)
 	h.mu.Lock()
+	if h.Authenticate != nil {
+		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if current, ok := h.Authenticate(a.ID, key); !ok || current != pool {
+			h.mu.Unlock()
+			return
+		}
+	}
 	p := h.peers[a.ID]
 	if p != nil && p.session != hello.Session && h.replaceable(p) {
 		p.disconnected.Stop()
@@ -347,15 +360,19 @@ func (h *Hub) detach(p *peer, l *link) {
 		addEvent(a, "disconnected", p.reason)
 		offline = *a
 	}
-	var timer *time.Timer
-	timer = time.AfterFunc(lease, func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.peers[p.id] == p && p.conn == nil && p.disconnected == timer {
-			h.removePeer(p)
-		}
-	})
-	p.disconnected = timer
+	if p.retiring {
+		h.removePeer(p)
+	} else {
+		var timer *time.Timer
+		timer = time.AfterFunc(lease, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.peers[p.id] == p && p.conn == nil && p.disconnected == timer {
+				h.removePeer(p)
+			}
+		})
+		p.disconnected = timer
+	}
 	h.mu.Unlock()
 	if offline.ID != "" && h.current() {
 		// Stop the writer before waiting for storage. A lost transport
