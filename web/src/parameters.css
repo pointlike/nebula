@@ -1,0 +1,29 @@
+:is(.launch-fields, .parameter-children) > :is(.parameter-group, label:has(> textarea), .parameter-items) { grid-column: 1/-1 }
+.launch-fields fieldset.parameter-group { min-width: 0; padding: 0; margin: 0; border: 0 }
+.parameter-group legend { padding: 0; color: var(--text); font-weight: 600 }
+.parameter-group > .hint { display: block; margin-top: 5px }
+.parameter-group .parameter-children {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px;
+  min-width: 0; margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--edge);
+}
+.parameter-children > * { min-width: 0 }
+.parameter-items { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) }
+.parameter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: start }
+.parameter-row > .parameter-group { grid-area: 1 / 1 / 2 / -1 }
+.parameter-row > .parameter-group > legend { max-width: calc(100% - 36px) }
+.parameter-row > .icon { grid-area: 1 / 2; z-index: 1; margin-top: -6px }
+.catalog form .parameter-row > label:not(:has(> input[type="checkbox"], > textarea)) {
+  grid-template-columns: min(25%, 100px) minmax(0, 1fr); align-items: center;
+}
+.parameter-row > label:not(:has(> input[type="checkbox"], > textarea)) > .hint { grid-column: 2 }
+.parameter-row > label:not(:has(> input[type="checkbox"], > textarea)) + .icon { margin-top: 3px }
+.parameter-row + .parameter-row { border-top: 1px solid var(--rule); padding-top: 10px }
+.parameter-row > .icon:hover:not(:disabled) { color: var(--red); background: var(--red-bg) }
+.parameter-add { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px }
+.parameter-add button { min-height: 30px; gap: 4px; font-size: 12.5px; color: var(--accent) }
+.parameter-add button svg { width: 15px; height: 15px }
+.launch-fields .hint code { font-size: 11.5px; white-space: pre-wrap }
+.launch-fields [aria-invalid=true] { border-color: var(--red) }
+@container (max-width: 560px) {
+  .parameter-group .parameter-children { padding-left: 8px; gap: 10px }
+}

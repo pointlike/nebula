@@ -86,6 +86,7 @@ type Node struct {
 	*Timing
 	QueueUs    int64 `json:"queueUs,omitempty"`
 	DurationUs int64 `json:"durationUs,omitempty"`
+	jitterSeed uint32
 }
 
 // CanRepeat reports whether the invocation still has its one recovery
@@ -385,12 +386,17 @@ func (t *Trace) checkAttempt(n *Node, a Attempt, queued bool) error {
 	if a.Number > 1 && !sameOptions(n.Options, a.Options) {
 		return fmt.Errorf("changed retry scheduling for invocation %d", n.ID)
 	}
-	limit := 1
-	if n.Retry != nil {
-		limit = n.Retry.Attempts
-	}
-	if !a.Retry.Valid() || a.Number > 1 && (a.Number > limit+n.Preemptions+n.Recoveries || !sameRetry(n.Retry, a.Retry)) {
+	if a.Retry != nil && !a.Retry.ValidFor(n.target()) || a.JitterSeed != 0 && (a.Retry == nil || !a.Retry.Jitter) {
 		return fmt.Errorf("invalid retry policy for invocation %d", n.ID)
+	}
+	if a.Number > 1 {
+		limit := 1
+		if n.Retry != nil {
+			limit = n.Retry.Attempts
+		}
+		if a.Number > limit+n.Preemptions+n.Recoveries || !n.Retry.Equal(a.Retry) || n.jitterSeed != a.JitterSeed {
+			return fmt.Errorf("invalid retry policy for invocation %d", n.ID)
+		}
 	}
 	return nil
 }
@@ -402,6 +408,7 @@ func (t *Trace) startAttempt(n *Node, a Attempt, at int64, queued bool) {
 		n.QueueUs, n.DurationUs = 0, 0
 	}
 	n.Retry, n.Options, n.Recovery = a.Retry, a.Options, a.Recovery
+	n.jitterSeed = a.JitterSeed
 	n.Agent, n.AuthorizedAt = "", 0
 	n.Status, n.Attempts = "dispatched", a.Number
 	n.QueuedAt = at
@@ -423,6 +430,9 @@ func (t *Trace) authorize(e Event) error {
 		n := &t.Nodes[a.Invocation-1]
 		if n.Status != Ready || n.Attempts != a.Number {
 			return fmt.Errorf("unexpected execution authorization for invocation %d", n.ID)
+		}
+		if until := n.Options.QueueDeadline(n.QueuedAt); until != 0 && e.At >= until {
+			return fmt.Errorf("authorization after queue timeout for invocation %d", n.ID)
 		}
 		n.Status, n.Agent, n.AuthorizedAt = Dispatched, a.Agent, e.At
 		t.queued--
@@ -447,10 +457,24 @@ func (r *Result) status() string {
 func (t *Trace) complete(e Event) error {
 	for _, result := range e.Results {
 		id := result.Invocation
-		if id <= 0 || int(id) > len(t.Nodes) || t.Nodes[id-1].Status != "dispatched" {
+		if id <= 0 || int(id) > len(t.Nodes) {
 			return fmt.Errorf("unexpected result for invocation %d", id)
 		}
 		node := &t.Nodes[id-1]
+		if result.Failure != nil && result.Failure.Kind == queueTimeout {
+			until := node.Options.QueueDeadline(node.QueuedAt)
+			if e.Kind != Completed || node.Status != Ready || until == 0 || e.At < until ||
+				result.Attempt != 0 || result.Timing != nil || result.RetryAt != 0 || result.status() != "failed" {
+				return fmt.Errorf("unexpected queue timeout for invocation %d", id)
+			}
+			node.Status, node.Error, node.Failure = "failed", result.Error, result.Failure
+			node.QueueUs = e.At - node.QueuedAt
+			t.queued--
+			continue
+		}
+		if node.Status != Dispatched {
+			return fmt.Errorf("unexpected result for invocation %d", id)
+		}
 		node.Cache = result.Cache
 		node.Usage = result.Usage
 		node.Timing, node.Failure = result.Timing, result.Failure

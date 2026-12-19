@@ -67,6 +67,51 @@ func one(t *testing.T, c *scheduler.Session) *scheduler.Lease {
 	return grants[0]
 }
 
+func TestExpireReservedAndBackdatedTickets(t *testing.T) {
+	now := int64(2000)
+	s := scheduler.New(scheduler.Config{MaxReady: 128, Now: func() time.Time { return time.UnixMicro(now) }})
+	check(t, s.Register(scheduler.Agent{ID: "one", MaxConcurrent: 1, Handlers: []string{"build"}}))
+	c := open(t, s, "job", scheduler.Policy{})
+	batch := requests(128)
+	for i := range batch {
+		batch[i].Options = scheduler.Options{
+			Concurrency: scheduler.Concurrency{Group: "serial", Limit: 1}, QueueTimeoutMs: 2,
+		}
+		switch i % 4 {
+		case 0:
+			// Restored attempts can have older queue timestamps even in
+			// the middle of a sequence with identical placement constraints.
+			batch[i].QueuedAt = 1000
+		case 2:
+			batch[i].Options.QueueTimeoutMs = 1
+		}
+	}
+	check(t, c.Submit(batch))
+	// Includes the first reservation, which the owner hasn't taken.
+	now = 3000
+	c.Expire(now)
+	first := one(t, c)
+	if first.Invocation != 2 {
+		t.Fatalf("wrong surviving grant: %d", first.Invocation)
+	}
+	now = 4000
+	c.Expire(now)
+	if !first.Current() {
+		t.Fatal("expiration took a lease away from its owner")
+	}
+	first.Release()
+	if got := s.Snapshot(); got.Total != 0 || len(got.Active) != 0 {
+		t.Fatalf("leaked ready or reserved work: %+v", got)
+	}
+	// Neither max-ready accounting nor the original group limit survives.
+	for i := range batch {
+		batch[i].QueuedAt = now
+		batch[i].Options.Concurrency.Limit = 2
+	}
+	check(t, c.Submit(batch))
+	one(t, c).Release()
+}
+
 func TestQueueShareAndRotation(t *testing.T) {
 	s := scheduler.New(scheduler.Config{Queues: map[string]scheduler.Queue{"fast": {Weight: 3}}})
 	clients := make(map[string]*scheduler.Session)

@@ -13,13 +13,14 @@ import (
 	"nebula/internal/engine"
 )
 
-// A reply has exactly one field. An explicit JSON null is a successful output.
+// A step error may include a process exit code. An explicit JSON null is a successful output.
 type Reply struct {
-	AtMs    int64           `json:"-"` // virtual arrival of an interactive response
-	Output  json.RawMessage `json:"output,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Timeout bool            `json:"timeout,omitempty"`
-	Missing bool            `json:"missing,omitempty"`
+	AtMs     int64           `json:"-"` // virtual arrival of an interactive response
+	Output   json.RawMessage `json:"output,omitempty"`
+	Error    string          `json:"error,omitempty"`
+	ExitCode *int            `json:"exitCode,omitempty"`
+	Timeout  bool            `json:"timeout,omitempty"`
+	Missing  bool            `json:"missing,omitempty"`
 }
 
 type Fixtures struct {
@@ -96,6 +97,13 @@ func ParseFixtures(data []byte) (Fixtures, error) {
 					return f, fmt.Errorf("%s[%q] reply %d: %w", group, name, i+1, err)
 				}
 				r := Reply{Output: m["output"], Missing: string(m["missing"]) == "true", Timeout: group == "signals" && string(m["timeout"]) == "true"}
+				if code, ok := m["exitCode"]; ok {
+					if group != "steps" || m["error"] == nil || json.Unmarshal(code, &r.ExitCode) != nil ||
+						r.ExitCode == nil || *r.ExitCode < 1 || *r.ExitCode > 255 {
+						return f, fmt.Errorf("%s[%q] reply %d: expected a step error with an integer exitCode from 1 to 255", group, name, i+1)
+					}
+					delete(m, "exitCode")
+				}
 				if len(m) != 1 || (r.Output == nil && !r.Missing && !r.Timeout && (json.Unmarshal(m["error"], &r.Error) != nil || r.Error == "")) {
 					return f, fmt.Errorf("%s[%q] reply %d: supply exactly one output, nonempty error, missing: true or (signals only) timeout: true", group, name, i+1)
 				}

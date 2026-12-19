@@ -119,7 +119,7 @@ func (c *coordinator) launch(id string, s orchestration.Snapshot, a admission) (
 }
 
 func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admission) (<-chan reply, error) {
-	if id == "" || len(id) > 256 || s.Timeout <= 0 || s.Jobs < 0 || !json.Valid([]byte(s.Input)) {
+	if id == "" || len(id) > 256 || s.Timeout <= 0 || s.Jobs < 0 || s.Jobs > orchestration.MaxJobs || !json.Valid([]byte(s.Input)) {
 		return nil, errors.New("invalid submission")
 	}
 	if s.ChildDepth < 0 || s.ChildDepth > engine.MaxChildDepth || engine.IsChildID(id) != (s.ChildDepth > 0) ||
@@ -259,15 +259,21 @@ func (c *coordinator) admitted(r *running) {
 	}
 }
 
-func (c *coordinator) policy(ctx context.Context, r *running, raw string) error {
-	var opts struct{ Queue, Priority, Group, Policy string }
-	if err := json.Unmarshal([]byte(raw), &opts); err != nil {
-		return err
-	}
+func (c *coordinator) policy(ctx context.Context, r *running, opts engine.RunPolicy) (err error) {
 	if r.turn == nil {
 		return errors.New("root policy already set")
 	}
 	if opts.Group != "" {
+		if opts.QueueTimeoutMs > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeoutCause(ctx, time.Duration(opts.QueueTimeoutMs)*time.Millisecond, engine.ErrGroupTimeout)
+			defer cancel()
+			defer func() {
+				if err != nil && context.Cause(ctx) == engine.ErrGroupTimeout {
+					err = engine.ErrGroupTimeout
+				}
+			}()
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -399,7 +405,11 @@ func (c *coordinator) finishLocked(ctx context.Context, r *running, err error) e
 	// group, before replay claims the timer, or just as the VM suspends.
 	// Serialize the final check with operator actions and supersession.
 	var waiting *engine.WaitingError
-	if ctx.Err() != nil && c.ctx.Err() == nil &&
+	if r.resume && errors.Is(err, engine.ErrGroupTimeout) && c.ctx.Err() == nil {
+		// A durable wake can expire before replay claims the timer. Close
+		// that prefix so the next sweep cannot keep retrying the same wake.
+		err = c.cancelPending(r.ID, engine.ErrGroupTimeout)
+	} else if ctx.Err() != nil && c.ctx.Err() == nil &&
 		(errors.Is(err, ctx.Err()) || errors.Is(err, engine.ErrIndeterminate) || errors.As(err, &waiting)) {
 		err = c.cancelPending(r.ID, ctx.Err())
 	}
@@ -440,6 +450,8 @@ func (c *coordinator) cancelPending(id string, cause error) error {
 	kind := engine.Canceled
 	if errors.Is(cause, context.DeadlineExceeded) {
 		kind = "timeout"
+	} else if errors.Is(cause, engine.ErrGroupTimeout) {
+		kind = "queue-timeout"
 	}
 	stop := engine.Event{Kind: engine.Canceled, At: time.Now().UnixMicro(), Failure: cause.Error(), Issue: &engine.Failure{Kind: kind}}
 	trace, err := engine.Inspect(events)
@@ -516,7 +528,7 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 			exec = local.WithTraceParent(exec, h.traceParent)
 		}
 	}
-	run.ApplyPolicy = func(raw string) error { return c.policy(exec, r, raw) }
+	run.ApplyPolicy = func(policy engine.RunPolicy) error { return c.policy(exec, r, policy) }
 	out, err := p.Execute(exec, json.RawMessage(s.Input), run)
 	if a.resume && h != nil {
 		h.finishReplay(time.Now(), err)

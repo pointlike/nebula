@@ -27,8 +27,24 @@ type CacheOptions struct {
 
 type buildCache struct {
 	project string
-	locks   sync.Map // action key -> *sync.Mutex
+	locks   sync.Map // action key or tool path -> one-slot semaphore
 	tools   sync.Map // executable path -> once-only fingerprint for this run
+}
+
+// A waiter has its own attempt budget. Don't make it wait for the other
+// attempt to finish hashing a tool or publishing an identical build.
+func (c *buildCache) lock(ctx context.Context, key string) (func(), error) {
+	lock, ok := c.locks.Load(key)
+	if !ok {
+		lock, _ = c.locks.LoadOrStore(key, make(chan struct{}, 1))
+	}
+	sem := lock.(chan struct{})
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // Handler scopes coordination to one run. Only explicitly cacheable commands
@@ -81,10 +97,11 @@ func (c *buildCache) build(ctx context.Context, r executor, spec Command, info *
 	}
 	// The lock covers lookup through publication. A second consumer of the
 	// same key sees the first result without opening another workspace.
-	lock, _ := c.locks.LoadOrStore(key, &sync.Mutex{})
-	mu := lock.(*sync.Mutex)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock, err := c.lock(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	file := filepath.Join(r.TempDir, "cache", key[:2], key+".json")
 	info.Key = "sha256:" + key
 	cached, reason := r.lookup(ctx, file, info.Key)
@@ -150,10 +167,7 @@ func (c *buildCache) key(ctx context.Context, spec Command) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("unresolved tool %q", name)
 		}
-		hash, _ := c.tools.LoadOrStore(path, sync.OnceValues(func() (string, error) {
-			return hashTool(ctx, path)
-		}))
-		sum, err := hash.(func() (string, error))()
+		sum, err := c.fingerprint(ctx, path)
 		if err != nil {
 			return "", fmt.Errorf("fingerprint tool %q: %w", name, err)
 		}
@@ -165,6 +179,26 @@ func (c *buildCache) key(ctx context.Context, spec Command) (string, error) {
 	}
 	key := sha256.Sum256(buf)
 	return hex.EncodeToString(key[:]), nil
+}
+
+func (c *buildCache) fingerprint(ctx context.Context, path string) (string, error) {
+	if sum, ok := c.tools.Load(path); ok {
+		return sum.(string), nil
+	}
+	unlock, err := c.lock(ctx, "tool:"+path)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if sum, ok := c.tools.Load(path); ok {
+		return sum.(string), nil
+	}
+	// An interrupted fingerprint must not poison later attempts.
+	sum, err := hashTool(ctx, path)
+	if err == nil {
+		c.tools.Store(path, sum)
+	}
+	return sum, err
 }
 
 func hashTool(ctx context.Context, path string) (string, error) {

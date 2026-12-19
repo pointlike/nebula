@@ -55,7 +55,19 @@ type ticket struct {
 
 // Input locality only breaks ties between eligible agents.
 func (a *ticket) equivalent(b *ticket) bool {
-	return a.Handler == b.Handler && a.Affinity == b.Affinity && a.Options.Equal(b.Options)
+	return a.Handler == b.Handler && a.Affinity == b.Affinity && a.Options.samePlacement(&b.Options)
+}
+
+// Equivalent siblings become eligible together and are served from the
+// front. Skip the entire suffix in O(1) while the first is blocked.
+func indexSpans(ready []*ticket) {
+	for i := len(ready) - 1; i >= 0; i-- {
+		t := ready[i]
+		t.width = 1
+		if i+1 < len(ready) && t.readyBatch == ready[i+1].readyBatch && t.equivalent(ready[i+1]) {
+			t.width += ready[i+1].width
+		}
+	}
 }
 
 // Lease reserves capacity, not permission to execute. The recipient owns
@@ -171,8 +183,8 @@ func (c *Session) Submit(requests []Request) error {
 	var tickets []ticket
 	for i := range requests {
 		if len(tickets) == 0 {
-			// Nine fit in the same allocator size class as eight on 64-bit Go.
-			tickets = make([]ticket, min(9, len(requests)-i))
+			// Eleven tickets fit in a 3456-byte size class on 64-bit Go.
+			tickets = make([]ticket, min(11, len(requests)-i))
 		}
 		t := &tickets[0]
 		tickets = tickets[1:]
@@ -213,18 +225,10 @@ func (c *Session) Submit(requests []Request) error {
 		}
 		batch.remaining++
 		s.sequence++
-		t.readyBatch, t.seq, t.width = batch, s.sequence, 1
+		t.readyBatch, t.seq = batch, s.sequence
 		c.ready = append(c.ready, t)
 	}
-	// Equivalent siblings become eligible together and are always served
-	// from the front. Skip the entire suffix in O(1) while the first is
-	// blocked, e.g. a fan-out of thousands sharing one permit.
-	for i := len(c.ready) - 2; i >= len(c.ready)-len(requests); i-- {
-		a, b := c.ready[i], c.ready[i+1]
-		if a.equivalent(b) {
-			a.width += b.width
-		}
-	}
+	indexSpans(c.ready[len(c.ready)-len(requests):])
 	q.waiting += len(requests)
 	s.waiting += len(requests)
 	if c.list == nil && len(c.ready) != 0 {
@@ -265,6 +269,52 @@ func (c *Session) Take() ([]*Lease, error) {
 	grants := c.reserved
 	c.reserved = nil
 	return grants, c.err
+}
+
+// Expire withdraws ready work and untaken reservations in one pass. A
+// lease already taken for an offer belongs to the owner until it returns.
+func (c *Session) Expire(now int64) {
+	s := c.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	expired := func(t *ticket) bool {
+		at := t.Options.QueueDeadline(t.QueuedAt)
+		return at != 0 && at <= now
+	}
+	before := len(c.ready)
+	c.ready = slices.DeleteFunc(c.ready, func(t *ticket) bool {
+		if !expired(t) {
+			return false
+		}
+		s.dequeue(t)
+		if g := s.groups[t.Options.Concurrency.Group]; g != nil {
+			c.dropWaiter(g)
+		}
+		s.forget(t)
+		return true
+	})
+	if removed := before - len(c.ready); removed > 0 {
+		s.waiting -= removed
+		c.run.queue.waiting -= removed
+		// Different deadlines can split an equivalent span.
+		indexSpans(c.ready)
+		c.indexReady()
+	}
+	c.reserved = slices.DeleteFunc(c.reserved, func(l *Lease) bool {
+		if !expired(l.ticket) {
+			return false
+		}
+		l.releaseLocked()
+		return true
+	})
+	s.schedule()
+}
+
+func (c *Session) dropWaiter(g *group) {
+	c.byPermit[g]--
+	if c.byPermit[g] == 0 {
+		delete(c.byPermit, g)
+	}
 }
 
 func (c *Session) Close() {

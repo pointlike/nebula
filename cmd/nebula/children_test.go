@@ -235,7 +235,7 @@ func TestChildGroupDoesNotSupersedeItsParent(t *testing.T) {
 					c.admitting = append(c.admitting, r)
 					close(r.turn)
 					go func() {
-						if err := c.policy(run, r, `{"group":"one","policy":"`+policy+`"}`); err != nil {
+						if err := c.policy(run, r, engine.RunPolicy{Group: "one", Policy: policy}); err != nil {
 							t.Error(err)
 						}
 					}()

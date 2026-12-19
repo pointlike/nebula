@@ -20,6 +20,9 @@ var sdkSource string
 //go:embed durable.ts
 var durableSource string
 
+//go:embed duration.ts
+var durationSource string
+
 //go:embed steps.ts
 var stepsSource string
 
@@ -61,8 +64,8 @@ const embeddedRuntime = `
 
 const embeddedPipelines = `
 	export const pipelines = typeof __nebulaEntries === "undefined" ? undefined : new Map()
-	export const registerPipeline = pipelines && ((invoke, name) => {
-		if (__nebulaEntries) pipelines.set(invoke, { name, target: __nebulaEntries.push(invoke) })
+	export const registerPipeline = pipelines && ((invoke, name, jobs, timeoutMs) => {
+		if (__nebulaEntries) pipelines.set(invoke, { name, jobs, timeoutMs, target: __nebulaEntries.push(invoke) })
 	})`
 
 // The public entry points share a single resolver, including its private
@@ -86,6 +89,7 @@ var sdkModules = map[string]string{
 	"./inputs.ts":        inputsSource,
 	"./scheduling.ts":    schedulingSource,
 	"./durable.ts":       durableSource,
+	"./duration.ts":      durationSource,
 	"./workspace.ts":     workspaceSource,
 	"./sdk.ts":           sdkSource,
 	runtimeModule:        embeddedRuntime,

@@ -55,10 +55,11 @@ func classify(err error) *Failure {
 	switch {
 	case errors.As(err, &protocol):
 		return &Failure{Kind: protocol.kind}
+	case errors.Is(err, ErrIndeterminate), errors.Is(err, ErrConflict), errors.Is(err, ErrDiverged):
+		// A deadline joined with a lost result is not proof of termination.
+		return &Failure{Kind: "indeterminate"}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &Failure{Kind: "timeout"}
-	case errors.Is(err, ErrIndeterminate), errors.Is(err, ErrConflict), errors.Is(err, ErrDiverged):
-		return &Failure{Kind: "indeterminate"}
 	case errors.Is(err, context.Canceled), errors.Is(err, ErrCanceled):
 		return &Failure{Kind: "canceled"}
 	case errors.As(err, &process):

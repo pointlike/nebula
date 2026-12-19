@@ -52,6 +52,9 @@ func (s *session) schedule(ctx context.Context, r *request) {
 				reply.Output, found, r.Source = res.Output, true, "builtin"
 				if err != nil {
 					reply.Error = err.Error()
+					if engine.IsInvalidInput(err) || engine.IsInvalidResult(err) {
+						r.cmd.Retry = nil
+					}
 				}
 			}
 		}
@@ -74,6 +77,10 @@ func (s *session) schedule(ctx context.Context, r *request) {
 			}
 			r.DueMs = arrival
 		}
+	} else if opts := r.cmd.Options; r.Kind == "step" && opts != nil && opts.TimeoutMs > 0 && arrival-s.NowMs >= opts.TimeoutMs {
+		r.DueMs = s.NowMs + opts.TimeoutMs
+		reply = Reply{Error: engine.ErrAttemptTimeout.Error()}
+		r.cmd.Retry = nil
 	} else {
 		r.DueMs = arrival
 	}
@@ -97,8 +104,13 @@ func (s *session) next(ctx context.Context) []engine.Result {
 		if r.Kind == "step" {
 			r.Attempts++
 		}
-		if r.reply.Error != "" {
-			if delay, ok := r.cmd.Retry.Backoff(r.Attempts); ok {
+		if r.reply.Error != "" && r.cmd.Retry != nil {
+			failure := &engine.Failure{Kind: "handler", ExitCode: r.reply.ExitCode}
+			if failure.ExitCode != nil {
+				failure.Kind = "process"
+			}
+			seed := r.cmd.Retry.JitterSeed(cmp.Or(s.From, "dev"), r.ID)
+			if delay, ok := r.cmd.Retry.Backoff(r.Attempts, failure, seed); ok {
 				r.Status = "retrying"
 				r.DueMs += delay.Milliseconds()
 				heap.Push(&s.queue, r)

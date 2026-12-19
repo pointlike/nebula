@@ -1,19 +1,13 @@
 import { request, type Run } from "./model"
+import type { Schema } from "../../internal/orchestration/inputs"
 
-export type Field = {
-  type: "boolean" | "string" | "enum" | "number"
-  values?: string[]
-  min?: number
-  max?: number
-  description?: string
-  optional?: boolean
-  default?: string | number | boolean
-}
+export type Field = Schema[string]
 export type Revision = {
   digest: string; created: number; source: string; entry: string
   metadata: {
     name: string; title?: string; description?: string; priority?: string; queue?: string
-    inputs?: Record<string, Field>
+    jobs?: number; timeoutMs?: number; queueTimeoutMs?: number
+    inputs?: Schema
   }
 }
 export type Identity = { project: string; pipeline: string }

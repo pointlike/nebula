@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { input, pipeline, step, type Task } from "@nebula/sdk"
-import { mock, simulate } from "@nebula/sdk/testing"
+import { webhook } from "@nebula/sdk/project"
+import { mock, simulate, simulateTrigger } from "@nebula/sdk/testing"
 import release from "../examples/catalog/release.ts"
 
 const lookup = step<string, string>("lookup")
@@ -116,4 +117,121 @@ function verifyTypes() {
   // @ts-expect-error existing untyped overloads cannot override a schema
   pipeline("check", (args: { key: number }) => args.key, options)
   return task
+}
+const target = input.object({
+  name: input.string({ pattern: "^[a-z][a-z0-9-]*$", minLength: 2, maxLength: 20, example: "eu-1" }),
+  copies: input.integer({ default: 1, min: 1, max: 3 }),
+  modes: input.array(input.enum(["fast", "full"]), { minItems: 1, maxItems: 2, default: ["fast"] }),
+  note: input.string({ optional: true, multiline: true, minLength: 1, maxLength: 2 }),
+}, { example: { name: "eu" } })
+const rollout = pipeline("rollout", args => {
+  const copies: number = args.targets[0].copies
+  const mode: "fast" | "full" = args.targets[0].modes[0]
+  const note: string | undefined = args.targets[0].note
+  const dryRun: boolean = args.config.dryRun
+  // @ts-expect-error a nested optional field can be absent
+  const required: string = args.targets[0].note
+  return { copies, mode, note, dryRun }
+}, {
+  inputs: {
+    targets: input.array(target, { minItems: 1, label: "Targets", placeholder: "Add targets" }),
+    config: input.object({ dryRun: input.boolean({ default: false }) }, { default: {}, optional: true }),
+  },
+  concurrency: { group: args => args.targets[0].modes.join("-") + args.config.dryRun },
+})
+
+test("typed composite inputs normalize recursively in pipeline and trigger simulations", async () => {
+  const raw = { targets: [{ name: "eu", note: "✨🚀" }] } as const
+  const result = await simulate(rollout(raw))
+  assert.equal(result.status, "passed")
+  assert.deepEqual(result.output, { copies: 1, mode: "fast", dryRun: false, note: "✨🚀" })
+  const trigger = webhook(rollout, { secretEnv: "KEY" })
+  const matched = simulateTrigger(trigger, { body: raw })
+  assert.equal(matched.status, "matched")
+  const copies: number = matched.input.targets[0].copies
+  const dryRun: boolean = matched.input.config.dryRun
+  assert.deepEqual({ copies, dryRun }, { copies: 1, dryRun: false })
+  assert.deepEqual(matched, {
+    status: "matched",
+    input: { targets: [{ name: "eu", note: "✨🚀", copies: 1, modes: ["fast"] }], config: { dryRun: false } },
+  })
+  for (const input of [{ targets: [{ name: "eu", copies: undefined }] }, () => ({ targets: [{ name: "eu", copies: undefined }] })]) {
+    const trigger = webhook(rollout, { secretEnv: "KEY", input })
+    const result = simulateTrigger(trigger)
+    assert.equal(result.status, "matched")
+    assert.equal(result.input.targets[0].copies, 1)
+  }
+  for (const [invalid, path] of [
+    [[], "targets"], [null, "targets"], [[null], "targets[0]"], [[{}], "targets[0].name"],
+    [[{ name: "!" }], "targets[0].name"], [[{ name: "ab!" }], "targets[0].name"],
+    [[{ name: "eu", note: "🚀🚀🚀" }], "targets[0].note"], [[{ name: "eu", copies: 1.5 }], "targets[0].copies"],
+    [[{ name: "eu", modes: [] }], "targets[0].modes"], [[{ name: "eu", modes: ["fast", "other"] }], "targets[0].modes[1]"],
+    [[{ name: "eu" }, { name: "us", extra: true }], "targets[1].extra"],
+  ] as const) {
+    const body = { targets: invalid }
+    const result = await simulate(rollout(body as never))
+    assert.equal(result.status, "failed")
+    assert.ok(String(result.error).includes(path), String(result.error))
+    const event = simulateTrigger(trigger, { body })
+    assert.equal(event.status, "invalid")
+    assert.ok(event.error.includes(path), event.error)
+  }
+})
+
+test("mutating defaults, arguments or previous results cannot affect another call", async () => {
+  const fallback = [{ name: "eu" }]
+  const job = pipeline("job", args => {
+    const [item] = args.targets
+    item.modes.push("full")
+    return item
+  }, { inputs: { targets: input.array(target, { default: fallback }) } })
+  fallback[0].name = "changed"
+  const raw = { targets: [{ name: "eu", modes: ["fast"] }] } as const
+  const nested = pipeline("nested", () => job(raw))
+  for (const call of [job(), job(), nested(), nested()]) {
+    const result = await simulate(call)
+    assert.equal(result.status, "passed")
+    assert.deepEqual(result.output, { name: "eu", modes: ["fast", "full"], copies: 1 })
+  }
+  assert.deepEqual(raw.targets[0].modes, ["fast"])
+})
+
+test("definition checks reject invalid constraints, unsafe patterns and unbounded schemas", () => {
+  const cyclic = { type: "object", fields: {} as Record<string, unknown> }
+  cyclic.fields.loop = cyclic
+  for (const field of [
+    input.integer({ min: 0.1 }), input.integer({ default: Number.MAX_SAFE_INTEGER + 1 }),
+    input.string({ minLength: 2, maxLength: 1 }), input.string({ maxLength: -1 }),
+    input.array(target, { minItems: 1.1 }), input.array(target, { minItems: 1, default: [] }),
+    input.array(target, { example: [{ name: "eu", copies: -2 }] }), input.string({ example: "too long", maxLength: 2 }),
+    input.string({ pattern: "^v\\d+\\.\\d+$", default: "v1" }),
+    ...["[", "[^]", "^a+a+$", "^a*b{0,1}a*$", "a+$", "(a|aa)+", "(?=x)", "(.)\\1", "^\\p{L}$", "x".repeat(257)].map(pattern => input.string({ pattern })),
+    { type: "integer", label: 1 }, { type: "array", items: null }, { type: "object", fields: [] }, cyclic,
+  ]) {
+    assert.throws(() => pipeline("bad", () => 1, { inputs: { field: field as never } }), /input/i)
+  }
+})
+
+function verifyCompositeTypes() {
+  rollout({ targets: [{ name: "eu" }, { name: "us", copies: 2, modes: ["full"] }], config: {} })
+  // @ts-expect-error nested required key
+  rollout({ targets: [{}] })
+  // @ts-expect-error invalid enum member
+  rollout({ targets: [{ name: "eu", modes: ["slow"] }] })
+  // @ts-expect-error defaulted fields are optional but still typed
+  rollout({ targets: [{ name: "eu", copies: "2" }] })
+  // @ts-expect-error missing required top-level array
+  rollout()
+  // @ts-expect-error examples are typed
+  input.integer({ example: "1" })
+  // @ts-expect-error example must match the declared enum
+  input.array(input.enum(["linux", "mac"]), { example: ["other"] })
+  // @ts-expect-error object defaults need required keys
+  input.object({ name: input.string() }, { default: {} })
+  // @ts-expect-error missing required key in nested default
+  input.array(target, { default: [{ copies: 3 }] })
+  // @ts-expect-error object example must match the enum
+  input.object({ os: input.enum(["linux", "mac"]) }, { example: { os: "other" } })
+  // @ts-expect-error no unknown fields in nested pipeline args
+  rollout({ targets: [{ name: "eu", other: 1 }] })
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"nebula/internal/engine"
 	"nebula/internal/scheduler"
 )
 
@@ -21,6 +22,7 @@ type command struct {
 	end              *alarm
 	started, spent   int64
 	status           string
+	failure          *engine.Failure
 	sampled, stopped bool
 }
 
@@ -52,7 +54,15 @@ func (s *simulator) start(r *simRun, l *scheduler.Lease) {
 		c.sampled = true
 	}
 	c.status = cmp.Or(sample.Status, "passed")
+	c.failure = sample.Failure
 	duration := s.perturb(c, n, sample)
+	if n.Options != nil && n.Options.TimeoutMs > 0 && duration >= n.Options.TimeoutMs*1000 {
+		duration = n.Options.TimeoutMs * 1000
+		// A latency fault can turn a recorded success into a new failure.
+		// A recorded timeout, on the other hand, may already have been caught.
+		c.sampled = c.sampled && c.status == "timeout"
+		c.status = "timeout"
+	}
 	s.record("started", r, l.Invocation, l.Agent, "")
 	if duration <= s.w.DurationUs-s.now {
 		c.end = &alarm{at: s.now + duration, kind: commandDone, command: c, run: r}
@@ -87,6 +97,12 @@ func (ws *workspace) release() {
 }
 
 func (s *simulator) dequeue(n *simNode) {
+	if a := n.expiry; a != nil {
+		if a.index >= 0 {
+			heap.Remove(&s.events, a.index)
+		}
+		n.expiry = nil
+	}
 	s.queued--
 	n.queued = false
 	n.stats.QueueUs += s.now - n.queuedAt
@@ -171,8 +187,13 @@ func (s *simulator) receive(c *command) error {
 		s.result.Preemptions++
 		event = "preempted"
 	case "failed":
-		backoff, ok := n.Retry.Backoff(n.attempts - n.recoveries - n.preemptions)
-		if ok || c.sampled && n.attempts < len(n.Attempts) && n.Retry == nil {
+		failure := c.failure
+		if failure == nil {
+			failure = &engine.Failure{Kind: "handler"}
+		}
+		seed := n.Retry.JitterSeed(r.key, engine.ID(id))
+		backoff, ok := n.Retry.Backoff(n.attempts-n.recoveries-n.preemptions, failure, seed)
+		if ok || c.sampled && n.attempts < len(n.Attempts) && n.Retry == nil && failure.Retryable() {
 			s.result.Retries++
 			delay = backoff.Microseconds()
 			event = "retry"

@@ -251,7 +251,7 @@ func TestAuthoredPlacementAndPolicies(t *testing.T) {
 	}
 	inv := engine.Invocation{ID: 1, Kind: "step", Handler: "exec", Name: "build"}
 	attempt := engine.Attempt{Invocation: inv.ID, Number: 1, InputHash: hash([]byte("null")), Options: opts,
-		Retry: &engine.Retry{Attempts: 2}, Recovery: "repeat"}
+		Retry: &engine.Retry{Attempts: 2, Jitter: true, When: &engine.RetryWhen{ExitCodes: []int{75}}}, Recovery: "repeat"}
 	if err := db.Append(t.Context(), "run", 0, engine.Event{Kind: engine.Started}); err != nil {
 		t.Fatal(err)
 	}
@@ -275,6 +275,12 @@ func TestAuthoredPlacementAndPolicies(t *testing.T) {
 		func(v *engine.Invocation, _ *engine.Command) { v.Control = []engine.ID{2} },
 		func(v *engine.Invocation, _ *engine.Command) { v.Data = []engine.ID{2} },
 		func(_ *engine.Invocation, c *engine.Command) { c.Retry = &engine.Retry{Attempts: 3} },
+		func(_ *engine.Invocation, c *engine.Command) {
+			c.Retry = &engine.Retry{Attempts: 2, When: cmd.Retry.When}
+		},
+		func(_ *engine.Invocation, c *engine.Command) {
+			c.Retry = &engine.Retry{Attempts: 2, Jitter: true, When: &engine.RetryWhen{ExitCodes: []int{76}}}
+		},
 		func(_ *engine.Invocation, c *engine.Command) { c.Recovery = "" },
 		func(_ *engine.Invocation, c *engine.Command) { c.Options.Bindings[0].Name = "changed" },
 		func(_ *engine.Invocation, c *engine.Command) { c.Options.Environment.Image = "changed" },

@@ -163,7 +163,7 @@ type InspectorProps = Selection & {
 function Facts(p: Selection & { node: Step }) {
   const wait = () => p.node.kind === "child" || p.node.kind === "signal"
   const queueTime = () => {
-    if (p.node.startedAt) return duration(p.node.queueUs ?? 0)
+    if (p.node.startedAt || p.node.failure?.kind === "queue-timeout") return duration(p.node.queueUs ?? 0)
     const queued = queuedSince(p.node, p.run)
     return queued ? duration(p.now - queued, true) : "—"
   }
@@ -173,6 +173,8 @@ function Facts(p: Selection & { node: Step }) {
     <div><dt>Started</dt><dd title={p.node.startedAt ? dateTime(p.node.startedAt) : undefined}>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
     <Show when={p.node.kind === "step"}>
       <div><dt>Queue time</dt><dd>{queueTime()}</dd></div>
+      <Show when={p.node.options?.queueTimeoutMs}>{ms => <div><dt>Queue timeout</dt><dd>{duration(ms() * 1000)}</dd></div>}</Show>
+      <Show when={p.node.options?.timeoutMs}>{ms => <div><dt>Attempt timeout</dt><dd>{duration(ms() * 1000)}</dd></div>}</Show>
     </Show>
     <div><dt>{wait() ? "Elapsed" : "Execution"}</dt><dd>{p.node.durationUs != null ? duration(p.node.durationUs) : elapsed(p.node, p.node.endedAt || p.now, wait() ? p.run.endedAt : undefined)}</dd></div>
     <div><dt>Depends on</dt><dd>

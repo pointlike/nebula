@@ -52,7 +52,7 @@ func Validate(w *Workload, s Scenario) error {
 		for j := range r.Steps {
 			step := &r.Steps[j]
 			if step.Name == "" || step.Workspace < 0 || step.DelayUs < 0 || step.DelayUs > maxWindowUs ||
-				!validTiming(step.DurationUs, step.TransferUs) || !step.Retry.Valid() ||
+				!validTiming(step.DurationUs, step.TransferUs) || !step.validRetry() ||
 				step.Recovery != "" && step.Recovery != "stop" && step.Recovery != "repeat" {
 				return fmt.Errorf("invalid step %d in run %d", j+1, i+1)
 			}
@@ -80,6 +80,10 @@ func Validate(w *Workload, s Scenario) error {
 		}
 	}
 	return validateScenario(s)
+}
+
+func (s *Step) validRetry() bool {
+	return s.Retry == nil || !s.Wait && s.Workspace == 0 && s.Retry.ValidFor(cmp.Or(s.Handler, s.Name))
 }
 
 func validTiming(duration, transfer int64) bool {
@@ -169,6 +173,9 @@ func validateScenario(s Scenario) error {
 }
 
 func validateFault(f Fault) error {
+	if f.ExitCode != nil && (f.Type != "failure" || *f.ExitCode < 1 || *f.ExitCode > 255) {
+		return errors.New("only failure faults accept an exitCode from 1 to 255")
+	}
 	if f.At < 0 || f.Duration < 0 || int64(f.At) > maxWindowUs || int64(f.Duration) > maxWindowUs ||
 		f.Probability != nil && !(*f.Probability >= 0 && *f.Probability <= 1) || !factor(f.Multiplier) {
 		return errors.New("invalid time, probability or multiplier")

@@ -60,6 +60,8 @@ type frame struct {
 	Handler     string             `json:"handler,omitempty"`
 	Input       json.RawMessage    `json:"input,omitempty"`
 	Options     *scheduler.Options `json:"options,omitempty"`
+	TimeoutUs   int64              `json:"timeoutUs,omitempty"` // remaining attempt budget on start
+	TimedOut    bool               `json:"timedOut,omitempty"`  // cancellation reason
 	Stream      string             `json:"stream,omitempty"`
 	Text        string             `json:"text,omitempty"`
 	Outcome     *outcome           `json:"outcome,omitempty"`
@@ -98,6 +100,7 @@ type outcome struct {
 	Code        *int            `json:"code,omitempty"`
 	Invalid     bool            `json:"invalid,omitempty"`
 	Canceled    bool            `json:"canceled,omitempty"`
+	TimedOut    bool            `json:"timedOut,omitempty"` // also Canceled for older coordinators
 
 	InvalidResult bool `json:"invalidResult,omitempty"` // pinned extensions and bound exec
 }

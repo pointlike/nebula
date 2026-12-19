@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -31,12 +32,66 @@ func (p *Program) Run(ctx context.Context, input json.RawMessage, steps engine.R
 	return p.Execute(ctx, input, engine.Run{Steps: steps})
 }
 
-func ExecuteFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
-	return ExecutePortableFile(ctx, filename, root, input, run, 0)
+func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
+	return p.launch(ctx, input, run, launchOptions{started: time.Now()})
 }
 
-func (p *Program) Execute(ctx context.Context, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
-	return p.execute(ctx, input, run, 0)
+type launchOptions struct {
+	started  time.Time
+	timeout  time.Duration
+	portable bool
+}
+
+// A standalone launch needs the entry's limits before sizing the local tree.
+// Hand its initialized VM to the first turn only; no VM survives suspension.
+type boundVM struct {
+	vm   *sobek.Runtime
+	next engine.Advance
+}
+
+func (p *Program) launch(ctx context.Context, input json.RawMessage, run engine.Run, opts launchOptions) (json.RawMessage, error) {
+	// The coordinator has already resolved its submission before admission.
+	// Automatic wakes must also verify the journal before running any JS.
+	if run.Children != nil || run.ExpectedVersion != 0 {
+		return p.execute(ctx, input, run, portableLimits{}, nil)
+	}
+	if opts.timeout < 0 || run.Parallelism < 0 || run.Parallelism > MaxJobs {
+		return nil, errors.New("invalid parallelism or timeout")
+	}
+	if len(input) != 0 && !json.Valid(input) {
+		return nil, errors.New("expected a JSON pipeline input")
+	}
+	// Bound initialization even before the descriptor is available. Charge
+	// compilation and initialization to the final turn budget as well.
+	exec := ctx
+	if opts.portable {
+		var cancel context.CancelFunc
+		exec, cancel = context.WithDeadline(ctx, opts.started.Add(cmp.Or(opts.timeout, DefaultTimeout)))
+		defer cancel()
+	}
+	run.Input = input
+	vm, unhandled, stop := newVM(exec)
+	var m Metadata
+	next, err := p.bindEntry(exec, vm, unhandled, &run, &m)
+	stop()
+	if err != nil {
+		return nil, err
+	}
+	if err := exec.Err(); err != nil {
+		return nil, err
+	}
+	run.Parallelism = cmp.Or(run.Parallelism, m.Jobs)
+	if opts.timeout == 0 && m.TimeoutMs != 0 {
+		opts.timeout = time.Duration(m.TimeoutMs) * time.Millisecond
+		var cancel context.CancelFunc
+		exec, cancel = context.WithDeadline(ctx, opts.started.Add(opts.timeout))
+		defer cancel()
+	}
+	var limits portableLimits
+	if opts.portable && run.History != nil {
+		limits = portableLimits{run.Parallelism, cmp.Or(opts.timeout, DefaultTimeout)}
+	}
+	return p.execute(exec, run.Input, run, limits, &boundVM{vm, next})
 }
 
 // Module initialization and discovery use the same restricted runtime. The
@@ -59,6 +114,13 @@ func newVM(ctx context.Context) (*sobek.Runtime, rejections, func() bool) {
 }
 
 var typedEntry = sobek.MustCompile("input", `Object.getOwnPropertyDescriptor(__entry.default, "__nebulaMetadata")?.value?.inputs !== undefined`, true)
+
+// Do not serialize input schemas on the run path. Ordinary pipelines without
+// limits skip JSON conversion entirely.
+var entryLimits = sobek.MustCompile("limits", `((m) => {
+	if (m?.jobs === undefined && m?.timeoutMs === undefined && m?.queueTimeoutMs === undefined) return;
+	return JSON.stringify({jobs: m.jobs, timeoutMs: m.timeoutMs, queueTimeoutMs: m.queueTimeoutMs});
+})(Object.getOwnPropertyDescriptor(__entry.default, "__nebulaMetadata")?.value)`, true)
 
 // Automatic wakes must validate the waiting prefix before module evaluation.
 // Hand that same prefix to the engine without loading checkpoints twice.
@@ -90,17 +152,17 @@ func (h *wakeHistory) Load(ctx context.Context, id string) ([]engine.Event, erro
 
 // One goroutine owns the VM. Workers never settle JS promises. A suspension
 // unwinds this frame before the local supervisor waits for a child.
-func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engine.Run, portableTimeout time.Duration) (json.RawMessage, error) {
-	if (len(input) != 0 || run.ExpectedVersion != 0) && !json.Valid(input) {
+func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engine.Run, limits portableLimits, first *boundVM) (json.RawMessage, error) {
+	if first == nil && (len(input) != 0 || run.ExpectedVersion != 0) && !json.Valid(input) {
 		return nil, errors.New("expected a JSON pipeline input")
 	}
 	run.Input = input
-	if portableTimeout > 0 {
+	if limits.timeout > 0 {
 		// Record exactly the input used for the fingerprint, even when the
 		// CLI omitted --input. Serialize only if the run actually suspends.
 		run.ResumeData = func() ([]byte, error) {
 			s := p.snapshot()
-			s.Input, s.Jobs, s.Timeout, s.Previews = string(run.Input), run.Parallelism, portableTimeout, !run.Private
+			s.Input, s.Jobs, s.Timeout, s.Previews = string(run.Input), limits.jobs, limits.timeout, !run.Private
 			s.ChildDepth = run.ChildDepth
 			return json.Marshal(s)
 		}
@@ -125,11 +187,19 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 		}
 		usePrefix(&run, events)
 	}
-	vm, unhandled, stop := newVM(ctx)
-	defer stop()
-	next, err := p.bindVM(ctx, vm, unhandled, &run)
-	if err != nil {
-		return nil, err
+	var next engine.Advance
+	if first != nil {
+		stop := context.AfterFunc(ctx, func() { first.vm.Interrupt(ctx.Err()) })
+		defer stop()
+		next = first.next
+	} else {
+		vm, unhandled, stop := newVM(ctx)
+		defer stop()
+		var err error
+		next, err = p.bindVM(ctx, vm, unhandled, &run)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if run.History != nil && run.ExpectedVersion == 0 {
 		run.Definition = fingerprint()
@@ -146,6 +216,10 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 // bindVM initializes the pipeline and returns its synchronous promise pump.
 // Only its caller decides how to execute (or simulate) the requested work.
 func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejections, run *engine.Run) (engine.Advance, error) {
+	return p.bindEntry(ctx, vm, unhandled, run, nil)
+}
+
+func (p *Program) bindEntry(ctx context.Context, vm *sobek.Runtime, unhandled rejections, run *engine.Run, limits *Metadata) (engine.Advance, error) {
 	var scope scopes
 	vm.SetAsyncContextTracker(&scope)
 	// String conversion can itself execute JS and throw. Keep it inside the VM.
@@ -164,16 +238,32 @@ func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejec
 	if err != nil {
 		return nil, initError(err)
 	}
+	if limits != nil {
+		raw, err := vm.RunProgram(entryLimits)
+		if err != nil {
+			return nil, initError(err)
+		}
+		if !sobek.IsUndefined(raw) {
+			text, ok := raw.(sobek.String)
+			if !ok || text.Length() > 1024 || json.Unmarshal([]byte(text.String()), limits) != nil {
+				return nil, errors.New("invalid pipeline limits")
+			}
+		}
+	}
 	// Reuse the initialized VM. An absent input and an explicit JSON null
 	// are distinct for pipelines that declare an object schema.
-	if len(run.Input) == 0 {
+	if len(run.Input) == 0 || !validInputText(run.Input) {
 		typed, err := vm.RunProgram(typedEntry)
 		if err != nil {
 			return nil, initError(err)
 		}
-		run.Input = json.RawMessage("null")
-		if typed.ToBoolean() {
+		switch {
+		case len(run.Input) != 0 && typed.ToBoolean():
+			return nil, errors.New("invalid Unicode in pipeline input")
+		case typed.ToBoolean():
 			run.Input = json.RawMessage("{}")
+		case len(run.Input) == 0:
+			run.Input = json.RawMessage("null")
 		}
 	}
 	if len(unhandled) != 0 {
@@ -214,8 +304,15 @@ func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejec
 	}); err != nil {
 		return nil, initError(err)
 	}
+	var scheduling map[engine.ID]*scheduler.Options
+	var defaults *scheduler.Options
 	if err := vm.Set("__nebulaDeclare", func(kind, name string, parent engine.ID, data, control []engine.ID, handler string) int {
 		lastID++
+		// Plain steps don't call __nebulaSchedule. Share immutable defaults
+		// for those invocations, never for a timer, signal or child.
+		if defaults != nil && kind == "step" {
+			scheduling[lastID] = defaults
+		}
 		turn.Invocations = append(turn.Invocations, engine.Invocation{
 			ID: lastID, Kind: kind, Name: name, Handler: handler, Parent: parent, Data: data, Control: control,
 		})
@@ -229,21 +326,38 @@ func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejec
 		return nil, initError(err)
 	}
 	var policyApplied bool
+	var policyErr error
 	if err := vm.Set("__nebulaPolicy", func(raw string) {
+		var policy engine.RunPolicy
+		if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+			panic(vm.NewGoError(err))
+		}
+		if policy.QueueTimeoutMs != 0 {
+			defaults = &scheduler.Options{QueueTimeoutMs: policy.QueueTimeoutMs, Resources: scheduler.Resources{CPUMillis: 1000}}
+			if err := defaults.Validate(); err != nil {
+				panic(vm.NewGoError(err))
+			}
+			if scheduling == nil {
+				scheduling = make(map[engine.ID]*scheduler.Options)
+			}
+		}
 		if run.ApplyPolicy != nil {
 			policyApplied = true
-			if err := run.ApplyPolicy(raw); err != nil {
-				panic(vm.NewGoError(err))
+			policyErr = run.ApplyPolicy(policy)
+			if policyErr != nil {
+				panic(vm.NewGoError(policyErr))
 			}
 		}
 	}); err != nil {
 		return nil, initError(err)
 	}
-	var scheduling map[engine.ID]*scheduler.Options
 	if err := vm.Set("__nebulaSchedule", func(id engine.ID, raw string) {
 		var options scheduler.Options
 		if err := json.Unmarshal([]byte(raw), &options); err != nil {
 			panic(vm.NewGoError(err))
+		}
+		if defaults != nil && options.QueueTimeoutMs == 0 {
+			options.QueueTimeoutMs = defaults.QueueTimeoutMs
 		}
 		// VM globals are callable directly, even from untyped pipelines.
 		// Resolution and replay supply pins on the host side only.
@@ -261,11 +375,18 @@ func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejec
 		return nil, initError(err)
 	}
 	var policies map[engine.ID]*engine.Retry
-	if err := vm.Set("__nebulaRetry", func(id engine.ID, attempts int, delayMs, maxDelayMs int64, exponential bool) {
+	if err := vm.Set("__nebulaRetry", func(id engine.ID, attempts int, delayMs, maxDelayMs int64, exponential, jitter bool, kinds []string, exitCodes []int) {
+		policy := &engine.Retry{Attempts: attempts, DelayMs: delayMs, MaxDelayMs: maxDelayMs, Exponential: exponential, Jitter: jitter}
+		if kinds != nil || exitCodes != nil {
+			policy.When = &engine.RetryWhen{Kinds: kinds, ExitCodes: exitCodes}
+		}
+		if !policy.Valid() {
+			panic(vm.NewTypeError("invalid retry policy"))
+		}
 		if policies == nil {
 			policies = make(map[engine.ID]*engine.Retry)
 		}
-		policies[id] = &engine.Retry{Attempts: attempts, DelayMs: delayMs, MaxDelayMs: maxDelayMs, Exponential: exponential}
+		policies[id] = policy
 	}); err != nil {
 		return nil, initError(err)
 	}
@@ -290,6 +411,11 @@ func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejec
 		turn = engine.Turn{}
 		if root == nil {
 			value, err := start(sobek.Undefined(), vm.ToValue(string(run.Input)), vm.ToValue(run.ChildDepth > 0))
+			// A refused admission is a host decision. Preserve its typed
+			// cause even if JS catches or translates the rejection.
+			if policyErr != nil {
+				return turn, policyErr
+			}
 			if err != nil {
 				return engine.Turn{}, definitionError(describe, err)
 			}
@@ -297,7 +423,7 @@ func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejec
 			// A root without options also completes policy discovery.
 			// Later runs need not wait for this pipeline to finish.
 			if run.ApplyPolicy != nil && !policyApplied {
-				if err := run.ApplyPolicy("{}"); err != nil {
+				if err := run.ApplyPolicy(engine.RunPolicy{}); err != nil {
 					return turn, err
 				}
 			}

@@ -147,6 +147,8 @@ export type Invocation = Info & {
   control: number[]
   status: "pending" | "passed" | "failed" | "blocked" | "interrupted"
   scheduling?: {
+    timeoutMs?: number
+    queueTimeoutMs?: number
     environment?: EnvironmentSpec
     bindings?: readonly BindingRequest[]
     resources: { cpuMillis: number, memory: number, disk: number }
@@ -249,9 +251,31 @@ function childFailure(name: string, error: unknown, mocked: boolean) {
   }
 }
 
+// Plain mock rejections model handler failures. An exitCode models a
+// process exit; never infer one from a message or the handler name.
+function retryMatches({ kinds, exitCodes }: Retry, error: unknown) {
+  const failure = error as { name?: string, kind?: string, exitCode?: number } | null
+  if (failure?.name === "AbortError" || failure?.name === "TimeoutError") return false
+  const code = failure?.exitCode
+  const kind = failure?.kind ?? (code === undefined ? "handler" : "process")
+  if (kind === "handler") return kinds ? kinds.includes("handler") : !exitCodes
+  return kind === "process" && (!kinds || kinds.includes("process")) &&
+    (!exitCodes || code !== undefined && exitCodes.includes(code))
+}
+
+function retryDelay(retry: Retry, attempt: number, runId: string, id: number) {
+  const multiplier = retry.exponential ? 2 ** (attempt - 1) : 1
+  const delay = Math.min(retry.delayMs * multiplier, retry.maxDelayMs)
+  if (!retry.jitter || delay <= 1) return delay
+  // Match engine.Retry.JitterSeed and Backoff, including UTF-8 run IDs.
+  const seed = hash("sha256", `nebula:retry:v1\0${runId}\0${id}`, "buffer").readUInt32BE()
+  const sample = hash("sha256", `${seed}:${attempt}`, "buffer").readUIntBE(0, 6)
+  return delay - sample % (Math.floor(delay / 2) + 1)
+}
+
 // Record in dispatch order, but deliver each result when its handler finishes.
 // Keep call history separate from mutable fixture and pipeline values.
-async function invoke(request: Request, run: StepOverride["run"], history: History, elapsedMs: number) {
+async function invoke(request: Request, run: StepOverride["run"], history: History, elapsedMs: number, runId: string) {
   const { row, payload, arity, resolve, reject, retry } = request
   const { handler, name, id } = row
   let records = history.get(handler)
@@ -290,20 +314,31 @@ async function invoke(request: Request, run: StepOverride["run"], history: Histo
       row.status = "failed"
       return error
     }
-    const canceled = error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)
     const attempt = request.attempt - (request.recovered ? 1 : 0)
-    if (eligible && !canceled && retry && attempt < retry.attempts) {
-      const multiplier = retry.exponential ? 2 ** (attempt - 1) : 1
-      return Math.min(retry.delayMs * multiplier, retry.maxDelayMs)
+    if (eligible && retry && attempt < retry.attempts && retryMatches(retry, error)) {
+      return retryDelay(retry, attempt, runId, id)
     }
     row.status = "failed"
     reject(error instanceof Error ? error.message : String(error))
   }
 }
 
+type Permit = { used: number, limit: number, waiting: (() => void)[], head: number }
+type Slots = Permit & { parent?: Slots }
+
+function wake(permit: Permit) {
+  while (permit.head < permit.waiting.length && permit.used < permit.limit) permit.waiting[permit.head++]()
+  // A continuously busy group can span many child runs. Release consumed
+  // closures without shifting the queue on every grant.
+  if (permit.head >= 64 && permit.head * 2 >= permit.waiting.length) {
+    permit.waiting = permit.waiting.slice(permit.head)
+    permit.head = 0
+  }
+}
+
 type Simulation = {
   clock: Clock
-  permits: Map<string, { used: number, limit: number, waiting: (() => void)[], head: number }>
+  permits: Map<string, Permit>
   mocks: ReturnType<typeof mockRegistry>
   bindings?: ReturnType<typeof bindingTable>
   environments?: ReturnType<typeof environmentOverrides>
@@ -328,7 +363,7 @@ export async function simulate<T>(root: Task<T>, options: SimulationOptions = {}
 }
 
 async function simulateRun<T>(
-  root: () => Task<T>, runId: string, simulation: Simulation, depth = 0, parent?: AbortSignal,
+  root: () => Task<T>, runId: string, simulation: Simulation, depth = 0, parent?: AbortSignal, slots?: Slots,
 ): Promise<SimulationResult<T>> {
   const { clock, mocks, permits, bindings } = simulation
   let positions: Map<FixtureStep, number> | undefined
@@ -349,9 +384,18 @@ async function simulateRun<T>(
   let descendants: AbortController | undefined
   const queue: (Request | ChildRequest)[] = []
   const policies = new Map<number, Retry>()
+  let queueTimeoutMs: number | undefined
   let closed = false
   const host: Host = {
     runId,
+    policy(options) {
+      queueTimeoutMs = options.queueTimeoutMs
+      // Like the standalone scheduler, children can narrow the inherited
+      // budget but never acquire more slots than the entire tree owns.
+      if (options.jobs && (!slots || options.jobs < slots.limit)) {
+        slots = { used: 0, limit: options.jobs, waiting: [], head: 0, parent: slots }
+      }
+    },
     tasks: new WeakMap(),
     resolve: createResolver(),
     scope(next) {
@@ -401,6 +445,10 @@ async function simulateRun<T>(
     request(id, payload, arity, recovery) {
       return new Promise((resolve, reject) => {
         const row = trace[id - 1]
+        if (row.kind === "step" && queueTimeoutMs) {
+          row.scheduling ??= { resources: { cpuMillis: 1000, memory: 0, disk: 0 }, preferredCPUMillis: 0 }
+          row.scheduling.queueTimeoutMs ??= queueTimeoutMs
+        }
         queue.push({
           row, payload, arity, resolve, reject, retry: policies.get(id), attempt: 0,
           recovery, interruptions: interruptions?.get(row.handler),
@@ -448,19 +496,18 @@ async function simulateRun<T>(
   function dispatch(request: Request) {
     const group = request.row.scheduling?.concurrency
     let permit = group && permits.get(group.group)
-    if (group) {
-      if (!permit) permits.set(group.group, permit = { used: 0, limit: group.limit, waiting: [], head: 0 })
-      if (permit.used >= group.limit) {
-        // The next waiter can belong to a different child run. Resume it
-        // with its own call history and cancellation state.
-        active++
-        permit.waiting.push(() => {
-          active--
-          if (outcome?.status !== "failed" && !clock.canceled) dispatch(request)
-          else clock.schedule(advance)
-        })
-        return
-      }
+    // Never hold a concurrency permit while waiting for a job slot, or
+    // vice versa. A waiter rechecks all constraints before taking any.
+    let blocked = permit && permit.used >= permit.limit ? permit : undefined
+    for (let p = slots; p && !blocked; p = p.parent) if (p.used >= p.limit) blocked = p
+    if (blocked) {
+      active++
+      blocked.waiting.push(() => {
+        active--
+        if (outcome?.status !== "failed" && !clock.canceled) dispatch(request)
+        else clock.schedule(advance)
+      })
+      return
     }
     // A permit can delay a command past another request or retry. Consume
     // recorded replies at actual dispatch, independently of handler history.
@@ -479,10 +526,12 @@ async function simulateRun<T>(
     } else {
       run = mock.run
     }
+    if (group && !permit) permits.set(group.group, permit = { used: 0, limit: group.limit, waiting: [], head: 0 })
     if (permit) permit.used++
+    for (let p = slots; p; p = p.parent) p.used++
     active++
     clock.mocks++
-    void invoke(request, run, history, clock.now - start).then(next => {
+    void invoke(request, run, history, clock.now - start, runId).then(next => {
       active--
       clock.mocks--
       if (next instanceof MissingFixture) {
@@ -492,17 +541,13 @@ async function simulateRun<T>(
         // unknown result and dispatch follow-up effects.
         outcome = { status: "failed", error: new Error(`${request.row.name}: unknown result after interruption; refusing to repeat`) }
       }
+      for (let p = slots; p; p = p.parent) p.used--
       if (permit && group) {
         permit.used--
-        while (permit.head < permit.waiting.length && permit.used < permit.limit) permit.waiting[permit.head++]()
+        wake(permit)
         if (!permit.used) permits.delete(group.group)
-        else if (permit.head >= 64 && permit.head * 2 >= permit.waiting.length) {
-          // A continuously busy group can span many child runs. Release
-          // consumed closures without shifting the queue on every grant.
-          permit.waiting = permit.waiting.slice(permit.head)
-          permit.head = 0
-        }
       }
+      for (let p = slots; p; p = p.parent) wake(p)
       if (typeof next === "number" && outcome?.status !== "failed") {
         defer(request, next)
       }
@@ -532,7 +577,7 @@ async function simulateRun<T>(
         output = await mock(inputs, info)
       } else {
         descendants ??= new AbortController()
-        result = await simulateRun(() => pipeline(...inputs), childId, simulation, depth + 1, descendants.signal)
+        result = await simulateRun(() => pipeline(...inputs), childId, simulation, depth + 1, descendants.signal, slots)
         if (result.status === "failed") throw result.error
         output = result.output
       }
@@ -612,8 +657,9 @@ async function simulateRun<T>(
           }
           continue
         }
-        if (request.recovery === "repeat" && row.handler.startsWith("workspace.")) {
-          outcome = { status: "failed", error: new Error("recovery is unavailable in a mutable workspace") }
+        if ((request.retry || request.recovery === "repeat") && row.handler.startsWith("workspace.")) {
+          const policy = request.retry ? "retry" : "recovery"
+          outcome = { status: "failed", error: new Error(`${policy} is unavailable in a mutable workspace`) }
           break
         }
         const files = row.scheduling?.bindings

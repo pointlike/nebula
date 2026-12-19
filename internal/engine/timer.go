@@ -2,10 +2,16 @@ package engine
 
 import (
 	"container/heap"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
-	"nebula/internal/scheduler"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
+
+	"nebula/internal/scheduler"
 )
 
 const maxDelayMs = 36500 * 24 * 60 * 60 * 1000
@@ -13,16 +19,89 @@ const maxDelayMs = 36500 * 24 * 60 * 60 * 1000
 // Retry limits ordinary attempts, including the first one. Preemptions
 // and recovery repeats have independent budgets.
 type Retry struct {
-	Attempts    int   `json:"attempts"`
-	DelayMs     int64 `json:"delayMs"`
-	MaxDelayMs  int64 `json:"maxDelayMs"`
-	Exponential bool  `json:"exponential,omitempty"`
+	Attempts    int        `json:"attempts"`
+	DelayMs     int64      `json:"delayMs"`
+	MaxDelayMs  int64      `json:"maxDelayMs"`
+	Exponential bool       `json:"exponential,omitempty"`
+	Jitter      bool       `json:"jitter,omitempty"`
+	When        *RetryWhen `json:"when,omitempty"`
+}
+
+// RetryWhen narrows ordinary failures. Exit codes constrain only process
+// failures, and select only processes when no kinds are listed.
+type RetryWhen struct {
+	Kinds     []string `json:"kinds,omitempty"`
+	ExitCodes []int    `json:"exitCodes,omitempty"`
 }
 
 // Valid accepts an absent policy or a bounded attempt count and delays.
 func (r *Retry) Valid() bool {
 	return r == nil || (r.Attempts >= 1 && r.Attempts <= 1000 &&
-		r.DelayMs >= 0 && r.DelayMs <= maxDelayMs && r.MaxDelayMs >= 0 && r.MaxDelayMs <= maxDelayMs)
+		r.DelayMs >= 0 && r.DelayMs <= maxDelayMs && r.MaxDelayMs >= 0 && r.MaxDelayMs <= maxDelayMs && r.When.valid())
+}
+
+// ValidFor also excludes mutable operations, even when addressed directly by handler name.
+func (r *Retry) ValidFor(handler string) bool {
+	return r == nil || !strings.HasPrefix(handler, "workspace.") && r.Valid()
+}
+
+func (w *RetryWhen) valid() bool {
+	if w == nil {
+		return true
+	}
+	if w.Kinds != nil {
+		if len(w.Kinds) == 0 || len(w.Kinds) > 2 {
+			return false
+		}
+		for i, k := range w.Kinds {
+			if k != "handler" && k != "process" || slices.Contains(w.Kinds[:i], k) {
+				return false
+			}
+		}
+	}
+	if w.ExitCodes == nil {
+		return w.Kinds != nil
+	}
+	if len(w.ExitCodes) == 0 || len(w.ExitCodes) > 255 || w.Kinds != nil && !slices.Contains(w.Kinds, "process") {
+		return false
+	}
+	var seen [256]bool
+	for _, code := range w.ExitCodes {
+		if code < 1 || code > 255 || seen[code] {
+			return false
+		}
+		seen[code] = true
+	}
+	return true
+}
+
+// Retryable identifies ordinary failures before any policy is applied.
+func (f *Failure) Retryable() bool {
+	return f != nil && (f.Kind == "handler" || f.Kind == "process")
+}
+
+func (w *RetryWhen) matches(f *Failure) bool {
+	if !f.Retryable() {
+		return false
+	}
+	if w == nil {
+		return true
+	}
+	if f.Kind == "handler" {
+		return slices.Contains(w.Kinds, "handler")
+	}
+	return (w.Kinds == nil || slices.Contains(w.Kinds, "process")) &&
+		(w.ExitCodes == nil || f.ExitCode != nil && slices.Contains(w.ExitCodes, *f.ExitCode))
+}
+
+// The journal can be inspected without the run ID. Record the invocation
+// seed only for jittered policies; replay also verifies it against the run.
+func (p *Retry) JitterSeed(run string, id ID) uint32 {
+	if p == nil || !p.Jitter {
+		return 0
+	}
+	sum := sha256.Sum256([]byte("nebula:retry:v1\x00" + run + "\x00" + strconv.Itoa(int(id))))
+	return binary.BigEndian.Uint32(sum[:])
 }
 
 // Restarts and recoveries share the timer queue but neither consumes an
@@ -34,13 +113,10 @@ func (n *Node) retryAt(at int64, result Result) int64 {
 	if result.Failure != nil && result.Failure.Kind == "preempted" && n.Options != nil && n.Options.Preemption == "restart" && n.Preemptions < scheduler.MaxPreemptions {
 		return at
 	}
-	if result.Error == "" || result.Failure == nil {
+	if result.Error == "" {
 		return 0
 	}
-	if k := result.Failure.Kind; k != "handler" && k != "process" {
-		return 0
-	}
-	delay, ok := n.Retry.Backoff(n.Attempts - n.Preemptions - n.Recoveries)
+	delay, ok := n.Retry.Backoff(n.Attempts-n.Preemptions-n.Recoveries, result.Failure, n.jitterSeed)
 	if !ok {
 		return 0
 	}
@@ -49,8 +125,8 @@ func (n *Node) retryAt(at int64, result Result) int64 {
 
 // Backoff returns the delay after an ordinary retryable failure, excluding
 // preemptions and recovery repeats from the one-based attempt count.
-func (p *Retry) Backoff(attempt int) (time.Duration, bool) {
-	if p == nil || attempt >= p.Attempts {
+func (p *Retry) Backoff(attempt int, failure *Failure, seed uint32) (time.Duration, bool) {
+	if p == nil || attempt < 1 || attempt >= p.Attempts || !p.When.matches(failure) {
 		return 0, false
 	}
 	delay := min(p.DelayMs, p.MaxDelayMs)
@@ -58,6 +134,13 @@ func (p *Retry) Backoff(attempt int) (time.Duration, bool) {
 		for i := 1; i < attempt && delay < p.MaxDelayMs; i++ {
 			delay = min(2*delay, p.MaxDelayMs)
 		}
+	}
+	if p.Jitter && delay > 1 {
+		// Equal jitter, in whole milliseconds in [ceil(delay/2), delay].
+		// Use 48 bits so the simulator's JS remainder is exact even at
+		// the maximum delay. Only ordinary failures advance this sequence.
+		sum := sha256.Sum256([]byte(strconv.FormatUint(uint64(seed), 10) + ":" + strconv.Itoa(attempt)))
+		delay -= int64(binary.BigEndian.Uint64(sum[:])>>16) % (delay/2 + 1)
 	}
 	return time.Duration(delay) * time.Millisecond, true
 }

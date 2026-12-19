@@ -357,7 +357,7 @@ export default pipeline("plan", async params => {
     revision: input.string({ default: "main", description: "Branch, tag or commit" }),
     arch: input.enum(["x86_64", "arm64"], { default: "x86_64" }),
     debug: input.boolean({ default: false }),
-    rollout: input.number({ default: 10, min: 0, max: 100 }),
+    rollout: input.integer({ default: 10, min: 0, max: 100, label: "Rollout (%)" }),
   },
 })
 ```
@@ -368,6 +368,64 @@ out-of-range numbers and explicit `null` are rejected. Default values apply
 before the concurrency group and pipeline body, including in `simulate()`.
 See the [typed tests](sdk/inputs.test.ts). Pipelines without a schema still
 accept arbitrary JSON through the editor and default to `null`.
+
+Use `input.object` and `input.array` to describe a JSON structure directly.
+For example, add these fields inside `inputs`:
+
+```ts
+release: input.object({
+  branch: input.string({
+    label: "Git branch", placeholder: "main", example: "release/1.2",
+    minLength: 1, maxLength: 80, pattern: "^[a-zA-Z0-9._/-]+$",
+  }),
+  build: input.integer({ min: 1, default: 1 }),
+}),
+targets: input.array(input.enum(["linux", "macos", "windows"]), {
+  minItems: 1, maxItems: 3, default: ["linux"],
+}),
+notes: input.string({ multiline: true, optional: true }),
+```
+
+`{"release":{"branch":"main"}}` supplies build 1 and the Linux target.
+Defaults apply recursively to supplied objects, including objects in arrays.
+Give an object `default: {}` to apply its field defaults when the entire
+object is omitted. Labels, placeholders, descriptions and validated examples
+guide the launch and automation forms; only `default` supplies a value.
+
+- Use `input.number` for finite numbers and `input.integer` for safe integers
+  (−9,007,199,254,740,991 to 9,007,199,254,740,991). Bounds are inclusive.
+- String lengths count Unicode code points. A `pattern` is a string; use
+  `^` and `$` to match the entire value. The portable subset supports
+  literals, character classes, `.`, `\d`, `\w` and simple repetitions.
+  Anchor variable repeats and separate them with a literal outside the
+  preceding class, as in `"^[a-z]+-[0-9]+$"`. Groups, alternatives,
+  backreferences and lookarounds are rejected at definition time.
+
+### Set execution limits in TypeScript
+
+The [target checks example](examples/check-targets.ts) combines a generated
+form with `jobs: 2`, `timeout: "1m"` and `queueTimeout: "15s"`:
+
+```sh
+nebula describe examples/check-targets.ts
+nebula run --allow-exec --artifacts ./objects examples/check-targets.ts
+```
+
+| Option | What it limits |
+| --- | --- |
+| Pipeline `jobs` | Simultaneous physical steps (1–1,000,000). Waiting for a timer, signal or retry delay uses no slot. |
+| Pipeline `timeout` | One execution turn, including queue time. Durable suspension releases the budget; a wake starts a fresh turn. |
+| Pipeline `queueTimeout` | Wait for the run's concurrency group, and the default queue limit for each step attempt. |
+| Step or `exec` `queueTimeout` | Time from ready to authorization, overriding the pipeline's queue limit. An expired request fails without starting. |
+| Step or `exec` `timeout` | Execution budget starting at authorization, separate from queue time. Each retry gets fresh queue and execution budgets. |
+
+Use positive durations such as `250`, `"1.5s"` or `"10m"` (whole
+milliseconds, at most 36,500 days). Explicit `--jobs` and `--timeout` or
+authorized launch overrides take precedence over definition defaults.
+Coordinator time limits, worker capacity and concurrency permits still apply.
+Inline pipeline calls share the owning run's limits; a separate `child()`
+can narrow the inherited job and time limits. Catch a step timeout with
+`try`/`catch` or `settled`; expiry of the entire turn stops the run.
 
 ### Publish and launch from the CLI
 
@@ -565,7 +623,7 @@ pipeline restrictions intersect, including for admins. They can narrow the
 execution identity's rights, never expand them. A step's `requires.pool`,
 labels, resources and environment further narrow placement. Queues and
 labels confer no privileges. An explicitly forbidden pool fails immediately;
-an eligible but busy or offline worker waits within the run timeout.
+an eligible but busy or offline worker waits within the queue and run timeouts.
 Administrators can open **Administration → Permissions → Access explorer**
 or choose **Check access** on a pipeline to select it in the explorer.
 Choose an account to see its teams, actions, execution identity and
@@ -1338,6 +1396,28 @@ safely be repeated. Cancellations, timeouts and invalid step inputs or
 outputs do not trigger retries. A retry policy alone never repeats a step
 whose outcome is unknown.
 
+`step`, `extension` and `exec` accept the same `retry` options. For example,
+retry only a command that reports temporary failure with exit code 75:
+
+```ts
+await exec("fetch", {
+  argv: ["./fetch-release"],
+  timeout: "10s",
+  retry: {
+    attempts: 4, delay: "1s", backoff: "exponential", maxDelay: "3s",
+    jitter: true, when: { exitCodes: [75] },
+  },
+})
+```
+
+`jitter: true` spreads each wait over the upper half of the capped delay.
+The first delay above is 500–1,000 ms; the third is 1,500–3,000 ms.
+Replay uses the recorded deadlines. Omit `when` to retry ordinary handler
+and process failures. `when.kinds` selects `"handler"`, `"process"` or
+both. `exitCodes` alone selects process failures; together with both kinds
+it narrows only process failures. Lists must be nonempty and distinct, with
+exit codes from 1 to 255. Mutable workspace commands do not support retries.
+
 ### Recover an interrupted step
 
 If a host crashes after starting an operation, the operation may have succeeded
@@ -1560,8 +1640,9 @@ In another terminal:
 `--remote` submits the static module closure and input. `--detach` returns the
 accepted ID immediately. The coordinator supplies the host grants, database and
 artifact store. Use `--server URL` or `NEBULA_SERVER` for a different address.
-The execution timeout includes queue time; set `--timeout` on both `run` and
-`serve` for longer builds. A submitted run that suspends wakes on a coordinator
+The execution timeout includes queue time; for longer builds raise the
+pipeline or `run --timeout` budget and the `serve --timeout` ceiling.
+A submitted run that suspends wakes on a coordinator
 with matching grants and the same `--no-local-exec` setting. Restart that
 coordinator to recover submitted runs. Standalone `resume` and plain `serve`
 are for local runs.

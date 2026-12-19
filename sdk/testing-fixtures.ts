@@ -10,7 +10,7 @@ type Replies<T> = Readonly<Record<string, T | readonly [T, ...T[]]>>
 /** A regression fixture shared with nebula dev. Only steps become SDK overrides. */
 export type FixtureFile = {
   input?: JSONValue
-  steps?: Replies<Reply>
+  steps?: Replies<Reply | { error: string, exitCode: number, output?: never, missing?: never, timeout?: never }>
   children?: Replies<Reply>
   signals?: Replies<Reply | { timeout: true, output?: never, error?: never, missing?: never }>
 }
@@ -37,6 +37,14 @@ function json(value: unknown): value is JSONValue {
 }
 
 function reply(value: unknown, path: string): StepOverride["run"] | undefined {
+  if (record(value) && Object.hasOwn(value, "exitCode")) {
+    const { error, exitCode } = value
+    if (Object.keys(value).length !== 2 || typeof error !== "string" || !error ||
+        typeof exitCode !== "number" || !Number.isInteger(exitCode) || exitCode < 1 || exitCode > 255) {
+      throw new TypeError(`${path}: expected an error and an integer exitCode from 1 to 255`)
+    }
+    return () => { throw Object.assign(new Error(error), { exitCode }) }
+  }
   if (record(value) && Object.keys(value).length === 1) {
     const { output, error } = value
     if (Object.hasOwn(value, "output") && json(output)) return () => output

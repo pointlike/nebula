@@ -1,9 +1,30 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { setImmediate } from "node:timers/promises"
-import { all, map, pipeline, step } from "@nebula/sdk"
+import { all, child, map, pipeline, step } from "@nebula/sdk"
 import { exec } from "@nebula/sdk/build"
 import { mock, simulate } from "@nebula/sdk/testing"
+
+test("jobs cap physical attempts across children without occupying slots during waits", async () => {
+  const check = step<string, string>("check", { concurrency: { group: key => key, limit: 1 } })
+  const branch = pipeline("branch", (key: string) => all([check(key), check(key + "2")]), { jobs: 1 })
+  const run = pipeline("parent", () => all([child(branch, "a"), child(branch, "b"), check("a"), check("c")]),
+    { jobs: 2, queueTimeout: "3s" })
+  const active = new Set<string>()
+  let peak = 0
+  const result = await simulate(run(), { overrides: [mock(check, async key => {
+    assert(!active.has(key))
+    active.add(key)
+    peak = Math.max(peak, active.size)
+    await setImmediate()
+    active.delete(key)
+    return key
+  })] })
+  assert.equal(result.status, "passed")
+  assert.deepEqual(result.output, [["a", "a2"], ["b", "b2"], "a", "c"])
+  assert.equal(peak, 2)
+  assert.equal(result.trace.find(n => n.kind === "step")?.scheduling?.queueTimeoutMs, 3000)
+})
 
 test("group permits serialize matching keys, preserving handler arguments", async () => {
   const write = step<(branch: string, version: number) => string>("publish", {

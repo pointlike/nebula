@@ -67,6 +67,7 @@ type offer struct {
 	archives   archiveGrant
 	started    bool
 	stopping   bool
+	timedOut   bool
 	received   bool
 	faulted    bool
 	verified   bool
@@ -206,7 +207,7 @@ func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, pool string, al
 				l.send(frame{Type: "probe", Token: id})
 			}
 			if o.stopping {
-				l.send(frame{Type: "cancel", Token: id})
+				l.send(frame{Type: "cancel", Token: id, TimedOut: o.timedOut})
 			}
 		}
 	}
@@ -490,16 +491,33 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 			return engine.Result{}, engine.ErrIndeterminate
 		}
 		if err := h.Ledger.authorizeGrant(ctx, id, p.generation, a, archives); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) == engine.ErrAttemptTimeout {
+				// No start could have been sent. Release revokes the offer.
+				return engine.Result{}, engine.ErrAttemptTimeout
+			}
 			return engine.Result{}, fmt.Errorf("%w: %v", engine.ErrIndeterminate, err)
 		}
 		m := frame{Type: "start", Token: id, Input: a.Input, TraceParent: local.TraceParent(ctx)}
 		h.mu.Lock()
+		if a.Options.TimeoutMs != 0 {
+			m.TimeoutUs = a.Options.TimeoutMs * 1000
+			if deadline := engine.AttemptDeadline(ctx); deadline != 0 {
+				m.TimeoutUs = min(m.TimeoutUs, deadline-time.Now().UnixMicro())
+				if m.TimeoutUs <= 0 {
+					h.mu.Unlock()
+					return engine.Result{}, engine.ErrAttemptTimeout
+				}
+			}
+		}
 		// Release or a connection change during the durable write revokes
 		// the offer. Only the accepting link can receive the command input.
 		if p.pending[id] != o || p.conn != o.link || ctx.Err() != nil || !p.conn.send(m) {
 			h.mu.Unlock()
 			if !h.current() {
 				return engine.Result{}, engine.ErrIndeterminate
+			}
+			if context.Cause(ctx) == engine.ErrAttemptTimeout {
+				return engine.Result{}, engine.ErrAttemptTimeout
 			}
 			return engine.Result{}, lostOutcome(ctx)
 		}
@@ -535,8 +553,9 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 			}
 			h.mu.Lock()
 			o.stopping = true
+			o.timedOut = context.Cause(ctx) == engine.ErrAttemptTimeout
 			if p.conn != nil {
-				p.conn.send(frame{Type: "cancel", Token: id})
+				p.conn.send(frame{Type: "cancel", Token: id, TimedOut: o.timedOut})
 			}
 			h.mu.Unlock()
 			select {

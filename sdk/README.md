@@ -44,6 +44,36 @@ references across the boundary. `settled([a, b])` and
 the parent, use `mockChild(build, "digest")` from `/testing`. Inspect
 `result.calls(build)` or check `assertChildRuns(result, build, 1)`.
 
+### Typed inputs and execution limits
+
+```ts
+import { all, input, pipeline, step } from "@nebula/sdk"
+
+const check = step<string, boolean>("check", {
+  timeout: "5s", queueTimeout: "2s",
+  retry: { attempts: 3, delay: "1s", jitter: true, when: { kinds: ["handler"] } },
+})
+export default pipeline("checks", ({ targets }) => all(targets.map(t => check(t.name))), {
+  jobs: 2, timeout: "1m", queueTimeout: "10s",
+  inputs: {
+    targets: input.array(input.object({
+      name: input.string({ label: "Target", pattern: "^[a-z]+$", example: "linux" }),
+    }), { minItems: 1 }),
+    notes: input.string({ multiline: true, optional: true }),
+  },
+})
+```
+
+Use `input.integer` for safe whole numbers, `minLength` and `maxLength`
+for string lengths, and `minItems` and `maxItems` for array sizes. Defaults
+apply recursively before the body runs. `jobs` caps simultaneous attempts;
+pipeline `timeout` includes queueing, while a step's own `timeout` starts
+at authorization. `exec` supports the same limits and retry options.
+Use `when: { exitCodes: [75] }` to select specific process exits. In tests,
+throw `Object.assign(new Error("busy"), { exitCode: 75 })` from a mock to
+model that exit. `simulate` advances retry delays in virtual time and uses
+`runId` for repeatable jitter.
+
 ### Test a nested build directly
 
 Use the same fixtures for an inner pipeline and its caller. The command

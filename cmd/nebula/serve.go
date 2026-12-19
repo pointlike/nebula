@@ -27,7 +27,7 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	path := flags.String("db", "runs.db", "SQLite history file")
 	var options serverOptions
 	options.flags(flags)
-	timeout := flags.Duration("timeout", 30*time.Second, "maximum execution time per wake")
+	timeout := flags.Duration("timeout", orchestration.DefaultTimeout, "maximum execution time per wake")
 	var host grants
 	host.flags(flags)
 	if err := flags.Parse(args); err != nil {

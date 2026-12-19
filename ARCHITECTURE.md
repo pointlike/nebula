@@ -292,7 +292,8 @@ the exact fingerprint and journal before authorizing effects.
 3. The [engine](internal/engine/engine.go) validates the graph, grants and JSON
    inputs before dispatch. A lone command can run inline. Overlapping dispatches
    share a [FIFO queue](internal/engine/workers.go) with at most `--jobs` active
-   handlers, defaulting to `max(2, GOMAXPROCS)`. The VM's owning goroutine takes
+   handlers, defaulting to the pipeline's `jobs` or `max(2, GOMAXPROCS)`.
+   An authorized launch override takes precedence. The VM's owning goroutine takes
    the available results together and resolves promises by invocation ID. Each
    delivery drains promise continuations, which can request new work while
    unrelated handlers are still running.
@@ -459,7 +460,7 @@ applies the same transitions during execution and `inspect`:
 | `ready` | Ready attempts, input hashes, scheduling options, graph changes, wait registrations and deadlines | Before shared admission; safe to requeue |
 | `authorized` | Invocation, physical attempt and agent | After acceptance and before permission to start |
 | `dispatched` | New invocations, settlements, attempt IDs, input hashes, retry and recovery policies, wait registrations and deadlines | Before any handler in the dispatch can run |
-| `completed` | Ordered physical outcomes, checkpoint hashes, timings, cache decisions and any retry deadlines | Before final results reach the VM |
+| `completed` | Ordered physical outcomes or queue expirations, checkpoint hashes, timings, cache decisions and any retry deadlines | Before final results reach the VM |
 | `waiting` | Earliest pending deadline in Unix microseconds | When only timers and external waits remain and the VM can exit |
 | `fired` | A timer's invocation and deadline, plus a new attempt for a retry | Before resolving a sleep or starting another attempt |
 | `signaled` | Invocation, receipt time and payload digest, or a timeout | Atomically with consuming a signal or closing its wait, before notifying the VM |
@@ -541,6 +542,23 @@ mock result at the same boundary and exposes the same key.
 
 ### Timers, retries and wake-ups
 
+The entry's `jobs` and `timeout` are static launch defaults. Standalone
+execution reads them from the initialized VM before sizing the local tree;
+the first turn reuses that VM. Remote submissions and catalog launches
+resolve the defaults before admission. A portable snapshot carries the
+selected limits across durable waits. A child request includes its target's
+limits alongside its arguments and can only narrow the inherited budget.
+
+The root's run policy applies `queueTimeout` to group admission and supplies
+the default for each physical step. Limited ready requests use a separate
+owner heap keyed by the original ready timestamp, including after recovery
+and lost offers. The owner withdraws expired work and records a catchable
+`queue-timeout` without an authorization or physical outcome. Both the
+authorization fence and the trace reject late starts. A step's `timeout`
+begins at authorization. Remote starts receive the remaining budget;
+adoption retains the original deadline. Cancellation waits for the executor
+to stop, and missing confirmation remains an unknown outcome.
+
 The [scheduler](internal/engine/scheduler.go) owns a min-heap of deadlines,
 ordered by invocation ID for ties. It waits for either a worker completion
 or the earliest deadline. A timer never occupies a worker. A retryable
@@ -549,6 +567,13 @@ attempt's completion. The original task stays pending. `fired` doubles as
 the next attempt's dispatch on the fast path. For shared admission, it queues
 the retry for separate authorization. Both reuse the original JSON input
 and increment the attempt number. Only the final outcome resolves or rejects the SDK task.
+
+`retry.when` filters ordinary failures by kind and process exit code before
+backoff. Equal jitter samples the upper half of the capped delay in whole
+milliseconds. Only jittered attempts need a seed, derived from the run ID
+and invocation ID. The ordinary attempt number selects a sample; preemption
+and recovery do not advance it. The trace validates the resulting deadline
+without consulting a random source or wall clock during replay.
 
 When only future timers remain, unnamed runs wait in process. Named runs
 atomically record `waiting` and update an indexed wake-up row, then release
@@ -913,6 +938,12 @@ deadline with no handler hooks. It reads [metadata](internal/orchestration/metad
 from the default export without invoking the pipeline or its group selector.
 The [input schema](internal/orchestration/inputs.ts) is copied and frozen at
 definition time. Untyped and explicitly empty schemas remain distinct.
+Objects recurse through `fields`, arrays through `items`. The SDK and Go
+validators bound expansion when many items inherit large defaults. They
+count Unicode code points and enforce safe integers. The SDK restricts
+patterns to a portable subset; Go compiles each distinct pattern at most
+once per validation. The launch and automation forms share one recursive
+editor and submit ordinary JSON, including explicit `false` and zero.
 
 The catalog deduplicates bundles by SHA-256 over the pinned snapshot and public
 metadata. Revision membership is scoped to the pipeline. Current revision,

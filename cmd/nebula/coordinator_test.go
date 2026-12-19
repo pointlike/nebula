@@ -112,7 +112,7 @@ func TestLatestOrdersByAdmissionAndCancelsQueuedWake(t *testing.T) {
 			r.turn, r.open = make(chan struct{}), make(chan struct{})
 		}
 		close(first.turn)
-		const policy = `{"group":"branch","policy":"latest"}`
+		policy := engine.RunPolicy{Group: "branch", Policy: "latest"}
 		queued, cancel := context.WithCancel(ctx)
 		defer cancel()
 		wake.cancel = cancel
@@ -321,4 +321,55 @@ func TestCoordinatorRemoteWorkspace(t *testing.T) {
 	if err := run(ctx, args, io.Discard, io.Discard); err == nil {
 		t.Fatal("duplicate submission succeeded")
 	}
+}
+
+func TestRunGroupQueueTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		path := filepath.Join(t.TempDir(), "runs.db")
+		store, err := history.Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		ledger, err := cluster.OpenLedger(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ledger.Close()
+		now := time.Now().UnixMicro()
+		prefix := []engine.Event{
+			{Kind: engine.Started, Definition: "test"},
+			{Kind: engine.Ready, At: now, Changes: engine.Changes{Invocations: []engine.Invocation{{ID: 1, Name: "sleep", Kind: "timer"}}},
+				Timers: []engine.Timer{{Invocation: 1, Deadline: now}}},
+			{Kind: engine.Waiting, At: now, WakeAt: now, ResumeData: []byte("{}")},
+		}
+		for i, event := range prefix {
+			if err := store.Append(ctx, "wake", i, event); err != nil {
+				t.Fatal(err)
+			}
+		}
+		first := &running{ID: "first"}
+		c := &coordinator{ctx: ctx, scheduler: scheduler.New(scheduler.Config{}), store: store, ledger: ledger,
+			logs: io.Discard, groups: map[string][]*running{"shared": {first}}}
+		r := &running{ID: "wake", resume: true, turn: make(chan struct{}), open: make(chan struct{})}
+		if err := c.scheduler.Begin(r.ID, scheduler.Policy{}); err != nil {
+			t.Fatal(err)
+		}
+		c.admitting = []*running{r}
+		close(r.turn)
+		err = c.policy(ctx, r, engine.RunPolicy{Group: "shared", QueueTimeoutMs: 500})
+		if !errors.Is(err, engine.ErrGroupTimeout) || time.Now().UnixMicro()-now != 500000 {
+			t.Fatalf("group wait: %v", err)
+		}
+		if err := c.finish(ctx, r, reply{err: err}); !errors.Is(err, engine.ErrCanceled) {
+			t.Fatalf("expired wake: %v", err)
+		}
+		if w, err := store.NextWake(ctx, ""); err != nil || w.ID != "" {
+			t.Fatalf("timer rearmed: %+v %v", w, err)
+		}
+		if group := c.groups["shared"]; len(group) != 1 || group[0] != first {
+			t.Fatalf("damaged group: %+v", group)
+		}
+	})
 }

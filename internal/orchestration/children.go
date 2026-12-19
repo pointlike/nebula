@@ -24,22 +24,50 @@ type childRecorder interface {
 	RecordChild(context.Context, *engine.Run) (context.Context, func() error)
 }
 
+// A child can narrow the inherited launch budget. Keep these optional limits
+// alongside target and args in the private, replay-checked request, so the
+// coordinator can admit a child without evaluating another copy of the bundle.
+func (l portableLimits) child(input json.RawMessage) (portableLimits, error) {
+	var request struct{ Jobs, TimeoutMs positiveLimit }
+	if err := json.Unmarshal(input, &request); err != nil || request.Jobs > MaxJobs {
+		return portableLimits{}, errors.New("invalid child pipeline limits")
+	}
+	if jobs := int(request.Jobs); jobs > 0 && (l.jobs == 0 || jobs < l.jobs) {
+		l.jobs = jobs
+	}
+	if timeout := time.Duration(request.TimeoutMs) * time.Millisecond; timeout > 0 && (l.timeout == 0 || timeout < l.timeout) {
+		l.timeout = timeout
+	}
+	return l, nil
+}
+
+func (s Snapshot) Child(input json.RawMessage) (Snapshot, error) {
+	limits, err := (portableLimits{s.Jobs, s.Timeout}).child(input)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	s.Input, s.Queue, s.Priority = string(input), "", ""
+	s.Jobs, s.Timeout = limits.jobs, limits.timeout
+	s.ChildDepth++
+	return s, nil
+}
+
 // A standalone tree shares the compiled bundle and host grants. Each node
 // gets its own VM, journal, monitor and set of invocation IDs.
 type localTree struct {
 	program *Program
-	timeout time.Duration
+	limits  portableLimits
 	profile engine.Run
 	store   childStore
 	record  childRecorder
 	forks   chan struct{}
 }
 
-func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine.Run, timeout time.Duration) (json.RawMessage, error) {
+func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine.Run, limits portableLimits, first *boundVM) (json.RawMessage, error) {
 	// Most programs need no supervisor. The coordinator always supplies its
 	// own callback and owns admission, execution and recovery of its runs.
 	if !p.children || run.Children != nil {
-		return p.executeVM(ctx, input, run, timeout)
+		return p.executeVM(ctx, input, run, limits, first)
 	}
 	jobs := run.Parallelism
 	if jobs <= 0 {
@@ -49,7 +77,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 	if err := run.UseLocalScheduler(); err != nil {
 		return nil, err
 	}
-	tree := localTree{program: p, timeout: timeout, profile: run, forks: make(chan struct{}, jobs-1)}
+	tree := localTree{program: p, limits: limits, profile: run, forks: make(chan struct{}, jobs-1)}
 	// A cached prefix only belongs to the first replay of this exact run.
 	if h, ok := tree.profile.History.(*wakeHistory); ok {
 		tree.profile.History = h.History
@@ -58,7 +86,7 @@ func (p *Program) execute(ctx context.Context, input json.RawMessage, run engine
 		tree.record, tree.profile.History = r, r.ChildStore()
 	}
 	tree.store, _ = tree.profile.History.(childStore)
-	return tree.execute(ctx, input, run)
+	return tree.execute(ctx, input, run, first)
 }
 
 type childOutcome struct {
@@ -85,7 +113,7 @@ type localChildren struct {
 	err     error
 }
 
-func (t *localTree) execute(ctx context.Context, input json.RawMessage, run engine.Run) (output json.RawMessage, err error) {
+func (t *localTree) execute(ctx context.Context, input json.RawMessage, run engine.Run, first *boundVM) (output json.RawMessage, err error) {
 	children := localChildren{tree: t, id: run.ID, depth: run.ChildDepth, wakeAt: engine.ChildWake}
 	children.ready = make(chan struct{}, 1)
 	run.Children, run.ChildrenReady = children.poll, children.ready
@@ -102,7 +130,8 @@ func (t *localTree) execute(ctx context.Context, input json.RawMessage, run engi
 		}
 	}()
 	for {
-		output, err = t.program.executeVM(ctx, input, run, t.timeout)
+		output, err = t.program.executeVM(ctx, input, run, t.limits, first)
+		first = nil
 		var wait *engine.WaitingError
 		if children.err != nil {
 			return nil, children.err
@@ -286,11 +315,32 @@ func (c *localChildren) stop() {
 }
 
 func (t *localTree) child(ctx context.Context, depth int, request engine.ChildRequest) childOutcome {
+	limits, err := t.limits.child(request.Input)
+	if err != nil {
+		return childOutcome{err: err}
+	}
+	exec := ctx
+	if limits != t.limits {
+		// Preserve the shared scheduler and fork budget across all branches.
+		branch := *t
+		if limits.jobs != 0 {
+			branch.profile.Parallelism = min(branch.profile.Parallelism, limits.jobs)
+		}
+		if limits.timeout != t.limits.timeout {
+			var cancel context.CancelFunc
+			exec, cancel = context.WithTimeout(ctx, limits.timeout)
+			defer cancel()
+		}
+		if t.limits.timeout != 0 {
+			branch.limits = limits
+		}
+		t = &branch
+	}
 	run := t.profile
 	run.ChildDepth, run.ExpectedVersion = depth, 0
 	run.ApplyPolicy, run.Observe, run.StartData, run.ResumeData = nil, nil, nil, nil
 	if t.store == nil {
-		output, err := t.execute(ctx, request.Input, run)
+		output, err := t.execute(exec, request.Input, run, nil)
 		result := engine.Result{Invocation: request.Invocation, Output: output}
 		if err != nil {
 			result.Error = err.Error()
@@ -309,16 +359,15 @@ func (t *localTree) child(ctx context.Context, depth int, request engine.ChildRe
 	if err != nil {
 		return childOutcome{err: err}
 	}
-	exec := ctx
 	var flush func() error
 	if t.record != nil {
-		exec, flush = t.record.RecordChild(ctx, &run)
+		exec, flush = t.record.RecordChild(exec, &run)
 	}
 	run.Resume = len(events) != 0
 	if run.Resume {
 		usePrefix(&run, events)
 	}
-	_, err = t.execute(exec, request.Input, run)
+	_, err = t.execute(exec, request.Input, run, nil)
 	if flush != nil {
 		if failure := flush(); failure != nil {
 			return childOutcome{err: errors.Join(err, failure)}

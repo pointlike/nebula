@@ -57,7 +57,7 @@ func (c Call) Difference(inv engine.Invocation, cmd engine.Command) string {
 	switch {
 	case c.ID != cmd.ID:
 		return "invocation ID changed"
-	case c.retry != cmd.Retry && (c.retry == nil || cmd.Retry == nil || *c.retry != *cmd.Retry):
+	case !c.retry.Equal(cmd.Retry):
 		return "retry policy changed"
 	case c.recovery != cmd.Recovery:
 		return "recovery policy changed"

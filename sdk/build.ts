@@ -6,7 +6,7 @@ import { handler } from "./runtime.ts"
 
 export type { Artifact }
 export type { Workspace, WorkspaceExec, WorkspaceOptions, WorkspaceSnapshot } from "../internal/orchestration/workspace.ts"
-export type ExecInput = Omit<Build, "input" | "outputs" | "recovery" | "environment" | keyof FileBindings> & {
+export type ExecInput = Omit<Build, "input" | "outputs" | "recovery" | "retry" | "timeout" | "queueTimeout" | "environment" | keyof FileBindings> & {
   input?: Artifact
   outputs?: Build["outputs"]
 }

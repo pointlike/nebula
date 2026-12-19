@@ -47,6 +47,15 @@ export default pipeline("conformance", async (scenario: string) => {
       const shared = publish("v1", 2)
       return all([shared, midway(), shared])
     }
+    case "jitter-🌍": {
+      const read = step<Work>("work", {
+        retry: {
+          attempts: 4, delay: "1s", backoff: "exponential", maxDelay: "1.5s", jitter: true,
+          when: { kinds: ["handler", "process"], exitCodes: [75] },
+        },
+      })
+      return all([read("a", 3), read("b", 2)])
+    }
     case "exhausted":
       try { return await publish("v2", 3) }
       catch (error) { return work(String(error), 0) }

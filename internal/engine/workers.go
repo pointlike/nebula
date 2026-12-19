@@ -16,9 +16,10 @@ import (
 type job struct {
 	lease *scheduler.Lease
 	Command
-	name    string
-	handler Handler
-	release func()
+	name     string
+	handler  Handler
+	release  func()
+	deadline int64
 }
 
 type workers struct {
@@ -80,7 +81,14 @@ func (w *workers) worker() {
 		if j.lease != nil {
 			ctx, stop = j.lease.Running(ctx)
 		}
+		var cancel context.CancelFunc
+		if j.deadline != 0 {
+			ctx, cancel = WithAttemptDeadline(ctx, time.UnixMicro(j.deadline))
+		}
 		result := w.run.work(ctx, j.Command, j.name, j.handler)
+		if cancel != nil {
+			cancel()
+		}
 		if stop != nil {
 			// Cancellation alone is not proof of termination. In particular
 			// a lost remote connection returns indeterminate, never preempted.

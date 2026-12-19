@@ -1,5 +1,6 @@
 import { input, lazy, recoveryPolicy, request, type RecoveryOptions, type Task } from "./sdk.ts"
 import { configure, type Scheduling } from "./scheduling.ts"
+import { retryPolicy, type RetryOptions } from "./durable.ts"
 import { checkEnvironment, type Environment } from "./environment.ts"
 import { fileRequests, type FileBindings } from "./bindings.ts"
 
@@ -15,7 +16,7 @@ export function snapshot(): Task<Artifact> {
   return lazy("step", "snapshot", [], id => request<Artifact>(id, "snapshot", null, 0))
 }
 
-type Command = Scheduling & RecoveryOptions & FileBindings & {
+type Command = Scheduling & RecoveryOptions & RetryOptions & FileBindings & {
   input?: Artifact | Task<Artifact>
   argv: readonly [string, ...string[]]
   env?: Readonly<Record<string, string>>
@@ -35,14 +36,19 @@ export type Build = Command & {
 export function exec(name: string, options: Build): Task<Artifact>
 export function exec(name: string, options: Command & { outputs?: never, cache?: never }): Task<void>
 export function exec(name: string, options: Command & { outputs?: readonly string[] }) {
-  const { input: tree, resources, requires, concurrency, preemption, recovery, environment, secretFiles, resourceFiles, ...command } = options
+  const {
+    input: tree, resources, requires, concurrency, preemption, timeout, queueTimeout,
+    recovery, retry, environment, secretFiles, resourceFiles, ...command
+  } = options
   if (environment !== undefined) checkEnvironment(environment)
   const bindings = fileRequests(options, command.env)
   if (bindings && command.env) command.env = { ...command.env }
   const policy = recoveryPolicy(recovery)
+  const configureRetry = retryPolicy(retry)
   return lazy<Artifact | void>("step", name, [tree], async (id, values) => {
     const ref = await input(id, values)
-    configure(id, { resources, requires, concurrency, preemption }, [], environment, bindings)
+    configure(id, { resources, requires, concurrency, preemption, timeout, queueTimeout }, [], environment, bindings)
+    configureRetry?.(id)
     return request<Artifact | void>(id, name, { ...command, input: ref }, 1, policy)
   }, "exec")
 }

@@ -32,10 +32,10 @@ func TestSchedulingBridgeAndStandalonePermits(t *testing.T) {
 	}
 	defer db.Close()
 	var active, calls atomic.Int32
-	var policy struct{ Queue, Priority, Group, Policy string }
+	var policy engine.RunPolicy
 	run := engine.Run{
 		History: db, ID: "job",
-		ApplyPolicy: func(raw string) error { return json.Unmarshal([]byte(raw), &policy) },
+		ApplyPolicy: func(p engine.RunPolicy) error { policy = p; return nil },
 		Steps: engine.Registry{"write": engine.Step2(func(ctx context.Context, key string, value int) (int, error) {
 			if engine.Placement(ctx).Resources.CPUMillis != 125 {
 				t.Error("resource placement not propagated to executor")

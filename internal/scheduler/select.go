@@ -242,10 +242,7 @@ func (s *Scheduler) reserve(w candidate, now int64) {
 	a.used.add(t.need(), 1)
 	if g := s.groups[t.Options.Concurrency.Group]; g != nil {
 		g.active++
-		c.byPermit[g]--
-		if c.byPermit[g] == 0 {
-			delete(c.byPermit, g)
-		}
+		c.dropWaiter(g)
 	}
 	l := &Lease{Agent: a.ID, Invocation: t.Invocation, ticket: t, runner: a, since: now, resources: t.need(), state: "offered"}
 	s.active[l] = struct{}{}

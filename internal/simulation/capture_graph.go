@@ -215,6 +215,13 @@ func (c *capture) work(s *Step, n *engine.Node, scope *scheduler.Scope) captureT
 		if s.Attempts != nil {
 			a := &s.Attempts[i]
 			a.DurationUs, a.TransferUs, a.Status = s.DurationUs, s.TransferUs, h.Status
+			if a.Status == "failed" {
+				if h.Failure == nil {
+					a.Failure = &engine.Failure{Kind: "unknown"}
+				} else if h.Failure.Kind != "handler" {
+					a.Failure = h.Failure
+				}
+			}
 			if a.Status == engine.Canceled && h.Failure != nil && h.Failure.Kind == "timeout" {
 				a.Status = "timeout"
 			}

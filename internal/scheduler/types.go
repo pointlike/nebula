@@ -53,6 +53,8 @@ type Policy struct {
 }
 
 type Options struct {
+	TimeoutMs          int64             `json:"timeoutMs,omitempty"`
+	QueueTimeoutMs     int64             `json:"queueTimeoutMs,omitempty"`
 	Resources          Resources         `json:"resources"`
 	Requires           Requirements      `json:"requires"`
 	Concurrency        Concurrency       `json:"concurrency"`
@@ -74,7 +76,22 @@ type Concurrency struct {
 	Limit int    `json:"limit,omitempty"`
 }
 
+// QueueDeadline uses the original ready timestamp even after a lost
+// offer or restart. A zero value means there is no queue limit.
+func (o *Options) QueueDeadline(queuedAt int64) int64 {
+	if o == nil || o.QueueTimeoutMs == 0 {
+		return 0
+	}
+	return queuedAt + o.QueueTimeoutMs*1000
+}
+
 func (o *Options) Validate() error {
+	if o.TimeoutMs < 0 || o.TimeoutMs > 36500*24*60*60*1000 {
+		return errors.New("invalid step timeout")
+	}
+	if o.QueueTimeoutMs < 0 || o.QueueTimeoutMs > 36500*24*60*60*1000 {
+		return errors.New("invalid queue timeout")
+	}
 	if !o.Resources.valid() || o.PreferredCPUMillis < 0 {
 		return errors.New("resource requests must be nonnegative")
 	}
@@ -123,6 +140,12 @@ func (o *Options) ValidateFor(handler string) error {
 }
 
 func (o *Options) Equal(other Options) bool {
+	return o.TimeoutMs == other.TimeoutMs && o.QueueTimeoutMs == other.QueueTimeoutMs && o.samePlacement(&other)
+}
+
+// Deadlines are replay invariants, but do not change where a ready
+// request can run. Different budgets can share a single placement check.
+func (o *Options) samePlacement(other *Options) bool {
 	x, y := o.Requires, other.Requires
 	a, b := o.Environment, other.Environment
 	return o.Resources == other.Resources && o.PreferredCPUMillis == other.PreferredCPUMillis &&

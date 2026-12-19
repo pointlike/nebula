@@ -88,12 +88,21 @@ func (h *Hub) adopt(ctx context.Context, p *peer, active []string) ([]string, er
 			}
 			p.pending[id] = o
 			p.adopted++
-			m.expiry = time.AfterFunc(time.Until(m.expires), func() { h.expireAdoption(p, id, o) })
+			m.expiry = time.AfterFunc(o.nextExpiry(), func() { h.expireAdoption(p, id, o) })
 			keep = append(keep, id)
 		}
 		h.mu.Unlock()
 	}
 	return keep, nil
+}
+
+func (o *offer) nextExpiry() time.Duration {
+	m := o.recovery
+	left := time.Until(m.expires)
+	if !o.stopping && !o.timedOut && m.deadline != 0 {
+		left = min(left, time.Until(time.UnixMicro(m.deadline)))
+	}
+	return left
 }
 
 // Recovery may not have reached this sibling yet. Enforce the last committed
@@ -105,8 +114,14 @@ func (h *Hub) expireAdoption(p *peer, id string, o *offer) {
 		return
 	}
 	m := o.recovery
-	if left := time.Until(m.expires); left > 0 {
-		m.expiry.Reset(left)
+	if time.Now().Before(m.expires) {
+		if !o.stopping && m.deadline != 0 && time.Now().UnixMicro() >= m.deadline {
+			// Cancellation requests termination. Keep the permit and wait
+			// for a definitive receipt or the existing lease expiry.
+			o.timedOut = true
+			h.stopAdoption(id, m)
+		}
+		m.expiry.Reset(o.nextExpiry())
 		return
 	}
 	if p.conn != nil {
@@ -184,6 +199,9 @@ func (h *Hub) receiveMissing(p *peer, f frame, o *offer) bool {
 	}
 	if !m.received {
 		m.received = true
+		// Delivery can acquire the lock before a due timer. Only apply the
+		// clock to a live adoption, never to an already spooled receipt.
+		m.timedOut = adopted && (o.timedOut || !o.stopping && m.deadline != 0 && time.Now().UnixMicro() >= m.deadline)
 		m.result <- f.completion()
 	}
 	return true
@@ -217,7 +235,7 @@ func (h *Hub) stopAdoption(id string, m *missing) bool {
 	o.stopping = true
 	o.archives = archiveGrant{}
 	if p.ready {
-		p.conn.send(frame{Type: "cancel", Token: id})
+		p.conn.send(frame{Type: "cancel", Token: id, TimedOut: o.timedOut})
 	}
 	return true
 }

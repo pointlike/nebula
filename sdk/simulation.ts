@@ -1,4 +1,5 @@
 import type { Priority } from "./index.ts"
+import type { RetryWhen } from "../internal/orchestration/durable.ts"
 
 /** Go durations in whole microseconds, e.g. "250us", "1.5s" or "1h30m". */
 export type Duration = "0" | `${number}${"ns" | "us" | "µs" | "μs" | "ms" | "s" | "m" | "h"}${string}`
@@ -26,11 +27,13 @@ export type Modification = {
   multiplier?: number
   resources?: Resources
   concurrency?: { group: string, limit: number }
-  retry?: { attempts: number, delayMs?: number, maxDelayMs?: number, exponential?: boolean }
+  retry?: { attempts: number, delayMs?: number, maxDelayMs?: number, exponential?: boolean, jitter?: boolean, when?: RetryWhen }
 }
 
 export type Fault = {
   type: "disconnect" | "crash" | "drain" | "latency" | "failure" | "timeout" | "outage" | "burst"
+  /** For failure faults, inject a process exit instead of a handler failure. */
+  exitCode?: number
   at?: Duration
   /** Omit to keep the fault active through the end of the window. */
   duration?: Duration

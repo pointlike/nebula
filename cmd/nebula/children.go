@@ -38,10 +38,14 @@ func (c *coordinator) launchChildren(available int) (int, error) {
 		return c.compile(parent)
 	})}
 	for i, req := range batch.Requests {
-		child := parent
-		child.Input, child.Queue, child.Priority = string(req.Input), "", ""
-		child.ChildDepth++
-		_, err := c.launch(req.ID, child, a)
+		child, err := parent.Child(req.Input)
+		if err != nil {
+			if err := c.store.FailChild(c.ctx, req.ID, err); err != nil {
+				return i, err
+			}
+			continue
+		}
+		_, err = c.launch(req.ID, child, a)
 		switch {
 		case errors.Is(err, errCapacity), errors.Is(err, engine.ErrConflict):
 			return i, nil

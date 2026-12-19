@@ -3,6 +3,7 @@
 package local_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"nebula/internal/artifact"
 	"nebula/internal/local"
@@ -67,6 +69,33 @@ func TestCacheIdentity(t *testing.T) {
 	check("p", "hit", cmd)
 	cmd.Cache.Tools = []string{"absent-nebula-tool"}
 	check("p", "bypass", cmd)
+}
+
+func TestCacheWaiterAttemptTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ready, signal := context.WithCancel(ctx)
+	defer signal()
+	r := testRunner(t)
+	r.Logs = cancelOnOutput{signal}
+	handle := r.Handler("demo", false)
+	input := json.RawMessage(`{"argv":["sh","-c","echo ready; exec sleep 15"],"outputs":["out"],"cache":{}}`)
+	done := make(chan error, 1)
+	go func() {
+		_, err := handle(ctx, input)
+		done <- err
+	}()
+	<-ready.Done()
+	waiter, stop := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer stop()
+	result, err := handle(waiter, input)
+	if !errors.Is(err, context.DeadlineExceeded) || result.Usage != nil || ctx.Err() != nil {
+		t.Errorf("waiter did not expire independently: %+v, %v", result, err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("original build: %v", err)
+	}
 }
 
 func TestIdenticalBuildsShareOneProcessAndRepairStaleObjects(t *testing.T) {

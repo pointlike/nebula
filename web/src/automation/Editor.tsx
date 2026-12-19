@@ -4,7 +4,8 @@ import {
   SlidersHorizontal, Webhook, Workflow,
 } from "@lucide/solid"
 import { api, key, post, short, type Identity, type Pipeline, type Revision } from "../catalog"
-import { Parameters, parseInput } from "../Launch"
+import { Parameters } from "../Parameters"
+import { parseInput } from "../pipelineInput"
 import { createAction, dateTime, label, request } from "../model"
 import { createQuery } from "../query"
 import { auth, editable, events, missed, type Trigger } from "../trigger"
@@ -289,14 +290,7 @@ function Configure(p: { view: View; original?: Trigger; pipelines: Target[]; typ
     if (blocked() || !rev) return
     const form = e.currentTarget
     void action.run(async () => {
-      let input: unknown
-      if (useInput()) {
-        try { input = parseInput(new FormData(form), rev.metadata.inputs) }
-        catch {
-          form.querySelector("textarea")?.focus()
-          throw new Error("Enter valid JSON for the pipeline input.")
-        }
-      }
+      const input = useInput() ? parseInput(new FormData(form), rev.metadata.inputs, form) : undefined
       const path = location.hash
       try {
         const result = await post<Trigger>("/api/triggers", definition(p.type, d, input, original))
@@ -311,7 +305,7 @@ function Configure(p: { view: View; original?: Trigger; pipelines: Target[]; typ
     })
   }
 
-  return <form class="ae-form" onSubmit={submit}>
+  return <form class="ae-form" onSubmit={submit} onInput={action.clearError}>
     <div class="sheet ae-fields">
       <h2><Show when={cards[p.type].icon} keyed>{Icon => <Icon />}</Show>{cards[p.type].title}
         <button type="button" class="link" onClick={p.change}>Change type</button>

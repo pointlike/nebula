@@ -1,6 +1,7 @@
 package dev
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -192,10 +193,13 @@ func (s *session) describe(v engine.Invocation, status string) *Call {
 }
 
 func (s *session) request(cmd engine.Command) error {
-	if cmd.ID < 1 || int(cmd.ID) > len(s.nodes) || s.pending[cmd.ID] != nil || !json.Valid(cmd.Input) || !cmd.Retry.Valid() {
+	if cmd.ID < 1 || int(cmd.ID) > len(s.nodes) || s.pending[cmd.ID] != nil || !json.Valid(cmd.Input) {
 		return fmt.Errorf("invalid request #%d", cmd.ID)
 	}
 	v := s.nodes[cmd.ID-1]
+	if cmd.Retry != nil && (v.Kind != "step" || !cmd.Retry.ValidFor(cmp.Or(v.Handler, v.Name))) {
+		return fmt.Errorf("invalid retry policy for request #%d", cmd.ID)
+	}
 	if s.replaying() {
 		t := s.Tape
 		call, ok := t.Calls[cmd.ID]

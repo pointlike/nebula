@@ -73,6 +73,45 @@ func TestDescribeProject(t *testing.T) {
 	}
 }
 
+func TestDescribeCompositeInputs(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const source = `import {input, pipeline} from "@nebula/sdk"
+		export default pipeline("rollout", args => args, {inputs: {
+			build: input.object({
+				tag: input.string({pattern: "^v[0-9]+$", minLength: 2, maxLength: 8, label: "Tag", placeholder: "v1", example: "v2"}),
+				count: input.integer({min: 3, max: 5}),
+				notes: input.string({multiline: true, optional: true}),
+				debug: input.boolean({default: false}),
+			}),
+			targets: input.array(input.enum(["eu","us"]), {minItems: 2, maxItems: 3}),
+			flags: input.array(input.boolean(), {example: [false, true]}),
+		}})`
+	if err := os.WriteFile("job.ts", []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const input = `{"build":{"count":3,"tag":"v2"},"flags":[false,true],"targets":["eu","eu"]}`
+	const example = `nebula run --input '` + input + `' job.ts`
+	text := describeLocal(t, "job.ts")
+	for _, want := range []string{
+		`build: object (required)`, `count: integer (required, min: 3, max: 5)`,
+		`notes: string (optional, multiline)`, `minLength: 2, maxLength: 8, pattern: "^v[0-9]+$"`,
+		`label: "Tag", placeholder: "v1", example: "v2"`, `targets: array (required, minItems: 2, maxItems: 3)`,
+		`[]: enum ["eu","us"]`, example,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q:\n%s", want, text)
+		}
+	}
+	var jobs []localPipeline
+	data := describeLocal(t, "job.ts", "--json")
+	if err := json.Unmarshal([]byte(data), &jobs); err != nil || len(jobs) != 1 || jobs[0].Example != example {
+		t.Fatalf("unexpected JSON: %s (%v)", data, err)
+	}
+	if _, err := jobs[0].Metadata.Validate(json.RawMessage(input)); err != nil {
+		t.Fatalf("invalid example: %v", err)
+	}
+}
+
 func TestDescribeFile(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const path = "-it's mine.ts"

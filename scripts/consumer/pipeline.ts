@@ -1,4 +1,4 @@
-import { extension, pipeline, resource, secret, step, type Resource, type Secret, type Task } from "@nebula/sdk"
+import { extension, input, pipeline, resource, secret, step, type Resource, type Secret, type Task } from "@nebula/sdk"
 import { exec, snapshot, workspace } from "@nebula/sdk/build"
 import { run } from "@nebula/sdk/events"
 import { interval } from "@nebula/sdk/project"
@@ -30,6 +30,13 @@ export const summary = pipeline("summary", async () => {
   return { label, digest: (await snapshot()).digest }
 })
 export const hourly = interval("1h", summary)
+// Emitting the consumer declaration must use only public SDK type names.
+export const release = pipeline("release", args => args, {
+  inputs: { targets: input.array(input.object({
+    region: input.enum(["eu", "us"]), copies: input.integer({ default: 1 }),
+  })) },
+})
+export const nightly = interval("24h", release, { input: { targets: [{ region: "eu" }] } })
 export const peak = scenario({
   duration: "1h30m", workload: { summary: { frequency: 2, priority: "high" } },
   faults: [{ at: "15m", duration: "20s", type: "disconnect", pool: "build" }],

@@ -4,11 +4,12 @@ import { input, lazy, request, schedule, type Task } from "./sdk.ts"
 import { configure, type Scheduling } from "./scheduling.ts"
 import { checkEnvironment, type Environment } from "./environment.ts"
 
-type Placement = Omit<Scheduling, "preemption"> & { recovery?: never, secretFiles?: never, resourceFiles?: never }
+type Placement = Omit<Scheduling, "preemption"> & { recovery?: never, retry?: never, secretFiles?: never, resourceFiles?: never }
 export type WorkspaceOptions = Placement & { environment?: Environment }
 type CommandOptions = Placement & { environment?: never }
 
 function checkPlacement(options?: Placement) {
+  if (options?.retry !== undefined) throw new TypeError("retry is unavailable in a mutable workspace")
   if (options?.recovery !== undefined) throw new TypeError("recovery is unavailable in a mutable workspace")
   if (options && (options.secretFiles !== undefined || options.resourceFiles !== undefined || "bindings" in options)) {
     throw new TypeError("secretFiles and resourceFiles are unavailable in a mutable workspace")

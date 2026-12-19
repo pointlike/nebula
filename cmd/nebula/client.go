@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -208,7 +209,7 @@ func coordinatorRequest(ctx context.Context, base, path, key string, body any) (
 	return coordinatorHTTP.Do(req)
 }
 
-func submit(ctx context.Context, server, id, entry, root, input, priority, queue string, jobs int, timeout time.Duration, previews, detach bool, out io.Writer) error {
+func submit(ctx context.Context, server, id, entry, root, input, priority, queue string, jobs int, timeout time.Duration, jobsSet, previews, detach bool, out io.Writer) error {
 	p, err := orchestration.CaptureSubmission(ctx, entry, root, input)
 	if err != nil {
 		return err
@@ -216,7 +217,10 @@ func submit(ctx context.Context, server, id, entry, root, input, priority, queue
 	if id == "" {
 		id = "run-" + strings.ToLower(rand.Text()[:12])
 	}
-	p.Jobs, p.Timeout, p.Previews = jobs, timeout, previews
+	if jobsSet {
+		p.Jobs = jobs
+	}
+	p.Timeout, p.Previews = cmp.Or(timeout, p.Timeout, orchestration.DefaultTimeout), previews
 	p.Queue, p.Priority = queue, priority
 	return client(ctx, server, "/api/submit", submission{id, p, detach}, out)
 }

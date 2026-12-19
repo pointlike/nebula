@@ -95,10 +95,11 @@ type Step struct {
 }
 
 type Sample struct {
-	DurationUs int64  `json:"durationUs"`
-	TransferUs int64  `json:"transferUs,omitempty"`
-	Status     string `json:"status,omitempty"` // passed, failed, canceled, timeout, interrupted, preempted
-	BackoffUs  int64  `json:"backoffUs,omitempty"`
+	DurationUs int64           `json:"durationUs"`
+	TransferUs int64           `json:"transferUs,omitempty"`
+	Status     string          `json:"status,omitempty"`  // passed, failed, canceled, timeout, interrupted, preempted
+	Failure    *engine.Failure `json:"failure,omitempty"` // failed without details means handler
+	BackoffUs  int64           `json:"backoffUs,omitempty"`
 }
 
 type Scenario struct {
@@ -149,6 +150,7 @@ type Fault struct {
 	At          Duration `json:"at,omitempty"`
 	Duration    Duration `json:"duration,omitempty"` // zero means through end
 	Type        string   `json:"type"`               // disconnect, crash, drain, latency, failure, timeout, outage, burst
+	ExitCode    *int     `json:"exitCode,omitempty"` // failure: inject a process exit instead of a handler error
 	Agent       string   `json:"agent,omitempty"`
 	Pool        string   `json:"pool,omitempty"`
 	Label       string   `json:"label,omitempty"`

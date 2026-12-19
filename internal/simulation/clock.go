@@ -13,6 +13,7 @@ type alarmKind uint8
 // work only after processing all transitions at this instant.
 const (
 	commandDone alarmKind = iota
+	queueExpiry
 	waitDone
 	tailDone
 	ready
@@ -121,6 +122,17 @@ func (s *simulator) run() error {
 			switch a.kind {
 			case commandDone:
 				err = s.stop(a.command, a.command.status)
+			case queueExpiry:
+				// Process all boundary events before any new grants. Expiring
+				// a wide fan-out must not scan the ready list once per sibling.
+				r := a.run
+				if r.expiredAt != s.now {
+					r.session.Expire(s.now)
+					r.expiredAt = s.now
+				}
+				s.dequeue(&r.nodes[a.id-1])
+				s.record("completed", r, a.id, "", "queue-timeout")
+				err = s.settle(r, a.id, "queue-timeout", r.flow == nil)
 			case waitDone:
 				err = s.settle(a.run, a.id, "passed", false)
 			case tailDone:

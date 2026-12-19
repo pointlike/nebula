@@ -1,37 +1,57 @@
 package orchestration
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/evanw/esbuild/pkg/api"
 	"github.com/grafana/sobek"
 )
 
 type Metadata struct {
-	Name        string                `json:"name"`
-	Title       string                `json:"title,omitempty"`
-	Description string                `json:"description,omitempty"`
-	Queue       string                `json:"queue,omitempty"`
-	Priority    string                `json:"priority,omitempty"`
-	Inputs      map[string]InputField `json:"inputs,omitzero"`
+	Name           string                `json:"name"`
+	Title          string                `json:"title,omitempty"`
+	Description    string                `json:"description,omitempty"`
+	Queue          string                `json:"queue,omitempty"`
+	Priority       string                `json:"priority,omitempty"`
+	TimeoutMs      int64                 `json:"timeoutMs,omitempty"`
+	Jobs           int                   `json:"jobs,omitempty"`
+	QueueTimeoutMs int64                 `json:"queueTimeoutMs,omitempty"`
+	Inputs         map[string]InputField `json:"inputs,omitzero"`
 }
 
 type InputField struct {
-	Type        string   `json:"type"`
-	Description string   `json:"description,omitempty"`
-	Default     any      `json:"default,omitempty"`
-	Optional    bool     `json:"optional,omitempty"`
-	Values      []string `json:"values,omitempty"`
-	Min         *float64 `json:"min,omitempty"`
-	Max         *float64 `json:"max,omitempty"`
+	Type        string                `json:"type"`
+	Label       string                `json:"label,omitempty"`
+	Description string                `json:"description,omitempty"`
+	Placeholder string                `json:"placeholder,omitempty"`
+	Example     any                   `json:"example,omitempty"`
+	Default     any                   `json:"default,omitempty"`
+	Optional    bool                  `json:"optional,omitempty"`
+	Values      []string              `json:"values,omitempty"`
+	Min         *float64              `json:"min,omitempty"`
+	Max         *float64              `json:"max,omitempty"`
+	MinLength   *int                  `json:"minLength,omitempty"`
+	MaxLength   *int                  `json:"maxLength,omitempty"`
+	Pattern     string                `json:"pattern,omitempty"`
+	Multiline   bool                  `json:"multiline,omitempty"`
+	Items       *InputField           `json:"items,omitempty"`
+	MinItems    *int                  `json:"minItems,omitempty"`
+	MaxItems    *int                  `json:"maxItems,omitempty"`
+	Fields      map[string]InputField `json:"fields,omitzero"`
 }
 
 // Validate runs before admission, without a compiler or VM. Preserve the
@@ -48,60 +68,198 @@ func (m Metadata) Validate(input json.RawMessage) (json.RawMessage, error) {
 		return input, nil
 	}
 	values := make(map[string]any)
-	if len(input) != 0 && (!utf8.Valid(input) || json.Unmarshal(input, &values) != nil || values == nil) {
+	if len(input) != 0 && (json.Unmarshal(input, &values) != nil || values == nil || !validInputText(input)) {
 		return nil, errors.New("expected a JSON pipeline input object")
 	}
+	v := inputValidator{visits: 100_000, chars: 16 << 20}
+	result, err := v.object(m.Inputs, values, "", 1)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(result)
+}
+
+// Both encoding/json and Sobek silently replace unpaired surrogate escapes
+// with U+FFFD. Check the original text before either host admits typed input.
+func validInputText(data []byte) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+	for len(data) != 0 {
+		i := bytes.IndexByte(data, '\\')
+		if i < 0 {
+			break
+		}
+		// Syntax was checked by the JSON decoder. Skip escaped backslashes.
+		data = data[i+1:]
+		if data[0] != 'u' {
+			data = data[1:]
+			continue
+		}
+		code, _ := strconv.ParseUint(string(data[1:5]), 16, 16)
+		data = data[5:]
+		if code < 0xd800 || code > 0xdfff {
+			continue
+		}
+		if code > 0xdbff || !bytes.HasPrefix(data, []byte(`\u`)) {
+			return false
+		}
+		low, _ := strconv.ParseUint(string(data[2:6]), 16, 16)
+		if low < 0xdc00 || low > 0xdfff {
+			return false
+		}
+		data = data[6:]
+	}
+	return true
+}
+
+// Mirror inputs.ts. Bound expansion when many items inherit large defaults.
+// Cache patterns per invocation, never globally across unrelated pipelines.
+type inputValidator struct {
+	visits, chars int
+	patterns      map[string]*regexp.Regexp
+}
+
+// ECMAScript's dot excludes all four line terminators; RE2 excludes just
+// LF. Leave escaped dots and dots inside character classes untouched.
+var patternAtoms = regexp.MustCompile(`\\.|\[(?:\\.|[^\]\\])*\]|\.`)
+
+func (v *inputValidator) pattern(source string) (*regexp.Regexp, error) {
+	if cached := v.patterns[source]; cached != nil {
+		return cached, nil
+	}
+	expression := patternAtoms.ReplaceAllStringFunc(source, func(atom string) string {
+		if atom == "." {
+			return "[^\r\n\u2028\u2029]"
+		}
+		return atom
+	})
+	re, err := regexp.Compile(expression)
+	if err != nil {
+		return nil, err
+	}
+	if v.patterns == nil {
+		v.patterns = make(map[string]*regexp.Regexp)
+	}
+	v.patterns[source] = re
+	return re, nil
+}
+
+func (v *inputValidator) object(fields map[string]InputField, values map[string]any, prefix string, depth int) (map[string]any, error) {
 	for name := range values {
-		if _, ok := m.Inputs[name]; !ok {
-			return nil, fmt.Errorf("unknown input %q", name)
+		if _, ok := fields[name]; !ok {
+			return nil, fmt.Errorf("unknown input %q", prefix+name)
 		}
 	}
-	for name, field := range m.Inputs {
+	v.visits -= len(fields)
+	if v.visits < 0 {
+		return nil, fmt.Errorf("input too large at %q", prefix)
+	}
+	result := make(map[string]any, len(values))
+	for name, field := range fields {
 		value, ok := values[name]
 		if !ok {
 			if field.Default != nil {
 				value = field.Default
-				values[name] = value
 			} else if field.Optional {
 				continue
 			} else {
-				return nil, fmt.Errorf("missing required input %q", name)
+				return nil, fmt.Errorf("missing required input %q", prefix+name)
 			}
 		}
-		if err := field.check(value); err != nil {
-			return nil, fmt.Errorf("input %q: %w", name, err)
+		v.chars -= utf8.RuneCountInString(name)
+		checked, err := v.check(prefix+name, &field, value, depth)
+		if err != nil {
+			return nil, err
 		}
+		result[name] = checked
 	}
-	return json.Marshal(values)
+	return result, nil
 }
 
-func (f InputField) check(value any) error {
-	var ok bool
+func (v *inputValidator) check(name string, f *InputField, value any, depth int) (any, error) {
+	if depth > 16 || v.chars < 0 {
+		return nil, fmt.Errorf("input too large at %q", name)
+	}
 	switch f.Type {
-	case "string":
-		_, ok = value.(string)
+	case "string", "enum":
+		s, ok := value.(string)
+		if !ok {
+			break
+		}
+		size := utf8.RuneCountInString(s)
+		v.chars -= size
+		if v.chars < 0 {
+			return nil, fmt.Errorf("input too large at %q", name)
+		}
+		if f.Type == "enum" && !slices.Contains(f.Values, s) {
+			return nil, fmt.Errorf("input %q: expected one of %q", name, f.Values)
+		}
+		if f.MinLength != nil && size < *f.MinLength {
+			return nil, fmt.Errorf("input %q: must be at least %d characters", name, *f.MinLength)
+		}
+		if f.MaxLength != nil && size > *f.MaxLength {
+			return nil, fmt.Errorf("input %q: must be at most %d characters", name, *f.MaxLength)
+		}
+		if f.Pattern != "" {
+			re, err := v.pattern(f.Pattern)
+			if err != nil {
+				return nil, fmt.Errorf("input %q: invalid pattern: %w", name, err)
+			}
+			if !re.MatchString(s) {
+				return nil, fmt.Errorf("input %q: must match %q", name, f.Pattern)
+			}
+		}
+		return s, nil
 	case "boolean":
-		_, ok = value.(bool)
-	case "number":
-		if n, valid := value.(float64); valid {
-			if f.Min != nil && n < *f.Min {
-				return fmt.Errorf("must be at least %g", *f.Min)
-			}
-			if f.Max != nil && n > *f.Max {
-				return fmt.Errorf("must be at most %g", *f.Max)
-			}
-			return nil
+		if b, ok := value.(bool); ok {
+			return b, nil
 		}
-	case "enum":
-		if s, valid := value.(string); !valid || !slices.Contains(f.Values, s) {
-			return fmt.Errorf("expected one of %q", f.Values)
+	case "number", "integer":
+		n, ok := value.(float64)
+		if !ok || math.IsNaN(n) || math.IsInf(n, 0) {
+			break
 		}
-		return nil
+		if f.Type == "integer" && (math.Trunc(n) != n || math.Abs(n) > 1<<53-1) {
+			return nil, fmt.Errorf("input %q: expected a safe integer", name)
+		}
+		if f.Min != nil && n < *f.Min {
+			return nil, fmt.Errorf("input %q: must be at least %g", name, *f.Min)
+		}
+		if f.Max != nil && n > *f.Max {
+			return nil, fmt.Errorf("input %q: must be at most %g", name, *f.Max)
+		}
+		return n, nil
+	case "object":
+		if object, ok := value.(map[string]any); ok && f.Fields != nil {
+			return v.object(f.Fields, object, name+".", depth+1)
+		}
+	case "array":
+		items, ok := value.([]any)
+		if !ok || f.Items == nil {
+			break
+		}
+		if f.MinItems != nil && len(items) < *f.MinItems {
+			return nil, fmt.Errorf("input %q: must have at least %d items", name, *f.MinItems)
+		}
+		if f.MaxItems != nil && len(items) > *f.MaxItems {
+			return nil, fmt.Errorf("input %q: must have at most %d items", name, *f.MaxItems)
+		}
+		v.visits -= len(items)
+		if v.visits < 0 {
+			return nil, fmt.Errorf("input too large at %q", name)
+		}
+		result := make([]any, len(items))
+		for i, item := range items {
+			checked, err := v.check(name+"["+strconv.Itoa(i)+"]", f.Items, item, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			result[i] = checked
+		}
+		return result, nil
 	}
-	if !ok {
-		return fmt.Errorf("expected %s", f.Type)
-	}
-	return nil
+	return nil, fmt.Errorf("input %q: expected %s", name, f.Type)
 }
 
 // CheckFile returns the exact sources used for diagnostics, even if a module
@@ -175,6 +333,39 @@ func (s Snapshot) checkSources() error {
 // on an ordinary function export or calling the bundled start function.
 var descriptor = sobek.MustCompile("metadata", `JSON.stringify(Object.getOwnPropertyDescriptor(__entry.default, "__nebulaMetadata")?.value)`, true)
 
+// Plain JS exports can supply a descriptor without calling pipeline(). Check
+// the actual wire schema in a clean VM, using the SDK's own grammar and bounds.
+// Only discovery runs this check; admission uses the persisted fields directly.
+var schemaCheck = sync.OnceValues(func() (*sobek.Program, error) {
+	check := api.Transform(inputsSource+"\nschema(JSON.parse(__fields))", api.TransformOptions{
+		Loader: api.LoaderTS, Format: api.FormatIIFE, TreeShaking: api.TreeShakingTrue,
+	})
+	if len(check.Errors) != 0 {
+		return nil, compileDiagnostic(check.Errors[0])
+	}
+	return sobek.Compile("inputs", string(check.Code), true)
+})
+
+func checkFields(ctx context.Context, fields map[string]InputField) error {
+	program, err := schemaCheck()
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	vm, _, stop := newVM(ctx)
+	defer stop()
+	if err := vm.Set("__fields", string(data)); err != nil {
+		return err
+	}
+	if _, err := vm.RunProgram(program); err != nil {
+		return fmt.Errorf("invalid pipeline inputs: %w", err)
+	}
+	return nil
+}
+
 func (p *Program) describe(ctx context.Context) (Metadata, error) {
 	vm, unhandled, stop := newVM(ctx)
 	defer stop()
@@ -204,6 +395,11 @@ func (p *Program) describe(ctx context.Context) (Metadata, error) {
 	var m Metadata
 	if err := json.Unmarshal([]byte(data.String()), &m); err != nil || strings.TrimSpace(m.Name) == "" {
 		return Metadata{}, errors.New("invalid pipeline metadata")
+	}
+	if len(m.Inputs) != 0 {
+		if err := checkFields(ctx, m.Inputs); err != nil {
+			return Metadata{}, err
+		}
 	}
 	return m, nil
 }

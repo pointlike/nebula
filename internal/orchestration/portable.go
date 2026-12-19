@@ -39,18 +39,20 @@ func Capture(filename, root string) (Snapshot, error) {
 	return p.snapshot(), nil
 }
 
-// CaptureSubmission supplies the same omitted-input semantics as a local run.
-// The coordinator receives concrete JSON even when no --input was given.
+// CaptureSubmission resolves the definition before admission, even for an
+// explicit input. The coordinator needs concrete limits to start its clock.
 func CaptureSubmission(ctx context.Context, filename, root, input string) (Snapshot, error) {
 	p, err := compileFile(filename, root)
 	if err != nil {
 		return Snapshot{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	m, err := p.describe(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	if input == "" {
-		m, err := p.describe(ctx)
-		if err != nil {
-			return Snapshot{}, err
-		}
 		data, err := m.Validate(nil)
 		if err != nil {
 			return Snapshot{}, err
@@ -59,6 +61,7 @@ func CaptureSubmission(ctx context.Context, filename, root, input string) (Snaps
 	}
 	s := p.snapshot()
 	s.Input = input
+	s.Jobs, s.Timeout = m.Jobs, time.Duration(m.TimeoutMs)*time.Millisecond
 	return s, nil
 }
 
@@ -81,7 +84,18 @@ func (p *Program) snapshot() Snapshot {
 	return Snapshot{Entry: m.entry, Sources: sources, Digest: hex.EncodeToString(p.digest[:])}
 }
 
+// ExecutePortableFile applies the CLI fallback when neither the caller nor
+// the definition provides a timeout, and makes named suspensions portable.
 func ExecutePortableFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run, timeout time.Duration) (json.RawMessage, error) {
+	return executeFile(ctx, filename, root, input, run, launchOptions{timeout: timeout, portable: true})
+}
+
+func ExecuteFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run) (json.RawMessage, error) {
+	return executeFile(ctx, filename, root, input, run, launchOptions{})
+}
+
+func executeFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run, opts launchOptions) (json.RawMessage, error) {
+	opts.started = time.Now()
 	var p *Program
 	var err error
 	if run.Resume && run.History != nil {
@@ -95,13 +109,13 @@ func ExecutePortableFile(ctx context.Context, filename, root string, input json.
 	if err != nil {
 		return nil, err
 	}
-	return p.execute(ctx, input, run, timeout)
+	return p.launch(ctx, input, run, opts)
 }
 
 // Compile from memory only. Resolving a missing import must never fall back
 // to the service's filesystem, even if the database has been edited.
 func (s Snapshot) Compile() (*Program, error) {
-	if s.Digest == "" || s.Jobs < 0 || s.Timeout <= 0 || !json.Valid([]byte(s.Input)) ||
+	if s.Digest == "" || s.Jobs < 0 || s.Jobs > MaxJobs || s.Timeout <= 0 || !json.Valid([]byte(s.Input)) ||
 		s.ChildDepth < 0 || s.ChildDepth > engine.MaxChildDepth {
 		return nil, errors.New("invalid wake-up metadata")
 	}
@@ -112,7 +126,22 @@ func (s Snapshot) Compile() (*Program, error) {
 // descendants) self-contained, using the same bundle as this wake.
 func (p *Program) ResumePortable(ctx context.Context, s Snapshot, run engine.Run) (json.RawMessage, error) {
 	run.ChildDepth = s.ChildDepth
-	return p.execute(ctx, json.RawMessage(s.Input), run, s.Timeout)
+	if run.Parallelism == 0 {
+		run.Parallelism = s.Jobs
+	}
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > s.Timeout {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.Timeout)
+		defer cancel()
+	}
+	return p.execute(ctx, json.RawMessage(s.Input), run, portableLimits{s.Jobs, s.Timeout}, nil)
+}
+
+// Keep the launch settings, not the current host's ceiling or remaining
+// time, in every subsequent suspension.
+type portableLimits struct {
+	jobs    int
+	timeout time.Duration
 }
 
 func (s Snapshot) compileDefinition() (*Program, error) {

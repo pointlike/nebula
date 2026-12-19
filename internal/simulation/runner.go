@@ -105,6 +105,7 @@ type simRun struct {
 	flow       Flow
 	terminal   string
 	closed     bool
+	expiredAt  int64 // batch withdrawals at a shared queue deadline
 	pipeline   *pipelineResults
 	nodes      []simNode
 	remaining  int
@@ -120,6 +121,7 @@ type simNode struct {
 	unmet                             int
 	skipped, done, queued             bool
 	queuedAt                          int64
+	expiry                            *alarm
 	attempts, preemptions, recoveries int
 	current                           *command
 	workspace                         *workspace
@@ -144,8 +146,22 @@ func (s *simulator) arrive(i int) error {
 		return err
 	}
 	var err error
-	r.session, err = s.driver.Open(context.Background(), r.key, r.Parallelism)
+	jobs := r.Parallelism
+	if s.opt.Flow != nil {
+		r.flow, err = s.opt.Flow(s.ctx, *spec)
+		if err != nil {
+			return err
+		}
+		if r.flow == nil {
+			return errors.New("flow factory returned nil")
+		}
+		if limits, ok := r.flow.(interface{ Jobs() int }); ok && jobs == 0 {
+			jobs = limits.Jobs()
+		}
+	}
+	r.session, err = s.driver.Open(context.Background(), r.key, jobs)
 	if err != nil {
+		r.closeFlow()
 		return err
 	}
 	s.live[r.session] = r
@@ -157,14 +173,7 @@ func (s *simulator) arrive(i int) error {
 	}
 	r.pipeline.Arrivals++
 	s.record("arrival", r, 0, "", "")
-	if s.opt.Flow != nil {
-		r.flow, err = s.opt.Flow(s.ctx, *spec)
-		if err != nil {
-			return err
-		}
-		if r.flow == nil {
-			return errors.New("flow factory returned nil")
-		}
+	if r.flow != nil {
 		return s.resume(r, 0, "")
 	}
 	r.terminal = cmp.Or(spec.Outcome, "passed")
@@ -217,7 +226,7 @@ func (s *simulator) issue(r *simRun, steps []Step, parent int) error {
 				return errExpansion
 			}
 		}
-		if spec.DelayUs < 0 || spec.DelayUs > maxWindowUs || !validTiming(spec.DurationUs, spec.TransferUs) || !spec.Retry.Valid() {
+		if spec.DelayUs < 0 || spec.DelayUs > maxWindowUs || !validTiming(spec.DurationUs, spec.TransferUs) || !spec.validRetry() {
 			return fmt.Errorf("invalid timing or retry for step %q", spec.Name)
 		}
 		n := simNode{Step: spec}
@@ -334,6 +343,10 @@ func (s *simulator) activate(r *simRun, id int) error {
 		ws.busy = id
 	}
 	n.queued, n.queuedAt = true, s.now
+	if at := n.Options.QueueDeadline(s.now); at > 0 && at <= s.w.DurationUs {
+		n.expiry = &alarm{at: at, run: r, kind: queueExpiry, id: id}
+		s.schedule(n.expiry)
+	}
 	s.queued++
 	if len(r.batch) == 0 {
 		s.staged = append(s.staged, r)

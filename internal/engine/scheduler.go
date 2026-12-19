@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"container/heap"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,15 +16,16 @@ import (
 // Workers see just the ready physical attempts.
 type execution struct {
 	*journal
-	run       Run
-	pool      *workers
-	localID   string // scheduler session only; anonymous handlers stay anonymous
-	pending   map[ID]Command
-	recovered []Command
-	positions map[ID]int
-	retries   map[ID]Command // only opt-in commands, reconstructed by replay
-	children  []ChildRequest // original commands, reconstructed by replay
-	pollAt    int64
+	run         Run
+	pool        *workers
+	localID     string // scheduler session only; anonymous handlers stay anonymous
+	pending     map[ID]Command
+	recovered   []Command
+	positions   map[ID]int
+	retries     map[ID]Command // only opt-in commands, reconstructed by replay
+	children    []ChildRequest // original commands, reconstructed by replay
+	pollAt      int64
+	queueTimers timers // only explicitly limited ready attempts; one owner alarm
 
 	checkedBindings bool // validate the run's catalog once, on first live use
 }
@@ -70,6 +72,9 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 	} else if err := s.trace.update(event.Changes); err != nil {
 		return nil, err
 	}
+	if s.store == nil && event.Kind == Ready && event.At == 0 {
+		event.At = s.timestamp()
+	}
 	for _, cmd := range commands {
 		if cmd.mayRetry() {
 			if s.retries == nil {
@@ -79,7 +84,7 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 		}
 		attempt := s.attempt(cmd, 1)
 		if s.store == nil {
-			if err := s.trace.dispatch([]Attempt{attempt}, 0, event.Kind == Ready); err != nil {
+			if err := s.trace.dispatch([]Attempt{attempt}, event.At, event.Kind == Ready); err != nil {
 				return nil, err
 			}
 		} else {
@@ -115,6 +120,9 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 
 func (s *execution) attempt(cmd Command, number int) Attempt {
 	a := Attempt{Invocation: cmd.ID, Number: number, Retry: cmd.Retry, Options: cmd.Options, Recovery: cmd.Recovery}
+	if cmd.Retry != nil && cmd.Retry.Jitter {
+		a.JitterSeed = cmd.Retry.JitterSeed(s.id, cmd.ID)
+	}
 	if s.store != nil {
 		a.InputHash = digest(cmd.Input)
 		if !s.replaying() && number == 1 {
@@ -140,6 +148,14 @@ func (s *execution) complete(ctx context.Context, results []Result, joined bool)
 	}
 	if s.replaying() {
 		results = s.past[s.version].Results
+		for _, r := range results {
+			if r.Failure != nil && r.Failure.Kind == queueTimeout {
+				if _, ok := s.positions[r.Invocation]; !ok {
+					return nil, ErrDiverged
+				}
+				s.forgetReady(r.Invocation)
+			}
+		}
 	} else if len(s.retries) != 0 {
 		e.At = s.timestamp()
 		for i := range results {
@@ -369,6 +385,11 @@ func (s *execution) submit(ctx context.Context, commands []Command) error {
 			}
 			return s.reject(ctx, err)
 		}
+		for _, cmd := range commands {
+			if at := cmd.Options.QueueDeadline(s.trace.Nodes[cmd.ID-1].QueuedAt); at != 0 {
+				heap.Push(&s.queueTimers, Timer{cmd.ID, at})
+			}
+		}
 		return nil
 	}
 	s.pool.submit(commands, s.trace.Nodes)
@@ -385,6 +406,41 @@ func (s *execution) checkPoll(ctx context.Context, err error) error {
 		return s.reject(ctx, err)
 	}
 	return err
+}
+
+const queueTimeout = "queue-timeout"
+
+// Remove stale heap entries lazily. Only the owner can authorize or
+// expire a request. Replayed Ready events retain their original queue age.
+func (s *execution) queueDeadline() int64 {
+	for len(s.queueTimers) > 0 {
+		t := s.queueTimers[0]
+		n := &s.trace.Nodes[t.Invocation-1]
+		if n.Status == Ready && n.Options.QueueDeadline(n.QueuedAt) == t.Deadline {
+			return t.Deadline
+		}
+		heap.Pop(&s.queueTimers)
+	}
+	return 0
+}
+
+func (s *execution) expireQueue(ctx context.Context, now int64) ([]Result, error) {
+	var results []Result
+	for at := s.queueDeadline(); at != 0 && at <= now; at = s.queueDeadline() {
+		id := heap.Pop(&s.queueTimers).(Timer).Invocation
+		// An immediate retry can share its predecessor's timestamp. Both
+		// heap entries may be due, but only one ready command still exists.
+		if _, ok := s.pending[id]; !ok {
+			continue
+		}
+		delete(s.pending, id)
+		delete(s.retries, id)
+		results = append(results, Result{Invocation: id, Error: "queue timeout waiting for capacity", Failure: &Failure{Kind: queueTimeout}})
+	}
+	s.pool.session.Expire(now)
+	// No physical outcome or retry decision; journal the rejection before
+	// delivering it just like any other logical result.
+	return results, s.commit(ctx, Event{Kind: Completed, At: now, Results: results})
 }
 
 func (s *execution) live(ctx context.Context, commands []Command) ([]Result, error) {
@@ -413,6 +469,14 @@ func (s *execution) live(ctx context.Context, commands []Command) ([]Result, err
 				s.pollAt = time.Now().UnixMicro()
 			}
 			alarm = min(deadline, s.pollAt)
+		}
+		if at := s.queueDeadline(); at != 0 {
+			if now := time.Now().UnixMicro(); now >= at {
+				return s.expireQueue(ctx, now)
+			}
+			if alarm == 0 || at < alarm {
+				alarm = at
+			}
 		}
 		results, err := s.take(ctx, alarm)
 		if err != nil && (s.trace.Status != "running" || !errors.Is(err, ctx.Err())) {

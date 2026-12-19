@@ -73,7 +73,7 @@ func SimulationFlow(ctx context.Context, filename string, fixtures json.RawMessa
 		}
 		vm, unhandled, stop := newVM(ctx)
 		f := &simulationFlow{
-			ctx: ctx, stop: stop, mocks: mocks.Steps,
+			ctx: ctx, stop: stop, mocks: mocks.Steps, jobs: metadata.Jobs,
 			declared: make(map[engine.ID]engine.Invocation), pending: make(map[int]flowReply),
 		}
 		profile := engine.Run{Input: mocks.Input, ApplyPolicy: f.checkPolicy}
@@ -99,6 +99,7 @@ type flowReply struct {
 // Only issued commands get a simulator index. Retain neither their arguments
 // nor completed results; orders of declaration, request and delivery can differ.
 type simulationFlow struct {
+	jobs      int
 	ctx       context.Context
 	stop      func() bool
 	next      engine.Advance
@@ -110,16 +111,13 @@ type simulationFlow struct {
 	policyErr error
 }
 
+func (f *simulationFlow) Jobs() int { return f.jobs }
+
 // Arrival times, queue and priority come from the simulated workload. A
 // run-group policy would additionally require admission across distinct VMs.
-func (f *simulationFlow) checkPolicy(raw string) error {
-	if raw != "{}" {
-		var policy struct{ Group string }
-		if err := json.Unmarshal([]byte(raw), &policy); err != nil {
-			f.policyErr = err
-		} else if policy.Group != "" {
-			f.policyErr = errors.New("simulation does not support run concurrency groups")
-		}
+func (f *simulationFlow) checkPolicy(policy engine.RunPolicy) error {
+	if policy.Group != "" {
+		f.policyErr = errors.New("simulation does not support run concurrency groups")
 	}
 	return f.policyErr
 }

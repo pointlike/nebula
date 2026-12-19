@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"nebula/internal/binding"
 	"nebula/internal/scheduler"
@@ -91,13 +92,17 @@ func (s *execution) replayAuthorization(ctx context.Context) error {
 		return err
 	}
 	for _, a := range e.Authorizations {
-		s.recovered[s.positions[a.Invocation]] = Command{}
-		delete(s.positions, a.Invocation)
+		s.forgetReady(a.Invocation)
 	}
+	return nil
+}
+
+func (s *execution) forgetReady(id ID) {
+	s.recovered[s.positions[id]] = Command{}
+	delete(s.positions, id)
 	if len(s.positions) == 0 {
 		s.recovered = s.recovered[:0]
 	}
-	return nil
 }
 
 func (s *execution) recoverReady(commands []Command) ([]Command, error) {
@@ -227,6 +232,11 @@ func (s *execution) propose(ctx context.Context) error {
 	for _, l := range leases {
 		id := ID(l.Invocation)
 		n := &s.trace.Nodes[id-1]
+		deadline := n.Options.QueueDeadline(n.QueuedAt)
+		if deadline != 0 && deadline <= time.Now().UnixMicro() {
+			l.Release()
+			continue
+		}
 		if !l.Current() {
 			l.Release()
 			requeue = append(requeue, s.pending[id])
@@ -258,7 +268,13 @@ func (s *execution) propose(ctx context.Context) error {
 			if w.run.Offer == nil {
 				p.err = errors.New("remote execution is not configured")
 			} else {
-				p.Reservation, p.err = w.run.Offer(w.ctx, a)
+				ctx := w.ctx
+				if deadline != 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithDeadline(ctx, time.UnixMicro(deadline))
+					defer cancel()
+				}
+				p.Reservation, p.err = w.run.Offer(ctx, a)
 			}
 			select {
 			case w.offers <- p:
@@ -311,9 +327,14 @@ func (s *execution) authorize(ctx context.Context, batch []proposal) error {
 	}
 	var retry []Command
 	valid := batch[:0]
+	at := s.timestamp()
 	for _, p := range batch {
-		if !p.lease.Current() || errors.Is(p.err, ErrOfferLost) {
-			retry = append(retry, s.pending[ID(p.lease.Invocation)])
+		id := ID(p.lease.Invocation)
+		n := &s.trace.Nodes[id-1]
+		if until := n.Options.QueueDeadline(n.QueuedAt); n.Status != Ready || until != 0 && until <= at {
+			p.release()
+		} else if !p.lease.Current() || errors.Is(p.err, ErrOfferLost) {
+			retry = append(retry, s.pending[id])
 			p.release()
 		} else {
 			valid = append(valid, p)
@@ -324,11 +345,11 @@ func (s *execution) authorize(ctx context.Context, batch []proposal) error {
 		if err := s.enqueue(retry); err != nil {
 			return s.reject(ctx, err)
 		}
-		if len(batch) == 0 {
-			return nil
-		}
 	}
-	e := Event{Kind: Authorized, At: s.timestamp(), Authorizations: make([]Authorization, len(batch))}
+	if len(batch) == 0 {
+		return nil
+	}
+	e := Event{Kind: Authorized, At: at, Authorizations: make([]Authorization, len(batch))}
 	for i, p := range batch {
 		id := ID(p.lease.Invocation)
 		if p.err == nil && p.Start == nil {
@@ -382,7 +403,10 @@ func (s *execution) authorize(ctx context.Context, batch []proposal) error {
 			s.committed[id] = p.Committed
 		}
 		p.lease.Authorized()
-		w.ready = append(w.ready, job{Command: s.pending[id], name: n.Name, handler: p.Start, release: p.release, lease: p.lease})
+		w.ready = append(w.ready, job{
+			Command: s.pending[id], name: n.Name, handler: p.Start,
+			release: p.release, lease: p.lease, deadline: n.AttemptDeadline(),
+		})
 		delete(s.pending, id)
 	}
 	w.start(len(batch))

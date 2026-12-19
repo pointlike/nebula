@@ -23,11 +23,13 @@ type missing struct {
 	bindings   []binding.Request
 	invocation engine.ID
 	attempt    int
+	deadline   int64 // fixed attempt deadline; lease renewal cannot extend it
 	expires    time.Time
 	expiry     *time.Timer
 	result     chan outcome
 	claimed    bool
 	received   bool
+	timedOut   bool
 	faulted    bool
 	release    func()
 }
@@ -57,7 +59,7 @@ func (h *Hub) Expect(ctx context.Context, run string, trace engine.Trace) error 
 		// Even an already expired token is consumed only once. It needs
 		// neither a permit nor a channel for late receipts.
 		m := &missing{
-			run: run, agent: n.Agent, expires: expires,
+			run: run, agent: n.Agent, expires: expires, deadline: n.AttemptDeadline(),
 			handler: cmp.Or(n.Handler, n.Name), invocation: n.ID, attempt: n.Attempts,
 			bindings: slices.Clone(nodeBindings(n)),
 		}
@@ -159,6 +161,11 @@ func (h *Hub) Reconcile(ctx context.Context, run string, n engine.Node) (engine.
 	if errors.Is(err, engine.ErrIndeterminate) {
 		return engine.Receipt{}, err
 	}
+	if m.timedOut {
+		// As in live execution, only a verified receipt can be converted
+		// into a timeout, including a late success from an older agent.
+		result.Output, err = nil, engine.ErrAttemptTimeout
+	}
 	return engine.Receipt{Output: result.Output, Usage: result.Usage, Cache: result.Cache, Failure: err, Committed: func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -245,7 +252,8 @@ func (h *Hub) decodeReceipt(ctx context.Context, id, handler string, o outcome, 
 }
 
 func (h *Hub) decode(ctx context.Context, handler string, result outcome, bindings ...binding.Request) (engine.Result, error) {
-	if result.Lost || result.Error != "" && len(result.Output) != 0 ||
+	if result.Lost || result.TimedOut && (!result.Canceled || result.Invalid || result.Code != nil) ||
+		result.Error != "" && len(result.Output) != 0 ||
 		result.Error == "" && (result.Canceled || result.Invalid || result.InvalidResult || result.Code != nil) {
 		return engine.Result{}, engine.ErrIndeterminate
 	}
@@ -268,6 +276,9 @@ func (h *Hub) decode(ctx context.Context, handler string, result outcome, bindin
 	if result.Error != "" {
 		if result.Invalid {
 			return r, engine.InvalidInput(errors.New(result.Error))
+		}
+		if result.TimedOut {
+			return r, engine.ErrAttemptTimeout
 		}
 		if result.Canceled {
 			return r, context.Canceled

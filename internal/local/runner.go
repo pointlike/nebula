@@ -155,7 +155,9 @@ func (r executor) execute(ctx context.Context, spec Command, u *resource.Usage) 
 	defer func() {
 		start := time.Now()
 		if cleanup := dir.close(); cleanup != nil {
-			if len(r.bindings) == 0 {
+			if len(r.bindings) == 0 && err == nil {
+				result, err = nil, engine.InvalidResult(cleanup)
+			} else if len(r.bindings) == 0 {
 				err = errors.Join(err, cleanup)
 			} else if err == nil {
 				result, err = nil, completedExecFailure("workspace cleanup")
@@ -193,7 +195,9 @@ func (r executor) execute(ctx context.Context, spec Command, u *resource.Usage) 
 			// must not turn its effects into a restartable cancellation.
 			return nil, fmt.Errorf("%w: container completed but snapshot failed: %v", engine.ErrIndeterminate, err)
 		}
-		return nil, err
+		// The process already succeeded. An unusable output tree must
+		// not turn a publication failure into a repeat of its effects.
+		return nil, engine.InvalidResult(err)
 	}
 	return &ref, nil
 }
@@ -280,7 +284,7 @@ func (r executor) runProcess(ctx context.Context, spec Command, dir workdir, u *
 		}
 		var cmd *exec.Cmd
 		cmd, err = p.run(ctx, dir, u)
-		if err != nil && cmd != nil && len(r.bindings) != 0 {
+		if err != nil && cmd != nil {
 			if cmd.ProcessState == nil {
 				return engine.ErrIndeterminate
 			}

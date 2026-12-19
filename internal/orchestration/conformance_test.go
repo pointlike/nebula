@@ -46,7 +46,7 @@ const conformanceDir = "testdata/conformance"
 
 func TestSimulatorConformance(t *testing.T) {
 	scenarios := []string{
-		"native", "grouped", "failures", "retry", "exhausted", "recovery",
+		"native", "grouped", "failures", "retry", "jitter-🌍", "exhausted", "recovery",
 		"signals", "children", "settled", "timers", "race", "backoff",
 	}
 	simulated := simulateInNode(t, scenarios)

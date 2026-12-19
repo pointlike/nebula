@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -216,7 +217,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		flags.BoolVar(&tree, "tree", false, "show the owned run tree and related runs")
 		flags.IntVar(&after, "after", 0, "continue --tree after this child invocation at the selected run")
 	}
-	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: GOMAXPROCS, minimum 2)")
+	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: pipeline setting or GOMAXPROCS, minimum 2)")
 	progress := flags.Bool("progress", false, "show standalone pipeline and step progress on stderr")
 	previews := flags.Bool("previews", false, "store small step inputs and outputs for the dashboard")
 	input := inputFlag(flags)
@@ -229,7 +230,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	var host grants
 	host.flags(flags)
 	flags.BoolVar(&host.noCache, "no-cache", false, "skip cache reads and writes for new build commands")
-	timeout := flags.Duration("timeout", 30*time.Second, "execution timeout")
+	timeout := flags.Duration("timeout", 0, "execution timeout per turn (default: pipeline setting or 30s)")
 	if len(args) == 0 || (args[0] != "run" && args[0] != "resume" && args[0] != "inspect") {
 		flags.Usage()
 		if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
@@ -246,8 +247,11 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		flags.Usage()
 		return fmt.Errorf("invalid arguments for %s", args[0])
 	}
-	if *jobs < 0 {
-		return fmt.Errorf("--jobs must be positive or zero for automatic sizing")
+	if *jobs < 0 || *jobs > orchestration.MaxJobs {
+		return fmt.Errorf("--jobs must be 1–%d or zero for automatic sizing", orchestration.MaxJobs)
+	}
+	if *timeout <= 0 && hasFlag(flags, "timeout") {
+		return errors.New("--timeout must be positive")
 	}
 	if *progress && (*remote || inspect) {
 		return errors.New("--progress requires a standalone run or resume")
@@ -257,13 +261,16 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			host.containerRuntime != "" || host.network || len(host.hostOverrides) != 0 || len(host.extensions.dirs) != 0 || host.extensions.path != "" {
 			return errors.New("remote runs use the coordinator's database and host grants")
 		}
-		return submit(ctx, *server, *id, pos[0], *moduleRoot, *input, *priority, *queue, *jobs, *timeout, *previews, *detach, out)
+		return submit(ctx, *server, *id, pos[0], *moduleRoot, *input, *priority, *queue, *jobs, *timeout, hasFlag(flags, "jobs"), *previews, *detach, out)
 	}
 	if *detach || *priority != "" || *queue != "" {
 		return errors.New("queue, priority and detach require --remote")
 	}
 	if !inspect && engine.IsChildID(*id) {
 		return errors.New("child run IDs are reserved; resume the owning parent instead")
+	}
+	if *jobs == 0 && hasFlag(flags, "jobs") {
+		*jobs = max(2, runtime.GOMAXPROCS(0))
 	}
 	execution := engine.Run{ID: *id, Resume: args[0] == "resume", Parallelism: *jobs, Private: !*previews}
 	logs = &lockedWriter{out: logs}
@@ -335,8 +342,6 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		}
 		defer release()
 	}
-	ctx, cancel := context.WithTimeout(ctx, *timeout)
-	defer cancel()
 	if service.Store != nil {
 		var flush func() error
 		ctx, flush = service.Record(ctx, &execution)
@@ -349,12 +354,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if *progress {
 		enableProgress(&execution, logs)
 	}
-	var result json.RawMessage
-	if service.Store != nil {
-		result, err = orchestration.ExecutePortableFile(ctx, pos[0], *moduleRoot, json.RawMessage(*input), execution, *timeout)
-	} else {
-		result, err = orchestration.ExecuteFile(ctx, pos[0], *moduleRoot, json.RawMessage(*input), execution)
-	}
+	result, err := orchestration.ExecutePortableFile(ctx, pos[0], *moduleRoot, json.RawMessage(*input), execution, *timeout)
 	var waiting *engine.WaitingError
 	if errors.As(err, &waiting) {
 		return json.NewEncoder(out).Encode(struct {

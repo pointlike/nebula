@@ -62,9 +62,9 @@ func TestDiscoverAndValidateInputs(t *testing.T) {
 	}
 	calls := 0
 	run := engine.Run{
-		ApplyPolicy: func(raw string) error {
-			if !strings.Contains(raw, `"group":"MAIN"`) {
-				t.Fatalf("policy did not see defaults: %s", raw)
+		ApplyPolicy: func(policy engine.RunPolicy) error {
+			if policy.Group != "MAIN" {
+				t.Fatalf("policy did not see defaults: %+v", policy)
 			}
 			return nil
 		},
@@ -88,6 +88,192 @@ func TestDiscoverAndValidateInputs(t *testing.T) {
 		}
 		if _, err := p.Run(t.Context(), json.RawMessage(invalid), run.Steps); err == nil || calls != 1 {
 			t.Errorf("runtime accepted %s", invalid)
+		}
+	}
+}
+
+func TestDiscoveryRejectsMalformedWireSchemas(t *testing.T) {
+	for _, field := range []string{
+		`{type:"object"}`, `{type:"array"}`, `{type:"enum",values:[]}`,
+		`{type:"array",items:{type:"integer"},default:[1.5]}`,
+		`{type:"object",fields:{key:{type:"string",pattern:"^(a+)+$"}}}`,
+		`{type:"string",minLength:2,maxLength:1}`,
+	} {
+		source := `const job = () => {}
+			Object.defineProperty(job, "__nebulaMetadata", {value:{name:"raw",inputs:{bad:` + field + `}}})
+			export default job`
+		s := Snapshot{Entry: "main.js", Sources: map[string]string{"main.js": source}}
+		if _, err := s.Pin(t.Context()); err == nil || !strings.Contains(err.Error(), "invalid pipeline inputs") {
+			t.Errorf("descriptor %s: %v", field, err)
+		}
+	}
+}
+
+func TestCompositeInputParity(t *testing.T) {
+	s := Snapshot{Entry: "job.ts", Sources: map[string]string{"job.ts": `
+		import {input, pipeline} from "@nebula/sdk"
+		const target = input.object({
+			name: input.string({pattern: "^[a-z][a-z0-9-]{0,9}$", minLength: 2, maxLength: 10, label: "Region", placeholder: "eu", example: "eu"}),
+			copies: input.integer({min: 1, max: 3, default: 1}),
+			note: input.string({optional: true, minLength: 1, maxLength: 2, multiline: true}),
+			modes: input.array(input.enum(["fast","full"]), {minItems: 1, maxItems: 2, default: ["fast"]}),
+		})
+		export default pipeline("rollout", args => args, {
+			inputs: {
+				targets: input.array(target, {minItems: 1, maxItems: 2, example: [{name:"eu"}]}),
+				config: input.object({debug: input.boolean({default: false}), tag: input.string({pattern:"^v\\d+\\.\\d+$", default:"v1.2"})}, {default:{}}),
+				empty: input.object({}, {default:{}}),
+				key: input.integer({optional: true}),
+				char: input.string({pattern: "^.$", optional: true}),
+			}
+		})`,
+	}}
+	m, err := s.Pin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Metadata
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	targets := saved.Inputs["targets"]
+	if targets.Items == nil || targets.Items.Type != "object" || targets.Example == nil || *targets.MinItems != 1 || *targets.MaxItems != 2 {
+		t.Fatal(string(data))
+	}
+	name := targets.Items.Fields["name"]
+	if name.Label != "Region" || name.Placeholder != "eu" || name.Example != "eu" || !targets.Items.Fields["note"].Multiline {
+		t.Fatal(string(data))
+	}
+	s.Input, s.Timeout = "{}", time.Second
+	p, err := s.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		`{"targets":[{"name":"eu"}]}`,
+		`{"targets":[{"name":"eu","note":"✨🚀"},{"name":"us","modes":["full"],"copies":3}],"key":9007199254740991,"char":"🚀"}`,
+		`{"targets":[{"name":"eu","note":"\ud83d\ude80"}],"key":-9007199254740991,"config":{"tag":"v27.1000"}}`,
+	} {
+		got, err := saved.Validate(json.RawMessage(raw))
+		if err != nil {
+			t.Fatalf("admission rejected %s: %v", raw, err)
+		}
+		if !strings.Contains(string(got), `"debug":false`) || !strings.Contains(string(got), `"copies":1`) ||
+			!strings.Contains(string(got), `"modes":["fast"]`) || !strings.Contains(string(got), `"empty":{}`) {
+			t.Fatalf("missing defaults: %s", got)
+		}
+		for _, input := range []json.RawMessage{json.RawMessage(raw), got} {
+			out, err := p.Run(t.Context(), input, nil)
+			if err != nil {
+				t.Fatalf("runtime rejected %s: %v", input, err)
+			}
+			var normalized map[string]any
+			if err := json.Unmarshal(out, &normalized); err != nil {
+				t.Fatal(err)
+			}
+			if canonical, _ := json.Marshal(normalized); string(canonical) != string(got) {
+				t.Fatalf("runtime %s disagrees with descriptor %s", out, got)
+			}
+		}
+	}
+	if len(saved.Inputs["config"].Default.(map[string]any)) != 0 {
+		t.Fatal("normalization changed the declared default")
+	}
+	for _, raw := range []string{
+		`{"targets":[{"name":"eu"}],"char":"\ud800"}`,
+		`{"targets":[{"name":"eu"}],"char":"\uDFFF"}`,
+	} {
+		_, admission := saved.Validate(json.RawMessage(raw))
+		_, runtime := p.Run(t.Context(), json.RawMessage(raw), nil)
+		if admission == nil || runtime == nil {
+			t.Errorf("unpaired surrogate %s: admission %v, runtime %v", raw, admission, runtime)
+		}
+	}
+	for raw, path := range map[string]string{
+		`{"targets":[{"name":"eu"}],"char":"\r"}`:     "char",
+		`{"targets":[{"name":"eu"}],"char":"\u2028"}`: "char",
+		`{"targets":[]}`:                                        "targets",
+		`{"targets":[{}, {}, {}]}`:                              "targets",
+		`{"targets":[null]}`:                                    "targets[0]",
+		`{"targets":[{"name":"eu"},{}]}`:                        "targets[1].name",
+		`{"targets":[{"name":"EU"}]}`:                           "targets[0].name",
+		`{"targets":[{"name":"eu","note":"🚀🚀🚀"}]}`:              "targets[0].note",
+		`{"targets":[{"name":"eu","copies":1.1}]}`:              "targets[0].copies",
+		`{"targets":[{"name":"eu","copies":0}]}`:                "targets[0].copies",
+		`{"targets":[{"name":"eu","modes":["fast","slow"]}]}`:   "targets[0].modes[1]",
+		`{"targets":[{"name":"eu","modes":null}]}`:              "targets[0].modes",
+		`{"targets":[{"name":"eu","__proto__":{}}]}`:            "targets[0].__proto__",
+		`{"targets":[{"name":"eu"}],"key":9007199254740992}`:    "key",
+		`{"targets":[{"name":"eu"}],"key":-9007199254740992}`:   "key",
+		`{"targets":[{"name":"eu"}],"config":{"tag":"v01.a"}}`:  "config.tag",
+		`{"targets":[{"name":"eu"}],"empty":{"constructor":1}}`: "empty.constructor",
+	} {
+		_, admission := saved.Validate(json.RawMessage(raw))
+		_, runtime := p.Run(t.Context(), json.RawMessage(raw), nil)
+		for _, err := range []error{admission, runtime} {
+			if err == nil || !strings.Contains(err.Error(), path) {
+				t.Errorf("expected diagnostic at %s for %s; admission: %v; runtime: %v", path, raw, admission, runtime)
+			}
+		}
+	}
+}
+
+func TestCompositeTriggerInput(t *testing.T) {
+	s, _, err := CaptureProject(t.Context(), fstest.MapFS{
+		ProjectEntry: {Data: []byte(`
+			import {project, webhook} from "@nebula/sdk/project"
+			import job from "./job.ts"
+			export default project({name:"app", pipelines:{job}, triggers:{
+				start: webhook(job, {secretEnv:"KEY", input:e => ({targets:[{name:e.body.name, copies:e.body.count}]})}),
+			}})`)},
+		"job.ts": {Data: []byte(`
+			import {input, pipeline} from "@nebula/sdk"
+			export default pipeline("job", args => args, {inputs:{
+				targets:input.array(input.object({name:input.string(), copies:input.integer({default:2})})),
+			}})`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, matched, err := s.EvaluateTrigger(t.Context(), "start", json.RawMessage(`{"body":{"name":"eu"}}`))
+	if err != nil || !matched || string(raw) != `{"targets":[{"name":"eu"}]}` {
+		t.Fatalf("mapper should leave defaults to the pinned revision: %s (%v)", raw, err)
+	}
+	job, err := s.CaptureEntry("job.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := job.Describe(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := m.Validate(raw)
+	if err != nil || string(input) != `{"targets":[{"copies":2,"name":"eu"}]}` {
+		t.Fatalf("unexpected normalized trigger input %s (%v)", input, err)
+	}
+}
+
+func TestCompositeInputDefinitions(t *testing.T) {
+	for _, field := range []string{
+		`input.integer({min:0.1})`, `input.integer({default:9007199254740992})`,
+		`input.string({multiline:1})`, `input.string({minLength:-1})`, `input.string({pattern:"["})`, `input.string({pattern:"[^]"})`,
+		`input.string({pattern:"(a+)+$"})`, `input.string({pattern:"^a*a*b$"})`, `input.string({pattern:"(?=x)"})`,
+		`input.array(input.string(),{minItems:1, default:[]})`, `input.array(input.integer(),{maxItems:0.5})`,
+		`input.array(input.object({name:input.string()}),{example:[{}]})`, `input.array(null)`,
+		`input.object({a: input.enum(["a"])}, {default:{a:"x"}})`, `input.object({name:input.string()}, {default:{other:"a"}})`,
+		`input.object({x:input.string({label:1})})`, `input.object([])`, `input.object(null)`,
+		`Array.from({length: 17}).reduce(f => input.array(f), input.boolean())`,
+		`input.object(Object.fromEntries(Array.from({length:1025}, (_,i) => [i,input.boolean()])))`,
+	} {
+		s := Snapshot{Entry: "job.ts", Sources: map[string]string{"job.ts": `
+			import {input, pipeline} from "@nebula/sdk"
+			export default pipeline("job", args => args, {inputs:{a:` + field + `}})`}}
+		if _, err := s.Describe(t.Context()); err == nil || !strings.Contains(err.Error(), "input") && !strings.Contains(err.Error(), "Input") {
+			t.Errorf("expected input diagnostic for %s, got %v", field, err)
 		}
 	}
 }

@@ -47,7 +47,7 @@ export type Step = Times & {
   id: number; name: string; kind: string; handler?: string; parent?: number
   agent?: string; authorizedAt?: number; preemptions?: number
   recovery?: "stop" | "repeat"; recoveries?: number
-  options?: { resources?: Resources; preferredCPUMillis?: number; concurrency?: { group?: string }; environment?: Environment }
+  options?: { resources?: Resources; preferredCPUMillis?: number; concurrency?: { group?: string }; environment?: Environment; timeoutMs?: number; queueTimeoutMs?: number }
   data?: number[]; control?: number[]; queuedAt?: number; attempts?: number
   queueUs?: number; durationUs?: number; error?: string
   usage?: Usage; progress?: WorkProgress
@@ -94,7 +94,7 @@ export function createAction() {
     catch (e) { fail((e as Error).message) }
     finally { setBusy(false) }
   }
-  return { busy, error, run }
+  return { busy, error, run, clearError: () => fail("") }
 }
 
 export function size(bytes?: number) {
@@ -159,6 +159,7 @@ export function label(status: string) {
   if (status === "ready" || status === "dispatched") return "Queued"
   if (status === "unknown") return "Outcome unknown"
   if (status === "timeout") return "Timed out"
+  if (status === "queue-timeout") return "Queue timed out"
   return status[0].toUpperCase() + status.slice(1)
 }
 

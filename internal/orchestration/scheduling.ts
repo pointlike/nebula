@@ -3,6 +3,7 @@ import { input, lazy, pipeline as compose, request, type Args, type Inputs, type
 import { schema, validate, type Arguments, type Params, type Schema } from "./inputs.ts"
 import type { Environment } from "./environment.ts"
 import type { BindingRequest } from "./bindings.ts"
+import { milliseconds, type Duration } from "./duration.ts"
 
 export type Priority = "critical" | "high" | "normal" | "low" | "idle"
 type Bytes = number | `${number}${"KiB" | "MiB" | "GiB" | "TiB"}`
@@ -13,6 +14,10 @@ export type Resources = {
 }
 export type Requirements = { os?: string, arch?: string, labels?: readonly string[], pool?: string }
 export type Scheduling<A extends unknown[] = []> = {
+  /** Execution budget per physical attempt, excluding time in the queue. */
+  timeout?: Duration
+  /** From ready to authorization, independently for each attempt. */
+  queueTimeout?: Duration
   resources?: Resources
   requires?: Requirements
   concurrency?: { group: string | ((...args: A) => string), limit: number }
@@ -21,6 +26,12 @@ export type Scheduling<A extends unknown[] = []> = {
 export type PipelineOptions<A extends unknown[] = []> = {
   title?: string
   description?: string
+  /** Default execution budget per turn, including queue time. */
+  timeout?: Duration
+  /** Maximum wait for a run group and default queue limit for each step. */
+  queueTimeout?: Duration
+  /** Maximum simultaneous step attempts in a run. */
+  jobs?: number
   priority?: Priority
   queue?: string
   concurrency?: {
@@ -31,15 +42,20 @@ export type PipelineOptions<A extends unknown[] = []> = {
 type Untyped<A extends unknown[]> = PipelineOptions<A> & { inputs?: never }
 
 declare const parameters: unique symbol
+declare const normalized: unique symbol
 /** A callable pipeline declaration. Call it for a nested task or pass it to `child` for a separate run. */
-export type Pipeline<A extends unknown[], O> = {
+export type Pipeline<A extends unknown[], O, N = unknown> = {
   readonly [parameters]: A
+  readonly [normalized]: N
   (...args: Inputs<A>): Task<O>
 }
 
 function positive(value: number, name: string) {
   if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`Invalid ${name}`)
   return value
+}
+function limit(value: Duration | undefined, name: string) {
+  return value === undefined ? undefined : positive(milliseconds(value), name)
 }
 function bytes(value: Bytes | undefined) {
   if (value === undefined) return 0
@@ -59,8 +75,8 @@ function group<A extends unknown[]>(selector: string | ((...args: A) => string),
 export function configure<A extends unknown[]>(
   id: number, options: Scheduling<A>, args: A, environment?: Environment, bindings?: readonly BindingRequest[],
 ) {
-  const { resources, requires, concurrency, preemption } = options
-  if (!resources && !requires && !concurrency && !preemption && !environment && !bindings) return
+  const { resources, requires, concurrency, preemption, timeout, queueTimeout } = options
+  if (!resources && !requires && !concurrency && !preemption && !environment && !bindings && timeout === undefined && queueTimeout === undefined) return
   try {
     const cpu = resources?.cpu ?? 1
     const millis = (n: number) => {
@@ -75,6 +91,7 @@ export function configure<A extends unknown[]>(
     hooks.__nebulaSchedule(id, JSON.stringify({
       resources: { cpuMillis, memory: bytes(resources?.memory), disk: bytes(resources?.disk) },
       preferredCPUMillis, requires, preemption, environment, bindings,
+      timeoutMs: limit(timeout, "timeout"), queueTimeoutMs: limit(queueTimeout, "queueTimeout"),
       concurrency: concurrency && { group: group(concurrency.group, args), limit: positive(concurrency.limit, "concurrency limit") },
     }))
   } catch (error) {
@@ -87,14 +104,17 @@ export function configure<A extends unknown[]>(
 export function pipeline<S extends Schema, O>(
   name: string, body: (params: Params<S>) => O | PromiseLike<O>,
   options: PipelineOptions<[Params<S>]> & { inputs: S },
-): Pipeline<Arguments<S>, O>
+): Pipeline<Arguments<S>, O, Params<S>>
 /** Define a callable pipeline. Each call creates a lazy task with the body's inferred arguments and result. */
 export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: Untyped<A>): Pipeline<A, O>
 /** Define a pipeline with explicit input and output types. Default-export it to run it from the CLI. */
 export function pipeline<I, O = void>(name: string, body: (input: I) => O | PromiseLike<O>, options?: Untyped<Args<I>>): Pipeline<Args<I>, O>
 export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>, options?: PipelineOptions<A> & { inputs?: Schema }) {
   if (typeof name !== "string" || !name.trim() || typeof body !== "function") throw new TypeError("Expected a pipeline name and body")
-  const { title, description, priority, queue, concurrency } = options ?? {}
+  const { title, description, priority, queue, concurrency, jobs } = options ?? {}
+  if (jobs !== undefined && positive(jobs, "jobs") > 1_000_000) throw new RangeError("jobs exceeds 1000000")
+  const timeoutMs = limit(options?.timeout, "timeout")
+  const queueTimeoutMs = limit(options?.queueTimeout, "queueTimeout")
   if (title !== undefined && typeof title !== "string") throw new TypeError("Expected a pipeline title")
   if (description !== undefined && typeof description !== "string") throw new TypeError("Expected a pipeline description")
   if (queue !== undefined && (typeof queue !== "string" || !queue.trim())) throw new TypeError("Invalid run queue")
@@ -110,15 +130,18 @@ export function pipeline<A extends unknown[], O>(name: string, body: (...args: A
     // Both the group selector and the body see the same validated defaults.
     // Nested pipelines inherit their owning run's scheduling policy.
     if (hooks.__nebulaScope() === 1) {
-      hooks.__nebulaPolicy(JSON.stringify({ priority, queue, group: concurrency && group(concurrency.group, args), policy: concurrency?.policy }))
+      hooks.__nebulaPolicy(JSON.stringify({
+        priority, queue, queueTimeoutMs, jobs,
+        group: concurrency && group(concurrency.group, args), policy: concurrency?.policy,
+      }))
     }
     return body(...args)
   } : body)
-  registerPipeline?.(invoke, name)
+  registerPipeline?.(invoke, name, jobs, timeoutMs)
   // Discovery reads only the default export, even in a module that defines
   // several pipelines. Keep executable options out of the descriptor.
   return Object.defineProperty(invoke, "__nebulaMetadata", {
-    value: Object.freeze({ name, title, description, queue, priority, inputs }),
+    value: Object.freeze({ name, title, description, queue, priority, inputs, timeoutMs, queueTimeoutMs, jobs }),
   }) as Pipeline<A, O>
 }
 
@@ -128,12 +151,12 @@ export function pipeline<A extends unknown[], O>(name: string, body: (...args: A
 export function child<A extends unknown[], O>(pipeline: Pipeline<A, O>, ...args: NoInfer<Inputs<A>>): Task<O> {
   const declaration = pipelines.get(pipeline)
   if (!declaration) throw new TypeError("child() requires a module-level pipeline")
-  const { name, target } = declaration
+  const { name, target, jobs, timeoutMs } = declaration
   return lazy("child", name, args, async (id, values) => {
     const value = await input(id, values)
     const args = values.length > 1 ? value as unknown[] : values.length ? [value] : []
     if (target === undefined) return hooks.__nebulaChild(id, pipeline, args) as Promise<O>
-    return request<O>(id, name, { target, args })
+    return request<O>(id, name, { target, args, jobs, timeoutMs })
   })
 }
 

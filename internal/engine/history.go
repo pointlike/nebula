@@ -54,6 +54,7 @@ type Attempt struct {
 	Options    *scheduler.Options `json:"options,omitempty"`
 	Invocation ID                 `json:"invocation"`
 	Retry      *Retry             `json:"retry,omitempty"`
+	JitterSeed uint32             `json:"jitterSeed,omitempty"`
 	Recovery   string             `json:"recovery,omitempty"`
 	Number     int                `json:"number"`
 	InputHash  string             `json:"inputHash"`
@@ -281,11 +282,19 @@ func sameAttempt(a, b Attempt) bool {
 	// Input is an optional inspection preview. Only the full digest is a
 	// replay invariant, including for histories written without previews.
 	return a.Invocation == b.Invocation && a.Number == b.Number && a.InputHash == b.InputHash &&
-		a.Recovery == b.Recovery && sameOptions(a.Options, b.Options) && sameRetry(a.Retry, b.Retry)
+		a.Recovery == b.Recovery && sameOptions(a.Options, b.Options) && a.JitterSeed == b.JitterSeed && a.Retry.Equal(b.Retry)
 }
 
-func sameRetry(a, b *Retry) bool {
-	return a == b || a != nil && b != nil && *a == *b
+func (a *Retry) Equal(b *Retry) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil || a.Attempts != b.Attempts || a.DelayMs != b.DelayMs ||
+		a.MaxDelayMs != b.MaxDelayMs || a.Exponential != b.Exponential || a.Jitter != b.Jitter {
+		return false
+	}
+	x, y := a.When, b.When
+	return x == y || x != nil && y != nil && slices.Equal(x.Kinds, y.Kinds) && slices.Equal(x.ExitCodes, y.ExitCodes)
 }
 
 func sameOptions(a, b *scheduler.Options) bool {
@@ -310,6 +319,11 @@ func sameObservation(a, b ObservationRecord) bool {
 }
 
 func (j *journal) finish(ctx context.Context, turn Turn, failure, cleanup error, remaining []Result) (json.RawMessage, error) {
+	if errors.Is(failure, ErrGroupTimeout) && j.replaying() {
+		// Admission expired before this wake could claim its waiting
+		// prefix. Only the coordinator can terminate it.
+		return nil, failure
+	}
 	event := Event{Kind: Finished, Changes: turn.Changes, Results: remaining}
 	if cleanup != nil {
 		// On replay the recorded message already includes any pipeline failure.
@@ -327,6 +341,9 @@ func (j *journal) finish(ctx context.Context, turn Turn, failure, cleanup error,
 		}
 		if errors.Is(failure, scheduler.ErrAccess) {
 			event.Issue.Kind = "agent_access"
+		}
+		if errors.Is(failure, ErrGroupTimeout) {
+			event.Issue.Kind = queueTimeout
 		}
 	} else if j.store != nil {
 		event.OutputHash = digest(turn.Output)

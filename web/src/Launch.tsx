@@ -1,6 +1,8 @@
 import { createMemo, createSignal, flush, For, Match, Show, Switch } from "solid-js"
 import { ChevronDown, ChevronLeft, GitCommitHorizontal, Play, SlidersHorizontal } from "@lucide/solid"
-import { api, canRun, href, key, launch, priorities, short, title, type Catalog, type Field, type Launch, type Pipeline, type Revision } from "./catalog"
+import { api, canRun, href, key, launch, priorities, short, title, type Catalog, type Launch, type Pipeline, type Revision } from "./catalog"
+import { Parameters } from "./Parameters"
+import { parseInput } from "./pipelineInput"
 import { age, dateTime, label, request, runHref } from "./model"
 import { createQuery } from "./query"
 import { PipelineForecast } from "./PipelineForecast"
@@ -22,64 +24,7 @@ export function ExecutionDefaults(p: { entry: Revision; queues: string[]; queue?
   </div>
 }
 
-function Parameter(p: { name: string; field: Field; value: unknown }) {
-  const initial = () => p.value ?? p.field.default
-  const optional = () => p.field.optional || p.field.default !== undefined
-  const name = "arg:" + p.name
-  return <label>
-    <span>{p.name} <Show when={p.field.optional}><small>Optional</small></Show></span>
-    <Show when={p.field.description}><span class="hint">{p.field.description}</span></Show>
-    <Switch fallback={<input name={name} type="text" defaultValue={String(initial() ?? "")} required={!optional()} />}>
-      <Match when={p.field.type === "enum"}>
-        <select name={name} required={!optional()}>
-          <option value="">Choose a value</option>
-          <For each={p.field.values}>{v => <option value={v} defaultSelected={v === initial()}>{v}</option>}</For>
-        </select>
-      </Match>
-      <Match when={p.field.type === "number"}>
-        <input type="number" step="any" name={name} min={p.field.min} max={p.field.max} defaultValue={String(initial() ?? "")} required={!optional()} />
-      </Match>
-      <Match when={p.field.type === "boolean"}>
-        <Show when={p.field.optional && p.field.default === undefined} fallback={
-          <input type="checkbox" name={name} defaultChecked={initial() === true} />
-        }>
-          <select name={name}>
-            <option value="">Unset</option>
-            <option value="true" defaultSelected={initial() === true}>True</option>
-            <option value="false" defaultSelected={initial() === false}>False</option>
-          </select>
-        </Show>
-      </Match>
-    </Switch>
-  </label>
-}
-
-export function Parameters(p: { fields?: Record<string, Field>; input?: unknown }) {
-  const fieldValue = (name: string) => {
-    const values = p.input as Record<string, unknown> | undefined
-    return values && Object.hasOwn(values, name) ? values[name] : undefined
-  }
-  return <Show when={p.fields} fallback={<label>JSON input
-    <textarea name="json" rows="6" spellcheck={false} required value={JSON.stringify(p.input ?? null, null, 2)} />
-  </label>}>{inputs =>
-    <For each={Object.entries(inputs())} fallback={<p>No parameters required.</p>}>{([name, field]) =>
-      <Parameter name={name} field={field} value={fieldValue(name)} />
-    }</For>
-  }</Show>
-}
-
-export function parseInput(data: FormData, fields?: Record<string, Field>) {
-  if (!fields) return JSON.parse(String(data.get("json")))
-  const input: Record<string, unknown> = Object.create(null)
-  for (const [name, field] of Object.entries(fields)) {
-    const value = data.get("arg:" + name)
-    if (value === "" && (field.optional || (field.type !== "string" && field.default !== undefined))) continue
-    if (field.type === "boolean") input[name] = value === "on" || value === "true"
-    else if (field.type === "number") input[name] = Number(value)
-    else input[name] = value
-  }
-  return input
-}
+export { Parameters, parseInput }
 
 function execution(data: FormData) {
   return {
@@ -94,7 +39,8 @@ function execution(data: FormData) {
 function ExecutionOptions(p: { pipe: Pipeline; catalog: Catalog; admin: boolean; entry: Revision; defaults?: Launch }) {
   let details!: HTMLDetailsElement
   const reveal = () => { details.open = true }
-  const timeout = () => Math.min(p.defaults?.timeoutMs || Infinity, p.catalog.timeoutMs)
+  const inherited = () => Math.min(p.entry.metadata.timeoutMs || Infinity, p.catalog.timeoutMs)
+  const timeout = () => Math.min(p.defaults?.timeoutMs || inherited(), p.catalog.timeoutMs)
   const [overrideMs, setOverrideMs] = createSignal<number>()
   const [values, update] = createSignal<ReturnType<typeof execution>>()
   const summary = createMemo(() => {
@@ -104,9 +50,11 @@ function ExecutionOptions(p: { pipe: Pipeline; catalog: Catalog; admin: boolean;
       ? options.queue : p.pipe.queue || p.entry.metadata.queue || "default"
     const priority = options?.priority || p.pipe.priority || p.entry.metadata.priority || "normal"
     const items = [`Queue: ${queue}`, `Priority: ${label(priority)}`]
-    if (options?.jobs) items.push(`${options.jobs} parallel ${options.jobs === 1 ? "step" : "steps"}`)
-    const timeoutMs = overrides ? overrides.timeoutMs || p.catalog.timeoutMs : timeout()
+    const jobs = options?.jobs || p.entry.metadata.jobs
+    if (jobs) items.push(`${jobs} parallel ${jobs === 1 ? "step" : "steps"}`)
+    const timeoutMs = overrides ? overrides.timeoutMs || inherited() : timeout()
     items.push(`${timeoutMs / 1000}s timeout`)
+    if (p.entry.metadata.queueTimeoutMs) items.push(`${p.entry.metadata.queueTimeoutMs / 1000}s queue timeout`)
     if (options?.previews) items.push("Store previews")
     return items.join(" · ")
   })
@@ -129,12 +77,12 @@ function ExecutionOptions(p: { pipe: Pipeline; catalog: Catalog; admin: boolean;
         <ExecutionDefaults entry={p.entry} settings={p.pipe} queues={p.catalog.queues} queue={p.defaults?.queue} priority={p.defaults?.priority} />
         <div class="form-pair">
           <label>Parallel steps
-            <input name="jobs" type="number" min="1" step="1" placeholder="Automatic" defaultValue={p.defaults?.jobs || ""} onInvalid={reveal} />
+            <input name="jobs" type="number" min="1" max="1000000" step="1" placeholder={String(p.entry.metadata.jobs || "Automatic")} defaultValue={p.defaults?.jobs || ""} onInvalid={reveal} />
           </label>
           <label>Timeout (seconds)
             <input name="timeout" type="number" min="0.001" max={p.catalog.timeoutMs / 1000} step="0.001"
-              onInput={e => setOverrideMs(e.currentTarget.valueAsNumber * 1000 || p.catalog.timeoutMs)}
-              defaultValue={timeout() / 1000} placeholder="Default" onInvalid={reveal} />
+              onInput={e => setOverrideMs(e.currentTarget.valueAsNumber * 1000 || inherited())}
+              defaultValue={timeout() / 1000} placeholder={String(inherited() / 1000)} onInvalid={reveal} />
           </label>
         </div>
         <label class="inline"><input name="previews" type="checkbox" defaultChecked={p.defaults?.previews} /><span>Store small input and output previews</span></label>
@@ -171,10 +119,9 @@ export function LaunchForm(p: {
     if (busy() || !rev || !allowed()) return
     const data = new FormData(e.currentTarget)
     let input: unknown
-    try { input = parseInput(data, rev.metadata.inputs) }
-    catch {
-      fail("Enter valid JSON for the pipeline input.")
-      e.currentTarget.querySelector("textarea")?.focus()
+    try { input = parseInput(data, rev.metadata.inputs, e.currentTarget) }
+    catch (error) {
+      fail((error as Error).message)
       return
     }
     fail("")

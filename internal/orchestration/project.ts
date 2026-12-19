@@ -1,5 +1,6 @@
 import { validate, type Schema } from "./inputs.ts"
 import { checkSignalText, type Signal } from "./events.ts"
+import type { Pipeline as Declaration } from "./scheduling.ts"
 import type { Task } from "./sdk.ts"
 
 // A catalog launch supplies one JSON value. Derive its shape from the lazy
@@ -8,6 +9,10 @@ type Pipeline = (input: never) => Task<unknown>
 type Raw<P extends Pipeline> = Exclude<Parameters<P>[0], Task<unknown> | undefined>
 type Input<P extends Pipeline> = Parameters<P> extends [] ? null
   : unknown extends Raw<P> ? string | boolean | number | null | readonly unknown[] | Record<string, unknown> : Raw<P>
+// The mapper supplies the callable's input; simulation returns the validated
+// value, including defaults at every depth.
+type CheckedInput<P extends Pipeline> = P extends Declaration<infer _A, infer _O, infer N>
+  ? unknown extends N ? Input<P> : N : Input<P>
 // Resolve the target first so a mapper returning an enum literal keeps its
 // contextual type instead of widening it to string.
 type Mapping<P extends Pipeline, E> = Input<P> extends infer I
@@ -104,7 +109,7 @@ function trigger<P extends Pipeline, const S extends Spec>(
   if (source !== undefined) inputs(source)
   // An omitted input takes the request body or subscribed event data verbatim.
   const input = supplied === undefined && spec.kind !== "webhook" && !stream ? fields ? {} : null
-    : supplied && typeof supplied === "object" ? json(supplied) : supplied
+    : supplied && typeof supplied === "object" ? json(supplied, fields) : supplied
   return Object.freeze({
     spec: Object.freeze({ ...spec, revision, keepPayload }),
     [details]: Object.freeze({ target, source, stream, fields, when, input }),
@@ -471,8 +476,15 @@ function jsonValue(key: string, value: unknown) {
   return value
 }
 
-function json(value: unknown) {
-  return JSON.parse(JSON.stringify(value, jsonValue))
+// Match pipeline calls: undefined object properties are omitted at every
+// depth, but an array element can never be absent in JSON.
+function typedValue(this: unknown, key: string, value: unknown) {
+  if (value === undefined && !Array.isArray(this)) return
+  return jsonValue(key, value)
+}
+
+function json(value: unknown, fields?: Schema) {
+  return JSON.parse(JSON.stringify(value, fields ? typedValue : jsonValue))
 }
 
 function checkedInput(t: Trigger, value: unknown): unknown {
@@ -484,11 +496,11 @@ function checkedInput(t: Trigger, value: unknown): unknown {
 export type TriggerResult<I> = { status: "matched", input: I } | { status: "filtered" } | { status: "invalid", error: string }
 
 /** Evaluate only the trigger. Neither the pipeline body nor its group selector runs. */
-export function simulateTrigger<P extends Pipeline>(t: Trigger<P>, event: unknown = {}): TriggerResult<Input<P>> {
+export function simulateTrigger<P extends Pipeline>(t: Trigger<P>, event: unknown = {}): TriggerResult<CheckedInput<P>> {
   try {
     const result = mapEvent(t, json(event))
     if (result.status === "filtered") return result
-    return { status: "matched", input: checkedInput(t, result.input) as Input<P> }
+    return { status: "matched", input: checkedInput(t, result.input) as CheckedInput<P> }
   } catch (error) {
     return { status: "invalid", error: String(error) }
   }
@@ -609,7 +621,7 @@ export function simulateSource<S extends Stream>(stream: S, fixture: unknown): S
 type SourceProject = Project & { sources: Record<string, Stream> }
 type RoutedSignal<D = unknown> = SignalEvent<D> & { pipeline: string, signal: string }
 type Routes<T extends Project> = {
-  triggers: { [K in keyof T["triggers"]]?: T["triggers"][K] extends Trigger<infer P> ? TriggerResult<Input<P>> : never }
+  triggers: { [K in keyof T["triggers"]]?: T["triggers"][K] extends Trigger<infer P> ? TriggerResult<CheckedInput<P>> : never }
   signals: { [K in keyof T["signals"]]?: T["signals"][K] extends SignalRoute<infer D> ? RoutedSignal<D> : never }
 }
 
@@ -681,11 +693,8 @@ export function openProject(definition: Project) {
       const rule = triggers.get(key)
       if (!rule) throw new TypeError(`Unknown trigger "${key}"`)
       const result = mapEvent(rule, JSON.parse(event))
-      return JSON.stringify(result, function (key, value) {
-        // Optional typed fields can be omitted by returning undefined.
-        if (value === undefined && result.status === "matched" && this === result.input && rule[details].fields) return
-        return jsonValue(key, value)
-      })
+      if (result.status === "matched" && result.input === undefined) throw new TypeError("Expected a pipeline input")
+      return JSON.stringify(result, rule[details].fields ? typedValue : jsonValue)
     }
     const entries = Array.from(pipelines, ([target, key]) => {
       const entry = files.get(target)

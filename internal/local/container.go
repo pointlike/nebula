@@ -91,7 +91,7 @@ func (c *container) launch(ctx context.Context, spec Command, work, bindings str
 	started = cmd.Process != nil
 	u.ProcessUs = time.Since(start).Microseconds()
 	// A successful exit wins a race with late cancellation.
-	if err != nil && started && bindings != "" {
+	if err != nil && started {
 		if cmd.ProcessState == nil {
 			return engine.ErrIndeterminate
 		}

@@ -119,6 +119,15 @@ type Turn struct {
 // results in delivery order, identified by invocation rather than position.
 type Advance func([]Result) (Turn, error)
 
+// RunPolicy is evaluated once with the entry's validated arguments. Unlike
+// the static launch limits, the group can depend on the input.
+type RunPolicy struct {
+	Queue, Priority, Group, Policy string
+	QueueTimeoutMs                 int64
+}
+
+var ErrGroupTimeout = errors.New("queue timeout waiting for run group")
+
 // Run describes a single execution. Definition pins the code, input and
 // execution profile supplied by the adapter. History is optional.
 type Run struct {
@@ -136,7 +145,7 @@ type Run struct {
 	local            *localAgent
 	Offer            func(context.Context, Assignment) (Reservation, error)
 	CloseRemoteScope func(agent, run string, scope ID) error
-	ApplyPolicy      func(string) error
+	ApplyPolicy      func(RunPolicy) error
 	ID               string
 	Definition       string
 	StartData        []byte          // optional private adapter checkpoint committed with Started
@@ -435,8 +444,8 @@ func notStarted(id ID, err error) Result {
 }
 
 func (r *Run) work(ctx context.Context, cmd Command, name string, handler Handler) Result {
-	if err := ctx.Err(); err != nil {
-		return notStarted(cmd.ID, err)
+	if ctx.Err() != nil {
+		return notStarted(cmd.ID, AttemptErr(ctx))
 	}
 	attempt := max(1, cmd.attempt)
 	var timing *Timing
@@ -468,7 +477,24 @@ func (r *Run) work(ctx context.Context, cmd Command, name string, handler Handle
 	if cmd.Options != nil {
 		ctx = WithPlacement(ctx, *cmd.Options)
 	}
-	result := execute(ctx, handler, cmd.Input)
+	timed := cmd.Options != nil && cmd.Options.TimeoutMs > 0
+	var skipped error
+	if timed {
+		// An observer or input copy may have consumed the remaining budget.
+		skipped = AttemptErr(ctx)
+	}
+	var result Result
+	if skipped != nil {
+		result = notStarted(cmd.ID, skipped)
+	} else {
+		result = execute(ctx, handler, cmd.Input)
+		// Wait for termination before releasing the lease. A handler may
+		// translate cancellation into an ordinary error or a late success.
+		if timed && AttemptErr(ctx) == ErrAttemptTimeout &&
+			(result.Failure == nil || result.Failure.Kind != "indeterminate") {
+			result.Output, result.Error, result.Failure = nil, ErrAttemptTimeout.Error(), &Failure{Kind: "timeout"}
+		}
+	}
 	if o != nil {
 		// Workers can reuse the parent context across attempts.
 		o.finished.Store(true)
@@ -492,6 +518,9 @@ func (r *Run) work(ctx context.Context, cmd Command, name string, handler Handle
 			status = "cached"
 		}
 		finish(status)
+	}
+	if skipped != nil {
+		result.Attempt, result.Timing = 0, nil
 	}
 	return result
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"nebula/internal/engine"
 	"nebula/internal/scheduler"
 )
 
@@ -80,6 +81,10 @@ func (s *simulator) perturb(c *command, n *simNode, sample Sample) int64 {
 		case "failure", "outage":
 			if c.status != "timeout" {
 				c.status = "failed"
+				c.failure = nil
+				if f.ExitCode != nil {
+					c.failure = &engine.Failure{Kind: "process", ExitCode: f.ExitCode}
+				}
 			}
 			c.sampled = false
 		case "timeout":

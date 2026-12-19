@@ -102,7 +102,7 @@ func (s *Store) prepare(ctx context.Context, project, key string, params Paramet
 	if !admin && (!granted && !cfg.AllowRun || r.Digest != cfg.Current || params.OverridesExecution()) {
 		return nil, ErrForbidden
 	}
-	if params.Jobs < 0 || params.TimeoutMs < 0 || params.TimeoutMs > int64((1<<63-1)/time.Millisecond) {
+	if params.Jobs < 0 || params.Jobs > orchestration.MaxJobs || params.TimeoutMs < 0 || params.TimeoutMs > int64((1<<63-1)/time.Millisecond) {
 		return nil, errors.New("invalid parallelism or timeout")
 	}
 	params.Input, err = r.Metadata.Validate(params.Input)
@@ -112,6 +112,8 @@ func (s *Store) prepare(ctx context.Context, project, key string, params Paramet
 	params.Revision = r.Digest
 	params.Queue = cmp.Or(params.Queue, cfg.Queue, r.Metadata.Queue, "default")
 	params.Priority = cmp.Or(params.Priority, cfg.Priority, r.Metadata.Priority, "normal")
+	params.Jobs = cmp.Or(params.Jobs, r.Metadata.Jobs)
+	params.TimeoutMs = cmp.Or(params.TimeoutMs, r.Metadata.TimeoutMs)
 	program.Queue, program.Priority = params.Queue, params.Priority
 	program.Input, program.Jobs, program.Previews = string(params.Input), params.Jobs, params.Previews
 	program.Timeout = timeout

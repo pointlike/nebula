@@ -163,6 +163,49 @@ func TestSimulateShortenedRetryChain(t *testing.T) {
 	}
 }
 
+func TestSimulateFilteredRetries(t *testing.T) {
+	step := Step{Name: "exec", DurationUs: 5, Retry: &engine.Retry{
+		Attempts: 2, DelayMs: 100, MaxDelayMs: 100, Jitter: true,
+		When: &engine.RetryWhen{ExitCodes: []int{75}},
+	}}
+	w := simWorkload(200000, 1, step)
+	opt := Options{Faults: []Fault{{Type: "failure", Duration: 10, ExitCode: new(75)}}}
+	m := replay(t, w, opt)
+	if m.Retries != 1 || m.Passed != 1 || m.P95Us < 50010 || m.P95Us > 100010 {
+		t.Fatalf("matching injected exit: %+v", m.Metrics)
+	}
+	for _, code := range []*int{nil, new(1)} {
+		opt.Faults[0].ExitCode = code
+		if got := replay(t, w, opt); got.Retries != 0 || got.Failed != 1 {
+			t.Fatalf("unexpected retry of nonmatching fault: %+v", got.Metrics)
+		}
+	}
+	w.Runs[0].Steps[0].Attempts = []Sample{{Status: "failed", DurationUs: 5, Failure: &engine.Failure{Kind: "process", ExitCode: new(75)}}}
+	if got := replay(t, w, Options{}); got.Retries != 1 || got.P95Us != m.P95Us {
+		t.Fatalf("sampled failure differs from injected exit: %+v", got.Metrics)
+	}
+}
+
+func TestSimulationExecutionAndQueueBudgets(t *testing.T) {
+	retry := &engine.Retry{Attempts: 3}
+	w := simWorkload(30000, 1,
+		Step{Name: "long", DurationUs: 15000, Options: &scheduler.Options{TimeoutMs: 10}, Retry: retry},
+		Step{Name: "queued", DurationUs: 500, Options: &scheduler.Options{QueueTimeoutMs: 10}, Retry: retry},
+		Step{Name: "next", DurationUs: 3000, Options: &scheduler.Options{QueueTimeoutMs: 11}},
+	)
+	m := replay(t, w, Options{})
+	if m.Attempts != 2 || m.Retries != 0 || m.P95Us != 13000 || m.QueueUs != 20000 || m.WastedUs != 10000 {
+		t.Fatalf("deadline tie started expired work: %+v", m.Metrics)
+	}
+	w.Runs[0].Steps = w.Runs[0].Steps[:1]
+	w.Runs[0].Outcome = "passed"
+	w.Runs[0].Steps[0].Attempts = []Sample{{Status: "passed", DurationUs: 6000}}
+	opt := Options{Faults: []Fault{{Type: "latency", Multiplier: 2, Duration: 20000}}}
+	if m := replay(t, w, opt); m.P95Us != 10000 || m.Failed != 1 || m.Attempts != 1 {
+		t.Fatalf("new timeout incorrectly treated as caught: %+v", m.Metrics)
+	}
+}
+
 func TestSimulateSamplesAndBackoff(t *testing.T) {
 	w := simWorkload(30, 1, Step{Name: "read", DurationUs: 5, Attempts: []Sample{
 		{DurationUs: 2, Status: "failed", BackoffUs: 5}, {DurationUs: 3, Status: "interrupted", BackoffUs: 1},

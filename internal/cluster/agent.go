@@ -61,7 +61,7 @@ type workspace struct {
 }
 type task struct {
 	offer     frame
-	cancel    context.CancelFunc
+	cancel    context.CancelCauseFunc
 	done      chan struct{}
 	unspooled bool
 }
@@ -176,7 +176,7 @@ func (a *Agent) cancelJobs() {
 	}
 	for _, j := range a.jobs {
 		if j.cancel != nil {
-			j.cancel()
+			j.cancel(nil)
 		}
 	}
 }
@@ -212,7 +212,7 @@ func (a *Agent) retain(tokens []string) {
 			continue
 		}
 		if j.running() {
-			j.cancel()
+			j.cancel(nil)
 			stopped = append(stopped, j.done)
 		}
 	}
@@ -293,7 +293,7 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 			defer a.mu.Unlock()
 			for _, id := range active {
 				if j := a.jobs[id]; j != nil && j.cancel != nil {
-					j.cancel()
+					j.cancel(nil)
 				}
 			}
 		})
@@ -396,14 +396,7 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 			}
 		case "start":
 			if j != nil && j.cancel == nil {
-				var run context.Context
-				run, j.cancel = context.WithCancel(ctx)
-				if parent := m.TraceParent; len(parent) == 55 && !strings.ContainsRune(parent, 0) {
-					run = local.WithTraceParent(run, func(context.Context) string { return parent })
-				}
-				j.done = make(chan struct{})
-				input := m.Input
-				a.wg.Go(func() { defer j.cancel(); a.execute(run, j, input) })
+				a.start(ctx, j, &m)
 			} else if j == nil {
 				l.send(frame{Type: "lost", Token: m.Token})
 			}
@@ -413,7 +406,11 @@ func (a *Agent) sessionLoop(ctx context.Context, ws *websocket.Conn, connected *
 			}
 		case "cancel":
 			if j != nil && j.cancel != nil {
-				j.cancel()
+				if m.TimedOut {
+					j.cancel(engine.ErrAttemptTimeout)
+				} else {
+					j.cancel(nil)
+				}
 			} else {
 				delete(a.jobs, m.Token)
 			}
@@ -559,6 +556,34 @@ func (s *stream) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// start runs under a.mu, so the task has a cancel function and a deadline
+// before the session can receive a cancellation or lose its connection.
+func (a *Agent) start(ctx context.Context, j *task, m *frame) {
+	ctx, j.cancel = context.WithCancelCause(ctx)
+	if parent := m.TraceParent; len(parent) == 55 && !strings.ContainsRune(parent, 0) {
+		ctx = local.WithTraceParent(ctx, func(context.Context) string { return parent })
+	}
+	j.done = make(chan struct{})
+	input := m.Input
+	// Keep enforcing this authorization during disconnect and
+	// adoption, without assuming synchronized wall clocks.
+	var stop context.CancelFunc
+	if ms := j.offer.Options.TimeoutMs; ms > 0 {
+		remaining := m.TimeoutUs
+		if remaining <= 0 || remaining > ms*1000 {
+			remaining = ms * 1000
+		}
+		ctx, stop = engine.WithAttemptDeadline(ctx, time.Now().Add(time.Duration(remaining)*time.Microsecond))
+	}
+	a.wg.Go(func() {
+		defer j.cancel(nil)
+		if stop != nil {
+			defer stop()
+		}
+		a.execute(ctx, j, input)
+	})
+}
+
 func (a *Agent) execute(ctx context.Context, job *task, input json.RawMessage) {
 	m := job.offer
 	m.Input = input
@@ -569,11 +594,13 @@ func (a *Agent) execute(ctx context.Context, job *task, input json.RawMessage) {
 		o.CacheBypass = result.Cache.Reason
 	}
 	switch {
-	case err == nil:
-		o.Output = result.Output
 	case errors.Is(err, engine.ErrIndeterminate), errors.Is(err, engine.ErrConflict), errors.Is(err, engine.ErrDiverged):
 		// No valid result to forward; never flatten this into a retryable
 		// handler error or report the execution token as lost.
+	case m.Options.TimeoutMs > 0 && engine.AttemptErr(ctx) == engine.ErrAttemptTimeout:
+		o.Error, o.Canceled, o.TimedOut = engine.ErrAttemptTimeout.Error(), true, true
+	case err == nil:
+		o.Output = result.Output
 	case engine.IsInvalidResult(err):
 		// A pinned handler can report a definitive failure after effects.
 		// Do not flatten it into a retryable process error.
@@ -650,6 +677,9 @@ func spool(path string, data []byte) error {
 }
 
 func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return engine.Result{}, err
+	}
 	handler := a.Steps[m.Handler]
 	first := true
 	if m.Scope != 0 {
@@ -709,6 +739,11 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 		var stop func()
 		ctx, stop = a.samples.withProgress(ctx, m.Token)
 		defer stop()
+	}
+	if m.Options.TimeoutMs > 0 {
+		if err := engine.AttemptErr(ctx); err != nil {
+			return engine.Result{}, err
+		}
 	}
 	r, err := handler(ctx, m.Input)
 	if err == nil && build {
