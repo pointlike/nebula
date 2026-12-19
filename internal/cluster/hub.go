@@ -61,18 +61,20 @@ type peer struct {
 	pending      map[string]*offer
 }
 type offer struct {
-	link     *link
-	accepted chan frame
-	complete chan outcome
-	archives archiveGrant
-	started  bool
-	stopping bool
-	received bool
-	faulted  bool
-	verified bool
-	log      func(string, string)
-	live     *LiveUsage
-	recovery *missing
+	link       *link
+	accepted   chan frame
+	complete   chan outcome
+	archives   archiveGrant
+	started    bool
+	stopping   bool
+	received   bool
+	faulted    bool
+	verified   bool
+	log        func(string, string)
+	progress   context.Context
+	progressAt int64
+	live       *LiveUsage
+	recovery   *missing
 }
 
 func NewHub(s *scheduler.Scheduler, ledger *Ledger, h engine.History) *Hub {
@@ -507,6 +509,7 @@ func (h *Hub) Offer(ctx context.Context, a engine.Assignment) (engine.Reservatio
 		}
 		if len(a.Options.Bindings) == 0 {
 			o.log = func(stream, text string) { fmt.Fprint(engine.LogWriter(ctx, stream, io.Discard), text) }
+			o.progress = ctx
 		}
 		if a.Handler == "exec" || a.Handler == "workspace.exec" || digest != "" {
 			o.live = &LiveUsage{Agent: a.Agent, Run: a.Run, Invocation: int(a.Invocation), Attempt: a.Attempt}

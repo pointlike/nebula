@@ -1,12 +1,28 @@
 import { createMemo, For, Match, Show, Switch } from "solid-js"
-import { ArrowUpRight, ChevronRight, CircleCheck, CircleDot, Info, TriangleAlert } from "@lucide/solid"
+import { ArrowUpRight, ChevronRight, CircleCheck, CircleDot, Info, Timer, TriangleAlert } from "@lucide/solid"
 import { dateTime, duration, label, runHref, RunStart, size } from "../model"
 import { agentHref, agentsHref, bindingNames, executing, workHref, type Snapshot, type Worker } from "./types"
 import { AgentStatus, Allocations, createPage, HoldButton, Pager, type AgentView } from "./AgentControls"
 import { accepting, holds, platform, safeToStop } from "./agentState"
+import { estimate } from "./capacity"
 
 type Detail = AgentView & { agent: Worker; page: string; data: Snapshot }
 const timestamp = (at?: number) => at ? dateTime(at) : "—"
+
+function SlotRelease(p: Detail) {
+  const next = () => {
+    const slots = p.data.capacity?.nextSlotUs
+    if (slots && Object.hasOwn(slots, p.agent.id)) return estimate(slots[p.agent.id])
+  }
+  return <Show when={p.agent.running && accepting(p.agent) && !p.api.disabled()}>
+    <div class="ag-release">
+      <Timer aria-hidden="true" />
+      <div>Estimated slot release <strong>{next() ? `in ${next()}` : "unknown"}</strong>
+        <Show when={next()}><p>Based on current assignments. Queued work may take the slot.</p></Show>
+      </div>
+    </div>
+  </Show>
+}
 
 function Overview(p: Detail) {
   const a = () => p.agent
@@ -49,6 +65,7 @@ function Overview(p: Detail) {
       <a class="link" href={agentHref(a().id, "work", p.page)}>{a().connected === false ? "Work" : `${a().running} running`} <ChevronRight /></a>
     </h3>
     <Allocations agents={[a()]} />
+    <SlotRelease {...p} />
     <h3>Connection</h3>
     <dl class="ag-facts">
       <div><dt>Health</dt><dd>{a().connected === false ? "Disconnected" : a().healthy == null ? "Unknown" : a().healthy ? "Healthy" : "Unhealthy"}</dd></div>
@@ -64,6 +81,7 @@ function AgentWork(p: Detail) {
   const { items, start, move } = createPage(assigned)
   return <>
     <h3>{assigned().every(executing) ? "Running" : "Assigned"} attempts <small>{assigned().length}</small></h3>
+    <SlotRelease {...p} />
     <Pager count={assigned().length} start={start()} move={move} subject="attempt" />
     <For each={items()} keyed={w => w.id} fallback={<p>No active attempts reported.</p>}>{w =>
       <div class="ag-attempt">

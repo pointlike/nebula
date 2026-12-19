@@ -1,5 +1,28 @@
 import { hooks } from "../../sdk/runtime.ts"
 
+export type Progress = {
+  readonly completed: number
+  readonly total: number
+  readonly unit?: string
+}
+
+/** Report absolute counts for the current pipeline, synchronously. Only
+ * the latest sample is visible while work is in flight. Counts and unit
+ * are public; use a short identifier like "files", never a payload. */
+export function progress(sample: Progress): void {
+  if (!record(sample) || Object.keys(sample).some(k => k !== "completed" && k !== "total" && k !== "unit")) {
+    throw new TypeError("Expected a progress sample")
+  }
+  const { completed, total, unit } = sample
+  if (!Number.isSafeInteger(completed) || !Number.isSafeInteger(total) || total <= 0 || completed < 0 || completed > total) {
+    throw new RangeError("Expected safe integer progress counts: 0 <= completed <= total, total > 0")
+  }
+  if (unit !== undefined && (typeof unit !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,23}$/.test(unit))) {
+    throw new TypeError("Invalid progress unit")
+  }
+  hooks.__nebulaProgress(completed, total, unit)
+}
+
 export type Measurement = {
   readonly kind: "counter" | "gauge" | "histogram"
   readonly name: string

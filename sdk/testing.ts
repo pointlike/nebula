@@ -6,7 +6,7 @@ import { checkSignalName, checkSignalText, type Signal } from "../internal/orche
 import { checkEnvironment, local, type EnvironmentOverride, type EnvironmentSpec, type LocalEnvironment } from "../internal/orchestration/environment.ts"
 import { bindingOf, type BindingRequest, type Resource, type Secret } from "../internal/orchestration/bindings.ts"
 import type { Pipeline, Reference } from "./index.ts"
-import type { LogEntry, Measurement } from "./telemetry.ts"
+import type { LogEntry, Measurement, Progress } from "./telemetry.ts"
 import { runtime, type Host } from "./runtime.ts"
 import { Clock } from "./testing-clock.ts"
 import { MissingFixture, missingReply } from "./testing-fixtures.ts"
@@ -15,7 +15,7 @@ import {
   type FixtureStep, type Info, type Override, type StepOverride, type Target,
 } from "./testing-mocks.ts"
 
-export type { LogEntry, Measurement } from "./telemetry.ts"
+export type { LogEntry, Measurement, Progress } from "./telemetry.ts"
 export type { BindingRequest }
 export { local, type EnvironmentOverride, type LocalEnvironment }
 export {
@@ -139,6 +139,8 @@ function interruptionPlan(fixtures: readonly InterruptionFixture[], mocks: Retur
 export type Invocation = Info & {
   kind: Kind
   handler: string
+  /** Last sample for assertions. Production progress is live only. */
+  progress?: Progress
   childId?: string
   parent: number
   data: number[]
@@ -364,6 +366,12 @@ async function simulateRun<T>(
     },
     settle(id, status) {
       if (!closed) trace[id - 1].status = status
+    },
+    progress(completed, total, unit) {
+      if (closed) throw new Error("Simulation has finished")
+      const row = trace[host.scope() - 1]
+      if (row?.kind !== "pipeline") throw new Error("Report progress inside a pipeline")
+      if (row.status === "pending") row.progress = unit === undefined ? { completed, total } : { completed, total, unit }
     },
     observe(raw) {
       if (closed) throw new Error("Simulation has finished")

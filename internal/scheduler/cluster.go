@@ -21,13 +21,25 @@ type QueuePage struct {
 // Dispatching leases count as waiting in queue inventory but are already
 // present in Active, so Total and the page count ready tickets only.
 func (s *Scheduler) InspectCluster(page QueuePage) Snapshot {
+	result, _ := s.InspectProjected(page, false)
+	return result
+}
+
+// InspectProjected optionally captures the same instant for a bounded
+// projection of the selected queue, including competition outside its page.
+func (s *Scheduler) InspectProjected(page QueuePage, project bool) (Snapshot, *Projection) {
 	s.mu.Lock()
 	now := s.now().UnixMicro()
+	var projection *Projection
 	result := s.snapshot("", now, true)
 	result.At, result.Total, result.Waiting = now, s.waiting, []Work{}
 	if page.Queue != "" {
 		result.Total = 0
-		if q := s.queues[page.Queue]; q != nil && q.waiting > 0 {
+		q := s.queues[page.Queue]
+		if project && q != nil && !q.paused && (q.activeRuns > 0 || q.waiting > 0) {
+			projection = s.projection(now)
+		}
+		if q != nil && q.waiting > 0 {
 			result.Total = q.waiting
 			held := s.heldAgent()
 			result.Waiting = s.readyPage(page, q, now, held)
@@ -41,7 +53,7 @@ func (s *Scheduler) InspectCluster(page QueuePage) Snapshot {
 	}
 	s.mu.Unlock()
 	result.sortInventory()
-	return result
+	return result, projection
 }
 
 func (s *Scheduler) selected(p QueuePage, q *queue) *ticket {

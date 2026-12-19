@@ -185,8 +185,18 @@ func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejec
 	}
 
 	var turn engine.Turn
+	var lastID engine.ID
 	if p.telemetry {
 		if err := installTelemetry(vm, &turn); err != nil {
+			return nil, initError(err)
+		}
+		if err := vm.Set("__nebulaProgress", func(call sobek.FunctionCall) sobek.Value {
+			if scope.current < 1 || scope.current > lastID {
+				panic(vm.NewTypeError("Report progress inside a pipeline"))
+			}
+			turn.ReportProgress(scope.current, progressSample(vm, call))
+			return sobek.Undefined()
+		}); err != nil {
 			return nil, initError(err)
 		}
 	}
@@ -195,7 +205,6 @@ func (p *Program) bindVM(ctx context.Context, vm *sobek.Runtime, unhandled rejec
 			return nil, initError(err)
 		}
 	}
-	var lastID engine.ID
 	pending := make(map[engine.ID]reply)
 	if err := vm.Set("__nebulaScope", func(call sobek.FunctionCall) sobek.Value {
 		if len(call.Arguments) != 0 {

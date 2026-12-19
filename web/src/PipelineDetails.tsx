@@ -8,6 +8,7 @@ import { api, canRun, description, href, key, short, title, type Catalog, type P
 import { createPager, watchRuns, type Feed } from "./history"
 import { dateTime, duration, elapsed, label, request, runHref, RunSource, RunStart, type Run } from "./model"
 import { ProjectIcon } from "./ProjectIcon"
+import { PipelineForecast } from "./PipelineForecast"
 import { createQuery } from "./query"
 import { RunBadge } from "./RunPhase"
 import "./pipelineDetails.css"
@@ -199,6 +200,7 @@ function Overview(p: { pipe: Pipeline; feed: Feed }) {
           </a>
         </dd></div>
       </dl>
+      <PipelineForecast pipe={p.pipe} revision={p.pipe.current} passed={s().passed} />
       <Show when={chartRuns(s().recent)}>{runs => <DurationChart recent={runs()} />}</Show>
     </>}</Match>
     <Match when={p.feed.ready}><p role="status">Loading pipeline statistics…</p></Match>

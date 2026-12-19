@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"nebula/internal/forecast"
 	"nebula/internal/insights"
 	"nebula/internal/maintenance"
 )
@@ -19,6 +20,7 @@ type storageReports interface {
 }
 
 type Insights struct {
+	Forecast   forecast.Observer
 	Simulation http.Handler
 	Storage    storageReports
 	Service    insights.Service

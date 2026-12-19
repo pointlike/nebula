@@ -197,7 +197,7 @@ function QueuePage(p: Detail) {
     <Switch>
       <Match when={!p.tab}>
         <div class="q-overview">
-          <QueueChart queue={p.queue} history={p.data.history} />
+          <QueueChart queue={p.queue} history={p.data.history} capacity={p.stale ? undefined : p.data.capacity} />
           <Scheduling {...p} />
           <Steps {...p} kind={p.queue.waiting ? "ready" : "running"} items={p.queue.waiting ? oldest() : running()} />
         </div>

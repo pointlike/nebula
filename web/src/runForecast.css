@@ -1,0 +1,27 @@
+.forecast-line, .forecast-basis, .work-progress, .row-forecast, .forecast-left, .forecast-warning {
+  display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 5px 14px;
+}
+.forecast-line, .forecast-basis {
+  font-size: 12.5px; line-height: 1.5; color: var(--secondary); overflow-wrap: anywhere;
+}
+.forecast-line strong, .forecast-basis strong { font-weight: 570; color: var(--text) }
+.forecast-basis { width: 100%; color: var(--mute); gap: 3px 14px }
+.forecast-line .forecast-warning, .row-forecast .forecast-warning { color: var(--amber-ink) }
+.forecast-left, .forecast-warning { gap: 5px }
+.forecast-line svg { width: 15px; height: 15px }
+.forecast-line .forecast-left { color: var(--blue) }
+.work-progress { gap: 4px 9px }
+.work-progress progress { appearance: none; width: 84px; height: 6px; max-width: 100%; background: var(--edge); border: 0; border-radius: 4px; overflow: hidden }
+.work-progress progress::-webkit-progress-bar { background: var(--edge) }
+.work-progress progress::-webkit-progress-value { background: var(--blue) }
+.work-progress progress::-moz-progress-bar { background: var(--blue) }
+.run-summary:has(> .forecast-line:not(:empty)) { flex-wrap: wrap; row-gap: 12px }
+.run-summary .forecast-line { width: 100%; column-gap: 12px; border-top: 1px solid var(--edge); padding-top: 10px }
+.inspector .forecast-line { padding: 12px var(--pad); border-bottom: 1px solid var(--rule); gap: 6px 12px }
+.inspector .forecast-basis { font-size: 12px; gap: 3px 12px }
+.row-forecast { gap: 2px 9px; font-size: 11px; margin-top: 3px; white-space: normal; color: var(--blue) }
+.forecast-line:empty, .row-forecast:empty { display: none }
+@container summary (max-width: 640px) {
+  .run-summary .forecast-line { font-size: 12px }
+  .run-summary .work-progress progress { width: 70px }
+}

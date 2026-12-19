@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"nebula/internal/forecast"
 	"nebula/internal/history"
 	"nebula/internal/runs"
 )
@@ -56,6 +57,7 @@ func TestExecutionPhasesAcrossSignal(t *testing.T) {
 				var detail struct {
 					runs.Detail
 					runs.WallTime
+					Forecast *forecast.Prediction
 				}
 				// Neither the active step nor its timing is in this window.
 				body = query("root", "/api/run?id="+id+"&limit=1", "", 200)
@@ -65,6 +67,9 @@ func TestExecutionPhasesAcrossSignal(t *testing.T) {
 				}
 				if reason == "queue_paused" && (row.Queued != 1 || row.Executing != 0 || row.PhaseSince == 0 || detail.TimingAt == 0) {
 					t.Fatalf("missing queued activity: %s", body)
+				}
+				if f := detail.Forecast; f != nil && (f.RemainingUs > 0 || f.QueueUs > 0 || status == "passed" || len(f.Steps) != 0) {
+					t.Fatalf("unexpected prediction during %s / %s: %s", status, reason, body)
 				}
 				break
 			}

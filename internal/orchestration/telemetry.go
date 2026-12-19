@@ -14,6 +14,32 @@ import (
 
 var telemetryName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,63}$`)
 
+// Do not coerce untrusted hook arguments (including fractional numbers)
+// or allow a pipeline to supply its own timestamp.
+func progressSample(vm *sobek.Runtime, call sobek.FunctionCall) engine.Progress {
+	count := func(v sobek.Value) int64 {
+		if sobek.IsNumber(v) {
+			f := v.ToFloat()
+			if float64(int64(f)) == f {
+				return int64(f)
+			}
+		}
+		panic(vm.NewTypeError("Invalid progress count"))
+	}
+	p := engine.Progress{Completed: count(call.Argument(0)), Total: count(call.Argument(1))}
+	if unit := call.Argument(2); !sobek.IsUndefined(unit) {
+		s, ok := unit.(sobek.String)
+		if !ok || s.Length() == 0 || s.Length() > 24 {
+			panic(vm.NewTypeError("Invalid progress unit"))
+		}
+		p.Unit = s.String()
+	}
+	if !p.Valid() {
+		panic(vm.NewTypeError("Invalid progress sample"))
+	}
+	return p
+}
+
 // The VM can call a hook directly. Enforce the wire limits here too, before
 // any data enters the journal. Replaying a prefix reconstructs the same budget.
 type telemetry struct {

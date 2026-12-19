@@ -1,9 +1,47 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { pipeline, step } from "@nebula/sdk"
-import { counter, gauge, histogram, log } from "@nebula/sdk/telemetry"
+import { counter, gauge, histogram, log, progress, type Progress } from "@nebula/sdk/telemetry"
 import { mock, simulate, type Measurement, type LogEntry } from "@nebula/sdk/testing"
 import budget from "../examples/telemetry/budget.ts"
+
+test("progress is synchronous, local to the current pipeline and coalesced across awaits", async () => {
+  const read = step<void, number>("read")
+  const part = pipeline("part", async (unit: string) => {
+    const sample = { completed: await read(), total: 10, unit }
+    progress(sample)
+    sample.completed++
+  })
+  const work = pipeline("work", async () => {
+    for (let i = 0; i < 5000; i++) progress({ completed: i, total: 5000 })
+    await Promise.all([part("files"), part("rows")])
+    await counter("done").inc()
+  })()
+  const check = async (n: number) => {
+    const result = await simulate(work, { overrides: [mock(read, n)] })
+    assert.equal(result.status, "passed")
+    assert.equal(result.trace.length, 5)
+    const reports: (Progress | undefined)[] = result.trace.filter(row => row.kind === "pipeline").map(row => row.progress)
+    assert.deepEqual(reports, [
+      { completed: 4999, total: 5000 },
+      { completed: n, total: 10, unit: "files" },
+      { completed: n, total: 10, unit: "rows" },
+    ])
+    assert.deepEqual(result.measurements.map(m => m.name), ["done"])
+    assert.deepEqual(result.logs, [])
+  }
+  await Promise.all([check(2), check(7)])
+})
+
+test("progress rejects invalid counts and unsafe units", () => {
+  for (const [completed, total] of [[-1, 1], [1, 0], [1.1, 2], [2, 1], [0, NaN], [Infinity, Infinity], [0, 2 ** 53]]) {
+    assert.throws(() => progress({ completed, total }), /progress counts/)
+  }
+  for (const unit of ["", "a".repeat(25), "bytes\n", "a/b", "private text", "\x1b", 1, null]) {
+    assert.throws(() => progress({ completed: 0, total: 1, unit } as never), /progress unit/)
+  }
+  assert.throws(() => progress({ completed: 1, total: 1 }), /simulate/)
+})
 
 test("the budget project records typed samples and log fields without handlers", async () => {
   const result = await simulate(budget({ target: "mobile", sizeKiB: 520 }))
@@ -92,6 +130,10 @@ test("the series budget counts distinct label sets across instruments, not sampl
 })
 
 function verifyTypes() {
+  // @ts-expect-error a progress report requires a total
+  progress({ completed: 1 })
+  // @ts-expect-error no free-form detail fields
+  progress({ completed: 1, total: 2, message: "private" })
   const builds = counter("builds", { labels: ["target", "status"] })
   const done: PromiseLike<void> = builds.add(3, { target: "arm", status: "ok" })
   // @ts-expect-error a labeled counter requires labels

@@ -87,7 +87,7 @@ func (s *Store) ScanStats(ctx context.Context, q insights.Query, visit func(insi
 	}
 	query := `SELECT started,value FROM execution_stats WHERE started>=? AND started<?`
 	args := []any{q.From, q.To}
-	if q.Project != "" {
+	if q.Project != "" || q.ExactProject {
 		query += ` AND project=?`
 		args = append(args, q.Project)
 	}
@@ -232,6 +232,45 @@ func (s *Store) ProjectStats(ctx context.Context, limit int) (bool, error) {
 		c.caughtUp = true
 	}
 	return next != "" && (!c.caughtUp || len(ids) == limit), invalid
+}
+
+// ProjectRecent is the standalone inspector's bounded substitute for a
+// background indexer. Seek a fixed page of starts *before* checking the
+// name or reading any last events. Already indexed runs need no decoding.
+func (s *Store) ProjectRecent(ctx context.Context, root string) error {
+	if err := s.initStats(ctx); err != nil {
+		return err
+	}
+	order := started + ` DESC,run DESC`
+	if s.pg {
+		order = postgresStarted + ` DESC,run COLLATE "C" DESC`
+	}
+	rows, err := s.readDB().QueryContext(ctx, `
+		WITH recent AS (SELECT run FROM events WHERE seq=1 ORDER BY `+order+` LIMIT 64)
+		SELECT r.run FROM recent r
+		WHERE NOT EXISTS (SELECT 1 FROM execution_stats WHERE run=r.run)
+			AND NOT EXISTS (SELECT 1 FROM pipeline_runs WHERE run=r.run)
+			AND (SELECT root_name FROM event_headers WHERE run=r.run AND seq=2)=?
+			AND (SELECT kind='finished' AND NOT failed FROM event_headers
+				WHERE run=r.run ORDER BY seq DESC LIMIT 1)
+		LIMIT 8`, root)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	invalid, err := s.projectBatch(ctx, ids)
+	return errors.Join(invalid, err)
 }
 
 // ProjectCompleted lets a running coordinator index a batch of recently

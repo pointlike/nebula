@@ -1,12 +1,14 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
+import { Timer } from "@lucide/solid"
 import { dateTime, duration, label } from "../model"
 import { queueHref, type Queue, type Snapshot } from "./types"
+import { estimate } from "./capacity"
 
 const series = ["running", "queued"] as const
 const minutes = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" })
 const seconds = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
 
-export function QueueChart(p: { queue: Queue; history: Snapshot["history"] }) {
+export function QueueChart(p: { queue: Queue; history: Snapshot["history"]; capacity?: Snapshot["capacity"] }) {
   const [cursor, inspect] = createSignal<number>()
   const last = () => p.history.length - 1
   const start = () => p.history[0]?.at ?? 0
@@ -105,5 +107,17 @@ export function QueueChart(p: { queue: Queue; history: Snapshot["history"] }) {
         </div>
       </div>
     }</Show>
+    <Show when={!p.queue.paused && (p.queue.waiting || p.queue.running)}>
+      <div class="q-outlook">
+        <Timer aria-hidden="true" />
+        <div>
+          <Show when={p.queue.waiting}>
+            <span>Next start <strong>{estimate(p.capacity?.nextStartUs) || "unknown"}</strong></span>
+          </Show>
+          <span>Queue clears <strong>{estimate(p.capacity?.drainUs) || "unknown"}</strong></span>
+          <p>Estimates assume no new work. Steps without timing data keep their slots.</p>
+        </div>
+      </div>
+    </Show>
   </section>
 }

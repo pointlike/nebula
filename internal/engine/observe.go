@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
+	"sync/atomic"
 	"time"
 )
 
@@ -67,15 +69,89 @@ func classify(err error) *Failure {
 	}
 }
 
+// Progress is a public, absolute measurement of work, never a completion
+// signal. At is the observing host's Unix time in microseconds.
+type Progress struct {
+	Completed int64  `json:"completed"`
+	Total     int64  `json:"total"`
+	Unit      string `json:"unit,omitempty"`
+	At        int64  `json:"at"`
+}
+
+var progressUnit = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,23}$`)
+
+func (p Progress) Valid() bool {
+	return p.Total > 0 && p.Total <= 1<<53-1 && p.Completed >= 0 && p.Completed <= p.Total &&
+		(p.Unit == "" || len(p.Unit) <= 24 && progressUnit.MatchString(p.Unit))
+}
+
+// ReportProgress reports the latest counts for this physical attempt.
+// The unit is public metadata. Invalid reports and caller timestamps are
+// ignored. Delivery is best effort, independent of the handler's result.
+func ReportProgress(ctx context.Context, p Progress) {
+	o, ok := ctx.Value(observerKey{}).(*observer)
+	if !ok || o.emit == nil && o.report == nil || o.finished.Load() || ctx.Err() != nil {
+		return
+	}
+	if !p.Valid() || len(Placement(ctx).Bindings) != 0 {
+		return
+	}
+	p.At = time.Now().UnixMicro()
+	if o.emit != nil {
+		o.emit(Observation{Attempt: o.attempt, ID: o.id, At: p.At, Progress: p})
+	}
+	if o.report != nil {
+		o.report(p)
+	}
+}
+
+// WithProgressReporter attaches a transport on an agent without changing
+// the invocation identity or routing any handler logs through it.
+func WithProgressReporter(ctx context.Context, report func(Progress)) context.Context {
+	o := &observer{Context: ctx, report: report}
+	if parent, ok := ctx.Value(observerKey{}).(*observer); ok {
+		o.run, o.id, o.attempt, o.emit = parent.run, parent.id, parent.attempt, parent.emit
+	}
+	return o
+}
+
+// ReportProgress coalesces pipeline reports until the current turn commits.
+func (t *Turn) ReportProgress(id ID, p Progress) {
+	if t.Progress == nil {
+		t.Progress = make(map[ID]Progress)
+	}
+	t.Progress[id] = p
+}
+
+func (r *Run) publishProgress(nodes []Node, samples map[ID]Progress) {
+	for id, p := range samples {
+		if id <= 0 || int(id) > len(nodes) || !p.Valid() {
+			continue
+		}
+		n := &nodes[id-1]
+		if n.Kind != "pipeline" || n.Status != "pending" {
+			continue
+		}
+		p.At = time.Now().UnixMicro()
+		if r.Observe != nil {
+			r.Observe(Observation{ID: id, At: p.At, Progress: p})
+		}
+		if r.OnProgress != nil {
+			r.OnProgress(n.Name, 0, p)
+		}
+	}
+}
+
 // Observation is advisory progress, never a replay decision. Observers must
 // accept concurrent calls and copy Bytes before returning if retaining it.
 type Observation struct {
-	Attempt int
-	ID      ID
-	At      int64
-	Status  string
-	Stream  string
-	Bytes   []byte
+	Attempt  int
+	ID       ID
+	At       int64
+	Status   string
+	Stream   string
+	Bytes    []byte
+	Progress Progress // positive Total for a sample; attempt zero denotes a pipeline
 }
 
 type observerKey struct{}
@@ -84,10 +160,12 @@ type observerKey struct{}
 // allocation. Other context values (including cancellation) pass through.
 type observer struct {
 	context.Context
-	run     string
-	attempt int
-	id      ID
-	emit    func(Observation)
+	run      string
+	attempt  int
+	id       ID
+	emit     func(Observation)
+	report   func(Progress)
+	finished atomic.Bool
 }
 
 func (o *observer) Value(key any) any {

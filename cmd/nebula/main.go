@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"nebula/internal/engine"
+	"nebula/internal/forecast"
 	"nebula/internal/history"
 	"nebula/internal/maintenance"
 	"nebula/internal/orchestration"
@@ -216,7 +217,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		flags.IntVar(&after, "after", 0, "continue --tree after this child invocation at the selected run")
 	}
 	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: GOMAXPROCS, minimum 2)")
-	progress := flags.Bool("progress", false, "show standalone step progress on stderr")
+	progress := flags.Bool("progress", false, "show standalone pipeline and step progress on stderr")
 	previews := flags.Bool("previews", false, "store small step inputs and outputs for the dashboard")
 	input := inputFlag(flags)
 	moduleRoot := flags.String("module-root", "", "root for local pipeline imports (default: pipeline directory)")
@@ -294,11 +295,24 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			}
 			encoder := json.NewEncoder(out)
 			encoder.SetIndent("", "  ")
+			// A standalone database may never have had a dashboard attached.
+			// Warm only recent missing statistics, outside the execution path.
+			if (detail.Status == "running" || detail.Status == engine.Waiting) && len(detail.Nodes) > 0 {
+				warm, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+				_ = store.ProjectRecent(warm, detail.Nodes[0].Name)
+				stop()
+			}
+			now := time.Now()
+			observer := forecast.Observer{Profiles: forecast.New(store), Identity: store.RunIdentity}
+			prediction := observer.Predict(ctx, *id, &detail, now.UnixMicro(), func(ctx context.Context, child string) (runs.Detail, error) {
+				return service.Inspect(ctx, child, false)
+			})
 			return encoder.Encode(struct {
 				engine.Trace
 				runs.Execution
 				runs.WallTime
-			}{detail.Trace, detail.Execution, detail.Measure(time.Now())})
+				Forecast *forecast.Prediction `json:"forecast,omitempty"`
+			}{detail.Trace, detail.Execution, detail.Measure(now), prediction})
 		}
 		release, err := store.Claim(*id)
 		if err != nil {

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"nebula/internal/engine"
 	"nebula/internal/resource"
 )
 
@@ -26,6 +27,42 @@ func TestBoundedSamplingAndControlBackpressure(t *testing.T) {
 	a.sendUsage(first)
 	if ctx.Err() != nil || (<-l.control).Type != "completed" {
 		t.Fatal("sample displaced control or fenced the connection")
+	}
+}
+
+func TestProgressOnlyForActiveAttempt(t *testing.T) {
+	var s sampler
+	ctx, stop := s.withProgress(t.Context(), "active")
+	if len(s.sample()) != 0 {
+		t.Fatal("sampling a handler before its first report")
+	}
+	for i := range 10000 {
+		engine.ReportProgress(ctx, engine.Progress{Completed: int64(i), Total: 10000})
+	}
+	batch := s.sample()
+	stop()
+	engine.ReportProgress(ctx, engine.Progress{Total: 7})
+	if len(batch) != 1 || batch[0].Progress.Completed != 9999 || len(s.sample()) != 0 {
+		t.Fatalf("progress was not coalesced or removed: %+v", batch)
+	}
+
+	var received []engine.Progress
+	o := &offer{started: true, progress: engine.WithProgressReporter(t.Context(), func(p engine.Progress) {
+		received = append(received, p)
+	})}
+	peer := &peer{pending: map[string]*offer{"active": o, "bound": {started: true}}}
+	h := &Hub{}
+	batch[0].Progress.At = 100
+	h.recordUsage(peer, batch)
+	h.recordUsage(peer, batch) // unchanged heartbeat
+	for _, token := range []string{"unknown", "bound", "active"} {
+		h.recordUsage(peer, []report{{Token: token, Progress: engine.Progress{At: 50, Total: 1}}})
+	}
+	o.received = true
+	batch[0].Progress.At++
+	h.recordUsage(peer, batch)
+	if len(received) != 1 || received[0].At <= 100 || received[0].Completed != 9999 {
+		t.Fatalf("unexpected deliveries: %+v", received)
 	}
 }
 

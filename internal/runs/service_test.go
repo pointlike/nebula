@@ -165,6 +165,9 @@ func TestPartialCompletionProgressAndCancellation(t *testing.T) {
 		"work": engine.Step(func(ctx context.Context, i int) (int, error) {
 			switch i {
 			case 1:
+				for n := range 10000 {
+					engine.ReportProgress(ctx, engine.Progress{Completed: int64(n), Total: 10000, Unit: "files"})
+				}
 				close(started)
 			case 2:
 				select {
@@ -180,7 +183,7 @@ func TestPartialCompletionProgressAndCancellation(t *testing.T) {
 		}),
 	}}
 	execution, flush, progress := s.RecordLive(ctx, &run)
-	s.Progress = func(string) []runs.Progress { return progress() }
+	s.Progress = func(string) []runs.Progress { return progress.Snapshot() }
 	_, err := run.Execute(execution, func(results []engine.Result) (engine.Turn, error) {
 		if results == nil {
 			return engine.Turn{
@@ -209,6 +212,9 @@ func TestPartialCompletionProgressAndCancellation(t *testing.T) {
 	live := make(map[engine.ID]string)
 	for _, p := range monitor.progress {
 		live[p.ID] = p.Status
+		if p.ID == 1 && (p.Sample == nil || p.Sample.Completed != 9999 || p.Sample.Unit != "files") {
+			t.Errorf("missing latest measurement at heartbeat: %+v", p.Sample)
+		}
 	}
 	if len(live) != 2 || live[1] != "running" || live[3] != "running" {
 		t.Fatalf("progress after partial completion: %+v", live)
@@ -221,5 +227,72 @@ func TestPartialCompletionProgressAndCancellation(t *testing.T) {
 		detail.Nodes[2].Status != "canceled" || detail.Nodes[3].Status != "canceled" || detail.Nodes[3].Timing != nil ||
 		string(detail.Values[2].Output) != "2" {
 		t.Fatalf("canceled trace: %+v", detail)
+	}
+}
+
+func TestProgressSnapshotAndRetry(t *testing.T) {
+	s := service(t)
+	run := engine.Run{ID: "retry", Definition: "v1", Steps: engine.Registry{}}
+	var reports int
+	run.OnProgress = func(string, int, engine.Progress) { reports++ }
+	ctx, flush, current := s.RecordLive(t.Context(), &run)
+	snapshot := current.Snapshot
+	live := s
+	live.Progress = func(string) []runs.Progress { return snapshot() }
+	var prior context.Context
+	run.Steps["copy"] = engine.Step(func(ctx context.Context, _ any) (int, error) {
+		if prior == nil {
+			prior = ctx
+			engine.ReportProgress(ctx, engine.Progress{Total: 7})
+			first := snapshot()
+			engine.ReportProgress(ctx, engine.Progress{Completed: 3, Total: 7})
+			if p, start := current.Attempt(1, 1); p.Completed != 3 || start <= 0 || p.At < start {
+				t.Errorf("missing active attempt measurement: %+v at %d", p, start)
+			}
+			if len(first) != 1 || first[0].Sample == nil || first[0].Sample.Completed != 0 {
+				t.Errorf("report mutated an earlier snapshot: %+v", first)
+			}
+			if _, err := s.Store.Heartbeat(ctx, run.ID, first); err != nil {
+				return 0, err
+			}
+			d, err := s.Inspect(ctx, run.ID, false)
+			if err != nil || d.Nodes[0].Progress == nil || d.Nodes[0].Progress.Completed != 0 {
+				t.Errorf("persisted progress: %+v %v", d, err)
+			}
+			d, err = live.Inspect(ctx, run.ID, false)
+			if err != nil || d.Nodes[0].Progress == nil || d.Nodes[0].Progress.Completed != 3 {
+				t.Errorf("old heartbeat overwrote local progress: %+v %v", d, err)
+			}
+			return 0, errors.New("retry")
+		}
+		engine.ReportProgress(prior, engine.Progress{Completed: 6, Total: 7})
+		if _, start := current.Attempt(1, 1); start != 0 {
+			t.Error("prior attempt still predicts a slot release")
+		}
+		engine.ReportProgress(ctx, engine.Progress{Completed: 1, Total: 1, Unit: "private\ntext"})
+		engine.ReportProgress(ctx, engine.Progress{Completed: 1, Total: 1 << 53})
+		for _, reader := range []runs.Service{s, live} {
+			d, err := reader.Inspect(ctx, run.ID, false)
+			if err != nil || d.Nodes[0].Attempts != 2 || d.Nodes[0].Progress != nil {
+				t.Errorf("retry inherited stale or invalid progress: %+v %v", d, err)
+			}
+		}
+		return 42, nil
+	})
+	out, err := run.Execute(ctx, func(results []engine.Result) (engine.Turn, error) {
+		if results != nil {
+			return engine.Turn{Output: results[0].Output}, nil
+		}
+		return engine.Turn{
+			Changes:  engine.Changes{Invocations: []engine.Invocation{{ID: 1, Kind: "step", Name: "copy"}}},
+			Commands: []engine.Command{{ID: 1, Input: json.RawMessage("null"), Retry: &engine.Retry{Attempts: 2}}},
+		}, nil
+	})
+	if flushErr := flush(); err != nil || flushErr != nil || string(out) != "42" || reports != 2 || len(snapshot()) != 0 {
+		t.Fatalf("out=%s err=%v flush=%v reports=%d snapshot=%+v", out, err, flushErr, reports, snapshot())
+	}
+	d, err := live.Inspect(t.Context(), run.ID, false)
+	if err != nil || d.Nodes[0].Progress != nil || d.Nodes[0].Status != "passed" {
+		t.Fatalf("terminal inspection: %+v %v", d, err)
 	}
 }

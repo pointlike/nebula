@@ -57,7 +57,10 @@ func TestAgentLiveUsageAndSpool(t *testing.T) {
 	}
 	// Check the command's actual environment without printing the key.
 	marker := filepath.Join(dir, "identity")
-	payload, err := json.Marshal(local.Command{Argv: []string{"sh", "-c", `printf %s "$NEBULA_IDEMPOTENCY_KEY" > "$1" && exec sleep 30`, "test", marker}})
+	payload, err := json.Marshal(local.Command{Progress: true, Argv: []string{"sh", "-ec", `
+		printf %s "$NEBULA_IDEMPOTENCY_KEY" > "$1"
+		printf '2 7 rows\n' >&"$NEBULA_PROGRESS_FD"
+		exec sleep 30`, "test", marker}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +75,8 @@ func TestAgentLiveUsageAndSpool(t *testing.T) {
 	defer res.Release()
 	job, stop := context.WithCancel(ctx)
 	defer stop()
+	progress := make(chan engine.Progress, 1)
+	job = engine.WithProgressReporter(job, func(p engine.Progress) { progress <- p })
 	type completion struct {
 		result engine.Result
 		err    error
@@ -93,6 +98,14 @@ func TestAgentLiveUsageAndSpool(t *testing.T) {
 		}
 	}
 	v := samples[0]
+	select {
+	case p := <-progress:
+		if p.Completed != 2 || p.Total != 7 || p.Unit != "rows" || p.At <= 0 {
+			t.Fatalf("unexpected progress: %+v", p)
+		}
+	case <-ctx.Done():
+		t.Fatal("no progress received")
+	}
 	if len(h.LiveUsage("other")) != 0 || v.Invocation != 7 || v.Agent != "builder" || v.Attempt != 2 ||
 		v.Usage.MemorySource != resource.ProcFS || v.Usage.PeakMemorySource != resource.ProcFS ||
 		v.Usage.CPUSource != resource.ProcFS || v.Usage.ProcessUs <= 0 {
@@ -112,7 +125,7 @@ func TestAgentLiveUsageAndSpool(t *testing.T) {
 	data, err := os.ReadFile(a.path(entries[0].Name()))
 	var receipt frame
 	if err != nil || json.Unmarshal(data, &receipt) != nil || receipt.Outcome == nil ||
-		receipt.Outcome.Usage == nil || *receipt.Outcome.Usage != *u {
+		receipt.Outcome.Usage == nil || *receipt.Outcome.Usage != *u || strings.Contains(string(data), "rows") {
 		t.Fatalf("spooled receipt: %s %v", data, err)
 	}
 	want := engine.IdempotencyKey(engine.WithInvocation(ctx, assign.Run, assign.Invocation))

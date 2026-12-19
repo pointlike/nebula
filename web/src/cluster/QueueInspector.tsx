@@ -5,6 +5,7 @@ import { dateTime, duration, label, runHref, size, time, UsageDetails } from "..
 import { agentHref, bindingNames, cores, executing, queueHref, type Queue, type View, type Work, type Worker } from "./types"
 import { Badge } from "./ui"
 import { localPage, Pager } from "./QueueList"
+import { estimate } from "./capacity"
 
 export function QueueAction(p: { view: View; queue: Queue }) {
   const action = () => p.queue.paused ? "Resume" : "Pause"
@@ -155,6 +156,9 @@ export function WorkInspector(p: View & { work: Work }) {
       <div class="q-why" role="status">
         <h3><Clock3 />Why is this queued?</h3>
         <p>{explanation(w(), queue())}</p>
+        <Show when={!p.stale && !queue()?.paused && estimate(w().startUs)}>{wait =>
+          <p><strong>Estimated start in {wait()}</strong> if no new work arrives.</p>
+        }</Show>
         <Show when={queue()?.paused && queue()}>{q => <QueueAction queue={q()} view={p} />}</Show>
         <Show when={w().reason === "queue run limit"}>
           <a class="link" href={queueHref(w().queue, "runs")}>View live runs<ChevronRight /></a>

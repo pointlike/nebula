@@ -9,11 +9,12 @@ import type { Destination } from "./Navigation"
 import { RunActions } from "./RunActions"
 import { ProjectIcon } from "./ProjectIcon"
 import { activityTarget, RunActivity, RunTiming } from "./RunPhase"
+import { ForecastBasis, ForecastLine } from "./RunEstimate"
 
 type Props = {
-  run: Run; detail: Detail; now: number; pages: Destination[]; coordinator?: boolean; runner?: boolean
+  run: Run; detail: Detail; now: number; live: boolean; pages: Destination[]; coordinator?: boolean; runner?: boolean
   pipe?: Pipeline; parent?: { id: string; name?: string; invocation?: number }
-  recovery?: Step; issue?: number; failed?: Step; live?: Step; canSignal: boolean
+  recovery?: Step; issue?: number; failed?: Step; activeStep?: Step; canSignal: boolean
   inspect: (id: number, logs: boolean) => void; logs: () => void
   cancel: () => void; canceling: boolean; resume: () => void; resuming: boolean
   error: string; refresh: () => void
@@ -37,7 +38,7 @@ export function RunHeader(p: Props) {
       case "canceled": return "Run canceled"
       case "passed": return p.issue ? "Run completed with a handled failure" : "Run completed"
       case "queued": return totals()?.passed ? "Waiting for the next step" : "Waiting to start"
-      case "waiting": return waiting() && p.live ? `Awaiting “${p.live.name}”` : "Execution paused"
+      case "waiting": return waiting() && p.activeStep ? `Awaiting “${p.activeStep.name}”` : "Execution paused"
       default: return "Pipeline in progress"
     }
   })
@@ -102,9 +103,11 @@ export function RunHeader(p: Props) {
         </div>
       </div>
       <div class="run-wall"><RunTiming detail={p.detail} now={p.now} /></div>
+      <Show when={p.live}><ForecastLine run={p.detail} now={p.now} /></Show>
     </div>
     <Show when={expanded()}>
       <div class="run-meta">
+        <Show when={p.live && p.detail.forecast}>{f => <ForecastBasis estimate={f()} reason={f().reason} />}</Show>
         <Show when={p.run.startedAt}>{at => <span>Started <strong>{dateTime(at())}</strong></span>}</Show>
         <Show when={p.run.revision}>{revision =>
           <a class="link" title={revision()} href={href(p.run) + "/revisions"}><GitCommitHorizontal />{short(revision())}</a>

@@ -15,7 +15,7 @@ func (c *coordinator) progress(id string) []runs.Progress {
 	}
 	snapshot := r.progress
 	c.mu.Unlock()
-	return snapshot()
+	return snapshot.Snapshot()
 }
 
 // The pipeline gate precedes worker admission, so it has no scheduler

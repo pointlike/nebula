@@ -1,7 +1,9 @@
 import { createEffect, createMemo, For, Show } from "solid-js"
+import type { JSX } from "@solidjs/web"
 import { ArrowRight, Clock3, Search } from "@lucide/solid"
 import { duration, elapsed, label, Selection, Status, Step, stepNote, stepStatus, stepTitle } from "./model"
 import { timelineState } from "./timing"
+import { StepEstimate } from "./RunEstimate"
 
 type Rows = Selection & { focus: number }
 
@@ -19,7 +21,7 @@ function timing(node: Step, p: Rows) {
   return elapsed(node, node.endedAt || p.run.endedAt || p.now, wait ? p.run.endedAt : undefined)
 }
 
-function Name(p: { node: Step; run: Rows["run"]; timeline?: boolean }) {
+function Name(p: { node: Step; run: Rows["run"]; timeline?: boolean; children?: JSX.Element }) {
   const kindOnly = () => !p.timeline && (p.node.kind === "signal" || p.node.kind === "child")
   const note = () => {
     // Keep the kind on narrow screens where Steps hides its Kind column.
@@ -32,6 +34,7 @@ function Name(p: { node: Step; run: Rows["run"]; timeline?: boolean }) {
     <span>
       <strong>{p.node.name}</strong>
       <Show when={note()}>{text => <span class="row-note" data-compact={kindOnly()}>{text()}</span>}</Show>
+      {p.children}
     </span>
   </span>
 }
@@ -97,7 +100,7 @@ export function Timeline(p: Rows) {
   </div>
 }
 
-export function Steps(p: Rows & { search: string; setSearch: (q: string) => void; next?: number; paged: boolean }) {
+export function Steps(p: Rows & { live: boolean; search: string; setSearch: (q: string) => void; next?: number; paged: boolean }) {
   let view!: HTMLDivElement
   followSelection(p, () => view)
   return <div class="step-list">
@@ -128,7 +131,11 @@ export function Steps(p: Rows & { search: string; setSearch: (q: string) => void
           <button class="execution-row" data-state={stepStatus(node, p.run)} aria-pressed={p.selected === node.id ? "true" : "false"}
             onClick={() => p.select(node.id)} title={stepTitle(node, p.run)}>
             <span>{node.id}</span>
-            <Name node={node} run={p.run} />
+            <Name node={node} run={p.run}>
+              <Show when={p.live && (node.progress || p.run.forecast?.steps?.[node.id])}>
+                <StepEstimate run={p.run} node={node} now={p.now} />
+              </Show>
+            </Name>
             <Status value={node.cache?.status === "hit" ? "cached" : stepStatus(node, p.run)} badge />
             <span class="row-kind">{label(node.kind)}</span>
             <span class="row-agent">{node.agent || "—"}</span>

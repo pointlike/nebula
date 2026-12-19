@@ -815,6 +815,61 @@ Reservations are distinct from measured consumption.
 The run list and projection sweep poll `data_version` on the analytics
 connection. Its own writes cannot trigger a new sweep or full run-list refresh.
 
+**Live forecasts.** The [observer](internal/forecast/observe.go) reads an
+authorized inspection before windowing. It can inspect up to four directly
+awaited children under their own grants. It never schedules work, adjusts a
+deadline or writes a decision to history. An analytics error can remove a
+prediction without failing the inspection. Durations and Unix timestamps
+are microseconds; zero remaining time means unknown.
+
+The [profile cache](internal/forecast/profiles.go) shares one cold scan per
+project/pipeline, including the empty standalone project. Each of 32 entries
+expires after 15 seconds. Keep at most 64 recent Insights projections, 512
+qualified step names and 64 timings per series. Separate children by their
+actual root, since their catalog identity belongs to the parent. Standalone
+`inspect` can index up to eight missing successes among the 64 newest
+starts in a short, best-effort pass. Execution never waits for indexing.
+
+Use passed runs, excluding signal waits and cache hits from wall times.
+Prefer matching revisions and comparable step placements. Sample at most
+four repeated calls per run; count independent runs for confidence. A
+point estimate is the median residual among at least three surviving runs.
+The [historical check](internal/forecast/profile_review.go) walks forward
+without using overlapping runs. It reports coverage and median absolute
+error. Suggest P95 plus a quarter only after five comparable successes,
+all without durable suspension.
+
+The [live calculation](internal/forecast/live.go) memoizes exits through
+data, control and nested pipeline edges. Parallel paths join by maximum.
+For a unique running step, measured wall time from its start to run end
+already includes subsequent work, even if the VM hasn't declared it yet.
+Compare that estimate with the known path rather than adding them. Model
+throughput changes on the critical path, retry delays and timer deadlines.
+An unresolved child or external signal suppresses the run finish. Check
+running attempts against the current turn deadline; compare a whole-run
+estimate only with single-turn history and no known suspension ahead.
+
+[Capacity forecasts](internal/forecast/capacity.go) advance a
+[detached scheduler](internal/scheduler/projection.go) to estimated
+releases. Copy mutable state while locked; read measurements and profiles
+and run the driver after unlocking. No arrivals, preemptions or future
+locality updates are assumed. Untimed work keeps its reservations and
+prevents a complete drain estimate for its queue. Bound placement to 128
+active and waiting tickets, 64 workers, 2,048 waiting-ticket/worker pairs,
+six profile lookups, a 30-day horizon and a 40 ms query budget. Drop
+oversized projections rather than scheduling a truncated queue.
+
+**Progress.** `progress()` is a synchronous, public measurement scoped to
+the current pipeline. A live VM turn publishes only its last report per
+pipeline. These reports are separate from journaled application observations:
+they create no tasks, events, recovery decisions or replay comparisons.
+The [recorder](internal/runs/record.go) coalesces them into existing activity
+heartbeats. Physical measurements belong to a specific attempt. A Unix
+host command can supply them over an opt-in pipe, independent of captured
+streams. Remote agents reuse the bounded sampler and offer token; coordinator
+receipt time anchors the rate. Ignore late measurements, and clear the live
+overlay on settlement, suspension, interruption or termination.
+
 **Application observations.** The optional
 [TypeScript module](internal/orchestration/telemetry.ts) leaves existing
 bundle fingerprints intact. A lazy handle delivers once per execution

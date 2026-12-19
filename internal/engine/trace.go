@@ -72,6 +72,7 @@ type Node struct {
 	Retry        *Retry             `json:"retry,omitempty"`
 	History      []AttemptDetail    `json:"history,omitempty"`
 	Usage        *resource.Usage    `json:"usage,omitempty"`
+	Progress     *Progress          `json:"progress,omitempty"` // live overlay only
 	Invocation
 	Status string `json:"status"`
 	// Attempts is the current dispatch number, even while queued.

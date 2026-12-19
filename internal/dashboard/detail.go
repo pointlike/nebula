@@ -1,12 +1,14 @@
 package dashboard
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
 
 	"nebula/internal/engine"
+	"nebula/internal/forecast"
 	"nebula/internal/runs"
 )
 
@@ -86,7 +88,7 @@ func summarize(d *runs.Detail) totals {
 	return t
 }
 
-func inspect(service runs.Service) http.HandlerFunc {
+func inspect(service runs.Service, observer forecast.Observer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		id, view := q.Get("id"), q.Get("view")
@@ -134,7 +136,23 @@ func inspect(service runs.Service) http.HandlerFunc {
 			respondRun(w, r, names, nil)
 			return
 		}
-		timing := d.Measure(time.Now())
+		now := time.Now()
+		timing := d.Measure(now)
+		var prediction *forecast.Prediction
+		var progress *engine.Progress
+		if view != "artifacts" && len(d.Nodes) != 0 {
+			progress = d.Nodes[0].Progress
+			window := observer
+			window.Offset, window.Limit = offset, limit
+			prediction = window.Predict(r.Context(), id, &d, now.UnixMicro(), func(ctx context.Context, child string) (runs.Detail, error) {
+				if a := access(ctx); a != nil {
+					if _, err := a.Check(ctx, child); err != nil || !a.valid() {
+						return runs.Detail{}, runs.ErrNotFound
+					}
+				}
+				return service.Inspect(ctx, child, false)
+			})
+		}
 		var t *totals
 		switch {
 		case limit != 0:
@@ -152,8 +170,10 @@ func inspect(service runs.Service) http.HandlerFunc {
 			runs.Detail
 			runs.WallTime
 			*RunAccess
-			Totals *totals `json:"totals,omitempty"`
-		}{d, timing, grant, t}, nil)
+			Totals   *totals              `json:"totals,omitempty"`
+			Forecast *forecast.Prediction `json:"forecast,omitempty"`
+			Progress *engine.Progress     `json:"progress,omitempty"`
+		}{d, timing, grant, t, prediction, progress}, nil)
 	}
 }
 

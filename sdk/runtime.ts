@@ -14,6 +14,7 @@ export type Host = {
   declare: (kind: Kind, name: string, parent: number, data: number[], control: number[], handler: string) => number
   settle: (id: number, status: "passed" | "failed" | "blocked") => void
   observe: (record: string) => void
+  progress: (completed: number, total: number, unit?: string) => void
   retry: (id: number, policy: Retry) => void
   schedule: (id: number, options: string) => void
   request: (id: number, input: string, arity: number, recovery: RecoveryPolicy) => Promise<string>
@@ -38,6 +39,7 @@ export const hooks = {
   get __nebulaDeclare() { return current().declare },
   get __nebulaSettle() { return current().settle },
   get __nebulaObserve() { return current().observe },
+  get __nebulaProgress() { return current().progress },
   __nebulaRetry(id: number, attempts: number, delayMs: number, maxDelayMs: number, exponential: boolean) {
     current().retry(id, { attempts, delayMs, maxDelayMs, exponential })
   },

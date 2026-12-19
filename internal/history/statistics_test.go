@@ -123,6 +123,10 @@ func testExecutionStatsBackfillAndRestart(t *testing.T, path string) {
 	db = statsDB(t, path)
 	service.Store = db
 	catchUp(t, db)
+	standalone, err := service.Overview(ctx, insights.Query{From: 100, To: 300, ExactProject: true, Limit: 1})
+	if err != nil || len(standalone.Recent) != 1 || standalone.Recent[0].ID != "standalone" {
+		t.Fatalf("standalone scope before limit: %+v %v", standalone.Recent, err)
+	}
 	all, err := service.Overview(ctx, q)
 	if err != nil || all.Totals.Count != 3 || all.Totals.Passed != 2 || all.Totals.Failed != 1 ||
 		all.Totals.ExecutionUs != 38 || all.Totals.QueueUs != 3 || all.Totals.P50Us != 40 ||

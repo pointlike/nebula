@@ -184,6 +184,18 @@ func TestCatalogRecentPermissions(t *testing.T) {
 	const both = recent + "key=app%2Fprivate&key=app%2Fbuild"
 	q("", both, "", 401)
 	q(login.Secret, "/api/pipelines/app/private/stats", "", 404)
+	q(login.Secret, "/api/pipelines/app/private/forecast", "", 404)
+	q(login.Secret, "/api/pipelines/app/build/forecast?revision=bad", "", 400)
+	if err := store.ProjectCompleted(t.Context(), []string{"build", "private"}); err != nil {
+		t.Fatal(err)
+	}
+	const prediction = "/api/pipelines/app/build/forecast"
+	body := q(login.Secret, prediction, "", 200)
+	var report struct{ Samples, TypicalUs int64 }
+	if err := json.Unmarshal([]byte(body), &report); err != nil || report.Samples != 1 || report.TypicalUs <= 0 ||
+		strings.Contains(body, "sensitive") || strings.Contains(body, "sha256") {
+		t.Fatalf("pipeline forecast: %s (%v)", body, err)
+	}
 	for token, n := range map[string]int{"root": 2, login.Secret: 1} {
 		data := q(token, both, "", 200)
 		rows := decodeCatalogRecent(t, data)
@@ -202,6 +214,7 @@ func TestCatalogRecentPermissions(t *testing.T) {
 	}
 	q(login.Secret, recent+keys+"key=app%2Fbuild", "", 400)
 	admin(`{"op":"revoke","subject":"service:reader","role":"viewer","scope":"app/build"}`)
+	q(login.Secret, prediction, "", 404)
 	if got := q(login.Secret, both, "", 200); strings.TrimSpace(got) != "{}" {
 		t.Fatal(got)
 	}

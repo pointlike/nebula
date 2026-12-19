@@ -111,6 +111,8 @@ type Turn struct {
 	Changes
 	Commands []Command
 	Output   json.RawMessage
+	// Latest measurement per pipeline. Kept out of Changes and the journal.
+	Progress map[ID]Progress `json:"-"`
 }
 
 // Advance is called first with nil, then with one or more newly completed
@@ -165,6 +167,8 @@ type Run struct {
 	// OnAttempt is inherited by standalone children, unlike the run-local
 	// log recorder. Workers call it concurrently and report their own outcome.
 	OnAttempt func(name string, attempt int) func(status string)
+	// OnProgress is a standalone display hook. Attempt zero denotes a pipeline.
+	OnProgress func(name string, attempt int, p Progress)
 	// Verify checks recorded results that reference external state before replay.
 	Verify func(context.Context, string, json.RawMessage) error
 	// VerifyChild checks returned references by child ID, never by handler name.
@@ -243,6 +247,11 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 			if err := j.commit(ctx, Event{Kind: Advanced, Changes: turn.Changes}); err != nil {
 				return nil, err
 			}
+		}
+		// Publish only from a live owner, after registering the graph. A
+		// progress-only continuation must never add an Advanced event.
+		if len(turn.Progress) != 0 && j.version > len(j.past) {
+			r.publishProgress(j.trace.Nodes, turn.Progress)
 		}
 		results, err = s.await(ctx, commands)
 		if err != nil {
@@ -443,8 +452,13 @@ func (r *Run) work(ctx context.Context, cmd Command, name string, handler Handle
 	}
 	// Named handlers need a stable invocation identity even without a
 	// progress recorder. Leave anonymous, unobserved calls allocation-free.
-	if r.Observe != nil || r.ID != "" {
-		ctx = &observer{Context: ctx, run: r.ID, attempt: attempt, id: cmd.ID, emit: r.Observe}
+	var o *observer
+	if r.Observe != nil || r.ID != "" || r.OnProgress != nil {
+		o = &observer{Context: ctx, run: r.ID, attempt: attempt, id: cmd.ID, emit: r.Observe}
+		if r.OnProgress != nil {
+			o.report = func(p Progress) { r.OnProgress(name, attempt, p) }
+		}
+		ctx = o
 	}
 	if cmd.mayRetry() {
 		// A handler may use the input buffer as scratch space. Every
@@ -455,6 +469,10 @@ func (r *Run) work(ctx context.Context, cmd Command, name string, handler Handle
 		ctx = WithPlacement(ctx, *cmd.Options)
 	}
 	result := execute(ctx, handler, cmd.Input)
+	if o != nil {
+		// Workers can reuse the parent context across attempts.
+		o.finished.Store(true)
+	}
 	result.Invocation, result.Attempt, result.RetryAt = cmd.ID, attempt, 0
 	result.Checkpoint = nil
 	if timing != nil {

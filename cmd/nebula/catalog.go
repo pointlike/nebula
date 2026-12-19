@@ -298,6 +298,7 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 		}
 		catalogHistoryResponse(w, r, recent, err)
 	})
+	mux.HandleFunc("GET "+pipelinePath+"/forecast", a.c.pipelineForecast)
 	mux.HandleFunc("GET "+pipelinePath+"/stats", func(w http.ResponseWriter, r *http.Request) {
 		if !permittedPipeline(w, r, "view") {
 			return

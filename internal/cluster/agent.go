@@ -705,6 +705,11 @@ func (a *Agent) invoke(ctx context.Context, m frame) (engine.Result, error) {
 		fmt.Fprintln(stdout, msg)
 		return engine.Result{Output: json.RawMessage("null")}, nil
 	}
+	if len(m.Options.Bindings) == 0 {
+		var stop func()
+		ctx, stop = a.samples.withProgress(ctx, m.Token)
+		defer stop()
+	}
 	r, err := handler(ctx, m.Input)
 	if err == nil && build {
 		var ref *artifact.Ref

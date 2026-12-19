@@ -25,7 +25,9 @@ type Service struct{ Store Store }
 type Query struct {
 	From, To          int64 // startedAt in [From, To), Unix microseconds
 	Project, Pipeline string
-	RecoveredOnly     bool
+	// Match the empty standalone project before applying a sample limit.
+	ExactProject  bool
+	RecoveredOnly bool
 	// Scan hints for run-only summaries. Zero requests all matching projections.
 	StepsFrom int64
 	Limit     int
@@ -93,7 +95,17 @@ func (s Service) Project(ctx context.Context, id string) (Projection, error) {
 	if err != nil {
 		return Projection{}, err
 	}
-	return project(x.summary), nil
+	p := project(x.summary)
+	if p.Status == "passed" {
+		p.SingleTurn = true
+		for i := range x.events {
+			if x.events[i].Kind == engine.Waiting {
+				p.SingleTurn = false
+				break
+			}
+		}
+	}
+	return p, nil
 }
 
 func (s Service) Analyze(ctx context.Context, id string) (Analysis, error) {

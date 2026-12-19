@@ -115,6 +115,7 @@ type Progress struct {
 	ID      engine.ID `json:"id"`
 	Status  string    `json:"status"`
 	engine.Timing
+	Sample *engine.Progress `json:"progress,omitempty"`
 }
 
 type Activity struct {
@@ -371,10 +372,25 @@ func applyProgress(nodes []engine.Node, updates []Progress) {
 			continue
 		}
 		n := &nodes[update.ID-1]
-		if n.Status != "dispatched" || update.Attempt != n.Attempts {
+		p := update.Sample
+		if p != nil && (!p.Valid() || p.At <= 0 || p.At < update.StartedAt) {
+			p = nil
+		}
+		// Pipeline progress is independent of physical execution. Preserve
+		// pending status and never synthesize an attempt, timing or queue.
+		if n.Kind == "pipeline" {
+			if n.Status == "pending" && update.Attempt == 0 && n.Progress == nil {
+				n.Progress = p
+			}
+			continue
+		}
+		if n.Status != engine.Dispatched || update.Attempt != n.Attempts {
 			continue
 		}
 		n.Timing, n.Status = &update.Timing, update.Status
+		if n.Status == "running" && n.EndedAt == 0 {
+			n.Progress = p
+		}
 		n.QueueUs = max(0, n.StartedAt-n.QueuedAt)
 		n.DurationUs = max(0, n.EndedAt-n.StartedAt)
 	}

@@ -51,6 +51,28 @@ type Step struct {
 	Work
 	Timed         bool `json:"timed"`
 	memoryRequest int64
+	cacheHit      bool
+	startedAt     int64
+	placement     Placement
+}
+
+// Placement contains only the comparable part of a worker assignment. Never
+// retain binding, input, environment or affinity data in statistics.
+type Placement struct {
+	Agent  string `json:"agent,omitempty"`
+	Pool   string `json:"pool,omitempty"`
+	CPU    int64  `json:"cpu,omitempty"`
+	Memory int64  `json:"memory,omitempty"`
+	Disk   int64  `json:"disk,omitempty"`
+}
+
+func PlacementOf(n *engine.Node) Placement {
+	p := Placement{Agent: n.Agent}
+	if o := n.Options; o != nil {
+		p.Pool = o.Requires.Pool
+		p.CPU, p.Memory, p.Disk = o.Resources.CPUMillis, o.Resources.Memory, o.Resources.Disk
+	}
+	return p
 }
 
 type Observation struct {
@@ -63,6 +85,7 @@ type Analysis struct {
 	CriticalPath []engine.ID   `json:"criticalPath"`
 	Steps        []Step        `json:"steps"`
 	Observations []Observation `json:"observations"`
+	childRoot    string
 }
 
 func sum(dst **int64, value *int64) {
@@ -99,6 +122,9 @@ func (s *Step) attempt(queued int64, t *engine.Timing, u *resource.Usage) {
 			s.QueueUs += max(0, t.StartedAt-queued)
 		}
 		if t.EndedAt != 0 {
+			if s.startedAt == 0 || t.StartedAt < s.startedAt {
+				s.startedAt = t.StartedAt
+			}
 			s.Timed = true
 			s.ExecutionUs += max(0, t.EndedAt-t.StartedAt)
 		}
@@ -124,16 +150,21 @@ func (s *Step) attempt(queued int64, t *engine.Timing, u *resource.Usage) {
 // A slash in a user-supplied label must not alias a nested pipeline.
 var escape = strings.NewReplacer("~", "~0", "/", "~1")
 
+func EscapeName(label string) string { return escape.Replace(label) }
+
 func summarize(id string, identity Identity, trace engine.Trace) Analysis {
 	a := Analysis{
 		Run:   Run{ID: id, Identity: identity, Status: trace.Status, StartedAt: trace.StartedAt, DurationUs: max(0, trace.DurationUs)},
 		Steps: []Step{},
 	}
+	if engine.IsChildID(id) && len(trace.Nodes) != 0 {
+		a.childRoot = trace.Nodes[0].Name
+	}
 	prefix := make([]string, len(trace.Nodes)+1)
 	for i := range trace.Nodes {
 		n := &trace.Nodes[i]
 		if n.Kind == "pipeline" {
-			prefix[n.ID] = prefix[n.Parent] + escape.Replace(n.Name) + "/"
+			prefix[n.ID] = prefix[n.Parent] + EscapeName(n.Name) + "/"
 			continue
 		}
 		if n.Kind == "signal" {
@@ -151,7 +182,9 @@ func summarize(id string, identity Identity, trace engine.Trace) Analysis {
 		if n.Kind != "step" {
 			continue
 		}
-		step := Step{ID: n.ID, Name: prefix[n.Parent] + escape.Replace(n.Name), Status: n.Status, Attempts: n.CompletedAttempts, Agent: n.Agent}
+		step := Step{ID: n.ID, Name: prefix[n.Parent] + EscapeName(n.Name), Status: n.Status, Attempts: n.CompletedAttempts, Agent: n.Agent}
+		step.cacheHit = n.Cache != nil && n.Cache.Status == "hit"
+		step.placement = PlacementOf(n)
 		if n.Options != nil {
 			step.memoryRequest = n.Options.Resources.Memory
 		}

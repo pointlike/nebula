@@ -8,6 +8,7 @@ import (
 	"nebula/internal/access"
 	"nebula/internal/binding"
 	"nebula/internal/engine"
+	"nebula/internal/forecast"
 	"nebula/internal/runs"
 	"nebula/internal/scheduler"
 )
@@ -23,20 +24,24 @@ type diagnosis struct {
 }
 
 type workExplanation struct {
-	Invocation int    `json:"invocation"`
-	Name       string `json:"name"`
-	State      string `json:"state"`
-	Agent      string `json:"agent,omitempty"`
-	Dependency int    `json:"dependency,omitempty"`
+	Forecast   *forecast.Estimate `json:"forecast,omitempty"`
+	Progress   *engine.Progress   `json:"progress,omitempty"`
+	Invocation int                `json:"invocation"`
+	Name       string             `json:"name"`
+	State      string             `json:"state"`
+	Agent      string             `json:"agent,omitempty"`
+	Dependency int                `json:"dependency,omitempty"`
 	diagnosis
 }
 
 type runExplanation struct {
-	Run       string `json:"run"`
-	Status    string `json:"status"`
-	Phase     string `json:"phase,omitempty"`
-	Executing int    `json:"executing,omitempty"`
-	Queued    int    `json:"queued,omitempty"`
+	Forecast  *forecast.Prediction `json:"forecast,omitempty"`
+	Progress  *engine.Progress     `json:"progress,omitempty"`
+	Run       string               `json:"run"`
+	Status    string               `json:"status"`
+	Phase     string               `json:"phase,omitempty"`
+	Executing int                  `json:"executing,omitempty"`
+	Queued    int                  `json:"queued,omitempty"`
 	diagnosis
 	Failed    int               `json:"failed,omitempty"`
 	Blocked   int               `json:"blocked,omitempty"`

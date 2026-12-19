@@ -4,6 +4,7 @@ import {
   Copy, Folder, GitFork, GitMerge, Package, Radio, SquareFunction, Terminal, UserRound, Workflow, Zap,
 } from "@lucide/solid"
 import { checkSession } from "./session"
+import type { Prediction, WorkProgress } from "./forecast"
 import { age, duration } from "./timing"
 export { age, duration, elapsed, queuedSince } from "./timing"
 
@@ -49,7 +50,7 @@ export type Step = Times & {
   options?: { resources?: Resources; preferredCPUMillis?: number; concurrency?: { group?: string }; environment?: Environment }
   data?: number[]; control?: number[]; queuedAt?: number; attempts?: number
   queueUs?: number; durationUs?: number; error?: string
-  usage?: Usage
+  usage?: Usage; progress?: WorkProgress
   failure?: Failure; deadline?: number; history?: Attempt[]; retry?: { attempts: number }
   signalKey?: string; signalStatus?: "received" | "timeout"
   childId?: string
@@ -58,6 +59,7 @@ export type Step = Times & {
 export type Values = { inputHash: string; outputHash?: string; input?: unknown; output?: unknown; size?: number }
 export type Detail = Times & RunState & {
   queueUs?: number; executionUs?: number; timingAt?: number
+  forecast?: Prediction; progress?: WorkProgress
   actor?: string; origin?: string; runAs?: string
   canCancel?: boolean; canResume?: boolean; canReadLogs?: boolean; canReadPreviews?: boolean; canReadArtifacts?: boolean
   invocations: Step[] | null; error?: string; values?: Record<number, Values>
@@ -68,7 +70,7 @@ export type Detail = Times & RunState & {
 }
 export type Log = { id: number; attempt?: number; at: number; stream: string; text: string }
 export type Artifact = { kind: "tree"; digest: string; size: number }
-export type Selection = { run: Times; nodes: Step[]; selected?: number; select: (id: number) => void; now: number }
+export type Selection = { run: Detail; nodes: Step[]; selected?: number; select: (id: number) => void; now: number }
 
 export const runHref = (id: string, invocation?: number) =>
   `#${encodeURIComponent(id)}` + (invocation ? `?invocation=${invocation}` : "")

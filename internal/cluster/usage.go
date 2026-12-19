@@ -26,8 +26,9 @@ type LiveUsage struct {
 }
 
 type report struct {
-	Token string         `json:"token"`
-	Usage resource.Usage `json:"usage"`
+	Token    string          `json:"token"`
+	Usage    resource.Usage  `json:"usage,omitzero"`
+	Progress engine.Progress `json:"progress,omitzero"`
 }
 
 type reportBatch []report
@@ -39,16 +40,17 @@ func (b *reportBatch) UnmarshalJSON(data []byte) error {
 	if len(data) <= maxReports*512 {
 		var rows []report
 		if json.Unmarshal(data, &rows) == nil && len(rows) <= maxReports {
-			*b = slices.DeleteFunc(rows, func(r report) bool { return !r.Usage.Valid() })
+			*b = slices.DeleteFunc(rows, func(r report) bool { return !r.Usage.Valid() && !r.Progress.Valid() })
 		}
 	}
 	return nil
 }
 
 type probe struct {
-	read   func() resource.Usage
-	token  string    // remote: correlate with the existing offer
-	latest LiveUsage // embedded: read directly by the coordinator
+	read     func() resource.Usage
+	progress func() engine.Progress
+	token    string    // remote: correlate with the existing offer
+	latest   LiveUsage // embedded: read directly by the coordinator
 }
 
 // One round-robin sampler per agent bounds both procfs work and wire traffic.
@@ -68,6 +70,40 @@ func (s *sampler) add(p *probe) func() {
 		s.mu.Lock()
 		s.active.Remove(e)
 		s.mu.Unlock()
+	}
+}
+
+// Register only on the first report, including for Go handlers without a
+// process probe. Poll the latest value on the existing bounded agent tick;
+// a dropped heartbeat can be retried without queuing individual reports.
+func (s *sampler) withProgress(ctx context.Context, token string) (context.Context, func()) {
+	var mu sync.Mutex
+	var latest engine.Progress
+	var remove func()
+	var closed bool
+	read := func() engine.Progress {
+		mu.Lock()
+		defer mu.Unlock()
+		return latest
+	}
+	ctx = engine.WithProgressReporter(ctx, func(p engine.Progress) {
+		mu.Lock()
+		defer mu.Unlock()
+		if closed || p.At < latest.At {
+			return
+		}
+		latest = p
+		if remove == nil {
+			remove = s.add(&probe{token: token, progress: read})
+		}
+	})
+	return ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		closed = true
+		if remove != nil {
+			remove()
+		}
 	}
 }
 
@@ -99,13 +135,19 @@ func (s *sampler) sample() []report {
 
 	var reports []report
 	for _, p := range batch[:n] {
-		u := p.read()
 		if p.token != "" {
 			if reports == nil {
 				reports = make([]report, 0, n)
 			}
-			reports = append(reports, report{Token: p.token, Usage: u})
+			r := report{Token: p.token}
+			if p.progress != nil {
+				r.Progress = p.progress()
+			} else {
+				r.Usage = p.read()
+			}
+			reports = append(reports, r)
 		} else {
+			u := p.read()
 			s.mu.Lock()
 			p.latest.At, p.latest.Usage = time.Now().UnixMicro(), u
 			s.mu.Unlock()
@@ -134,12 +176,30 @@ func (h *Hub) recordUsage(p *peer, reports []report) {
 	if !h.mu.TryLock() {
 		return
 	}
-	defer h.mu.Unlock()
+	type delivery struct {
+		ctx    context.Context
+		sample engine.Progress
+	}
+	var progress []delivery
 	at := time.Now().UnixMicro()
 	for _, r := range reports {
-		if o := p.pending[r.Token]; o != nil && o.started && o.live != nil {
+		o := p.pending[r.Token]
+		if o == nil || !o.started || o.received {
+			continue
+		}
+		if o.live != nil && r.Usage.Valid() {
 			o.live.At, o.live.Usage = at, r.Usage
 		}
+		if o.progress != nil && !o.stopping && r.Progress.At > o.progressAt && r.Progress.Valid() {
+			// Agent time only orders samples within this token. The public
+			// timestamp, run, invocation and attempt come from this host.
+			o.progressAt = r.Progress.At
+			progress = append(progress, delivery{o.progress, r.Progress})
+		}
+	}
+	h.mu.Unlock()
+	for _, d := range progress {
+		engine.ReportProgress(d.ctx, d.sample)
 	}
 }
 

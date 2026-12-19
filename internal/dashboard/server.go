@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"nebula/internal/forecast"
 	"nebula/internal/history"
 	"nebula/internal/runs"
 )
@@ -67,7 +68,11 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 			stream(w, r, service, database, catalogVersion, runner, revision, q)
 		}
 	})
-	mux.HandleFunc("GET /api/run", inspect(service))
+	var observer forecast.Observer
+	if api != nil {
+		observer = api.Forecast
+	}
+	mux.HandleFunc("GET /api/run", inspect(service, observer))
 	mux.HandleFunc("GET /api/lineage", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := pageQuery(w, r)
 		if !ok {

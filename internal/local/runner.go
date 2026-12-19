@@ -54,14 +54,16 @@ func (r Runner) streams(ctx context.Context) streams {
 }
 
 type Command struct {
-	Input   *artifact.Ref     `json:"input"`
-	Argv    []string          `json:"argv"`
-	Env     map[string]string `json:"env,omitempty"`
-	Outputs []string          `json:"outputs"`
-	Cache   *CacheOptions     `json:"cache"`
+	Input    *artifact.Ref     `json:"input"`
+	Argv     []string          `json:"argv"`
+	Env      map[string]string `json:"env,omitempty"`
+	Progress bool              `json:"progress,omitempty"`
+	Outputs  []string          `json:"outputs"`
+	Cache    *CacheOptions     `json:"cache"`
 }
 
 const idempotencyEnv = "NEBULA_IDEMPOTENCY_KEY"
+const progressEnv = "NEBULA_PROGRESS_FD"
 
 func (spec Command) validate() error {
 	if len(spec.Argv) == 0 || spec.Argv[0] == "" {
@@ -71,8 +73,8 @@ func (spec Command) validate() error {
 		return errors.New("caching requires declared outputs")
 	}
 	for key := range spec.Env {
-		if key == idempotencyEnv || runtime.GOOS == "windows" && strings.EqualFold(key, idempotencyEnv) {
-			return fmt.Errorf("%s is reserved by Nebula", idempotencyEnv)
+		if key == idempotencyEnv || key == progressEnv || runtime.GOOS == "windows" && (strings.EqualFold(key, idempotencyEnv) || strings.EqualFold(key, progressEnv)) {
+			return fmt.Errorf("%s is reserved by Nebula", key)
 		}
 		if key == "" || strings.Contains(key, "=") {
 			return fmt.Errorf("invalid environment key %q", key)
@@ -273,6 +275,9 @@ func (r executor) runProcess(ctx context.Context, spec Command, dir workdir, u *
 		err = r.container.launch(ctx, spec, dir.work, bindingDir, output, u)
 	} else {
 		p := hostProcess{argv: spec.Argv, env: spec.Env, streams: output}
+		if spec.Progress && len(r.bindings) == 0 {
+			defer p.progressPipe(ctx)()
+		}
 		var cmd *exec.Cmd
 		cmd, err = p.run(ctx, dir, u)
 		if err != nil && cmd != nil && len(r.bindings) != 0 {
@@ -294,9 +299,10 @@ func (r executor) runProcess(ctx context.Context, spec Command, dir workdir, u *
 }
 
 type hostProcess struct {
-	argv  []string
-	env   map[string]string
-	stdin io.Reader
+	argv     []string
+	env      map[string]string
+	stdin    io.Reader
+	progress *os.File
 	streams
 }
 
@@ -311,10 +317,16 @@ func (p hostProcess) run(ctx context.Context, dir workdir, u *resource.Usage) (*
 	for _, key := range slices.Sorted(maps.Keys(p.env)) {
 		env = append(env, key+"="+p.env[key])
 	}
+	if p.progress != nil {
+		env = append(env, progressEnv+"=3")
+	}
 	for delay := time.Millisecond; ; delay *= 2 {
 		cmd := exec.CommandContext(ctx, p.argv[0], p.argv[1:]...)
 		cmd.Dir, cmd.Env = dir.work, env
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = p.stdin, p.stdout, p.stderr
+		if p.progress != nil {
+			cmd.ExtraFiles = []*os.File{p.progress}
+		}
 		cmd.WaitDelay = 2 * time.Second
 		configureProcess(cmd)
 		group, release, err := constrain(ctx, cmd)

@@ -2,6 +2,11 @@
 
 package local
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
 func configureProcess(*exec.Cmd) {}
+
+func (*hostProcess) progressPipe(context.Context) func() { return func() {} }

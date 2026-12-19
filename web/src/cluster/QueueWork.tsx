@@ -7,11 +7,12 @@ import { Badge } from "./ui"
 import { runSteps } from "./queueData"
 import { listSearch, localPage, Pager, SearchBox } from "./QueueList"
 import { Priority } from "./QueueInspector"
+import { estimate } from "./capacity"
 
 export type QueueView = View & { name: string; tab: string; selected: string; offset: number; memory: Map<string, unknown> }
 type Detail = QueueView & { queue: Queue }
 
-function StepRow(p: { work: Work; now: number; href: string; selected: boolean }) {
+function StepRow(p: { work: Work; now: number; href: string; selected: boolean; startUs?: number }) {
   const w = () => p.work
   const ready = () => w().state === "queued"
   const since = () => executing(w()) ? w().since : w().queuedAt
@@ -21,7 +22,10 @@ function StepRow(p: { work: Work; now: number; href: string; selected: boolean }
       <strong>{w().step}</strong><span>#{w().invocation}{w().pipeline && ` · ${w().pipeline}`}</span>
     </a>
     <a class="q-run" href={runHref(w().run, w().invocation)} title={`Open run ${w().run}`}><code>{w().run}</code></a>
-    <Show when={w().agent} fallback={<span class="q-reason">{label(w().reason || "Awaiting placement")}</span>}>{agent =>
+    <Show when={w().agent} fallback={<span class="q-reason">
+      {label(w().reason || "Awaiting placement")}
+      <Show when={estimate(p.startUs)}>{wait => <span class="q-usage">Est. start in {wait()}</span>}</Show>
+    </span>}>{agent =>
       <div class="q-assignment">
         <Show when={w().state !== "running"}><span>{label(w().state)} · </span></Show>
         <a class="q-agent" href={agentHref(agent())} title={agent()}>{agent()}</a>
@@ -102,7 +106,8 @@ export function Steps(p: Detail & { kind: "ready" | "running" | "assigned"; item
         <span>{p.kind === "ready" ? "Effective priority" : "Priority"}</span><span>{queued() ? "Waiting" : "Assigned"}</span>
       </div>
       <For each={page.items()} keyed={w => w.id}>{w =>
-        <StepRow work={w()} now={p.now} href={href(w())} selected={p.selected === w().id} />
+        <StepRow work={w()} now={p.now} href={href(w())} selected={p.selected === w().id}
+          startUs={p.stale || p.queue.paused ? undefined : w().startUs} />
       }</For>
     </Show>
     <Show when={!overview()}>

@@ -4,10 +4,11 @@ import type { Resources, RunState, Usage } from "../model"
 export type Worker = Agent
 export type Live = RunState & { id: string; pipeline: string; queue: string; priority: string; group?: string }
 type Attempt = { run: string; invocation: number; attempt: number }
+type Capacity = { nextSlotUs?: Record<string, number>; nextStartUs?: number; drainUs?: number }
 type Sample = { at: number; usage: Usage }
 export type Work = Attempt & {
   id: string; pipeline: string; step: string; handler: string; queue: string
-  state: string; agent?: string; since: number; queuedAt: number
+  state: string; agent?: string; since: number; queuedAt: number; startUs?: number
   priority: string; effectivePriority: string; preemptible?: boolean; preemptions?: number
   reason?: string; blocked?: Record<string, string>; sample?: Sample
   options: {
@@ -34,6 +35,7 @@ export type Snapshot = {
   active: Work[]; waiting: Work[]; total: number; selected?: Work
   history: { at: number; running: number; queued: number }[]
   infrastructure?: Infrastructure
+  capacity?: Capacity
 }
 export type View = {
   data: Snapshot; now: number; busy: boolean; stale: boolean
@@ -49,11 +51,12 @@ export const bindingNames = (bindings: Worker["bindings"]) => bindings?.map(b =>
 const identity = (w: Attempt) => JSON.stringify([w.run, w.invocation, w.attempt])
 const sampleKey = (w: Attempt & { agent?: string }) => JSON.stringify([w.run, w.invocation, w.attempt, w.agent])
 
-type Lease = Omit<Work, "id" | "pipeline" | "sample" | "step"> & { step?: string }
+type Lease = Omit<Work, "id" | "pipeline" | "sample" | "step" | "startUs"> & { step?: string }
 export type Response = Omit<Snapshot, "active" | "waiting" | "selected" | "runs"> & {
   active: Lease[]; waiting: Lease[]; selected?: Lease
   runs: (Omit<Live, "pipeline"> & { pipeline?: string })[]
   usage?: (Attempt & Sample & { agent: string })[]
+  capacity?: Capacity & { starts?: (Attempt & { startUs: number })[] }
 }
 
 // Join only this snapshot. A retry or a reassignment must not inherit a previous
@@ -64,16 +67,19 @@ export function snapshot(raw: Response): Snapshot {
   }))
   const names = new Map(runs.map(r => [r.id, r.pipeline]))
   const samples = new Map(raw.usage?.map(s => [sampleKey(s), s]))
+  const starts = new Map(raw.capacity?.starts?.map(s => [identity(s), s.startUs]))
   function work(w: Lease): Work {
+    const id = identity(w)
     return {
-      ...w, id: identity(w), pipeline: names.get(w.run) || "", step: w.step || w.handler,
+      ...w, id, pipeline: names.get(w.run) || "", step: w.step || w.handler,
+      startUs: w.state === "queued" ? starts.get(id) : undefined,
       sample: w.agent && samples.size ? samples.get(sampleKey(w)) : undefined,
     }
   }
   return {
     at: raw.at, agents: raw.agents ?? [], queues: raw.queues ?? [], runs, infrastructure: raw.infrastructure,
     active: (raw.active ?? []).map(work), waiting: (raw.waiting ?? []).map(work), total: raw.total ?? 0,
-    selected: raw.selected && work(raw.selected), history: raw.history ?? [],
+    selected: raw.selected && work(raw.selected), history: raw.history ?? [], capacity: raw.capacity,
   }
 }
 

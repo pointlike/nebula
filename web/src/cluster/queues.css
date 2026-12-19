@@ -84,6 +84,14 @@
 .q-blocker:hover svg { color: inherit }
 
 .q-chart { display: flex; flex-direction: column }
+.q-outlook {
+  display: flex; gap: 8px; border-top: 1px solid var(--rule); padding-top: 11px; margin-top: 12px;
+  color: var(--secondary); font-size: 12.5px; line-height: 1.5;
+}
+.q-outlook svg { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--accent) }
+.q-outlook > div { display: flex; flex-wrap: wrap; gap: 2px 18px }
+.q-outlook strong { margin-left: 4px; font-weight: 600; color: var(--text) }
+.q-outlook p { flex-basis: 100%; color: var(--mute); font-size: 12px }
 .q-chart .q-bar { min-height: 24px }
 .q-legend { margin-left: auto; gap: 14px; color: var(--secondary); font-size: 12.5px; flex-wrap: wrap }
 .q-legend a { gap: 6px }

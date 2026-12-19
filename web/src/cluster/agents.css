@@ -138,6 +138,10 @@ a.ag-line { padding-block: 10px; color: inherit }
 .ag-actions [data-action=quarantine] { color: var(--red) }
 .ag-actions [data-action=quarantine]:hover { background: var(--red-bg); border-color: var(--red) }
 .ag-facts { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 0 }
+.ag-release { display: flex; gap: 8px; margin-top: 12px; color: var(--secondary); font-size: 12.5px }
+.ag-release svg { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--accent) }
+.ag-release strong { color: var(--text); font-weight: 580 }
+.ag-release p { font-size: 12px; color: var(--mute); margin-top: 2px }
 .ag-facts > div, .ag-attempt > a, .ag-event { display: flex; align-items: baseline; justify-content: space-between; gap: 10px }
 .ag-inspector code { color: var(--secondary); font-size: 11.5px }
 .ag-attempt { border: 1px solid var(--edge); border-radius: var(--radius); padding: 11px 12px; margin: 10px 0 }

@@ -3,6 +3,7 @@ import { ChevronDown, ChevronLeft, GitCommitHorizontal, Play, SlidersHorizontal 
 import { api, canRun, href, key, launch, priorities, short, title, type Catalog, type Field, type Launch, type Pipeline, type Revision } from "./catalog"
 import { age, dateTime, label, request, runHref } from "./model"
 import { createQuery } from "./query"
+import { PipelineForecast } from "./PipelineForecast"
 
 export function ExecutionDefaults(p: { entry: Revision; queues: string[]; queue?: string; priority?: string; settings?: Pipeline }) {
   return <div class="form-pair">
@@ -94,6 +95,7 @@ function ExecutionOptions(p: { pipe: Pipeline; catalog: Catalog; admin: boolean;
   let details!: HTMLDetailsElement
   const reveal = () => { details.open = true }
   const timeout = () => Math.min(p.defaults?.timeoutMs || Infinity, p.catalog.timeoutMs)
+  const [overrideMs, setOverrideMs] = createSignal<number>()
   const [values, update] = createSignal<ReturnType<typeof execution>>()
   const summary = createMemo(() => {
     const overrides = values()
@@ -108,32 +110,37 @@ function ExecutionOptions(p: { pipe: Pipeline; catalog: Catalog; admin: boolean;
     if (options?.previews) items.push("Store previews")
     return items.join(" · ")
   })
-  return <Show when={p.admin} fallback={
-    <div class="execution-summary">
-      <h2><SlidersHorizontal />Execution</h2>
-      <p class="hint">{summary()}</p>
-    </div>
-  }>
-    <details ref={details} onToggle={() => {
-      if (!details.open) update(execution(new FormData(details.closest("form")!)))
-    }}>
-      <summary>
-        <SlidersHorizontal />Execution options<ChevronDown />
-        <span class="hint">{summary()}</span>
-      </summary>
-      <ExecutionDefaults entry={p.entry} settings={p.pipe} queues={p.catalog.queues} queue={p.defaults?.queue} priority={p.defaults?.priority} />
-      <div class="form-pair">
-        <label>Parallel steps
-          <input name="jobs" type="number" min="1" step="1" placeholder="Automatic" defaultValue={p.defaults?.jobs || ""} onInvalid={reveal} />
-        </label>
-        <label>Timeout (seconds)
-          <input name="timeout" type="number" min="0.001" max={p.catalog.timeoutMs / 1000} step="0.001"
-            defaultValue={timeout() / 1000} placeholder="Default" onInvalid={reveal} />
-        </label>
+  return <>
+    <PipelineForecast pipe={p.pipe} revision={p.entry.digest}
+      timeoutMs={overrideMs() ?? timeout()} />
+    <Show when={p.admin} fallback={
+      <div class="execution-summary">
+        <h2><SlidersHorizontal />Execution</h2>
+        <p class="hint">{summary()}</p>
       </div>
-      <label class="inline"><input name="previews" type="checkbox" defaultChecked={p.defaults?.previews} /><span>Store small input and output previews</span></label>
-    </details>
-  </Show>
+    }>
+      <details ref={details} onToggle={() => {
+        if (!details.open) update(execution(new FormData(details.closest("form")!)))
+      }}>
+        <summary>
+          <SlidersHorizontal />Execution options<ChevronDown />
+          <span class="hint">{summary()}</span>
+        </summary>
+        <ExecutionDefaults entry={p.entry} settings={p.pipe} queues={p.catalog.queues} queue={p.defaults?.queue} priority={p.defaults?.priority} />
+        <div class="form-pair">
+          <label>Parallel steps
+            <input name="jobs" type="number" min="1" step="1" placeholder="Automatic" defaultValue={p.defaults?.jobs || ""} onInvalid={reveal} />
+          </label>
+          <label>Timeout (seconds)
+            <input name="timeout" type="number" min="0.001" max={p.catalog.timeoutMs / 1000} step="0.001"
+              onInput={e => setOverrideMs(e.currentTarget.valueAsNumber * 1000 || p.catalog.timeoutMs)}
+              defaultValue={timeout() / 1000} placeholder="Default" onInvalid={reveal} />
+          </label>
+        </div>
+        <label class="inline"><input name="previews" type="checkbox" defaultChecked={p.defaults?.previews} /><span>Store small input and output previews</span></label>
+      </details>
+    </Show>
+  </>
 }
 
 export function LaunchForm(p: {

@@ -3,12 +3,13 @@ import { ArrowRight, ChevronDown, ChevronUp, Clock3, Download, GitFork, X } from
 import { Tabs } from "./Tabs"
 import { post } from "./catalog"
 import {
-  CopyButton, createAction, dateTime, deadline, Detail, duration, elapsed, label, Resources, runHref, scheduleKind, Selection, size, Status,
+  CopyButton, createAction, dateTime, deadline, duration, elapsed, label, Resources, runHref, scheduleKind, Selection, size, Status,
   queuedSince, Step, stepStatus, stepType, time, UsageDetails, UsageDisclosure, Values,
 } from "./model"
 import { artifacts, Artifacts, RunArtifacts } from "./Artifacts"
 import { LogViewer, type Logs } from "../logs/LogViewer"
 import { inspectStep } from "./InspectorLayout"
+import { ForecastLine } from "./RunEstimate"
 import "./inspector.css"
 
 function Payload(p: { value: unknown; digest?: string; filename: string; fallback: string }) {
@@ -156,7 +157,7 @@ export function stepName(nodes: Step[], id: number) {
 type InspectorProps = Selection & {
   node: Step; values?: Values; logs?: Logs; canReadPreviews: boolean; signalRun?: string; close: () => void
   tab: string; change: (tab: string) => void; previous?: number; next?: number
-  runID: string; canReadArtifacts: boolean; run: Selection["run"] & Pick<Detail, "canReadArtifacts" | "values" | "totals">
+  runID: string; canReadArtifacts: boolean; live: boolean
 }
 
 function Facts(p: Selection & { node: Step }) {
@@ -295,6 +296,7 @@ export function Inspector(p: InspectorProps) {
       </Show>
       <Tabs.Content value="Overview" class="scroll step-details">
         <Show when={uncertain()}><RecoveryDetails node={p.node} pending={status() === "unknown"} /></Show>
+        <Show when={p.live}><ForecastLine run={p.run} node={p.node} now={p.now} /></Show>
         <Show when={status() === "blocked"}>
           <div class="step-blocked">
             This step was blocked when the run failed.

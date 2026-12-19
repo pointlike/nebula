@@ -15,6 +15,7 @@ import (
 	"nebula/internal/catalog"
 	"nebula/internal/cluster"
 	"nebula/internal/engine"
+	"nebula/internal/forecast"
 	"nebula/internal/history"
 	"nebula/internal/local"
 	"nebula/internal/maintenance"
@@ -39,6 +40,7 @@ type coordinator struct {
 	profile     engine.Run
 	hub         *cluster.Hub
 	scheduler   *scheduler.Scheduler
+	forecasts   *forecast.Service
 	timeout     time.Duration
 	logs        io.Writer
 	cfg         serverConfig
@@ -54,7 +56,8 @@ type coordinator struct {
 }
 
 type running struct {
-	progress   func() []runs.Progress
+	deadline   int64
+	progress   *runs.LiveProgress
 	who        access.Run
 	simulation *history.SimulationAdmission
 	resume     bool
@@ -164,6 +167,9 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, min(c.timeout, s.Timeout))
 	r := &running{ID: id, who: who, resume: a.resume, Queue: s.Queue, Priority: s.Priority, Status: "running", open: make(chan struct{}), cancel: cancel}
+	if deadline, ok := ctx.Deadline(); ok {
+		r.deadline = deadline.UnixMicro()
+	}
 	if c.obs != nil && c.obs.simulation != nil && a.fresh {
 		r.simulation = c.obs.simulation.admit(id, policy, s.Jobs, scope)
 	}

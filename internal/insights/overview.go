@@ -60,12 +60,21 @@ type Stats struct {
 // but keep their individual measured durations: percentiles cannot be averaged.
 type Projection struct {
 	Run
-	Steps map[string]*Distribution `json:"steps,omitempty"`
+	Root         string                   `json:"root,omitempty"` // Child's own root, not its inherited catalog key.
+	SingleTurn   bool                     `json:"singleTurn,omitempty"`
+	StartDelayUs *int64                   `json:"startDelayUs,omitempty"`
+	Steps        map[string]*Distribution `json:"steps,omitempty"`
 }
 
 type Distribution struct {
 	Counters
 	Durations []int64 `json:"durations,omitempty"`
+
+	// Prediction metadata only. Repeated calls have no unique start from
+	// which to measure wall time through the end of the run.
+	CacheHits int       `json:"cacheHits,omitempty"`
+	TailUs    int64     `json:"tailUs,omitempty"`
+	Placement Placement `json:"placement,omitzero"`
 
 	// Optional in older projections. For repeated calls, link to the worst
 	// outcome and separately track the highest measured peak/request ratio.
@@ -80,11 +89,33 @@ func project(a Analysis) Projection {
 	default:
 		return Projection{}
 	}
-	p := Projection{Run: a.Run, Steps: make(map[string]*Distribution)}
+	p := Projection{Run: a.Run, Root: a.childRoot, Steps: make(map[string]*Distribution)}
+	var firstStart int64
 	for _, step := range a.Steps {
 		d := group(p.Steps, step.Name)
 		status := d.status()
 		d.record(step.Status, step.Work, step.DurationUs, step.Timed)
+		if d.Count == 1 {
+			d.Placement = step.placement
+		} else if d.Placement != step.placement {
+			// A repeated label may span workers in the same pool.
+			d.Placement.Agent, step.placement.Agent = "", ""
+			if d.Placement != step.placement {
+				d.Placement = Placement{}
+			}
+		}
+		if step.cacheHit {
+			d.CacheHits++
+		}
+		d.TailUs = 0
+		if delay := step.startedAt - a.StartedAt; a.Status == "passed" && step.startedAt > 0 && delay >= 0 && delay <= a.DurationUs {
+			if firstStart == 0 || step.startedAt < firstStart {
+				firstStart = step.startedAt
+			}
+			if d.Count == 1 && step.Status == "passed" && step.Attempts == 1 && step.DurationUs <= a.DurationUs-delay {
+				d.TailUs = a.DurationUs - delay
+			}
+		}
 		if d.status() != status {
 			d.Invocation = step.ID
 		}
@@ -94,6 +125,9 @@ func project(a Analysis) Projection {
 				d.MemoryPercent, d.MemoryInvocation = new(percent), step.ID
 			}
 		}
+	}
+	if firstStart != 0 {
+		p.StartDelayUs = new(firstStart - a.StartedAt) // A measured zero is valid.
 	}
 	return p
 }

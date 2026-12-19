@@ -23,6 +23,7 @@ import (
 	"nebula/internal/cluster"
 	"nebula/internal/dashboard"
 	"nebula/internal/engine"
+	"nebula/internal/forecast"
 	"nebula/internal/history"
 	"nebula/internal/local"
 	"nebula/internal/maintenance"
@@ -255,6 +256,8 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	storage := maintenance.Service{Path: path, Artifacts: host.artifacts, Retention: cfg.Retention}
 	if api != nil {
 		api.Storage = storage
+		c.forecasts = api.Forecast.Profiles
+		api.Forecast.Hints = c.forecastHints
 	}
 	defer func() { cancel(engine.ErrShutdown); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
 	catalog := newCatalogAPI(c, options.projects)
@@ -512,11 +515,12 @@ func (c *coordinator) snapshot(w http.ResponseWriter, r *http.Request) {
 		Usage          []cluster.LiveUsage `json:"usage,omitempty"`
 		Infrastructure infrastructure      `json:"infrastructure,omitzero"`
 		History        []queueSample       `json:"history,omitzero"`
+		Capacity       *forecast.Capacity  `json:"capacity,omitempty"`
 	}{Runs: live}
 	if view == "" {
 		result.Snapshot = c.scheduler.Inspect(runID, limit)
 	} else {
-		result.Snapshot = c.scheduler.InspectCluster(page)
+		result.Snapshot, result.Capacity = c.clusterView(r.Context(), view, page)
 	}
 	result.Usage = c.hub.LiveUsage(runID)
 	if view != "queues" {

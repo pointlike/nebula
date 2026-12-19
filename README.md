@@ -53,7 +53,8 @@ The [manifest pipeline](examples/manifest.ts) reads the granted file once, compu
 its digest and line count in parallel, then decides whether to log a summary.
 The CLI writes the JSON result to stdout and logs to stderr. For a long
 standalone build, add `--progress` to `run` or `resume` for step names,
-attempt numbers, timings and cache hits on stderr. Node.js is optional.
+attempt numbers, timings, cache hits and [reported progress](#report-work-units)
+on stderr. Node.js is optional.
 
 ```ts
 import { all, pipeline } from "@nebula/sdk"
@@ -2151,6 +2152,86 @@ history before resuming.
 The server binds to loopback. `--db` defaults to `runs.db`; `--port 0` selects
 a free port. The binary includes the UI, icons and fonts. No Node installation
 or internet access is required to use it.
+
+### Read a live estimate
+
+Nebula estimates remaining time automatically from recorded runs. Open a
+pipeline or its launch form to see the typical duration. During a run, the
+header shows the estimated finish. **Run details** explains the estimate;
+**Steps** and the step inspector show individual estimates. A finish time
+can move as new work appears or a step takes longer than usual.
+
+- Nebula prefers the selected revision. A historical estimate needs three
+  independent successes that lasted longer than the time already spent.
+  Cache hits and runs waiting for signals don't train the run duration.
+  **Slow** means elapsed time exceeds the historical 90th percentile (P90).
+- Parallel branches overlap. A timer or retry has a known wake time; an
+  external signal has no predicted arrival. **Known work until** covers
+  just the work Nebula can currently time. A missing estimate means there
+  isn't enough evidence.
+- **At risk** compares expected work with the coordinator's current
+  execution deadline. A durable wake starts a new timeout. For runs that
+  usually finish in one turn, the launch form can suggest a timeout from
+  the historical P95 plus 25%. Suggestions never change the selected timeout.
+- The pipeline overview compares revision medians and checks how far past
+  estimates were from actual durations. Each historical check uses only
+  runs already finished when that run started.
+
+On a coordinator, open **Queues** to see projected starts and when current
+work may clear. **Agents** shows the next expected slot release. A slot can
+go straight to another queued step. These estimates assume no new arrivals
+and cover only work already submitted to the scheduler. Pauses, missing
+measurements and large backlogs can leave estimates unavailable.
+
+```sh
+nebula inspect --db runs.db --id build-01   # Standalone
+nebula explain RUN --json                  # Coordinator
+```
+
+In JSON, add `forecast.remainingUs` to `forecast.at` for the projected
+finish in Unix microseconds. `forecast.queueUs` is the predicted wait
+until the next start, separate from time already spent queued. A missing
+or zero remaining duration means unknown. The standalone inspector can
+use recent local runs even if the dashboard has never been started.
+
+### Report work units
+
+If you know how much work there is, report **absolute counts** from inside
+a pipeline. The call is synchronous. The dashboard shows the fraction,
+average throughput and a progress bar; it never converts a time estimate
+into a measured percentage.
+
+```ts
+import { pipeline, step } from "@nebula/sdk"
+import { progress } from "@nebula/sdk/telemetry"
+
+const convert = step<string, string>("convert")
+export default pipeline("convert-files", async (files: string[]) => {
+  const outputs: string[] = []
+  for (const file of files) {
+    progress({ completed: outputs.length, total: files.length, unit: "files" })
+    outputs.push(await convert(file))
+  }
+  return outputs
+})
+```
+
+Use safe integers, `0 <= completed <= total` and `total > 0`. The optional
+unit starts with an ASCII letter and contains up to 24 letters, digits,
+hyphens or underscores. Counts and units are public even with previews
+disabled. Updates are coalesced and best effort. Reporting 100% neither
+finishes a step nor changes its result.
+
+For progress **within** a step, a Go handler can call
+`engine.ReportProgress(ctx, engine.Progress{Completed: 3, Total: 8, Unit: "rows"})`.
+Unix host commands can opt in with `exec(name, { progress: true, argv })`.
+If `NEBULA_PROGRESS_FD` is set, write `completed total [unit]` followed by
+a newline to that descriptor. Containers and commands with secret or
+resource files don't receive this channel. See [the complete example](examples/progress.ts):
+
+```sh
+nebula run --progress --allow-exec --artifacts ./objects examples/progress.ts
+```
 
 ## Simulate capacity and failures
 

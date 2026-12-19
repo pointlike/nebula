@@ -40,6 +40,25 @@
 .pd-metrics a:hover { text-decoration: underline; text-underline-offset: 3px }
 .pd-metrics a svg { width: 15px }
 
+.pipeline-forecast {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 6px 12px; border: 1px solid var(--edge);
+  border-radius: var(--radius); padding: 14px var(--pd-inset, 14px); color: var(--secondary);
+  font-size: 13px; font-variant-numeric: tabular-nums; background: var(--paper);
+}
+.pipeline-forecast .pf-comparison { grid-column: 2 }
+@container (min-width: 756px) {
+  .pd-overview .pipeline-forecast:has(.pf-comparison) { grid-template-columns: auto 1fr 1.1fr; align-items: center }
+  .pd-overview .pf-comparison { grid-column: 3; border-left: 1px solid var(--edge); padding-left: var(--pd-inset) }
+}
+.pipeline-forecast .pf-clock {
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+  background: var(--tint); color: var(--accent); border-radius: 10px;
+}
+.pipeline-forecast strong { font-weight: 610; color: var(--text) }
+.catalog .pipeline-forecast p { font-size: 12px; margin: 3px 0 0; color: var(--mute); line-height: 1.5 }
+.catalog .pipeline-forecast .pf-warning { color: var(--amber-ink); font-weight: 560 }
+.pipeline-forecast .pf-warning svg { width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px }
+
 .catalog .pd-history, .catalog .pd-chart { padding: 0 }
 .pd-toolbar { gap: 12px; padding: 12px var(--pd-inset); min-height: 59px; flex-wrap: wrap; font-size: 12px; color: var(--mute) }
 .pd-toolbar h2 { margin: 0; color: var(--text); font-size: 16px }

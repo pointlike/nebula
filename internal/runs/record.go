@@ -17,7 +17,7 @@ func (s Service) Record(ctx context.Context, run *engine.Run) (context.Context, 
 
 // RecordLive also exposes the latest attempt observations for local reads
 // between heartbeat flushes. No additional journal writes are needed.
-func (s Service) RecordLive(ctx context.Context, run *engine.Run) (context.Context, func() error, func() []Progress) {
+func (s Service) RecordLive(ctx context.Context, run *engine.Run) (context.Context, func() error, *LiveProgress) {
 	ctx, cancel := context.WithCancel(ctx)
 	r := &recorder{
 		Store: s.Store, id: run.ID, cancel: cancel, stop: make(chan struct{}),
@@ -35,12 +35,27 @@ func (s Service) RecordLive(ctx context.Context, run *engine.Run) (context.Conte
 		cancel()
 		return r.err
 	}
-	progress := func() []Progress {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.snapshot()
+	return ctx, flush, &LiveProgress{r}
+}
+
+// LiveProgress only exposes copies. A fleet projection needs one physical
+// attempt, not a snapshot of every open pipeline in a run.
+type LiveProgress struct{ r *recorder }
+
+func (p *LiveProgress) Snapshot() []Progress {
+	p.r.mu.Lock()
+	defer p.r.mu.Unlock()
+	return p.r.snapshot()
+}
+
+func (p *LiveProgress) Attempt(id engine.ID, attempt int) (engine.Progress, int64) {
+	if p != nil && p.r.mu.TryLock() {
+		defer p.r.mu.Unlock()
+		if v := p.r.progress[id]; v.Attempt == attempt && v.Status == "running" && v.Sample != nil {
+			return *v.Sample, v.StartedAt
+		}
 	}
-	return ctx, flush, progress
+	return engine.Progress{}, 0
 }
 
 type recorder struct {
@@ -77,12 +92,20 @@ func (r *recorder) Append(ctx context.Context, id string, version int, e engine.
 		r.started = true
 		r.wg.Go(r.monitor)
 	}
-	if len(e.Results) != 0 {
+	if e.Kind == engine.Finished || e.Kind == engine.Canceled || e.Kind == engine.Waiting {
 		r.mu.Lock()
+		clear(r.progress)
+		r.mu.Unlock()
+	} else if len(e.Results) != 0 || len(e.Settled) != 0 {
+		r.mu.Lock()
+		before := len(r.progress)
 		for _, result := range e.Results {
 			delete(r.progress, result.Invocation)
 		}
-		r.changed = true
+		for _, settled := range e.Settled {
+			delete(r.progress, settled.ID)
+		}
+		r.changed = r.changed || len(r.progress) != before
 		r.mu.Unlock()
 	}
 	return nil
@@ -91,11 +114,29 @@ func (r *recorder) Append(ctx context.Context, id string, version int, e engine.
 func (r *recorder) observe(o engine.Observation) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if o.Progress.Total != 0 {
+		p := r.progress[o.ID]
+		if o.Attempt == 0 {
+			p.ID, p.Status = o.ID, "pending"
+		} else if p.Attempt != o.Attempt || p.Status != "running" {
+			return // late report after completion, cancellation or retry
+		}
+		if p.Sample == nil {
+			p.Sample = new(engine.Progress)
+			r.progress[o.ID] = p
+		} else if p.Sample.At > o.Progress.At {
+			return
+		}
+		*p.Sample = o.Progress
+		r.changed = true
+		return
+	}
 	if o.Status != "" {
 		p := r.progress[o.ID]
 		p.ID, p.Status, p.Attempt = o.ID, o.Status, o.Attempt
+		p.Sample = nil
 		if o.Status == "running" {
-			p.StartedAt = o.At
+			p.StartedAt, p.EndedAt = o.At, 0
 		} else {
 			p.EndedAt = o.At
 		}
@@ -142,6 +183,11 @@ func (r *recorder) monitor() {
 func (r *recorder) snapshot() []Progress {
 	progress := make([]Progress, 0, len(r.progress))
 	for _, p := range r.progress {
+		// Only snapshots allocate a copy, never the handler's hot path.
+		if p.Sample != nil {
+			sample := *p.Sample
+			p.Sample = &sample
+		}
 		progress = append(progress, p)
 	}
 	return progress

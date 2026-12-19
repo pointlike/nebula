@@ -490,6 +490,9 @@ func (c *coordinator) explain(w http.ResponseWriter, r *http.Request) {
 		d.Execution = c.execution([]string{id})[id]
 	}
 	report := c.explainRun(u, id, d, snap)
+	if len(d.Nodes) > 0 && (d.Status == "running" || d.Status == "waiting") {
+		c.explainForecast(r.Context(), u, &report, &d)
+	}
 	if !u.Valid() {
 		http.NotFound(w, r)
 		return

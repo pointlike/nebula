@@ -19,6 +19,10 @@ type Command = Scheduling & RecoveryOptions & FileBindings & {
   input?: Artifact | Task<Artifact>
   argv: readonly [string, ...string[]]
   env?: Readonly<Record<string, string>>
+  /** On Unix hosts without file bindings, write "completed total [unit]\n"
+   * to the descriptor in NEBULA_PROGRESS_FD. Counts and unit are public.
+   * Check for the variable first: the channel is best effort. */
+  progress?: boolean
   environment?: Environment
 }
 

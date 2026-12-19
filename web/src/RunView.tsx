@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, createStore, mapArray, onCleanup, onSettled, reconcile, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, createStore, mapArray, onCleanup, onSettled, reconcile, Show, untrack } from "solid-js"
 import {
   Boxes, ChartGantt, ChevronLeft, ChevronRight, ChevronUp, GitFork, Layers, Link2, List, Network, PanelRight, SquareTerminal,
 } from "@lucide/solid"
@@ -7,6 +7,7 @@ import type { Destination } from "./Navigation"
 import { Graph } from "./Graph"
 import { createLineage, Lineage } from "./Lineage"
 import { RunHeader } from "./RunHeader"
+import { liveRun } from "./runForecast"
 import { key, post, type Catalog } from "./catalog"
 import type { Me } from "./session"
 import { ownsKeyboard } from "./keyboard"
@@ -37,7 +38,8 @@ function RunWorkspace(p: Props) {
   const id = encodeURIComponent(p.id)
   const [detail, setDetail] = createStore<Detail>({ status: "", invocations: [] })
   // A fresh worker snapshot can be newer than the last browser clock tick.
-  const now = () => Math.max(p.now, detail.timingAt ?? 0)
+  const now = createMemo(() => Math.max(p.now, detail.timingAt ?? 0, detail.forecast?.at ?? 0))
+  const live = createMemo(() => liveRun(p.run, detail))
   const [output, setOutput] = createSignal<LogLine[]>()
   const [names, setNames] = createSignal<string[]>([])
   const [allArtifacts, setArtifacts] = createSignal<ReturnType<typeof artifacts>>([])
@@ -231,7 +233,7 @@ function RunWorkspace(p: Props) {
     let dirty = false
     async function read() {
       if (pending) { dirty = true; return }
-      const path = url()
+      const path = untrack(url)
       if (!path) return
       const controller = pending = new AbortController()
       try {
@@ -265,10 +267,13 @@ function RunWorkspace(p: Props) {
       if (key !== false) void read()
     })
   }
-  watch<Detail>(offset, () => [p.run.version, p.run.heartbeat, p.run.status,
-    p.run.phase, p.run.reason, p.run.executing, p.run.queued],
+  // A suspended parent has no heartbeat of its own to refresh a child estimate.
+  const childTick = createMemo(() => p.run.status === "waiting" && p.run.reason === "child" && Math.floor(p.now / 10e6))
+  watch<Detail>(offset, () => [p.run.version, p.run.heartbeat, p.run.status, p.run.canceling,
+    p.run.phase, p.run.phaseSince, p.run.reason, p.run.executing, p.run.queued, p.run.wakeAt, childTick()],
     () => `/api/run?id=${id}&limit=${limit}&offset=${offset()}`, data => {
-      // Preserve row identities within a page; different pages are disjoint.
+      // Reconcile the whole snapshot: omitted forecasts and progress clear,
+      // while surviving invocation rows keep their identities within a page.
       setDetail(d => {
         if (d.invocations?.[0]?.id !== data.invocations?.[0]?.id) d.invocations = data.invocations
         reconcile(data)(d)
@@ -340,15 +345,15 @@ function RunWorkspace(p: Props) {
   const canSignal = () => p.coordinator && (!p.runner || permissions()?.includes("signal"))
   const inspector = () => <Show when={current()} keyed>{node =>
     <Inspector node={node} nodes={nodes()} values={canReadPreviews() ? detail.values?.[node.id] : undefined}
-      logs={canReadLogs() ? logs : undefined} canReadPreviews={canReadPreviews()} now={now()} run={detail}
+      logs={canReadLogs() ? logs : undefined} canReadPreviews={canReadPreviews()} now={now()} run={detail} live={live()}
       runID={p.id} canReadArtifacts={canReadArtifacts()} tab={panel()} change={changePanel}
       signalRun={canSignal() ? p.id : undefined} previous={adjacent(false)} next={adjacent(true)}
       close={close} select={inspect} />
   }</Show>
   return <>
-    <RunHeader run={p.run} detail={detail} now={now()} pages={p.pages} coordinator={p.coordinator} runner={p.runner}
+    <RunHeader run={p.run} detail={detail} now={now()} live={live()} pages={p.pages} coordinator={p.coordinator} runner={p.runner}
       pipe={pipe()} parent={lineage.parent()} recovery={recovery()} issue={issue()} failed={step(issue() ?? 0)}
-      live={step(detail.totals?.active ?? 0)} canSignal={!!canSignal()} inspect={inspectIssue} logs={() => switchTab("Logs")}
+      activeStep={step(detail.totals?.active ?? 0)} canSignal={!!canSignal()} inspect={inspectIssue} logs={() => switchTab("Logs")}
       cancel={cancel} canceling={canceling()} resume={resume} resuming={resuming()} error={error()}
       refresh={() => { setError(""); refresh(v => v + 1) }} />
     <Tabs.Root class="workspace" value={tab()} onValueChange={e => switchTab(e.value)}>
@@ -405,7 +410,7 @@ function RunWorkspace(p: Props) {
           <Timeline nodes={visible()} now={now()} run={detail} selected={active()} select={select} focus={focus()} />
         </Tabs.Content>
         <Tabs.Content value="Steps" unmountOnExit>
-          <Steps nodes={filtered()} now={now()} run={detail} selected={active()} select={select} focus={focus()}
+          <Steps nodes={filtered()} now={now()} run={detail} live={live()} selected={active()} select={select} focus={focus()}
             search={search()} setSearch={setSearch} next={nextMatch()} paged={paged()} />
         </Tabs.Content>
         <Show when={showLineage()}>
