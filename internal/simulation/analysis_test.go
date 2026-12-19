@@ -69,6 +69,25 @@ func TestAnalyzeIndependentComparisons(t *testing.T) {
 	}
 }
 
+func TestStepSensitivityRoundsOnce(t *testing.T) {
+	w := studyWorkload()
+	w.Runs[0].Steps[0] = Step{Name: "build", DurationUs: 13, TransferUs: 2}
+	s := Scenario{
+		TransferSpeed: 1.5, Frequency: 2, Sensitivity: true, Sweep: []float64{1, 3},
+		Steps: map[string]Modification{"org/ci/build": {Multiplier: .86}},
+	}
+	r, err := Analyze(t.Context(), w, s, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Sensitivity, s.Sweep = false, nil
+	s.Steps["org/ci/build"] = Modification{Multiplier: .688}
+	rerun, err := Analyze(t.Context(), w, s, Options{})
+	if err != nil || r.Comparisons[2].Kind != "step" || r.Comparisons[2].Metrics != rerun.Candidate.Metrics {
+		t.Fatalf("sensitivity differs from rerun: %+v vs %+v, %v", r.Comparisons, rerun.Candidate, err)
+	}
+}
+
 func TestAnalyzeSeededIterations(t *testing.T) {
 	w := studyWorkload()
 	s := Scenario{
@@ -166,6 +185,14 @@ func TestAnalyzeDynamicSteps(t *testing.T) {
 	if err != nil || r.Candidate.P95Us != 15 || r.Baseline.P95Us != 25 || !flow.closed || flow.steps[0].DurationUs != 40 {
 		t.Fatalf("dynamic invocation: %+v %v", r, err)
 	}
+	// 13µs × .5 × .8 = 5.2µs. Rounding the candidate before applying
+	// the trial instead produces 7µs × .8 = 5.6µs.
+	flow.steps[0] = Step{Name: "dynamic", DurationUs: 13}
+	s.Sensitivity = true
+	r, err = Analyze(t.Context(), w, s, opt)
+	if err != nil || len(r.Comparisons) == 0 || r.Comparisons[0].Target != "dynamic" || r.Comparisons[0].P95Us != 5 {
+		t.Fatalf("dynamic sensitivity: %+v %v", r.Comparisons, err)
+	}
 	s.Steps = map[string]Modification{"build": {Multiplier: .5}}
 	if _, err := Analyze(t.Context(), w, s, opt); err == nil || !strings.Contains(err.Error(), "unknown step") {
 		t.Fatalf("accepted historical step missing in dynamic flow: %v", err)
@@ -189,5 +216,23 @@ func TestAnalyzeLimitsAndCancellation(t *testing.T) {
 	w.Runs[0].Steps[0].Attempts = make([]Sample, 2100)
 	if _, err := Analyze(t.Context(), w, Scenario{Iterations: 10000}, Options{}); !errors.Is(err, errStudySize) {
 		t.Fatalf("unbounded study: %v", err)
+	}
+}
+
+func TestIncompleteSensitivityDoesNotClaimSpeedup(t *testing.T) {
+	for _, outcome := range []Metrics{{Unfinished: 1}, {Failed: 1}, {Indeterminate: 1}} {
+		outcome.Arrivals, outcome.Passed, outcome.P95Us = 2, 1, 100
+		outcome.Completed = 2 - outcome.Unfinished
+		r := Report{Candidate: Result{Metrics: outcome}}
+		faster := Comparison{Kind: "step", Target: "test", Metrics: outcome}
+		faster.P95Us = 80
+		r.Comparisons = []Comparison{faster}
+		if notes := findings(r); len(notes) != 0 {
+			t.Fatalf("misleading P95 finding: %v", notes)
+		}
+		r.Comparisons[0].Metrics = Metrics{Arrivals: 2, Passed: 2, Completed: 2}
+		if notes := findings(r); len(notes) != 1 || !strings.Contains(notes[0], "more successful") {
+			t.Fatalf("missing success finding: %v", notes)
+		}
 	}
 }

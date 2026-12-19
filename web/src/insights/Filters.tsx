@@ -5,7 +5,7 @@ import { key, type Identity } from "../catalog"
 import { scope, type View, type Window } from "./types"
 import { periods, range, validRange } from "./report"
 
-type Props = View & {
+type Props = Pick<View, "query" | "runs" | "href" | "narrow"> & {
   period: ReturnType<typeof range>; options: Identity[]; system: boolean; pinned: boolean
   zoom: (range: Window) => void; refresh: () => void; loading: boolean
 }

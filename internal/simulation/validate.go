@@ -134,7 +134,8 @@ func validateScenario(s Scenario) error {
 		}
 	}
 	for name, p := range s.Fleet {
-		if p.Slots < 0 || p.Slots > 1000000 || p.Replicas != nil && (*p.Replicas < 0 || *p.Replicas > 10000) {
+		if p.Slots < 0 || p.Slots > 1000000 || p.ExtraReplicas < 0 || p.ExtraReplicas > 10000 ||
+			p.Replicas != nil && (p.ExtraReplicas != 0 || *p.Replicas < 0 || *p.Replicas > 10000) {
 			return fmt.Errorf("invalid fleet size for %q", name)
 		}
 	}

@@ -82,6 +82,10 @@ func (opt Options) itemLimit() int {
 }
 
 func prepare(ctx context.Context, w *Workload, s Scenario, opt Options) (*Workload, error) {
+	return prepareWithRules(ctx, w, s, opt, s.rules())
+}
+
+func prepareWithRules(ctx context.Context, w *Workload, s Scenario, opt Options, rules stepRules) (*Workload, error) {
 	dynamic := opt.Flow != nil
 	out := *w
 	out.DurationUs = cmp.Or(int64(s.Duration), w.DurationUs)
@@ -90,15 +94,15 @@ func prepare(ctx context.Context, w *Workload, s Scenario, opt Options) (*Worklo
 	if cycles > int64(opt.itemLimit()/max(1, len(w.Runs))) {
 		return nil, errExpansion
 	}
-	left, err := prepareFleet(ctx, &out, w.DurationUs, s, nil, opt.itemLimit())
+	left, err := prepareFleet(ctx, &out, w.DurationUs, s, opt.itemLimit())
 	if err != nil {
 		return nil, err
 	}
 
-	rules := stepRules{s.Steps, cmp.Or(s.TransferSpeed, 1)}
+	modified := rules.active()
 	runs := w.Runs
 	sorted := slices.IsSortedFunc(runs, runOrder)
-	if !sorted || len(s.Workload)+len(s.Steps) != 0 || rules.speed != 1 || dynamic {
+	if !sorted || len(s.Workload) != 0 || modified || dynamic {
 		runs = slices.Clone(runs)
 		if !sorted {
 			slices.SortStableFunc(runs, runOrder)
@@ -120,7 +124,7 @@ func prepare(ctx context.Context, w *Workload, s Scenario, opt Options) (*Worklo
 		if dynamic {
 			r.Steps = nil
 			r.TailUs = 0
-		} else if len(rules.mods) != 0 || rules.speed != 1 {
+		} else if modified {
 			r.Steps, err = rules.apply(r.Pipeline, r.Steps)
 			if err != nil {
 				return nil, err

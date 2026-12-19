@@ -7,7 +7,7 @@ type Agent = {
 }
 export type Workload = {
   from: number; to: number; runs: number; steps: number; agents: Agent[]; pipelines: string[]; names: string[]
-  warnings: string[]; rejected: number
+  warnings: string[]; rejected: number; changes?: number; firstArrivalUs?: number; firstAgent?: string; longestStep?: string
 }
 export type Metrics = {
   arrivals: number; completed: number; passed: number; failed: number; indeterminate: number; unfinished: number
@@ -17,7 +17,6 @@ export type Metrics = {
   serviceRecoveryUs?: number; workloadRecoveryUs?: number; recoveryUs?: number; unrecovered?: boolean
 }
 export type Point = { atUs: number; running: number; queued: number }
-export type Previous = { name: string; metrics: Metrics; durationUs: number; seed: number }
 export type TraceEvent = Point & {
   type: string; run?: number; pipeline?: string; step?: string; invocation?: number; agent?: string; detail?: string
 }
@@ -54,7 +53,7 @@ type Expectations = {
 export type Draft = {
   name: string; duration: string; frequency: number; transferSpeed: number; seed: number; iterations: number
   workload: { name: string; frequency: number }[]; steps: { name: string; multiplier: number }[]
-  fleet: { name: string; replicas?: number; slots?: number }[]
+  fleet: { name: string; replicas?: number; extraReplicas?: number; slots?: number }[]
   agents: { id: string; remove: boolean; slots?: number; cpuMillis?: number }[]
   faults: Fault[]; sweep: string; nMinusOne: boolean; sensitivity: boolean; expectations: Expectations
 }
@@ -72,14 +71,17 @@ function overrides<T extends { name: string }>(rows: T[], kind: string) {
 
 // Translate editor rows to the Go Scenario wire format at submission time.
 export function scenario(d: Draft, w: Workload) {
+  if (!Number.isSafeInteger(d.seed)) throw new Error("Enter a whole number for the seed within JavaScript’s safe integer range.")
+  if (!Number.isInteger(d.iterations) || d.iterations < 1 || d.iterations > 100) throw new Error("Use 1 to 100 iterations.")
   const sweep = d.sweep.trim() ? d.sweep.trim().split(/[\s,]+/).map(Number) : []
   if (sweep.length > 24 || sweep.some(v => !(v >= 0.0001 && v <= 10000))) {
     throw new Error("Enter up to 24 positive traffic multipliers, for example 1, 1.5, 2.")
   }
   const remove = d.agents.map(a => a.id)
   if (new Set(remove).size !== remove.length) throw new Error("Use only one override per agent.")
+  const agents = d.agents.length ? new Map(w.agents.map(row => [row.id, row])) : undefined
   const add = d.agents.filter(a => !a.remove).map(a => {
-    const agent = w.agents?.find(row => row.id === a.id)
+    const agent = agents?.get(a.id)
     if (!agent) throw new Error(`Agent ${a.id} is missing from this workload.`)
     return {
       ...agent, id: `${a.id}~replacement`, maxConcurrent: a.slots ?? agent.maxConcurrent,

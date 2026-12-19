@@ -37,26 +37,30 @@ func findings(report Report) []string {
 		notes = append(notes, "The minimum sampled queue rose in every quarter of the window.")
 	}
 	for _, kind := range []string{"step", "pool"} {
-		var winner string
+		var winner *Comparison
 		best := c.Metrics
-		for _, test := range report.Comparisons {
+		for i := range report.Comparisons {
+			test := &report.Comparisons[i]
 			if test.Kind != kind || test.Arrivals != c.Arrivals || test.Failed > c.Failed || test.Indeterminate > c.Indeterminate || test.Blocked > c.Blocked {
 				continue
 			}
 			if test.Passed > best.Passed || test.Passed == best.Passed && test.Passed > 0 && test.Completed == best.Completed && test.P95Us < best.P95Us {
-				winner, best = test.Target, test.Metrics
+				winner, best = test, test.Metrics
 			}
 		}
-		if winner == "" {
+		if winner == nil {
 			continue
 		}
-		action := fmt.Sprintf("Reducing %q duration by 20%%", winner)
+		action := fmt.Sprintf("Reducing %q duration by 20%%", winner.Target)
 		if kind == "pool" {
-			action = fmt.Sprintf("Adding one agent to %q", winner)
+			action = fmt.Sprintf("Adding one agent to %q", winner.Target)
+			if winner.Target == "" {
+				action = "Adding one unpooled agent"
+			}
 		}
 		if best.Passed > c.Passed {
 			notes = append(notes, fmt.Sprintf("%s yields %d more successful runs in this window.", action, best.Passed-c.Passed))
-		} else if c.P95Us > 0 {
+		} else if c.P95Us > 0 && c.Passed == c.Arrivals && c.Blocked == 0 {
 			notes = append(notes, fmt.Sprintf("%s lowers projected P95 by %.1f%% with the same completion count.", action, 100*float64(c.P95Us-best.P95Us)/float64(c.P95Us)))
 		}
 	}

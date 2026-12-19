@@ -25,7 +25,7 @@ func fleetItems(c FleetChange) int {
 
 // Overrides apply to each snapshot, including snapshots recorded after the
 // start. When repeating a window, restore its opening state at the boundary.
-func prepareFleet(ctx context.Context, w *Workload, period int64, s Scenario, extraPool *string, budget int) (int, error) {
+func prepareFleet(ctx context.Context, w *Workload, period int64, s Scenario, budget int) (int, error) {
 	removed := make(map[string]bool, len(s.Remove))
 	for _, id := range s.Remove {
 		removed[id] = true
@@ -41,9 +41,9 @@ func prepareFleet(ctx context.Context, w *Workload, period int64, s Scenario, ex
 			maps.Copy(queues, s.Queues)
 			c.Config.Queues = queues
 		}
-		if len(removed)+len(s.Add)+len(s.Fleet) != 0 || extraPool != nil {
+		if len(removed)+len(s.Add)+len(s.Fleet) != 0 {
 			var err error
-			c.Agents, err = resize(c.Agents, s, removed, extraPool)
+			c.Agents, err = resize(c.Agents, s, removed)
 			if err != nil {
 				return c, err
 			}
@@ -124,7 +124,7 @@ func prepareFleet(ctx context.Context, w *Workload, period int64, s Scenario, ex
 
 // Keep the lowest IDs when shrinking. When growing, clone the existing
 // profiles round-robin in ID order, preserving heterogeneous capabilities.
-func resize(agents []scheduler.Agent, s Scenario, removed map[string]bool, extraPool *string) ([]scheduler.Agent, error) {
+func resize(agents []scheduler.Agent, s Scenario, removed map[string]bool) ([]scheduler.Agent, error) {
 	agents = slices.Concat(agents, s.Add)
 	agents = slices.DeleteFunc(agents, func(a scheduler.Agent) bool { return removed[a.ID] })
 	slices.SortFunc(agents, func(a, b scheduler.Agent) int {
@@ -142,12 +142,9 @@ func resize(agents []scheduler.Agent, s Scenario, removed map[string]bool, extra
 			n++
 		}
 		p := s.Fleet[pool]
-		count := n
+		count := n + p.ExtraReplicas
 		if p.Replicas != nil {
 			count = *p.Replicas
-		}
-		if extraPool != nil && *extraPool == pool {
-			count++
 		}
 		if len(out)+count > 10000 {
 			return nil, fmt.Errorf("expanded fleet exceeds 10000 agents")

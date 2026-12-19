@@ -51,6 +51,47 @@ func TestPrepareArrivalTimeline(t *testing.T) {
 	}
 }
 
+func TestRelativePoolSizeReproducesSensitivity(t *testing.T) {
+	w := studyWorkload()
+	first := w.Agents[0]
+	second := first
+	second.ID, second.MaxConcurrent = "second", 3
+	w.Changes = []FleetChange{
+		{AtUs: 40, Agents: []scheduler.Agent{first, second}},
+		{AtUs: 90},
+	}
+	w.Runs = append(w.Runs, Run{Pipeline: "org/ci", AtUs: 41, Steps: w.Runs[0].Steps})
+	for _, invalid := range []Pool{{ExtraReplicas: -1}, {ExtraReplicas: 10001}, {Replicas: new(2), ExtraReplicas: 1}} {
+		if _, err := Prepare(w, Scenario{Fleet: map[string]Pool{"linux": invalid}}); err == nil {
+			t.Fatalf("accepted invalid size %+v", invalid)
+		}
+	}
+	for _, pair := range [][2]Pool{
+		{{}, {ExtraReplicas: 1}},
+		{{ExtraReplicas: 1}, {ExtraReplicas: 2}},
+		{{Replicas: new(3)}, {Replicas: new(4)}},
+	} {
+		s := Scenario{Frequency: 10, Sensitivity: true, Duration: 180, Fleet: map[string]Pool{"linux": pair[0]}}
+		r, err := Analyze(t.Context(), w, s, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Sensitivity, s.Fleet["linux"] = false, pair[1]
+		rerun, err := Analyze(t.Context(), w, s, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := r.Comparisons[len(r.Comparisons)-1]
+		if last.Kind != "pool" || last.Metrics != rerun.Candidate.Metrics {
+			t.Fatalf("pool trial %+v differed on rerun: %+v", pair, last)
+		}
+	}
+	out, err := Prepare(w, Scenario{Fleet: map[string]Pool{"linux": {ExtraReplicas: 1}}})
+	if err != nil || len(out.Agents) != 2 || len(out.Changes[0].Agents) != 3 || len(out.Changes[1].Agents) != 0 {
+		t.Fatalf("expected 2, 3 and 0 agents: %+v, %v", out, err)
+	}
+}
+
 func TestPrepareImmutableOverrides(t *testing.T) {
 	w := studyWorkload()
 	w.Runs[0].Steps = []Step{{

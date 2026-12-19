@@ -1,0 +1,168 @@
+.se-editor {
+  container: se / inline-size; min-width: 0; color: var(--secondary);
+  font-size: 12.5px; font-weight: 470; line-height: 1.4; overflow-wrap: anywhere;
+}
+.se-editor svg, .se-dialog svg { width: 14px; height: 14px }
+.se-editor button, .se-agents summary, .se-dialog button { border-radius: 6px }
+.se-head, .se-row, .se-pipeline, .se-agents summary, .se-check, .se-dialog-head, .se-actions {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+.se-name, .se-section { padding-inline: clamp(12px, 4.8cqi, 20px) }
+.se-section { border-top: 1px solid var(--rule) }
+.se-head { gap: 4px; margin-inline: -4px -6px }
+.se-toggle {
+  justify-content: flex-start; flex: 1; min-height: 40px; font-size: 13px;
+  color: var(--text); font-weight: 610; letter-spacing: -.012em; gap: 6px;
+}
+.se-toggle svg, .se-agents summary svg { color: var(--mute); stroke-width: 2 }
+.se-toggle[aria-expanded=true] svg, .se-agents[open] summary svg { transform: rotate(90deg) }
+.se-toggle span, .se-agents summary span {
+  color: var(--mute); font-size: 11px; font-weight: 500; letter-spacing: 0; padding: 1px 5px;
+  border-radius: 5px; background: var(--hover);
+}
+.se-icon { flex: none; width: 28px; height: 28px; color: var(--mute) }
+.se-icon:disabled { opacity: .38 }
+.se-icon:hover:not(:disabled), .se-add:hover { background: var(--hover); color: var(--accent) }
+.se-icon:hover:not(:disabled):has(.lucide-trash-2) { color: var(--red); background: var(--red-bg) }
+.se-add { font-size: 12px; color: var(--accent); height: 28px; padding: 0 6px; gap: 4px }
+.se-add svg { stroke-width: 2.2 }
+.se-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 1px 0 12px }
+.se-editor p, .se-dialog p { color: var(--mute); font-size: 12px; line-height: 1.5; font-weight: 430 }
+.se-editor .se-warning, .se-dialog .se-warning { color: var(--red) }
+
+.se-editor input:not([type=checkbox],[type=range],[type=radio]), .se-dialog select {
+  min-width: 0; height: 29px; padding: 0 8px; border: 1px solid var(--edge);
+  color: var(--text); background: var(--paper); border-radius: 6px; font-weight: 480;
+}
+.se-editor input::placeholder { opacity: 1; color: var(--mute); font-weight: 420 }
+.se-editor input:not([type=checkbox],[type=range],[type=radio]):hover:not(:disabled), .se-dialog select:hover { border-color: var(--line) }
+.se-editor input:not([type=checkbox],[type=range],[type=radio]):focus, .se-dialog select:focus {
+  outline: 2px solid var(--ring); outline-offset: 0; border-color: var(--accent);
+}
+.se-editor input:not([type=checkbox],[type=range],[type=radio]):is([aria-invalid=true],:user-invalid) { border-color: var(--red) }
+.se-name { display: flex; align-items: center; padding-block: 12px; color: var(--mute) }
+.se-editor .se-name input:not([type]) {
+  width: 100%; padding-inline: 10px 32px; height: 34px; font-size: 13px;
+  letter-spacing: -.01em; font-weight: 550; border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.se-name svg { margin-left: -24px; pointer-events: none }
+.se-name:focus-within svg { color: var(--accent) }
+.se-row { justify-content: space-between }
+.se-row input[type=range] { flex: 1; margin: 0 2px; min-width: 0; cursor: pointer; accent-color: var(--accent); height: 26px }
+.se-short, .se-row > .se-amount { flex: none; width: clamp(74px, 26cqi, 108px) }
+.se-amount { position: relative; display: block; min-width: 0 }
+.se-short, .se-amount input { text-align: right }
+.se-amount input { appearance: textfield; width: 100% }
+.se-editor .se-amount:has(span) input[type=number] { padding-right: 22px }
+.se-amount input::-webkit-inner-spin-button, .se-amount input::-webkit-outer-spin-button { appearance: none; margin: 0 }
+.se-amount span { position: absolute; inset: 0 8px 0 auto; display: flex; align-items: center; color: var(--mute); pointer-events: none }
+.se-pipeline { gap: 6px; color: var(--text) }
+.se-pipeline svg { color: var(--mute) }
+.se-total { flex: none; max-width: 32%; text-align: right; color: var(--mute); font-size: 11.5px; margin-left: auto }
+.se-stack, .se-dialog label { display: grid; gap: 5px; min-width: 0; font-weight: 530 }
+.se-check { cursor: pointer; min-height: 25px }
+.se-check input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer }
+.se-check + .se-row { margin-top: 4px }
+
+/* One window of results per catalog, including the native fault dialog. */
+.se-rows { display: contents }
+.se-tools { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; margin-block: 3px; color: var(--mute); font-size: 11.5px }
+.se-tools input[type=search] { flex: 1 1 115px; width: 0; font-size: 12px }
+.se-pages { display: flex; align-items: center; gap: 3px; margin-left: auto; white-space: nowrap }
+.se-editor .se-tools .se-pages input[type=number], .se-dialog form .se-tools .se-pages input[type=number] {
+  width: 6ch; padding-inline: 2px; appearance: textfield; text-align: center;
+}
+.se-pages input::-webkit-inner-spin-button { appearance: none }
+.se-tools .se-icon { width: 24px }
+.se-edited { padding-inline: 5px; height: 28px }
+.se-edited:hover { background: var(--hover) }
+.se-edited[aria-pressed=true] { color: var(--accent); background: var(--tint) }
+.se-unavailable { color: var(--secondary); font-size: 12px; border-bottom: 1px solid var(--rule); padding-bottom: 3px }
+
+/* Numeric columns align across the captured and proposed fleets. */
+.se-pool, .se-agent { display: grid; gap: 6px; align-items: center }
+.se-pool { grid-template-columns: minmax(0, 1fr) 43px minmax(102px, 33%) minmax(61px, 20%); gap: 4px }
+.se-pool [data-long=true] { grid-column: 1 / -1 }
+.se-pool [data-long=true] + span { grid-column: 2 }
+.se-editor .se-pool > .se-amount input[type=number] { padding-inline: 3px; text-align: center }
+.se-extra { color: var(--mute); font-size: 12px; padding-bottom: 6px; border-bottom: 1px solid var(--rule) }
+.se-extra .se-amount { width: 62px }
+.se-extra input[type=number] { text-align: center }
+.se-agents[open] { display: grid; gap: 3px; grid-template-columns: minmax(0, 1fr) }
+.se-pool > span:nth-child(2), .se-labels span:not(:first-child) { text-align: center }
+.se-labels { font-size: 11.5px; color: var(--mute); font-weight: 490 }
+.se-stepper {
+  display: grid; grid-template-columns: 29px minmax(0, 1fr) 29px;
+  border: 1px solid var(--edge); border-radius: 7px; background: var(--paper);
+}
+.se-stepper[data-changed=true] { border-color: var(--ring); background: color-mix(in srgb, var(--tint) 35%, var(--paper)) }
+.se-stepper button:hover:not(:disabled) { background: var(--tint) }
+.se-stepper button:disabled { opacity: .4 }
+.se-editor .se-stepper input[type=number] { height: 27px; padding: 0; border: 0; text-align: center; background: none; font-weight: 580 }
+.se-stepper[data-changed=true] input { color: var(--accent) }
+.se-agents summary { width: fit-content; color: var(--secondary); gap: 5px; font-size: 12px; min-height: 26px; font-weight: 520 }
+.se-agents summary::-webkit-details-marker { display: none }
+.se-agents summary:hover { color: var(--accent) }
+.se-agent { grid-template-columns: minmax(0, 1fr) 26% 22% 28px; margin-block: 6px }
+.se-agent .se-amount input { text-align: center }
+.se-agent[data-removed=true] > span { opacity: .58; text-decoration: line-through }
+.se-agent[data-removed=true] button { color: var(--accent) }
+
+/* Keep short faults clickable without changing the displayed time scale. */
+.se-timeline { display: grid; gap: 3px }
+.se-chart {
+  position: relative; max-height: 120px; overflow: auto; border-radius: 5px; background:
+    linear-gradient(to right, var(--edge) 1px, transparent 1px) 0 center / 10% 100%, var(--side);
+}
+.se-chart button { position: absolute; height: 20px; min-width: 4px; padding: 4px 0 }
+.se-chart button::before { content: ""; height: 100%; width: 100%; border-radius: 3px; background: var(--bar) }
+.se-chart button:hover::before, .se-chart button:focus-visible::before { background: var(--accent) }
+.se-axis { display: flex; justify-content: space-between; color: var(--mute); font: 10.5px/1.4 var(--mono) }
+.se-fault {
+  display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) 28px; gap: 2px;
+  border: 1px solid var(--edge); border-radius: var(--radius); background: var(--paper); padding: 2px;
+}
+.se-fault .se-warning { grid-column: 1 / -1; padding: 0 6px 5px }
+.se-edit { flex-wrap: wrap; justify-content: start; text-align: left; min-width: 0; gap: 3px 8px; min-height: 30px; padding: 5px 6px }
+.se-edit:hover { background: var(--hover) }
+.se-edit span:nth-child(2) { margin-left: auto; font-size: 11.5px; color: var(--mute); font-weight: 450 }
+.se-edit svg { width: 13px; color: var(--mute) }
+.se-edit:hover svg { color: var(--accent) }
+
+/* Native modal shares the shell backdrop, focus handling and Escape key. */
+.se-dialog.shell-dialog { margin: auto; width: min(410px, 94vw); max-height: 94dvh }
+.se-dialog form { display: grid; gap: 14px; padding: 18px; grid-template-columns: minmax(0, 1fr) }
+.se-dialog-head { font-size: 16px; letter-spacing: -.025em; justify-content: space-between }
+.se-dialog-head button { margin-right: -6px }
+.se-dialog-head svg { width: 17px; height: 17px }
+.se-dialog :is(label, .se-pair) + p { margin-top: -7px }
+.se-pair { display: grid; align-items: end; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.se-pair label:only-child, .se-pair label:nth-child(3) { grid-column: 1 / -1 }
+.se-dialog form input:not([type=checkbox],[type=range],[type=radio]), .se-dialog select { width: 100%; height: 35px; text-align: left }
+.se-dialog select { text-overflow: ellipsis }
+.se-dialog .se-targets { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr); gap: 2px }
+.se-dialog .se-selected { font-size: 12px; overflow-wrap: anywhere }
+.se-dialog .se-option {
+  display: flex; align-items: center; gap: 8px; padding: 5px 7px; border-radius: 6px; cursor: pointer;
+  font-size: 12.5px; font-weight: 470; overflow-wrap: anywhere;
+}
+.se-option input { margin: 0; flex: none; accent-color: var(--accent) }
+.se-option:hover { background: var(--hover) }
+.se-option:has(:checked) { background: var(--tint); color: var(--accent) }
+.se-pair:has(.se-targets) > label { grid-column: 1 / -1 }
+.se-actions { justify-content: flex-end; padding-top: 14px; border-top: 1px solid var(--rule) }
+.se-actions button { min-height: 34px; padding: 0 12px; font-size: 12.5px; font-weight: 560 }
+.se-actions button[type=submit] { background: var(--button); color: white; box-shadow: var(--shadow) }
+.se-actions button[type=submit]:hover:not(:disabled) { background: color-mix(in srgb, var(--button) 90%, black) }
+
+@media (max-width: 575px) {
+  .se-dialog.shell-dialog { margin: auto 0 0; width: 100%; border-radius: 16px 16px 0 0 }
+  .se-dialog form { padding-bottom: calc(18px + env(safe-area-inset-bottom)) }
+}
+@media (pointer: coarse) {
+  .se-toggle { min-height: 45px }
+  .se-icon, .se-add, .se-agents summary, .se-check, .se-edit, .se-option, .se-edited { min-height: 36px }
+  .se-tools .se-icon { width: 32px }
+  .se-editor input:not([type=checkbox],[type=range],[type=radio]), .se-editor .se-stepper input[type=number] { height: 35px }
+  .se-stepper { grid-template-columns: 30px minmax(0, 1fr) 30px }
+}

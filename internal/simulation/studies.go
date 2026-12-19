@@ -54,7 +54,7 @@ func (s *study) measure(ctx context.Context, w *Workload, opt Options) (Result, 
 
 // Each comparison starts independently from the candidate. A sweep point
 // replaces the global frequency; all per-pipeline overrides still apply.
-func (s *study) compare(ctx context.Context, report *Report) error {
+func (s *study) compare(ctx context.Context, report *Report, factory Factory) error {
 	sc := s.scenario
 	if !sc.Sensitivity && !sc.NMinusOne && len(sc.Sweep) == 0 {
 		return nil
@@ -101,20 +101,44 @@ func (s *study) compare(ctx context.Context, report *Report) error {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(steps)) {
-		mod := map[string]Modification{name: {Multiplier: 0.8}}
-		opt := s.opt
-		opt.Flow = (stepRules{mod, 1}).wrap(opt.Flow, stepTargets{})
-		w, err := prepare(ctx, s.candidate, Scenario{Steps: mod}, opt)
-		if err != nil {
-			return err
+		opt, w := s.opt, s.candidate
+		rules := s.scenario.rules()
+		if factory != nil {
+			// Live steps are generated again. Wrap the original factory once.
+			rules.faster = name
+			opt.Flow = rules.wrap(factory, nil)
+		} else {
+			input, trial := w, Scenario{}
+			if rules.active() {
+				input, trial = s.source, s.scenario
+			}
+			rules.faster = name
+			var err error
+			w, err = prepareWithRules(ctx, input, trial, opt, rules)
+			if err != nil {
+				return err
+			}
 		}
 		if err := add("step", name, w, opt); err != nil {
 			return err
 		}
 	}
 	for _, pool := range slices.Sorted(maps.Keys(pools)) {
-		w := *s.candidate
-		if _, err := prepareFleet(ctx, &w, w.DurationUs, Scenario{}, &pool, s.opt.itemLimit()); err != nil {
+		// Resize the original profiles exactly as a rerun would. Resizing
+		// already-cloned agents could pick a different profile or clone ID.
+		trial := s.scenario
+		trial.Fleet = make(map[string]Pool, len(sc.Fleet)+1)
+		maps.Copy(trial.Fleet, sc.Fleet)
+		p := trial.Fleet[pool]
+		if p.Replicas == nil {
+			p.ExtraReplicas++
+		} else {
+			p.Replicas = new(*p.Replicas + 1)
+		}
+		trial.Fleet[pool] = p
+		w := *s.source
+		w.DurationUs, w.Runs = s.candidate.DurationUs, s.candidate.Runs
+		if _, err := prepareFleet(ctx, &w, s.source.DurationUs, trial, s.opt.itemLimit()); err != nil {
 			return err
 		}
 		if err := add("pool", pool, &w, s.opt); err != nil {
@@ -123,7 +147,7 @@ func (s *study) compare(ctx context.Context, report *Report) error {
 	}
 	for _, id := range slices.Sorted(maps.Keys(agents)) {
 		w := *s.candidate
-		if _, err := prepareFleet(ctx, &w, w.DurationUs, Scenario{Remove: []string{id}}, nil, s.opt.itemLimit()); err != nil {
+		if _, err := prepareFleet(ctx, &w, w.DurationUs, Scenario{Remove: []string{id}}, s.opt.itemLimit()); err != nil {
 			return err
 		}
 		if err := add("removal", id, &w, s.opt); err != nil {

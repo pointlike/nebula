@@ -15,12 +15,21 @@ import (
 // Both recorded graphs and steps issued by a live flow take the same path.
 // A qualified selector refines the fields of a name-only selector.
 type stepRules struct {
-	mods  map[string]Modification
-	speed float64
+	mods   map[string]Modification
+	speed  float64
+	faster string // sensitivity applied after resolving qualified selectors
+}
+
+func (s Scenario) rules() stepRules {
+	return stepRules{mods: s.Steps, speed: cmp.Or(s.TransferSpeed, 1)}
+}
+
+func (r stepRules) active() bool {
+	return len(r.mods) != 0 || r.speed != 1 || r.faster != ""
 }
 
 func (r stepRules) apply(pipeline string, steps []Step) ([]Step, error) {
-	if len(r.mods) == 0 && r.speed == 1 {
+	if !r.active() {
 		return steps, nil
 	}
 	var out []Step
@@ -31,6 +40,11 @@ func (r stepRules) apply(pipeline string, steps []Step) ([]Step, error) {
 			m.Resources = cmp.Or(q.Resources, m.Resources)
 			m.Concurrency = cmp.Or(q.Concurrency, m.Concurrency)
 			m.Retry = cmp.Or(q.Retry, m.Retry)
+		}
+		if r.faster != "" && step.Name == r.faster {
+			// Scale the source once: rounding a prepared candidate twice
+			// can change the order of simultaneous grants on a rerun.
+			m.Multiplier = cmp.Or(m.Multiplier, 1) * 4 / 5
 		}
 		if m == (Modification{}) && (r.speed == 1 || step.TransferUs == 0 && !slices.ContainsFunc(step.Attempts, func(a Sample) bool { return a.TransferUs != 0 })) {
 			continue
@@ -143,7 +157,7 @@ type modifiedFlow struct {
 }
 
 func (r stepRules) wrap(factory Factory, targets stepTargets) Factory {
-	if factory == nil || len(targets) == 0 && len(r.mods) == 0 && r.speed == 1 {
+	if factory == nil || len(targets) == 0 && !r.active() {
 		return factory
 	}
 	return func(ctx context.Context, run Run) (Flow, error) {

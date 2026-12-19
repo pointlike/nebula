@@ -1,0 +1,27 @@
+.sw-top .sw-filter { display: none }
+.sw-top .sw-filters { padding: 0; min-width: 0; flex: 0 1 auto; container-type: normal }
+.sw-filters .ix-filters { flex-wrap: nowrap }
+.sw-top:has(.sw-filters) { height: auto; min-height: 60px; padding-block: 10px }
+.sw-top:has(.sw-filters) h1 { margin-right: 10px }
+.sw-top:has(.sw-filters) .sw-space { flex: 1 1 auto }
+.sw-top .sw-insights { order: 1; justify-content: center }
+.sw-top .sw-insights span { display: none }
+.sw-top .sw-filter[data-active] { color: var(--accent); background: var(--tint) }
+.sw-window { font-size: 11.5px; line-height: 1.5; color: var(--mute); margin-top: 6px }
+@container simulations (max-width: 1030px) {
+  .sw-top:has(.sw-filters) .launch-link span { display: none }
+  .sw-top:has(.sw-filters) { gap: 6px; padding-inline: 12px }
+}
+@container simulations (max-width: 850px) {
+  .sw-top:has(.sw-filters) { flex-wrap: wrap; min-height: 52px; padding-block: 8px }
+  .sw-top:has(.sw-filters) h1 { margin-right: 0 }
+  .sw-top .sw-filter { display: inline-flex }
+  .sw-top .sw-filters { order: 2; flex: 1 1 100%; margin-top: 3px }
+  .sw-top .sw-filters:not([data-open], :has(dialog[open])) { display: none }
+  .sw-filters .ix-filters { flex-wrap: wrap }
+}
+@container simulations (max-width: 410px) {
+  .sw-top:has(.sw-filters) { padding-inline: 8px; gap: 4px }
+  .sw-top:has(.sw-filters) .launch-link { padding-inline: 7px }
+  .sw-top:has(.sw-filters) h1 { font-size: 14px }
+}

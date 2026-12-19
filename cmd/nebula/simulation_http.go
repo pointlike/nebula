@@ -110,11 +110,19 @@ func simulationHandler(db *history.Store, obs *observation) http.Handler {
 func simulationSummary(q insights.Query, w *simulation.Workload) map[string]any {
 	pipelines, names := map[string]bool{}, map[string]bool{}
 	count := 0
+	var longest string
+	var longestUs int64
 	for _, r := range w.Runs {
 		pipelines[r.Pipeline] = true
 		count += len(r.Steps)
 		for _, step := range r.Steps {
-			names[step.Name] = true
+			// A wait has no command attempt to fail or speed up.
+			if !step.Wait {
+				names[step.Name] = true
+				if step.DurationUs > longestUs {
+					longest, longestUs = step.Name, step.DurationUs
+				}
+			}
 		}
 	}
 	keys := func(set map[string]bool) []string {
@@ -136,10 +144,32 @@ func simulationSummary(q insights.Query, w *simulation.Workload) map[string]any 
 			}
 		}
 	}
+	// Target a machine that was present at the first arrival rather than
+	// one that may already have left during an idle part of the window.
+	var first int64
+	if len(w.Runs) > 0 {
+		first = w.Runs[0].AtUs
+	}
+	active, drained := w.Agents, w.Drained
 	add(w.Agents)
 	for _, c := range w.Changes {
 		add(c.Agents)
+		if c.AtUs <= first {
+			active, drained = c.Agents, c.Drained
+		}
+	}
+	unavailable := make(map[string]bool, len(drained))
+	for _, id := range drained {
+		unavailable[id] = true
+	}
+	var firstAgent string
+	for _, a := range active {
+		if !unavailable[a.ID] {
+			firstAgent = a.ID
+			break
+		}
 	}
 	return map[string]any{"from": q.From, "to": q.To, "runs": len(w.Runs), "steps": count, "agents": agents,
+		"firstArrivalUs": first, "firstAgent": firstAgent, "changes": len(w.Changes), "longestStep": longest,
 		"pipelines": keys(pipelines), "names": keys(names), "warnings": append([]string{}, w.Warnings...), "rejected": w.Rejected}
 }

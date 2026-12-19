@@ -1,0 +1,174 @@
+/* Each table responds to its own card, including when the inspector opens. */
+.sa-report, .sa-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0 }
+.sa-report { container: sa-report / inline-size }
+.sa-card {
+  container: sa-card / inline-size; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+  border: 1px solid var(--edge); border-radius: var(--radius-lg); box-shadow: var(--shadow);
+  background: var(--paper); font-size: 13px; line-height: 1.45;
+}
+.sa-head, .sa-head h2, .sa-head label, .sa-finding, .sa-finding > span, .sa-status, .sa-sample > div,
+.sa-util, .sa-wait, .sa-track { display: flex; align-items: center; gap: 8px }
+.sa-head, .sa-sample > div { justify-content: space-between; flex-wrap: wrap }
+.sa-head label, .sa-switch { min-width: 0 }
+.sa-head, .sa-note, .sa-stats > div > span { font-size: 12px; color: var(--mute) }
+.sa-head { padding: 12px 16px; min-height: 52px }
+.sa-head h2 { margin: 0; font-size: 15px; font-weight: 630; color: var(--text); letter-spacing: -.025em }
+.sa-head h2 svg, .sa-head button, .sa-note button { color: var(--accent) }
+.sa-head button:hover, .sa-note button:hover, .sa-inspect:hover { text-decoration: underline; text-underline-offset: 3px }
+.sa-card select { height: 30px; padding: 0 7px; font-size: 12px; min-width: 0; max-width: 100% }
+.sa-note { padding: 11px 16px; line-height: 1.55 }
+.sa-note button { margin-left: 7px }
+.sa-head + .sa-note { padding-top: 0 }
+.sa-table + .sa-note { border-top: 1px solid var(--rule) }
+.sa-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-block: 8px }
+.sa-card .sa-pages { padding: 0 16px 10px }
+.sa-pages .search { height: 30px; flex-basis: 110px; max-width: 260px; font-size: 12px }
+.sa-pages .fleet-pager { display: flex; align-items: center; gap: 5px; margin-left: auto; font-size: 12px; color: var(--mute) }
+.sa-pages .fleet-pager button { width: 30px; height: 30px; border: 1px solid var(--edge); border-radius: 7px }
+.sa-pages .fleet-pager button:enabled:hover { background: var(--hover) }
+.sa-finding {
+  position: relative; flex-wrap: wrap; padding: 10px 14px 10px 42px; border: 1px solid var(--ring); border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--tint) 48%, var(--paper)); font-size: 13px; line-height: 1.45; gap: 7px 10px;
+}
+.sa-finding > svg { position: absolute; left: 14px; color: var(--accent); width: 18px; height: 18px }
+.sa-finding strong { font-weight: 580; letter-spacing: -.01em; overflow-wrap: anywhere }
+.sa-finding > span { color: var(--secondary); font-size: 12px; gap: 5px; flex-wrap: wrap }
+.sa-finding > span svg, .sa-try svg, .sa-status svg { width: 14px; height: 14px }
+.sa-try {
+  white-space: nowrap; padding: 6px 9px; font-size: 12px; color: var(--accent);
+  font-weight: 560; line-height: 1.35; border-radius: 7px; gap: 5px;
+}
+.sa-finding .sa-try { margin-left: auto; border: 1px solid var(--ring); background: var(--paper); box-shadow: var(--shadow) }
+.sa-card .sa-try { margin-right: -6px }
+.sa-try:hover { background: var(--tint) }
+
+.sa-table { width: 100%; text-align: right; border-collapse: collapse; color: var(--secondary); font-size: 13px }
+.sa-table th, .sa-table td { padding: 10px clamp(8px, 2cqi, 16px); min-width: 0 }
+.sa-table thead th { background: var(--side); font-weight: 520; font-size: 12px; color: var(--mute) }
+.sa-table th:first-child { text-align: left }
+.sa-table tbody th { color: var(--text); font-weight: 540; width: 30% }
+.sa-table thead th, .sa-table[data-wide] td { overflow-wrap: normal }
+.sa-table[data-wide] :is(th,td) { padding-inline: clamp(8px, 1.15cqi, 14px) }
+.sa-table tbody tr, .sa-wait { position: relative; border-top: 1px solid var(--rule) }
+.sa-table tbody tr:is(:focus-within,:hover) { background: var(--hover) }
+.sa-table td[data-label=""] { padding-block: 6px; width: 1% }
+.sa-table td[data-label="Utilization"] { width: 48% }
+.sa-inspect { color: var(--text); gap: 5px; font-weight: 560; text-align: left; min-height: 24px; max-width: 100%; overflow-wrap: anywhere }
+.sa-inspect::after { content: ""; position: absolute; inset: 0 }
+.sa-inspect svg { width: 13px; height: 13px; color: var(--mute) }
+.sa-sub, .sa-risk, .sa-stalled { display: block; font-size: 11.5px; line-height: 1.4; font-weight: 480; color: var(--mute) }
+.sa-status { display: inline-flex; gap: 4px; font-size: 12px; font-weight: 590 }
+.sa-good { color: var(--green-ink) }
+.sa-bad, .sa-stalled { color: var(--red) }
+.sa-risk, .sa-warn { color: var(--amber-ink) }
+.sa-util b { min-width: 6ch; font-size: 12px }
+.sa-meter { display: block; height: 6px; width: 100%; border-radius: 5px; overflow: hidden; background: var(--rule) }
+.sa-meter i { display: block; height: 100%; background: var(--bar); border-radius: inherit }
+.sa-table td > .sa-meter { height: 4px; margin: 4px 0 0 auto; max-width: 125px }
+.sa-wait { flex-wrap: wrap; padding: 13px 16px; color: var(--mute); font-size: 12px }
+.sa-wait b { margin-right: auto; font-size: 13px; font-weight: 540; color: var(--text) }
+.sa-wait b::first-letter { text-transform: uppercase }
+.sa-wait span { color: var(--secondary) }
+.sa-wait .sa-meter i { background: color-mix(in srgb, var(--blue) 65%, var(--blue-bg)) }
+
+/* Measured points use a linear frequency axis. Each marker is a button. */
+.sa-switch { display: flex; padding: 3px; border: 1px solid var(--edge); border-radius: 9px; background: var(--side); gap: 2px }
+.sa-switch button { padding: 6px 10px; color: var(--secondary); font-size: 12px; border-radius: 6px; line-height: 1.25 }
+.sa-switch button[aria-pressed=true] {
+  color: var(--accent); background: var(--paper); box-shadow: var(--shadow), 0 0 0 1px var(--edge);
+}
+.sa-sweep { display: grid; grid-template-columns: minmax(0, 1fr) minmax(310px, 34%); padding: 4px 16px 16px; gap: 20px }
+.sa-graph { display: grid; grid-template-columns: auto minmax(0, 1fr); padding: 13px 23px 31px 0; gap: 24px; font-size: 11.5px; color: var(--mute) }
+.sa-ticks { display: flex; flex-direction: column; justify-content: space-between; text-align: right; line-height: 0 }
+.sa-plot { position: relative; min-height: 138px; container: sa-plot / inline-size }
+.sa-plot svg { width: 100%; height: 100%; position: absolute; inset: 0; overflow: visible; fill: none; stroke-width: 1px }
+.sa-plot path { vector-effect: non-scaling-stroke }
+.sa-plot button { position: absolute; width: 30px; height: 100%; top: 0; transform: translateX(-50%); font-size: inherit; border-radius: 5px }
+.sa-plot button::before { content: ""; height: 100%; border-left: 1px dashed transparent }
+.sa-plot button:is(:hover,[aria-pressed=true])::before { border-color: var(--bar) }
+.sa-plot button span { position: absolute; top: calc(100% + 10px); font-weight: 500; white-space: nowrap }
+.sa-plot button b { position: absolute; bottom: -7px; color: var(--mute) }
+.sa-plot button i {
+  position: absolute; width: 10px; height: 10px; transform: translateY(-50%);
+  border-radius: 50%; border: 2px solid var(--accent); background: var(--paper);
+}
+.sa-plot button:is(:hover,[aria-pressed=true]) i { background: var(--accent); box-shadow: 0 0 0 4px var(--ring) }
+.sa-plot button[aria-pressed=true] span { color: var(--accent); font-weight: 650 }
+.sa-plot button:focus-visible { z-index: 1 }
+@container sa-plot (max-width: 205px) {
+  .sa-plot button:not(:first-of-type, :last-of-type) span { display: none }
+}
+.sa-sample { padding: 14px; background: var(--canvas); border: 1px solid var(--edge); border-radius: 10px }
+.sa-sample .sa-risk { margin-top: 10px }
+.sa-sample > div { font-size: 12px; color: var(--mute) }
+.sa-sweep + .sa-note { padding-top: 0 }
+.sa-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; padding: 14px 0 0 }
+.sa-stats dt { margin-bottom: 4px; font-size: 11.5px }
+.sa-stats dd { font-weight: 620; font-size: 15px; line-height: 1.35; letter-spacing: -.025em }
+
+/* Service and catch-up are successive intervals, never stacked totals. */
+.sa-track { padding: 8px 16px 0; font: 11px var(--mono); color: var(--mute) }
+.sa-track > div { flex: 1; background: var(--rule); border-radius: 5px; display: flex; height: 10px; overflow: hidden }
+.sa-track i:first-child { background: color-mix(in srgb, var(--amber) 76%, var(--amber-bg)) }
+.sa-track i + i { background: var(--bar) }
+.sa-phases, .sa-distribution { padding: 16px }
+.sa-phases dt { display: flex; align-items: center; gap: 6px; color: var(--secondary); font-size: 12px }
+.sa-phases dt::before { content: ""; width: 8px; height: 8px; border-radius: 3px; background: var(--faint) }
+.sa-phases > div:nth-child(2) dt::before { background: var(--amber) }
+.sa-phases > div:last-child dt::before { background: var(--bar) }
+.sa-phases dd, .sa-distribution dd { font-size: 19px; letter-spacing: -.035em }
+.sa-phases + .sa-note { padding-top: 0 }
+.sa-faults { border-top: 1px solid var(--rule) }
+.sa-faults summary { padding: 11px 16px; color: var(--accent); font-size: 12px; font-weight: 550 }
+.sa-faults summary:hover { background: var(--hover) }
+.sa-faults .sa-table tbody th { width: 18% }
+.sa-distribution { border-top: 1px solid var(--rule) }
+.sa-violations { border-top: 1px solid var(--rule); padding: 10px 16px; font-size: 12px; color: var(--secondary) }
+.sa-violations summary { font-weight: 550; color: var(--red) }
+.sa-violations div { margin-top: 5px; overflow-wrap: anywhere }
+
+@container (max-width: 610px) {
+  .sa-finding > svg { top: 11px }
+  .sa-finding strong { flex-basis: 100% }
+}
+@container sa-report (min-width: 900px) {
+  .sa-pair { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr) }
+  .sa-resilience { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start }
+}
+@container sa-card (max-width: 735px) {
+  .sa-sweep { grid-template-columns: minmax(0, 1fr); gap: 12px }
+  .sa-table[data-wide] :is(th,td) { padding-inline: 8px }
+}
+@container sa-card (max-width: 705px) {
+  .sa-table[data-wide], .sa-table[data-wide] tbody { display: block }
+  .sa-table[data-wide] thead { display: none }
+  .sa-table[data-wide] tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px 16px; text-align: left }
+  .sa-table[data-wide] th { grid-column: 1 / -1; width: auto }
+  .sa-table[data-wide] :is(th,td) { padding: 0 }
+  .sa-table[data-wide] td::before { content: attr(data-label); display: block; font-size: 11.5px; color: var(--mute) }
+  .sa-table td[data-label=""] { width: auto; align-self: center }
+  .sa-table td[data-label=""]:empty { display: none }
+  .sa-table .sa-try { padding-inline: 0 }
+}
+@container sa-card (max-width: 410px) {
+  .sa-table, .sa-table tbody { display: block }
+  .sa-table thead { display: none }
+  .sa-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 12px 16px; text-align: left }
+  .sa-table tbody th, .sa-faults .sa-table tbody th { grid-column: 1 / -1; width: auto }
+  .sa-table th, .sa-table td { padding: 0 }
+  .sa-table td[data-label="Utilization"] { width: auto }
+  .sa-table td::before { content: attr(data-label); display: block; font-size: 11.5px; color: var(--mute) }
+  .sa-table td > .sa-meter { margin-left: 0 }
+  .sa-switch { width: 100%; align-items: stretch }
+  .sa-switch button { flex: 1; padding-inline: 5px }
+  .sa-phases { grid-template-columns: minmax(0, 1fr) }
+  .sa-phases > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px; align-items: center }
+  .sa-phases > div > span { grid-column: 1 / -1 }
+  .sa-phases dd { font-size: 16px }
+}
+@container sa-card (max-width: 365px) {
+  .sa-stats:not(.sa-phases), .sa-table[data-wide] tr { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .sa-head, .sa-note, .sa-sweep { padding-inline: 12px }
+  .sa-graph { gap: 18px; font-size: 10.5px }
+  .sa-sample { padding: 10px }
+}

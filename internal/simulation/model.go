@@ -134,9 +134,10 @@ type Load struct {
 	Parallelism int      `json:"parallelism,omitempty"`
 }
 type Pool struct {
-	Replicas *int                 `json:"replicas,omitempty"`
-	Slots    int                  `json:"slots,omitempty"`
-	Capacity *scheduler.Resources `json:"capacity,omitempty"`
+	Replicas      *int                 `json:"replicas,omitempty"`
+	ExtraReplicas int                  `json:"extraReplicas,omitempty"` // relative to each recorded snapshot
+	Slots         int                  `json:"slots,omitempty"`
+	Capacity      *scheduler.Resources `json:"capacity,omitempty"`
 }
 type Modification struct {
 	Multiplier  float64                `json:"multiplier,omitempty"` // duration multiplier

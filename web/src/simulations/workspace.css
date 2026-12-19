@@ -1,0 +1,182 @@
+.sw-top, .sw-panel-head, .sw-source, .sw-reference, .sw-reference label, .sw-heading, .sw-result-tools,
+.sw-name, .sw-meta, .sw-meta span, .sw-tabs, .sw-revert, .sw-note, .sw-event, .sw-item,
+.sw-section h3, .sw-inspection h3, .sw-calibration summary { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.sw-top { flex: none; height: 62px; padding: 0 20px; border-bottom: 1px solid var(--edge); gap: 10px }
+.sw-top h1 { font-size: 16px; font-weight: 610; letter-spacing: -.028em }
+.sw-meta svg { color: var(--faint); width: 15px }
+.sw-space { flex: 1 }
+
+.sw-panel { flex: none; background: var(--paper); container-type: inline-size }
+.sw-panel-head { padding: 13px 14px 0 20px; gap: 5px }
+.sw-panel-head > svg { color: var(--accent); margin-right: 4px }
+.sw-panel-head h2 { font-size: 16px; letter-spacing: -.025em; flex: 1; font-weight: 635 }
+.sw-source { font-size: 12px; color: var(--mute); margin: 4px 18px 4px 20px }
+.sw-source svg { width: 14px }
+.sw-form { flex: 1; overscroll-behavior: contain }
+.sw-panel footer { padding: 13px 16px calc(13px + env(safe-area-inset-bottom)); border-top: 1px solid var(--edge); background: var(--paper) }
+.sw-panel .run-actions, .sw-library .run-actions { display: flex; gap: 9px }
+.sw-panel .run-actions button { height: 38px; justify-content: center }
+.sw-panel .run-actions button:last-child { flex: 1 }
+.sw-panel .error, .sw-note { margin: 0 0 10px; font-size: 12px; line-height: 1.5; max-height: 21dvh; overflow-y: auto; overflow-wrap: anywhere }
+.sw-note { color: var(--secondary); justify-content: space-between; background: var(--side); padding: 6px 6px 6px 10px; border-radius: 8px }
+.sw-revert { justify-content: space-between; gap: 12px; margin-bottom: 10px; font-size: 12px; color: var(--accent) }
+.sw-revert svg { width: 13px }
+.sw-work { flex: 1; min-width: 0; display: flex; flex-direction: column }
+.sw-expand { min-height: 40px; border-bottom: 1px solid var(--edge); background: var(--paper); color: var(--accent); font-size: 13px }
+.sw-results { flex: 1; container: results / inline-size; padding: 0 clamp(16px, 2.2vw, 36px) }
+.sw-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 15px; max-width: 1330px; margin: auto; padding: 22px 0 44px }
+.sw-heading, .sw-reference { justify-content: space-between }
+.sw-heading { flex-wrap: wrap }
+.sw-heading > div { min-width: 0 }
+.sw-name h2 { font-size: 25px; letter-spacing: -.042em; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 660 }
+.sw-meta { font-size: 12px; line-height: 18px; color: var(--mute); flex-wrap: wrap; margin-top: 5px; gap: 3px 0 }
+.sw-meta span { gap: 6px; white-space: nowrap }
+.sw-meta span + span::before { content: ""; height: 11px; width: 1px; margin-inline: 12px 6px; background: var(--edge) }
+.sw-meta svg { color: var(--mute) }
+.sw-result-tools { flex-wrap: wrap }
+.sw-result-tools button { padding: 0 10px }
+.sw-tabs { border-bottom: 1px solid var(--edge); gap: 24px; overflow-x: auto }
+.sw-tabs button { font-size: 13px; font-weight: 530; color: var(--secondary); white-space: nowrap; border-bottom: 2px solid transparent; height: 39px }
+.sw-tabs button svg { width: 16px }
+.sw-tabs button:hover, .sw-tabs button[aria-current] { color: var(--accent) }
+.sw-tabs button[aria-current] { font-weight: 600; border-color: var(--accent) }
+.sw-reference { font-size: 12.5px; color: var(--mute); flex-wrap: wrap; line-height: 19px; font-weight: 480; margin-bottom: -6px }
+.sw-reference select { height: 29px; padding-inline: 6px; font-size: 12px; min-width: 0; max-width: 220px }
+.sw-reference button { font-size: 12px; gap: 4px }
+.sw-reference button svg { width: 14px }
+.sw-body .cx-metrics { margin: 0 }
+.sw-body .cx-metric { padding-block: 15px }
+.sw-body .cx-metric strong { font-size: clamp(18px, 2.35cqi, 25px); overflow-wrap: anywhere }
+.sw-delta { color: var(--ink, var(--mute)); font-weight: 515 }
+.sw-caution { display: flex; gap: 8px; background: var(--amber-bg); color: var(--amber-ink); padding: 10px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.5 }
+
+.sw-section { background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius-lg); padding: 17px 19px; box-shadow: var(--shadow) }
+.sw-section h3, .sw-calibration summary, .sw-inspection h3 { font-size: 15px; letter-spacing: -.02em; font-weight: 615 }
+.sw-section h3 svg, .sw-calibration summary svg, .sw-inspection h3 svg { color: var(--accent) }
+.sw-section p, .sw-library p, .sw-inspection p { color: var(--mute); font-size: 12.5px; margin-top: 8px; line-height: 1.6; overflow-wrap: anywhere }
+.sw-grid { margin: 15px -19px 9px; font-size: 13px; color: var(--secondary) }
+.sw-grid [role=row] { display: grid; grid-template-columns: minmax(0, 1.45fr) repeat(3, minmax(0, 1fr)); gap: 9px; padding: 10px 19px; text-align: right; line-height: 1.45; overflow-wrap: anywhere; border-top: 1px solid var(--rule) }
+.sw-grid [role=row] > :first-child { text-align: left }
+.sw-grid [role=row]:first-child { font-size: 12px; color: var(--mute); font-weight: 530; background: var(--side) }
+.sw-grid strong { color: var(--text) }
+.sw-grid button { text-align: left; font-weight: 510 }
+.sw-calibration summary { font-size: 13px; flex-wrap: wrap }
+.sw-calibration summary small { margin-left: auto }
+.sw-more { color: var(--accent); font-size: 12.5px }
+.sw-more:hover, .sw-revert button:hover { text-decoration: underline }
+
+.sw-library { padding: 18px 22px 22px; overflow-wrap: anywhere }
+.sw-library > p { margin: 6px 0 12px }
+.sw-entry { display: flex; justify-content: start; width: 100%; gap: 12px; text-align: left; padding: 13px 8px; border-radius: 9px; line-height: 1.5; min-width: 0; font-size: 12.5px; font-weight: 440; color: var(--mute) }
+.sw-entry span { min-width: 0 }
+.sw-entry strong { display: block; color: var(--text); font-size: 14px; margin-bottom: 2px }
+.sw-entry > svg:last-child { margin-left: auto }
+.sw-entry:hover { background: var(--hover) }
+.sw-item + .sw-item { border-top: 1px solid var(--rule) }
+.sw-library pre { padding: 12px; margin: 12px 0; font-size: 12px; line-height: 1.55; border-radius: 8px; background: var(--side); white-space: pre-wrap }
+.sw-library .run-actions { flex-wrap: wrap }
+.sw-inspection { color: var(--secondary); line-height: 1.5 }
+.sw-inspection dl { padding-top: 8px }
+.sw-inspection dl div { display: flex; justify-content: space-between; padding: 6px 0 }
+.sw-inspection dd { color: var(--text); font-weight: 570 }
+.sw-inspection h3 { font-size: 13px; margin: 16px 0 6px; padding-top: 16px; border-top: 1px solid var(--edge); color: var(--text) }
+.sw-inspection p + button { margin-top: 8px }
+.sw-event { gap: 13px; padding-block: 9px; font-size: 12px; border-bottom: 1px solid var(--rule); align-items: start; color: var(--mute) }
+.sw-event strong { color: var(--secondary) }
+.sw-event time { flex: none; font: 11px/19px var(--mono) }
+.sw-event > div { min-width: 0 }
+.sw-related { width: 100%; padding: 8px 0; justify-content: start }
+.sw-related span { margin-left: auto; color: var(--mute) }
+.sw-related svg { width: 14px }
+
+@container simulations (min-width: 900px) and (max-width: 1450px) {
+  .cx-main[data-inspecting] > :is(.sw-panel, .sw-panel + .inspector-grip) { display: none }
+}
+@container simulations (max-width: 899px) {
+  .sw-panel { width: 100% !important }
+  .sw-form, .sw-panel footer, .sw-panel-head, .sw-source { width: min(100%, 570px); margin-inline: auto }
+  .sw-source { padding-inline: 20px }
+  .sw-top { height: 54px; gap: 7px; padding-inline: 12px }
+  .sw-top .launch-link { padding-inline: 9px }
+}
+@container simulations (max-width: 575px) {
+  .sw-top .launch-link span { display: none }
+  .sw-top h1 { font-size: 15px }
+  .sw-results { padding-inline: 12px }
+  .sw-top { gap: 6px; padding-inline: 10px }
+  .sw-library.shell-dialog { margin: auto 0 0; max-height: 92dvh; width: 100%; border-radius: 16px 16px 0 0; padding: 17px 15px calc(22px + env(safe-area-inset-bottom)) }
+  .sw-panel .run-actions button { height: 42px }
+}
+@container results (max-width: 680px) {
+  .sw-name h2 { font-size: 21px }
+  .sw-body { gap: 12px; padding-top: 16px }
+  .sw-tabs { gap: 16px }
+  .sw-tabs button { font-size: 12.5px }
+  .sw-tabs svg { display: none }
+  .sw-reference select { max-width: 155px }
+  .sw-grid [role=row] { font-size: 12px; padding-inline: 12px; gap: 6px }
+  .sw-section { padding: 14px 12px }
+  .sw-grid { margin-inline: -12px }
+  .sw-body .cx-metric { padding-block: 11px }
+}
+@container results (max-width: 425px) {
+  .sw-heading { position: relative; display: block }
+  .sw-result-tools { margin-top: 6px }
+  .sw-result-tools:not(:has(.cx-badge)) { margin-top: 0 }
+  .sw-result-tools button { position: absolute; right: 0; top: 0; height: 30px; padding-inline: 6px; font-size: 12px; gap: 5px }
+  .sw-name { padding-right: 65px; gap: 3px }
+  .sw-name h2 { font-size: 18px }
+  .sw-meta { font-size: 11.5px }
+  .sw-meta span + span::before { margin-inline: 6px 0 }
+  .sw-tabs { gap: 10px; justify-content: space-between }
+  .sw-tabs button { font-size: 11.5px }
+  .sw-reference { font-size: 11.5px; gap: 4px }
+  .sw-reference button { font-size: 11px }
+  .sw-reference button svg:last-child { display: none }
+  .sw-grid [role=row] { grid-template-columns: minmax(0, 1.12fr) repeat(3, minmax(0, 1fr)); font-size: 11px; padding-inline: 8px; gap: 4px }
+  .sw-grid [role=row]:first-child { font-size: 10.5px }
+}
+
+.sw-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; container: simulations / inline-size }
+.sw-top { background: var(--paper) }
+.sw-source { flex-wrap: wrap; gap: 2px 6px; line-height: 1.5 }
+.sw-source span, .sw-meta span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0 }
+.sw-source span { max-width: 100% }
+.sw-meta span:first-child { display: block }
+.sw-meta span:first-child svg { vertical-align: middle; margin-right: 6px }
+.sw-start { max-width: 1020px; gap: 20px; padding-block: 32px }
+.sw-start h2 { font-size: 24px; font-weight: 650; letter-spacing: -.04em }
+.sw-start h3 { font-size: 16px; font-weight: 610; letter-spacing: -.02em }
+.sw-start p { margin-top: 6px; line-height: 1.55; font-size: 13px; color: var(--mute) }
+.sw-stats, .sw-templates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px }
+.sw-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-block: 1px 9px }
+.sw-stats > div, .sw-templates .sw-entry {
+  border-radius: 12px; border: 1px solid var(--edge); padding: 16px; background: var(--paper); box-shadow: var(--shadow);
+}
+.sw-templates .sw-entry:hover { border-color: var(--ring); background: var(--hover) }
+.sw-templates .sw-entry { align-items: flex-start }
+.sw-templates .sw-entry > svg { margin-block: 2px; width: 15px }
+.sw-stats > div { display: grid; gap: 3px 11px; grid-template-columns: auto 1fr; color: var(--mute); font-size: 12px; align-items: center }
+.sw-stats strong { font-size: 22px; color: var(--text); font-weight: 620; letter-spacing: -.03em }
+.sw-stats .glyph { grid-row: span 2 }
+.sw-stats > div:nth-child(2) .glyph { background: var(--blue-bg); color: var(--blue) }
+.sw-stats > div:nth-child(3) .glyph { background: var(--green-bg); color: var(--green) }
+.sw-stats > div:last-child .glyph { background: var(--amber-bg); color: var(--amber) }
+.sw-start .primary { width: 100%; justify-content: center; height: 40px }
+.sw-entry, .sw-inspection { overflow-wrap: anywhere }
+.sw-library .sw-item .sw-entry { flex: 1; min-width: 0 }
+.sw-inspection dd { max-width: 62% }
+.sw-event, .sw-related { min-width: 0; text-align: left; overflow-wrap: anywhere }
+.sw-related span { flex: none }
+@container results (max-width: 740px) {
+  .sw-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 0 }
+  .sw-stats > div { padding: 12px }
+  .sw-start { gap: 16px }
+}
+@container results (max-width: 535px) {
+  .sw-templates { grid-template-columns: minmax(0, 1fr); gap: 8px }
+  .sw-stats strong { font-size: 18px }
+  .sw-stats > div { font-size: 11px; padding: 10px; column-gap: 8px }
+  .sw-start h2 { font-size: 20px }
+  .sw-stats .glyph { width: 28px; height: 28px }
+}

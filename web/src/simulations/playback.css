@@ -1,0 +1,182 @@
+.sp-panel {
+  container: sp / inline-size; min-width: 0; border: 1px solid var(--edge); border-radius: var(--radius-lg);
+  background: var(--paper); box-shadow: var(--shadow); color: var(--secondary); font-size: 12px;
+}
+.sp-head, .sp-head h2, .sp-key, .sp-key span, .sp-tip span, .sp-zoom, .sp-select,
+.sp-controls, .sp-transport, .sp-jumps, .sp-pages, .sp-pages > div {
+  display: flex; align-items: center;
+}
+.sp-head { padding: 11px 16px 0; gap: 5px 18px; flex-wrap: wrap }
+.sp-head h2 { gap: 8px; margin: 0; color: var(--text); font-size: 15px; font-weight: 630; letter-spacing: -.025em }
+.sp-head h2 svg, .sp-running { color: var(--accent) }
+.sp-queued { color: var(--amber) }
+.sp-completed svg { color: var(--green); width: 13px; height: 13px }
+.sp-key { gap: 14px; flex-wrap: wrap; line-height: 22px }
+.sp-key span, .sp-tip span { gap: 6px }
+.sp-key-fault span { display: block; max-width: 13ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.sp-key i, .sp-tip i, .sp-needle i { width: 9px; height: 9px; border-radius: 50%; background: currentColor }
+.sp-key b, .sp-tip b, .sp-clock strong { color: var(--text) }
+.sp-key b { min-width: 1ch }
+.sp-zoom { margin-left: auto }
+.sp-zoom button { padding-inline: 5px }
+.sp-select { position: relative; gap: 4px; padding: 0 7px; color: var(--secondary); font-weight: 530; cursor: pointer }
+.sp-select select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+.sp-select:focus-within { outline: 2px solid var(--accent) }
+.sp-select svg:last-of-type { width: 13px; color: var(--mute) }
+.sp-controls svg, .sp-zoom svg, .sp-pages svg { width: 15px; height: 15px }
+.sp-panel :is(.sp-controls,.sp-zoom,.sp-pages) button, .sp-select { border-radius: 6px; min-width: 29px; height: 29px }
+.sp-panel button:disabled { color: var(--mute); opacity: .5 }
+.sp-panel :is(.sp-controls,.sp-zoom,.sp-pages) button:enabled:hover, .sp-select:hover {
+  color: var(--accent); background: var(--hover);
+}
+
+.sp-scene {
+  --sp-height: 144px; --sp-row: 37px; --sp-gap: 10px;
+  margin: 32px 20px 30px 16px; display: grid; grid-template-columns: clamp(80px, 11cqi, 104px) minmax(0, 1fr);
+}
+.sp-deck { position: relative; touch-action: pan-y pinch-zoom; cursor: ew-resize; user-select: none; outline-offset: 5px }
+.sp-plot { height: var(--sp-height); position: relative; margin-bottom: var(--sp-gap) }
+.sp-grid { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--edge); color: var(--mute) }
+.sp-grid:last-of-type { border-top-style: solid }
+.sp-grid span { position: absolute; right: calc(100% + 12px); transform: translateY(-55%); font-size: 11.5px }
+.sp-deck .sp-chart, .sp-lane svg { width: 100%; height: 100%; position: absolute; inset: 0; overflow: visible }
+.sp-chart path[stroke] { stroke-width: 2 }
+.sp-band { position: absolute; top: 0; bottom: 0; min-width: 1px; border-inline: 1px dashed color-mix(in srgb, var(--red) 60%, transparent) }
+.sp-panel .sp-hatch {
+  background: repeating-linear-gradient(-50deg, transparent 0 5px, color-mix(in srgb, var(--red) 10%, transparent) 5px 6px)
+    color-mix(in srgb, var(--red) 6%, transparent);
+}
+.sp-key .sp-hatch { width: 12px; height: 12px; border: 1px dashed var(--red); border-radius: 2px }
+.sp-names { padding: calc(var(--sp-height) + var(--sp-gap)) 8px 0 0; min-width: 0 }
+.sp-names > div { height: var(--sp-row); display: grid; align-content: center; grid-template-columns: minmax(0, 1fr) }
+.sp-names button, .sp-names span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.sp-names button { text-align: left; width: fit-content; max-width: 100%; line-height: 18px; color: var(--text); display: block }
+.sp-names > div > span { font-size: 11px; color: var(--mute); text-transform: capitalize; line-height: 16px }
+.sp-names .sp-step { display: flex; gap: 2px; color: var(--accent); font-size: 11px; line-height: 16px }
+.sp-step svg { width: 11px; height: 11px }
+.sp-names button:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px }
+.sp-lane { display: grid; align-items: center; height: var(--sp-row) }
+.sp-lane > div { position: relative; height: 13px; background: var(--rule); border-radius: 4px; overflow: hidden }
+.sp-lane svg { color: color-mix(in srgb, var(--bar) 80%, var(--accent)) }
+.sp-lane:hover svg { color: var(--accent) }
+.sp-lane .sp-band { background-color: var(--red-bg) }
+.sp-missing { position: absolute; inset: 0 0 0 auto; background: repeating-linear-gradient(-45deg, var(--paper) 0 3px, var(--dot) 3px 4px) }
+
+.sp-headline, .sp-hover { position: absolute; inset: 0; pointer-events: none }
+.sp-headline::before, .sp-hover::before {
+  content: ""; position: absolute; top: -5px; bottom: 0; left: var(--sp-x); border-left: 1.5px solid var(--text);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--paper) 60%, transparent);
+}
+.sp-headline strong {
+  position: absolute; bottom: calc(100% + 3px); left: clamp(var(--sp-edge), var(--sp-x), 100% - var(--sp-edge));
+  transform: translateX(-50%);
+  padding: 3px 7px; border-radius: 5px; background: var(--text); color: var(--paper); font: 550 11px/1.3 var(--mono);
+}
+.sp-needle { position: absolute; left: var(--sp-x); top: 0; height: var(--sp-height) }
+.sp-needle i { position: absolute; transform: translate(-45%, -50%); box-shadow: 0 0 0 2px var(--paper) }
+.sp-times { position: absolute; top: calc(100% + 6px); width: 100%; color: var(--mute); font-size: 11px; line-height: 1.2 }
+.sp-times span { position: absolute; transform: translateX(-50%) }
+.sp-times span:first-child { transform: none }
+.sp-times span:last-child:not(:first-child) { display: block; transform: translateX(-100%) }
+.sp-deck[data-precise] .sp-times span:nth-child(even):not(:last-child) { display: none }
+.sp-hover::before { border-left: 1px dashed var(--mute) }
+.sp-tip {
+  --sp-width: min(174px, 54%); position: absolute; top: 3%; left: min(100% - var(--sp-width), var(--sp-x) + 10px);
+  display: grid; gap: 6px; padding: 10px 12px; width: var(--sp-width); background: var(--paper);
+  border: 1px solid var(--edge); border-radius: var(--radius); overflow-wrap: anywhere;
+  box-shadow: 0 5px 20px color-mix(in srgb, var(--text) 12%, transparent);
+}
+.sp-tip[data-left] { left: max(0px, var(--sp-x) - var(--sp-width) - 10px) }
+.sp-tip span { min-width: 0; max-height: 3.8em; overflow: hidden }
+.sp-tip b { margin-left: auto }
+.sp-tip strong { color: var(--text); font-family: var(--mono) }
+.sp-tip > div { border-top: 1px solid var(--rule); padding-top: 5px; color: var(--mute); font-size: 11px }
+.sp-fault, .sp-jumps .lucide-zap { color: var(--red) }
+.sp-tip svg { width: 13px; height: 13px }
+.sp-note { padding: 6px 16px 12px; color: var(--mute); line-height: 1.5 }
+.sp-pages { gap: 5px 12px; justify-content: space-between; flex-wrap: wrap; padding: 8px 12px 0 16px; color: var(--mute) }
+.sp-pages > div { gap: 3px; margin-left: auto }
+.sp-pages .search { height: 29px; font-size: 12px; min-width: 135px; max-width: 210px }
+
+.sp-controls { gap: 8px 12px; padding: 10px 14px; justify-content: space-between; border-top: 1px solid var(--rule); flex-wrap: wrap }
+.sp-transport { gap: 3px; flex-wrap: wrap }
+.sp-controls .sp-transport .sp-play { border-radius: 50%; width: 33px; height: 33px; background: var(--button); color: white }
+.sp-controls .sp-transport .sp-play:enabled:hover { background: color-mix(in srgb, var(--button) 88%, black); color: white }
+.sp-play svg { fill: currentColor; width: 14px; height: 14px }
+.sp-transport .sp-select { border: 1px solid var(--edge); margin-left: 4px; box-shadow: var(--shadow) }
+.sp-clock { margin-left: 9px; font: 11.5px var(--mono); color: var(--mute) }
+.sp-jumps { gap: 3px; flex-wrap: wrap }
+.sp-jumps > span { color: var(--mute); margin-right: 5px }
+.sp-jumps button { padding: 0 7px; gap: 5px }
+.sp-jumps .lucide-mountain { color: var(--amber) }
+.sp-jumps .lucide-circle-check { color: var(--green) }
+.sp-trace { gap: 5px; padding: 0 6px }
+.sp-trace svg:last-child { width: 13px }
+.sp-trace[aria-expanded=true] { color: var(--accent) }
+.sp-trace[aria-expanded=true] svg:last-child { transform: rotate(180deg) }
+.sp-events { border-top: 1px solid var(--rule); padding-bottom: 6px }
+.sp-filters {
+  display: grid; align-items: center; gap: 7px; padding: 12px 16px 5px;
+  grid-template-columns: minmax(76px,.6fr) repeat(2, minmax(0,1fr)) minmax(105px,.8fr) auto;
+}
+.sp-filters input, .sp-filters select {
+  min-width: 0; width: 100%; height: 30px; border: 1px solid var(--edge); border-radius: 6px;
+  background: var(--paper); box-shadow: var(--shadow); padding: 0 8px; color: var(--text); font-size: 12px;
+}
+.sp-filters input::placeholder { color: var(--mute) }
+.sp-filters button { color: var(--accent); min-height: 29px; padding: 0 4px }
+.sp-filters button:enabled:hover { text-decoration: underline }
+.sp-events .sp-pages { font-size: 11.5px; padding-block: 0 5px; line-height: 1.4 }
+.sp-list { display: grid; grid-template-columns: max-content 76px minmax(0,1fr) max-content; column-gap: 12px }
+.sp-list button {
+  display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; gap: 3px 12px;
+  text-align: left; padding: 7px 16px; font-weight: 450; line-height: 1.5; border-top: 1px solid var(--rule);
+}
+.sp-list button:hover { background: var(--hover) }
+.sp-list button[aria-current] { background: var(--tint); box-shadow: inset 3px 0 var(--accent); color: var(--text) }
+.sp-list button[aria-current] strong { color: var(--accent) }
+.sp-list code, .sp-list span:last-child { font-size: 11.5px }
+.sp-list span:first-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.sp-list button[aria-current] span:first-of-type { white-space: normal; overflow-wrap: anywhere }
+
+@container sp (max-width: 780px) {
+  .sp-head { gap: 6px 10px }
+  .sp-key { order: 2; width: 100% }
+  .sp-times span:nth-child(even):not(:last-child), .sp-jumps > span { display: none }
+}
+@container sp (max-width: 650px) {
+  .sp-list { grid-template-columns: max-content minmax(0,1fr) max-content }
+  .sp-list span:first-of-type { grid-row: 2; grid-column: 1 / -1 }
+  .sp-filters { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .sp-filters button { justify-self: start }
+}
+@container sp (max-width: 565px) {
+  .sp-controls { justify-content: center; gap: 5px }
+  .sp-jumps { justify-content: center }
+  .sp-scene { grid-template-columns: 68px minmax(0, 1fr); margin-inline: 12px 15px }
+  .sp-tip { padding: 8px; font-size: 11px }
+  .sp-deck[data-precise] .sp-times span:not(:first-child,:last-child) { display: none }
+}
+@container sp (max-width: 440px) {
+  .sp-head { padding-inline: 12px; gap: 4px }
+  .sp-head h2 { margin-right: auto }
+  .sp-zoom { flex-wrap: wrap }
+  .sp-zoom .sp-select { font-size: 11px; padding: 0 2px }
+  .sp-key { width: 100%; gap: 3px 8px; font-size: 11px }
+  .sp-key span { gap: 4px }
+  .sp-times span:not(:first-child,:last-child) { display: none }
+  .sp-times span:nth-child(4):not(:last-child) { display: block }
+  .sp-transport { justify-content: center; gap: 1px }
+  .sp-clock { margin-left: 5px; font-size: 11px; text-align: center }
+  .sp-jumps button { padding-inline: 5px }
+  .sp-tip { --sp-width: min(145px, 100%) }
+  .sp-list { grid-template-columns: minmax(0,1fr) auto }
+  .sp-list span:last-child { grid-column: 1 / -1; color: var(--secondary) }
+  .sp-list button, .sp-pages, .sp-filters { padding-inline: 12px }
+}
+@media (pointer: coarse) {
+  .sp-scene { --sp-row: 47px }
+  .sp-panel :is(.sp-controls,.sp-zoom,.sp-pages) button, .sp-select { min-width: 32px; min-height: 34px }
+  .sp-names button { min-height: 23px }
+  .sp-filters > :is(input, select, button), .sp-pages .search, .sp-list button { min-height: 38px }
+}

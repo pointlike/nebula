@@ -21,7 +21,7 @@ export type Agent = {
 }
 
 export type Load = { frequency?: number, priority?: Priority, queue?: string, parallelism?: number }
-export type Pool = { replicas?: number, slots?: number, capacity?: Resources }
+export type Pool = { replicas?: number, extraReplicas?: number, slots?: number, capacity?: Resources }
 export type Modification = {
   multiplier?: number
   resources?: Resources

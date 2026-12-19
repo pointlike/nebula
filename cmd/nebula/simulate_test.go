@@ -13,9 +13,32 @@ import (
 
 	"nebula/internal/dashboard"
 	"nebula/internal/history"
+	"nebula/internal/insights"
 	"nebula/internal/runs"
+	"nebula/internal/scheduler"
 	"nebula/internal/simulation"
 )
+
+func TestSimulationSummaryTargetsRecordedWork(t *testing.T) {
+	w := &simulation.Workload{
+		Agents: []scheduler.Agent{{ID: "departed"}},
+		Changes: []simulation.FleetChange{
+			{AtUs: 5, Agents: []scheduler.Agent{{ID: "offline"}, {ID: "ready"}}, Drained: []string{"offline"}},
+			{AtUs: 9, Agents: []scheduler.Agent{{ID: "later"}}},
+		},
+		Runs: []simulation.Run{{AtUs: 5, Steps: []simulation.Step{
+			{Name: "signal", Wait: true, DurationUs: 100},
+			{Name: "compile", DurationUs: 4},
+			{Name: "test", DurationUs: 10},
+		}}},
+	}
+	got := simulationSummary(insights.Query{}, w)
+	if got["firstArrivalUs"] != int64(5) || got["firstAgent"] != "ready" || got["changes"] != 2 ||
+		got["longestStep"] != "test" || len(got["agents"].([]scheduler.Agent)) != 4 ||
+		strings.Join(got["names"].([]string), ",") != "compile,test" {
+		t.Fatalf("unexpected experiment targets: %+v", got)
+	}
+}
 
 func TestSimulateCaptureOfflineAndDashboard(t *testing.T) {
 	ctx := t.Context()

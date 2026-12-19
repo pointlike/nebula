@@ -2159,13 +2159,23 @@ up compilation has no effect on P95, yet removing the only compiler
 stalls every build. The bottleneck and the single point of failure are
 different machines.
 
-In `nebula ui` or as a coordinator administrator, select **Simulations**,
-pick a history window and edit the scenario. **Overview** has playback
-and calibration; **Bottlenecks** ranks steps by execution, queue or
-critical-path time. Enable a sweep, sensitivity or N−1 to see **What-if**.
-**Resilience** shows fault recovery and the share of trials meeting your
-thresholds. Save drafts in the current tab or edit and rerun to compare
-against up to five earlier candidates.
+In `nebula ui` or as a coordinator administrator, open **Simulations**.
+Choose the time range, project and pipeline. Start with a guided experiment
+or edit the recorded workload directly. **Run simulation** replays history
+in virtual time without executing pipeline code or changing the live fleet.
+
+**Overview** shows playback and calibration. Inspect a point on the timeline
+or an individual event, then open **Bottlenecks** to rank steps by execution,
+queue or critical-path time. **What-if** compares traffic sweeps, sensitivity
+and losing individual agents. **Try change** loads the measured adjustment
+into the editor; rerun to compare it to the last candidate. **Resilience**
+shows fault recovery and how often the trials met your expectations.
+
+Save named drafts in this browser tab. They contain overrides only and
+apply to the selected history window. History keeps the latest trace and
+eight earlier summaries; compare candidates of equal duration. Open
+**Simulated configuration** to download the scenario and recapture its
+window for the CLI. Runs that finish later can change that capture.
 
 ### Capture and calibrate
 
@@ -2252,6 +2262,10 @@ times use duration strings such as `20s`, `15m` or `2h30m`. See the
 | What if we lose a builder? | `remove` takes agent IDs. `nMinusOne` tests removing each candidate agent separately. `add` supplies new agent profiles; `fleet` changes a pool's replica count, slots or capacity. Placement constraints still apply. |
 | Which improvement helps most? | `sensitivity` separately cuts each step's duration by 20% and adds one agent to each pool. `steps` accepts a step name or `project/pipeline/step`. `transferSpeed: 2` halves measured transfer time. |
 | Can we catch up after an outage? | Supply `faults` with window-relative `at` and optional `duration` (default: through the end). `recoveryTime` measures from the first fault until service returns and the ready queue falls to its pre-fault size. |
+
+For a changing fleet, use `fleet: { build: { extraReplicas: 1 } }` to add
+one agent in each snapshot where the pool is present, or `replicas` to
+set a fixed size. Both use the existing profiles in agent ID order.
 
 `drain` stops new placements. A `disconnect` allows in-flight work to
 continue for 15 seconds and receipts to reconcile for 30 seconds. A

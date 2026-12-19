@@ -34,8 +34,9 @@ func Analyze(ctx context.Context, w *Workload, s Scenario, opt Options) (Report,
 	report := Report{Name: s.Name, Seed: s.Seed, DurationUs: candidate.DurationUs, Warnings: slices.Clone(w.Warnings)}
 	opt.Seed = s.Seed
 	opt.Faults = scenarioFaults(s)
-	rules := stepRules{s.Steps, cmp.Or(s.TransferSpeed, 1)}
-	opt.Flow = rules.wrap(opt.Flow, targets)
+	rules := s.rules()
+	factory := opt.Flow
+	opt.Flow = rules.wrap(factory, targets)
 	report.Candidate, err = Simulate(ctx, candidate, opt)
 	if err != nil {
 		return Report{}, fmt.Errorf("candidate: %w", err)
@@ -69,7 +70,7 @@ func Analyze(ctx context.Context, w *Workload, s Scenario, opt Options) (Report,
 
 	opt.TraceLimit = 0
 	study := study{source: w, candidate: candidate, scenario: s, opt: opt}
-	if err := study.compare(ctx, &report); err != nil {
+	if err := study.compare(ctx, &report, factory); err != nil {
 		return Report{}, err
 	}
 	if s.Iterations > 0 {
