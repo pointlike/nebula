@@ -12,7 +12,7 @@ import (
 	"nebula/internal/engine"
 )
 
-// A portable suspension captures the exact module graph already read by the
+// A portable snapshot captures the exact module graph already read by the
 // compiler. It contains neither paths to reopen on the host nor capabilities.
 // The original definition still pins the bundle, input and handler profile.
 type Snapshot struct {
@@ -85,7 +85,7 @@ func (p *Program) snapshot() Snapshot {
 }
 
 // ExecutePortableFile applies the CLI fallback when neither the caller nor
-// the definition provides a timeout, and makes named suspensions portable.
+// the definition provides a timeout, and makes named runs portable.
 func ExecutePortableFile(ctx context.Context, filename, root string, input json.RawMessage, run engine.Run, timeout time.Duration) (json.RawMessage, error) {
 	return executeFile(ctx, filename, root, input, run, launchOptions{timeout: timeout, portable: true})
 }
@@ -102,7 +102,7 @@ func executeFile(ctx context.Context, filename, root string, input json.RawMessa
 		p, err = compileResume(ctx, filename, root, &run)
 	} else {
 		p, err = compileFile(filename, root)
-		if err == nil && run.History != nil {
+		if err == nil && run.History != nil && !opts.portable {
 			run.StartData, err = p.dependencies()
 		}
 	}
@@ -110,6 +110,18 @@ func executeFile(ctx context.Context, filename, root string, input json.RawMessa
 		return nil, err
 	}
 	return p.launch(ctx, input, run, opts)
+}
+
+// Keep the exact input used for the journal fingerprint, including the
+// distinction between a missing typed input ({}) and an untyped one (null).
+func (p *Program) portableData(run *engine.Run, limits portableLimits) ([]byte, error) {
+	s := p.snapshot()
+	if err := s.checkSources(); err != nil {
+		return nil, err
+	}
+	s.Input, s.Jobs, s.Timeout = string(run.Input), limits.jobs, limits.timeout
+	s.Previews, s.ChildDepth = !run.Private, run.ChildDepth
+	return json.Marshal(s)
 }
 
 // Compile from memory only. Resolving a missing import must never fall back
@@ -122,8 +134,9 @@ func (s Snapshot) Compile() (*Program, error) {
 	return s.compileDefinition()
 }
 
-// ResumePortable keeps subsequent suspensions (including newly demanded
-// descendants) self-contained, using the same bundle as this wake.
+// ResumePortable executes a captured launch, keeping subsequent suspensions
+// (including newly demanded descendants) self-contained. Run.Resume controls
+// whether to replay an existing journal or start a new one.
 func (p *Program) ResumePortable(ctx context.Context, s Snapshot, run engine.Run) (json.RawMessage, error) {
 	run.ChildDepth = s.ChildDepth
 	if run.Parallelism == 0 {

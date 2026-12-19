@@ -195,7 +195,9 @@ func (m moduleLoader) loadWithSDK(a api.OnLoadArgs, sdk map[string]string) (api.
 	}
 	text := m.source
 	if a.Path != m.entry {
-		if m.sources != nil {
+		// A manual resume combines the user's local tree with pinned npm
+		// imports. A portable launch has no filesystem at all.
+		if m.sources != nil && (m.fsys == nil || a.Namespace == "npm") {
 			var ok bool
 			if text, ok = m.sources[a.Path]; !ok {
 				return api.OnLoadResult{}, fmt.Errorf("unknown module %q", a.Path)

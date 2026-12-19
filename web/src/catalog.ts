@@ -1,4 +1,5 @@
-import { request, type Run } from "./model"
+import { request, runHref, type Run } from "./model"
+import type { RerunRequest } from "./rerun"
 import type { Schema } from "../../internal/orchestration/inputs"
 
 export type Field = Schema[string]
@@ -41,4 +42,9 @@ export const post = <T>(url: string, value: unknown, signal?: AbortSignal) => re
 export async function launch(p: Identity | Run, value: unknown) {
   const { id } = await post<{ id: string }>(api(p) + "/run", value)
   location.hash = encodeURIComponent(id)
+}
+
+export async function launchRerun(value: RerunRequest, signal: AbortSignal) {
+  const { id } = await post<{ id: string }>("/api/rerun", value, signal)
+  if (!signal.aborted) location.hash = runHref(id)
 }

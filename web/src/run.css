@@ -37,7 +37,7 @@
 .time-grid .bar.running { --wash: var(--blue-bg); --tone: var(--blue) }
 .run-summary[data-phase=queued], .node-box:is([data-state=ready],[data-state=dispatched],[data-state=queued]),
 .time-grid .queue { --wash: var(--amber-bg); --tone: var(--amber) }
-.run-summary[data-phase=waiting], .node-box[data-state=waiting],
+.run-summary[data-phase=waiting], .node-box:is([data-state=waiting],[data-state=reused]),
 .time-grid .bar:is(.waiting,.signal) { --wash: var(--tint); --tone: var(--accent) }
 .run-reason { min-width: 0; font-size: 13px; font-weight: 450; line-height: 1.45; color: var(--secondary) }
 .run-reason > strong { color: var(--text); font-size: 16px; font-weight: 620; letter-spacing: -.022em }

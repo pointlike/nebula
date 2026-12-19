@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"time"
 
 	"github.com/grafana/sobek"
@@ -89,7 +90,16 @@ func (p *Program) launch(ctx context.Context, input json.RawMessage, run engine.
 	}
 	var limits portableLimits
 	if opts.portable && run.History != nil {
+		if run.Parallelism == 0 {
+			run.Parallelism = max(2, runtime.GOMAXPROCS(0))
+		}
 		limits = portableLimits{run.Parallelism, cmp.Or(opts.timeout, DefaultTimeout)}
+		if !run.Resume {
+			run.StartData, err = p.portableData(&run, limits)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	return p.execute(exec, run.Input, run, limits, &boundVM{vm, next})
 }
@@ -150,6 +160,12 @@ func (h *wakeHistory) Load(ctx context.Context, id string) ([]engine.Event, erro
 	return events, nil
 }
 
+// Fingerprint binds a compiled program to its exact input and host grants.
+// A fresh rerun must check this against the source before opening a journal.
+func (p *Program) Fingerprint(input json.RawMessage, depth int, profile string) string {
+	return fmt.Sprintf("sobek:%d:%x:%x:%x", depth, p.digest, sha256.Sum256(input), sha256.Sum256([]byte(profile)))
+}
+
 // One goroutine owns the VM. Workers never settle JS promises. A suspension
 // unwinds this frame before the local supervisor waits for a child.
 func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engine.Run, limits portableLimits, first *boundVM) (json.RawMessage, error) {
@@ -158,17 +174,14 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 	}
 	run.Input = input
 	if limits.timeout > 0 {
-		// Record exactly the input used for the fingerprint, even when the
-		// CLI omitted --input. Serialize only if the run actually suspends.
+		// A fresh root already captured this exact launch. Children and
+		// manual resumes only need to serialize it if they suspend.
 		run.ResumeData = func() ([]byte, error) {
-			s := p.snapshot()
-			s.Input, s.Jobs, s.Timeout, s.Previews = string(run.Input), limits.jobs, limits.timeout, !run.Private
-			s.ChildDepth = run.ChildDepth
-			return json.Marshal(s)
+			if len(run.StartData) != 0 {
+				return run.StartData, nil
+			}
+			return p.portableData(&run, limits)
 		}
-	}
-	fingerprint := func() string {
-		return fmt.Sprintf("sobek:%d:%x:%x:%x", run.ChildDepth, p.digest, sha256.Sum256(run.Input), sha256.Sum256([]byte(run.Definition)))
 	}
 	if run.ExpectedVersion != 0 {
 		if !run.Resume || run.History == nil {
@@ -181,7 +194,7 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 		if len(events) != run.ExpectedVersion || events[len(events)-1].Kind != engine.Waiting {
 			return nil, engine.ErrConflict
 		}
-		run.Definition = fingerprint()
+		run.Definition = p.Fingerprint(run.Input, run.ChildDepth, run.Definition)
 		if events[0].Definition != run.Definition {
 			return nil, engine.ErrDiverged
 		}
@@ -202,7 +215,7 @@ func (p *Program) executeVM(ctx context.Context, input json.RawMessage, run engi
 		}
 	}
 	if run.History != nil && run.ExpectedVersion == 0 {
-		run.Definition = fingerprint()
+		run.Definition = p.Fingerprint(run.Input, run.ChildDepth, run.Definition)
 	}
 	output, err := run.Execute(ctx, next)
 	if run.ChildDepth > 0 {

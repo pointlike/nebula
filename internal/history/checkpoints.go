@@ -14,6 +14,7 @@ import (
 )
 
 type payloads struct {
+	inputs     []byte
 	checkpoint []byte
 	preview    []byte
 	children   []engine.Result // child delivery with the checkpoint hashes computed below
@@ -71,12 +72,13 @@ func split(e engine.Event) ([]byte, payloads, error) {
 		body, err := json.Marshal(e)
 		return body, values, err
 	}
+	values.inputs = commandInputs(&e)
 	var preview previews
 	if !e.Private {
-		for i, a := range e.Attempts {
+		for i, a := range e.StepCommands() {
 			if len(a.Input) > 0 && len(a.Input) <= engine.PreviewLimit {
 				if preview.Inputs == nil {
-					preview.Inputs = make([][]byte, len(e.Attempts))
+					preview.Inputs = make([][]byte, len(e.Attempts)+len(e.Reused))
 				}
 				preview.Inputs[i] = a.Input
 			}
@@ -265,9 +267,13 @@ func (s *Store) InspectWindowEvents(ctx context.Context, id string, offset, limi
 		if json.Unmarshal(b, &p) != nil {
 			continue
 		}
-		for i, input := range p.Inputs {
-			if i < len(e.Attempts) && visible(e.Attempts[i].Invocation) && len(input) <= engine.PreviewLimit && json.Valid(input) && hash(input) == e.Attempts[i].InputHash {
-				e.Attempts[i].Input = input
+		for i, a := range e.StepCommands() {
+			if i >= len(p.Inputs) {
+				break
+			}
+			input := p.Inputs[i]
+			if visible(a.Invocation) && len(input) <= engine.PreviewLimit && json.Valid(input) && hash(input) == a.InputHash {
+				a.Input = input
 			}
 		}
 		for i, result := range p.Results {

@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -9,9 +10,8 @@ import (
 	"nebula/internal/engine"
 )
 
-// A standalone resume still takes the user's pipeline and checks its
-// fingerprint. Only installed dependencies come from history. Keep the
-// project-relative filenames as placeholders, not copies of user source.
+// Non-portable ExecuteFile callers only need the installed dependencies.
+// Older standalone checkpoints used this format too.
 func (p *Program) dependencies() ([]byte, error) {
 	if !p.packages {
 		return nil, nil
@@ -39,7 +39,7 @@ func compileResume(ctx context.Context, filename, root string, run *engine.Run) 
 		return compileFile(filename, root)
 	}
 	var s Snapshot
-	if err := json.Unmarshal(events[0].ResumeData, &s); err != nil || s.Digest == "" {
+	if err := json.Unmarshal(events[0].ResumeData, &s); err != nil || s.Digest == "" || s.Sources == nil {
 		return nil, fmt.Errorf("%w: invalid dependency snapshot", engine.ErrDiverged)
 	}
 	dir, entry, err := openEntry(filename, root)
@@ -50,21 +50,21 @@ func compileResume(ctx context.Context, filename, root string, run *engine.Run) 
 	if s.Entry != entry {
 		return nil, fmt.Errorf("%w: expected entry %q", engine.ErrDiverged, s.Entry)
 	}
-	for name := range s.Sources {
-		if strings.HasPrefix(name, "node_modules/") {
-			continue
-		}
-		if path, err := modulePath(".", name); err != nil || path != name {
-			return nil, fmt.Errorf("%w: invalid local dependency %q", engine.ErrDiverged, name)
-		}
-		s.Sources[name], err = readModule(dir.FS(), name)
-		if err != nil {
-			return nil, err
-		}
+	// Resume follows imports from the supplied entry, never paths named
+	// by a saved checkpoint. Only installed packages come from history.
+	if _, err := modulePath(".", entry); err != nil {
+		return nil, err
 	}
-	p, err := s.compileDefinition()
+	source, err := readModule(dir.FS(), entry)
+	if err != nil {
+		return nil, err
+	}
+	p, err := moduleLoader{fsys: dir.FS(), entry: entry, source: source, sources: s.Sources}.bundle()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", engine.ErrDiverged, err)
+	}
+	if s.Digest != hex.EncodeToString(p.digest[:]) {
+		return nil, fmt.Errorf("%w: pipeline digest mismatch", engine.ErrDiverged)
 	}
 	return p, nil
 }

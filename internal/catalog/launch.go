@@ -127,10 +127,17 @@ func (s *Store) prepare(ctx context.Context, project, key string, params Paramet
 // Record must commit atomically with the coordinator inbox. A concurrent
 // disable, revocation, publish or revision prune invalidates a prepared plan.
 func (l *Launch) Record(ctx context.Context, tx *sql.Tx, id string) error {
-	data, err := json.Marshal(l.params)
+	// Marshal would compact the RawMessage and HTML-escape strings. Append
+	// the already validated input verbatim: the journal pins its exact bytes.
+	params := l.params
+	params.Input = nil
+	data, err := json.Marshal(params)
 	if err != nil {
 		return err
 	}
+	data = append(data[:len(data)-1], `,"input":`...)
+	data = append(data, l.params.Input...)
+	data = append(data, '}')
 	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(run,project,pipeline,revision,parameters)
 		SELECT ?,project,pipeline,?,? FROM pipelines
 		WHERE project=? AND pipeline=? AND version=? AND state='active'

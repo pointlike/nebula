@@ -179,7 +179,7 @@ func summarize(id string, identity Identity, trace engine.Trace) Analysis {
 			}
 			continue
 		}
-		if n.Kind != "step" {
+		if n.Kind != "step" || n.ReusedFrom != 0 {
 			continue
 		}
 		step := Step{ID: n.ID, Name: prefix[n.Parent] + EscapeName(n.Name), Status: n.Status, Attempts: n.CompletedAttempts, Agent: n.Agent}

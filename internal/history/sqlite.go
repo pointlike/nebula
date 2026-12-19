@@ -47,6 +47,15 @@ CREATE TABLE IF NOT EXISTS wakeups (
 CREATE INDEX IF NOT EXISTS next_wake ON wakeups(profile,ready) WHERE metadata IS NOT NULL;`
 
 const runSchema = `
+	CREATE TABLE IF NOT EXISTS run_attempts (
+		run TEXT PRIMARY KEY, root TEXT NOT NULL, source TEXT NOT NULL, diagnostic INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE INDEX IF NOT EXISTS attempt_family ON run_attempts(root,run);
+	CREATE INDEX IF NOT EXISTS attempt_source ON run_attempts(source,run);
+	CREATE TABLE IF NOT EXISTS step_inputs (
+		run TEXT NOT NULL, seq INTEGER NOT NULL, value BLOB NOT NULL,
+		PRIMARY KEY(run,seq)
+	) WITHOUT ROWID;
 	CREATE TABLE IF NOT EXISTS pipeline_runs (
 		run TEXT PRIMARY KEY, project TEXT NOT NULL, pipeline TEXT NOT NULL,
 		revision TEXT NOT NULL, parameters BLOB NOT NULL
@@ -220,7 +229,7 @@ func (r *appendRequest) checkCancel() bool {
 
 func (s *Store) appendOne(r *appendRequest) error {
 	event, values := r.event, r.values
-	index := r.childStartHash != "" || r.checkCancel() || len(event.Signals) != 0 ||
+	index := event.Rerun != nil || values.inputs != nil || r.childStartHash != "" || r.checkCancel() || len(event.Signals) != 0 ||
 		event.Kind == engine.Signaled || event.Kind == engine.Fired || event.Kind == engine.Canceled || event.Kind == engine.Finished
 	if !index && values.checkpoint == nil && values.preview == nil && len(r.refs) == 0 {
 		return appended(s.db.ExecContext(r.ctx, r.insert, r.id, r.version, r.body))
@@ -276,6 +285,33 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, r *appendRequest) error {
 			return engine.ErrCanceled
 		}
 	}
+	if req := event.Rerun; req != nil {
+		if version != 0 || event.Kind != engine.Started || req.Source == id || req.Root == id {
+			return engine.ErrConflict
+		}
+		diagnostic := 0
+		if req.Only {
+			diagnostic = 1
+		}
+		// A coordinator reserves the family at admission. A standalone
+		// attempt must acquire its source pin here, in the Started commit.
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO run_attempts(run,root,source,diagnostic)
+			SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM events WHERE run=?3 AND seq=1)`,
+			id, req.Root, req.Source, diagnostic)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			var reserved bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM run_attempts
+				WHERE run=? AND root=? AND source=? AND diagnostic=?)`, id, req.Root, req.Source, diagnostic).Scan(&reserved); err != nil {
+				return err
+			}
+			if !reserved {
+				return engine.ErrConflict
+			}
+		}
+	}
 	if err := recordObjects(ctx, tx, id, r.refs); err != nil {
 		return err
 	}
@@ -306,6 +342,11 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, r *appendRequest) error {
 	}
 	if values.checkpoint != nil {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO checkpoints(run,seq,value) VALUES(?,?,?)`, id, version+1, values.checkpoint); err != nil {
+			return err
+		}
+	}
+	if values.inputs != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO step_inputs(run,seq,value) VALUES(?,?,?)`, id, version+1, values.inputs); err != nil {
 			return err
 		}
 	}
@@ -364,7 +405,8 @@ func (s *Store) recordEnd(ctx context.Context, tx *sql.Tx, id string, event engi
 		return err
 	}
 	const ending = `INSERT INTO run_endings(run,status,ended)
-		SELECT run,?2,?3 FROM pipeline_runs WHERE run=?1`
+		SELECT run,?2,?3 FROM pipeline_runs WHERE run=?1
+		AND NOT EXISTS (SELECT 1 FROM run_attempts WHERE run=?1 AND diagnostic=1)`
 	query := closeSignals + ";" + ending
 	if s.pg {
 		query = "WITH closed AS (" + closeSignals + ") " + ending

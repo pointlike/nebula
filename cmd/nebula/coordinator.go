@@ -77,17 +77,28 @@ type reply struct {
 	err error
 }
 
+// Only the coordinator writes this envelope. Keep the snapshot at top level
+// so older submissions and child admission can still read just the program.
+type inboxProgram struct {
+	orchestration.Snapshot
+	Rerun      *engine.Rerun     `json:"rerun,omitempty"`
+	Diagnostic *engine.RunPolicy `json:"diagnostic,omitempty"`
+}
+
 type admission struct {
-	caller  access.Principal
-	link    string
-	fresh   bool
-	attach  bool
-	resume  bool
-	startup bool
-	version int
-	launch  *catalog.Launch
-	parent  string
-	compile func() (*orchestration.Program, error)
+	caller     access.Principal
+	link       string
+	fresh      bool
+	attach     bool
+	resume     bool
+	startup    bool
+	version    int
+	launch     *catalog.Launch
+	rerun      *engine.Rerun
+	diagnostic *engine.RunPolicy
+	startData  []byte
+	parent     string
+	compile    func() (*orchestration.Program, error)
 }
 
 var errCapacity = errors.New("active run admission limit reached")
@@ -119,6 +130,9 @@ func (c *coordinator) launch(id string, s orchestration.Snapshot, a admission) (
 }
 
 func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admission) (<-chan reply, error) {
+	if (a.rerun != nil && a.rerun.Only) != (a.diagnostic != nil) {
+		return nil, errors.New("invalid diagnostic policy")
+	}
 	if id == "" || len(id) > 256 || s.Timeout <= 0 || s.Jobs < 0 || s.Jobs > orchestration.MaxJobs || !json.Valid([]byte(s.Input)) {
 		return nil, errors.New("invalid submission")
 	}
@@ -154,11 +168,14 @@ func (c *coordinator) launchLocked(id string, s orchestration.Snapshot, a admiss
 		return nil, err
 	}
 	if a.fresh {
-		data, err := json.Marshal(s)
+		data, err := json.Marshal(inboxProgram{Snapshot: s, Rerun: a.rerun, Diagnostic: a.diagnostic})
 		if err == nil && a.parent != "" {
 			err = c.ledger.SubmitChild(c.ctx, a.parent, id, c.profile.ResumeKey, data, who)
 		} else if err == nil {
-			err = c.ledger.SubmitAs(c.ctx, id, c.profile.ResumeKey, data, s.Priority, a.launch, who)
+			err = c.ledger.SubmitAs(c.ctx, id, c.profile.ResumeKey, data, s.Priority, a.launch, who, a.rerun)
+			if a.launch == nil {
+				a.startData = data
+			}
 		}
 		if err != nil {
 			c.scheduler.End(id)
@@ -235,12 +252,12 @@ func (c *coordinator) resumeInterrupted(ctx context.Context, id string, version 
 	if err != nil {
 		return err
 	}
-	var program orchestration.Snapshot
+	var program inboxProgram
 	if err := json.Unmarshal(item.Data, &program); err != nil {
 		return err
 	}
 	program.Priority = item.Priority
-	_, err = c.launchLocked(id, program, admission{resume: true})
+	_, err = c.launchLocked(id, program.Snapshot, admission{resume: true, rerun: program.Rerun, diagnostic: program.Diagnostic})
 	return err
 }
 
@@ -257,6 +274,15 @@ func (c *coordinator) admitted(r *running) {
 	if i == 0 && len(c.admitting) > 0 {
 		close(c.admitting[0].turn)
 	}
+}
+
+// Catalog launches and explicit submission overrides already retain their
+// queue and priority. A group is input-dependent; without one, the queue
+// timeout only affects steps and is already recorded on each command.
+func needsRunPolicy(s orchestration.Snapshot, p engine.RunPolicy) bool {
+	return p.Group != "" ||
+		s.Queue == "" && p.Queue != "" && p.Queue != "default" ||
+		s.Priority == "" && p.Priority != "" && p.Priority != "normal"
 }
 
 func (c *coordinator) policy(ctx context.Context, r *running, opts engine.RunPolicy) (err error) {
@@ -498,6 +524,12 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 	}
 	run := c.profile
 	run.ID, run.Resume, run.ExpectedVersion = r.ID, a.resume, a.version
+	run.Rerun = a.rerun
+	// Published revisions and their validated parameters outlive the inbox.
+	// A one-off root instead keeps its private snapshot with Started.
+	if !a.resume && s.ChildDepth == 0 && r.who.Scope == "" {
+		run.StartData = a.startData
+	}
 	run.ChildDepth = s.ChildDepth
 	run.Children = func(ctx context.Context, _ []engine.ChildRequest) ([]engine.Result, error) {
 		return c.store.ChildResults(ctx, r.ID)
@@ -511,7 +543,7 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 		c.mu.Lock()
 		s.Priority, s.Queue = r.Priority, r.Queue
 		c.mu.Unlock()
-		return json.Marshal(s)
+		return json.Marshal(inboxProgram{Snapshot: s, Rerun: a.rerun, Diagnostic: a.diagnostic})
 	}
 	service := runs.Service{Store: c.store}
 	exec, flush, progress := service.RecordLive(ctx, &run)
@@ -528,7 +560,25 @@ func (c *coordinator) execute(ctx context.Context, r *running, s orchestration.S
 			exec = local.WithTraceParent(exec, h.traceParent)
 		}
 	}
-	run.ApplyPolicy = func(policy engine.RunPolicy) error { return c.policy(exec, r, policy) }
+	// A diagnostic has no VM turn to discover root policy. Its private
+	// launch and wake checkpoints carry the source's resolved selector.
+	if a.diagnostic != nil {
+		if err := c.policy(exec, r, *a.diagnostic); err != nil {
+			return reply{err: errors.Join(err, flush())}
+		}
+	} else {
+		run.ApplyPolicy = func(policy engine.RunPolicy) error {
+			if err := c.policy(exec, r, policy); err != nil {
+				return err
+			}
+			// A crash can occur between Started and the first dispatch.
+			// A waiting prefix, in contrast, has already passed this gate.
+			if s.ChildDepth == 0 && a.version == 0 && needsRunPolicy(s, policy) {
+				return c.ledger.RecordPolicy(exec, r.ID, policy)
+			}
+			return nil
+		}
+	}
 	out, err := p.Execute(exec, json.RawMessage(s.Input), run)
 	if a.resume && h != nil {
 		h.finishReplay(time.Now(), err)
@@ -646,13 +696,17 @@ func (c *coordinator) recoverAvailable() error {
 		if err != nil {
 			return err
 		}
-		var s orchestration.Snapshot
+		var s inboxProgram
 		if err := json.Unmarshal(item.Data, &s); err != nil {
 			return err
 		}
 		s.Priority = item.Priority
+		a := admission{resume: next.Kind != "", startup: true, rerun: s.Rerun, diagnostic: s.Diagnostic}
+		if !a.resume {
+			a.startData = item.Data
+		}
 		c.mu.Lock()
-		_, err = c.launchLocked(item.ID, s, admission{resume: next.Kind != "", startup: true})
+		_, err = c.launchLocked(item.ID, s.Snapshot, a)
 		if err == nil {
 			c.restarts = c.restarts[1:]
 			if len(c.restarts) == 0 {
@@ -726,10 +780,10 @@ func (c *coordinator) watch() error {
 		}
 		delay := time.Second
 		if w.Metadata != nil {
-			var s orchestration.Snapshot
+			var s inboxProgram
 			err = json.Unmarshal(w.Metadata, &s)
 			if err == nil {
-				_, err = c.launch(w.ID, s, admission{resume: true, version: w.Version})
+				_, err = c.launch(w.ID, s.Snapshot, admission{resume: true, version: w.Version, rerun: s.Rerun, diagnostic: s.Diagnostic})
 			}
 			if errors.Is(err, errCapacity) {
 				continue

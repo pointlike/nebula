@@ -17,6 +17,7 @@ func TestPostgres(t *testing.T) {
 		test func(*testing.T, string)
 	}{
 		{"Recovery", testPostgresRecovery},
+		{"Attempts", testAttemptFamily},
 		{"CompetingAppends", testPostgresCompetingAppends},
 		{"Children", testPostgresChildren},
 		{"Pages", testRunPages},

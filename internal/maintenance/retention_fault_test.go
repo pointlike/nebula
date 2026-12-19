@@ -1,7 +1,9 @@
 package maintenance
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -24,9 +26,9 @@ func TestPruneHistoryCommitFailure(t *testing.T) {
 	output := `{"kind":"tree","digest":"sha256:` + strings.Repeat("a", 64) + `","size":12}`
 	appendEvents(t, h, "job", 0,
 		engine.Event{Kind: engine.Started, At: 1},
-		engine.Event{Kind: engine.Dispatched, At: 2,
+		engine.Event{Kind: engine.Dispatched, At: 2, Private: true,
 			Changes:  engine.Changes{Invocations: []engine.Invocation{{ID: 1, Kind: "step", Name: "snapshot"}}},
-			Attempts: []engine.Attempt{{Invocation: 1, Number: 1}}},
+			Attempts: []engine.Attempt{{Invocation: 1, Number: 1, Input: []byte("null"), InputHash: fmt.Sprintf("%x", sha256.Sum256([]byte("null")))}}},
 		engine.Event{Kind: engine.Completed, At: 3, Results: []engine.Result{
 			{Invocation: 1, Attempt: 1, Handler: "snapshot", Output: []byte(output)},
 		}},
@@ -47,7 +49,7 @@ func TestPruneHistoryCommitFailure(t *testing.T) {
 	}
 	checkHistoryRows(t, db, "retired_runs", 0)
 	checkHistoryRows(t, db, "retired_receipts", 0)
-	tables := []string{"logs", "previews", "checkpoints", "run_objects", "run_exports", "run_access", "leases"}
+	tables := []string{"logs", "previews", "checkpoints", "step_inputs", "run_objects", "run_exports", "run_access", "leases"}
 	for _, table := range tables {
 		checkHistoryRows(t, db, table, 1)
 	}

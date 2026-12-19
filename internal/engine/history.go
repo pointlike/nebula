@@ -61,6 +61,15 @@ type Attempt struct {
 	Input      json.RawMessage    `json:"-"` // transient first attempt input, never in the journal
 }
 
+// Reuse records the original command for replay and subsequent reruns.
+// It never enters the physical attempt queue. Position is the zero-based
+// index among step commands in this turn, excluding timers and other waits.
+type Reuse struct {
+	Attempt
+	ReusedFrom ID  `json:"reusedFrom"`
+	Position   int `json:"position"`
+}
+
 // Authorization is the durable point after which missing results are
 // indeterminate. Ready attempts can be reconstructed from their commands.
 type Authorization struct {
@@ -100,6 +109,7 @@ type Event struct {
 	At         int64  `json:"at"`
 	Definition string `json:"definition,omitempty"`
 	StartHash  string `json:"startHash,omitempty"`
+	Rerun      *Rerun `json:"rerun,omitempty"`
 	Changes
 	Authorizations []Authorization   `json:"authorizations,omitempty"`
 	Queued         bool              `json:"queued,omitempty"` // A fired retry requires separate authorization.
@@ -118,6 +128,9 @@ type Event struct {
 	Private     bool            `json:"-"`
 	BindingUses []string        `json:"-"` // logical scopes checked at the authorization fence
 	Attempts    []Attempt       `json:"attempts,omitempty"`
+	// Ready checkpoints inherited results with their commands, before
+	// any physical sibling can be authorized.
+	Reused []Reuse `json:"reused,omitempty"`
 	// Completed and ChildCompleted carry ordered deliveries, possibly
 	// extended by Joined receipts. Terminal events may contain undelivered
 	// outcomes collected while stopping the remaining workers.
@@ -180,7 +193,7 @@ func (r *Run) open(ctx context.Context) (*journal, error) {
 		}
 		j.past = events
 	}
-	return j, j.commit(ctx, Event{Kind: Started, Definition: r.Definition, Input: r.Input, ResumeData: r.StartData})
+	return j, j.commit(ctx, Event{Kind: Started, Definition: r.Definition, Input: r.Input, ResumeData: r.StartData, Rerun: r.Rerun})
 }
 
 func (j *journal) replaying() bool { return j.version < len(j.past) }
@@ -189,6 +202,7 @@ func (j *journal) commit(ctx context.Context, event Event) error {
 	if j.replaying() {
 		want := j.past[j.version]
 		if want.Kind != event.Kind || want.Definition != event.Definition || want.Joined != event.Joined ||
+			event.Rerun != nil && !event.Rerun.Equal(want.Rerun) ||
 			want.Queued != event.Queued || !slices.Equal(want.Authorizations, event.Authorizations) ||
 			want.WakeAt != event.WakeAt || !slices.Equal(want.Timers, event.Timers) || !slices.Equal(want.Signals, event.Signals) ||
 			!slices.EqualFunc(want.Children, event.Children, sameChild) ||
@@ -336,7 +350,7 @@ func (j *journal) finish(ctx context.Context, turn Turn, failure, cleanup error,
 	} else if failure != nil {
 		event.Failure = cmp.Or(failure.Error(), "pipeline failed")
 		event.Issue = &Failure{Kind: "pipeline"}
-		if p, ok := failure.(protocolError); ok && (p.kind == "environment" || p.kind == "binding") {
+		if p, ok := failure.(protocolError); ok && (p.kind == "environment" || p.kind == "binding" || p.kind == "rerun") {
 			event.Issue.Kind = p.kind
 		}
 		if errors.Is(failure, scheduler.ErrAccess) {

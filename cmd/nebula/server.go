@@ -296,6 +296,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	mux.HandleFunc("POST /api/fleet/rollout", c.rollout)
 	restricted.HandleFunc("GET /api/cluster", c.explain)
 	mux.HandleFunc("POST /api/submit", c.submission)
+	mux.HandleFunc("POST /api/rerun", catalog.rerun)
 	for _, m := range []*http.ServeMux{mux, restricted} {
 		m.HandleFunc("POST /api/signal", c.signal)
 		m.HandleFunc("POST /api/control", c.control)

@@ -1,0 +1,77 @@
+.run-actions .rerun-toggle { gap: 6px }
+.run-actions .rerun-toggle svg { margin: 0 }
+.run-actions .rerun-toggle svg:last-child { width: 14px; height: 14px }
+.attempt-switch { gap: 4px; font-size: inherit; white-space: nowrap }
+.run-reason a.attempt-source { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.attempt-kind[data-diagnostic=true], .rerun-diagnostic { color: var(--amber-ink); background: var(--amber-bg); border-radius: 6px }
+.attempt-kind[data-diagnostic=true] { padding: 2px 6px; font-weight: 550 }
+.attempt-menu {
+  width: min(295px, 94vw); max-height: min(55dvh, 410px); padding: 5px;
+  background: var(--paper); color: var(--text); border: 1px solid var(--edge);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow), 0 10px 30px #10152318;
+}
+@supports (top: anchor(bottom)) {
+  .attempt-switch { anchor-name: --attempt-switch }
+  .attempt-menu {
+    position-anchor: --attempt-switch; margin: 0; position-try-fallbacks: flip-block;
+    inset: calc(anchor(bottom) + 6px) auto auto clamp(8px, anchor(left), 100vw - 303px);
+  }
+}
+.run-reason .attempt-menu a { flex-wrap: nowrap; padding: 10px; border-radius: var(--radius); gap: 10px }
+.attempt-menu a[aria-current] { background: var(--tint); color: var(--accent) }
+.attempt-menu a:hover { background: var(--hover) }
+.attempt-menu a div { flex: 1; min-width: 0 }
+.attempt-menu code, .attempt-menu time { display: block; font-size: 11.5px; color: var(--secondary); margin-top: 2px }
+.attempt-menu code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.step-rerun {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 0 var(--pad) 4px;
+  font-size: 12px; overflow-wrap: anywhere;
+}
+.step-rerun button { min-height: 26px; gap: 5px }
+.step-rerun svg, .rerun-panel svg { width: 15px; height: 15px }
+
+.rerun-panel { --pad: 17px; color: var(--secondary); overflow-y: auto; overscroll-behavior: contain }
+.rerun-panel :is(header, footer, h2, .rerun-selection, .rerun-decision, .rerun-choice, .rerun-scope, .rerun-counts) {
+  display: flex; align-items: center; gap: 9px;
+}
+.rerun-panel > :not(.scroll) { flex: none }
+.rerun-panel header, .rerun-selection, .rerun-decision { justify-content: space-between }
+.rerun-panel header { padding: 13px 10px 8px var(--pad) }
+.rerun-panel h2 { font-size: 16px; font-weight: 630; color: var(--text); letter-spacing: -.025em }
+.rerun-panel h2 svg { color: var(--accent); width: 17px; height: 17px }
+.rerun-panel p { margin: 0 var(--pad) 13px; font-size: 12.5px; line-height: 1.5 }
+.rerun-panel .error { margin: 10px var(--pad); white-space: pre-wrap; max-height: 120px; overflow: auto }
+.rerun-panel input[type=checkbox] { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); flex: none }
+.rerun-scope, .rerun-choice { padding: 0 var(--pad); min-height: 35px; cursor: pointer; font-weight: 510 }
+.rerun-scope { margin-bottom: 8px }
+.rerun-diagnostic { display: flex; align-items: flex-start; gap: 7px; padding: 9px 10px }
+.rerun-diagnostic svg { margin-top: 2px }
+.rerun-selection { padding: 12px var(--pad); border-top: 1px solid var(--edge); font-size: 12.5px }
+.rerun-panel .search { margin: 0 var(--pad) 12px }
+.rerun-panel .history-pager { padding: 3px var(--pad) 8px; font-size: 12px; color: var(--mute) }
+.rerun-panel .history-pager button { gap: 2px; color: var(--accent) }
+.rerun-panel .history-pager button:disabled { color: var(--mute) }
+.rerun-scroll { flex: 1; min-height: 110px; overscroll-behavior: contain; border-top: 1px solid var(--edge) }
+.rerun-scroll > p:first-child { margin-top: 12px }
+.rerun-choice { min-height: 44px; padding-block: 9px; font-size: 12px; border-bottom: 1px solid var(--rule) }
+.rerun-choice:hover { background: var(--hover) }
+.rerun-choice:has(:checked) { background: color-mix(in srgb, var(--tint) 62%, var(--paper)) }
+.rerun-choice:has(:disabled) { opacity: .65; cursor: default }
+.rerun-choice span:first-of-type { color: var(--mute); font: 11.5px var(--mono) }
+.rerun-choice strong { flex: 1; font-weight: 530; overflow-wrap: anywhere; color: var(--text) }
+.rerun-scroll h3 { margin: 14px var(--pad) 9px; font-size: 13px; color: var(--text) }
+.rerun-counts { margin: 0 var(--pad) 10px; font-size: 13px; font-weight: 560 }
+.rerun-counts span + span { padding-left: 9px; border-left: 1px solid var(--edge) }
+.rerun-decision { padding: 10px var(--pad); border-top: 1px solid var(--rule); font-size: 12px; line-height: 1.5 }
+.rerun-decision > span { overflow-wrap: anywhere }
+.rerun-decision strong { display: block; color: var(--text); font-size: 12.5px; font-weight: 560 }
+.rerun-decision [data-action=run] { color: var(--blue); background: var(--blue-bg) }
+.rerun-decision [data-action=reuse] { color: var(--accent); background: var(--tint) }
+.rerun-panel footer { justify-content: space-between; padding: 14px var(--pad); border-top: 1px solid var(--edge); font-size: 12.5px }
+@container inspector (max-width: 320px) {
+  .rerun-panel footer { padding-inline: 12px }
+  .rerun-panel footer .primary { padding-inline: 9px }
+}
+@container summary (max-width: 390px) {
+  .run-actions .rerun-toggle svg:first-child, .summary .run-buttons .primary:not(.rerun-toggle) svg { display: none }
+}

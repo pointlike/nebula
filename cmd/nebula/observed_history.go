@@ -104,6 +104,16 @@ func (h *observedHistory) Append(ctx context.Context, id string, version int, e 
 	if e.Kind == engine.Started {
 		o.Runs.Started.Add(1)
 		h.start = e.At
+		o.Storage.CheckpointBytes.Add(uint64(len(e.ResumeData)))
+	}
+	if e.Kind == engine.Ready || e.Kind == engine.Dispatched {
+		var bytes uint64
+		for _, a := range e.StepCommands() {
+			bytes += uint64(len(a.Input))
+		}
+		if bytes != 0 {
+			o.Storage.CheckpointBytes.Add(bytes)
+		}
 	}
 	if o.traces != nil && h.segment.Start == 0 {
 		h.segment.Run, h.segment.RunStart = id, h.start
@@ -187,8 +197,8 @@ func (h *observedHistory) result(r engine.Result, t attemptClock, at int64) {
 	s := &o.Steps
 	o.Storage.CheckpointBytes.Add(uint64(len(r.Output) + len(r.Error)))
 	if r.Attempt == 0 {
-		// Draining a canceled queue records a synthetic error for work
-		// that never reached an executor.
+		// Inherited results and unstarted queue cancellations have no
+		// physical attempt, worker timings or executor span.
 		return
 	}
 	s.Attempts.Add(1)

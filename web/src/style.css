@@ -138,8 +138,8 @@ h1 { font-size: 27px; font-weight: 680; letter-spacing: -.048em; line-height: 1.
 .state.queued { color: var(--amber) }
 .state.queued.badge { color: var(--amber-ink); background: var(--amber-bg) }
 .state.queued svg { color: var(--amber) }
-.state.preempted, .state.waiting, .deadline { color: var(--accent) }
-.state.waiting.badge { background: var(--tint) }
+.state.preempted, .state.waiting, .state.reused, .deadline { color: var(--accent) }
+.state.waiting.badge, .state.reused.badge { background: var(--tint) }
 .run-badge { display: grid; justify-items: start; gap: 4px; min-width: 0 }
 .run-badge > span:not(.state) { color: var(--secondary); font-size: 11.5px; line-height: 1.35; text-wrap: pretty }
 .usage-details, .environment { display: flex; padding: 0; gap: 8px 20px; flex-wrap: wrap }

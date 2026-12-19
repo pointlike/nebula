@@ -66,6 +66,12 @@ func TestStandalonePackageReplay(t *testing.T) {
 		t.Fatalf("local edit bypassed replay fence: %v", err)
 	}
 	ctx := t.Context()
+	// Unlike resume, a new attempt uses both the original local files and
+	// the original npm closure, even after the installation disappears.
+	out.Reset()
+	if err := run(ctx, []string{"rerun", "pkg", "--db", path, "--id", "again"}, &out, &logs); err != nil || logs.String() != "first effect\n" || out.String() != want {
+		t.Fatalf("rerun: %v, output %q, logs %q", err, out.String(), logs.String())
+	}
 	if err := maintenance.Check(ctx, path, "", true); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +85,8 @@ func TestStandalonePackageReplay(t *testing.T) {
 		WHERE run='pkg' AND seq=1`).Scan(&start, &data); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(start, "first effect") || !strings.Contains(data, "first effect") || strings.Contains(data, "original") {
-		t.Fatal("package sources should be private and omit local files")
+	if strings.Contains(start, "first effect") || strings.Contains(start, "original") || !strings.Contains(data, "first effect") || !strings.Contains(data, "original") {
+		t.Fatal("the complete original source closure should be private")
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE checkpoints SET value='{}' WHERE run='pkg' AND seq=1`); err != nil {
 		t.Fatal(err)

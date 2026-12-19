@@ -8,13 +8,13 @@ export function inspectStep(id: number, inspect: (id: number) => void) {
   onSettled(() => document.querySelector<HTMLElement>(".run-toolbar [aria-selected=true]")?.focus({ preventScroll: true }))
 }
 
-export function StepSheet(p: { close: () => void; children: JSX.Element }) {
+export function StepSheet(p: { close: () => void; children: JSX.Element; label?: string }) {
   let dialog!: HTMLDialogElement
   onSettled(() => {
     dialog.showModal()
     return () => dialog.close()
   })
-  return <dialog ref={dialog} class="step-sheet" aria-label="Step inspector" onCancel={p.close}
+  return <dialog ref={dialog} class="step-sheet" aria-label={p.label || "Step inspector"} onCancel={p.close}
     onClick={e => { if (e.target === dialog) p.close() }}>
     {p.children}
   </dialog>

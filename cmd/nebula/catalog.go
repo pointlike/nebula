@@ -22,6 +22,7 @@ import (
 	"nebula/internal/dashboard"
 	"nebula/internal/engine"
 	"nebula/internal/history"
+	"nebula/internal/orchestration"
 	"nebula/internal/project"
 	"nebula/internal/runs"
 	"nebula/internal/trigger"
@@ -140,7 +141,7 @@ func decodeObject[T any](r io.Reader, value *T) error {
 func catalogResponse(w http.ResponseWriter, status int, data any, err error) {
 	if err != nil {
 		switch {
-		case errors.Is(err, sql.ErrNoRows):
+		case errors.Is(err, sql.ErrNoRows), errors.Is(err, runs.ErrNotFound):
 			http.Error(w, "pipeline, revision, run or trigger not found", http.StatusNotFound)
 		case errors.Is(err, access.ErrDenied), errors.Is(err, catalog.ErrForbidden), errors.Is(err, trigger.ErrOwner):
 			http.Error(w, err.Error(), http.StatusForbidden)
@@ -474,15 +475,17 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 			catalogResponse(w, 0, nil, errors.New("cannot combine a prior run with launch parameters"))
 			return
 		}
+		if !req.Latest {
+			a.repeat(w, r, rerunRequest{Source: req.From, Mode: "all", ID: req.ID}, pipelineScope(r))
+			return
+		}
 		params, err := a.store.Parameters(ctx, name, key, req.From)
 		if err != nil {
 			catalogResponse(w, 0, nil, err)
 			return
 		}
 		req.Parameters = params
-		if req.Latest {
-			req.Revision = ""
-		}
+		req.Revision = ""
 	}
 	var launch *catalog.Launch
 	var err error
@@ -495,10 +498,15 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 		catalogResponse(w, 0, nil, err)
 		return
 	}
-	if req.ID == "" {
-		req.ID = newRunID()
+	a.accept(w, r, req.ID, launch.Program, admission{launch: launch})
+}
+
+func (a *catalogAPI) accept(w http.ResponseWriter, r *http.Request, id string, s orchestration.Snapshot, adm admission) {
+	if id == "" {
+		id = newRunID()
 	}
-	if _, err := a.c.launch(req.ID, launch.Program, admission{caller: u, fresh: true, launch: launch, link: r.Header.Get("traceparent")}); err != nil {
+	adm.caller, adm.fresh, adm.link = principal(r), true, r.Header.Get("traceparent")
+	if _, err := a.c.launch(id, s, adm); err != nil {
 		if errors.Is(err, access.ErrDenied) {
 			catalogResponse(w, 0, nil, err)
 			return
@@ -506,7 +514,7 @@ func (a *catalogAPI) run(w http.ResponseWriter, r *http.Request, admin bool) {
 		launchError(w, err)
 		return
 	}
-	catalogResponse(w, http.StatusAccepted, map[string]string{"id": req.ID, "status": "accepted"}, nil)
+	catalogResponse(w, http.StatusAccepted, map[string]string{"id": id, "status": "accepted"}, nil)
 }
 
 func newRunID() string { return "run-" + strings.ToLower(rand.Text()[:12]) }

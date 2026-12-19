@@ -85,11 +85,16 @@ func LoadReadOnly(ctx context.Context, path, id string, inputDigest func(string)
 	return events, nil
 }
 
-// Root inputs are transient. Catalog launches and portable suspensions can
+// Root inputs are transient. Catalog launches and portable snapshots can
 // retain them. A step preview is also usable if both full digests agree.
 // These sources are optional; never guess from the shape of a step argument.
 func recordedInput(ctx context.Context, tx *sql.Tx, id string, events []engine.Event, want string) json.RawMessage {
 	var data []byte
+	var snapshot struct{ Input string }
+	if b := events[0].ResumeData; len(b) != 0 && json.Unmarshal(b, &snapshot) == nil &&
+		json.Valid([]byte(snapshot.Input)) && hash([]byte(snapshot.Input)) == want {
+		return json.RawMessage(snapshot.Input)
+	}
 	var params struct{ Input json.RawMessage }
 	if tx.QueryRowContext(ctx, `SELECT parameters FROM pipeline_runs WHERE run=?`, id).Scan(&data) == nil &&
 		json.Unmarshal(data, &params) == nil && len(params.Input) != 0 && hash(params.Input) == want {
@@ -103,7 +108,7 @@ func recordedInput(ctx context.Context, tx *sql.Tx, id string, events []engine.E
 		}
 	}
 	for i := range events {
-		for j, a := range events[i].Attempts {
+		for j, a := range events[i].StepCommands() {
 			if a.Number != 1 || a.InputHash != want {
 				continue
 			}

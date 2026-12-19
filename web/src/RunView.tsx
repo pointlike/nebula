@@ -7,8 +7,10 @@ import type { Destination } from "./Navigation"
 import { Graph } from "./Graph"
 import { createLineage, Lineage } from "./Lineage"
 import { RunHeader } from "./RunHeader"
+import { RerunPanel } from "./RerunPanel"
+import { canRerun, selectableStep, type RerunDraft } from "./rerun"
 import { liveRun } from "./runForecast"
-import { key, post, type Catalog } from "./catalog"
+import { canRun, key, post, type Catalog } from "./catalog"
 import type { Me } from "./session"
 import { ownsKeyboard } from "./keyboard"
 import { Tabs } from "./Tabs"
@@ -62,6 +64,19 @@ function RunWorkspace(p: Props) {
   const canReadArtifacts = () => !p.coordinator || !!detail.canReadArtifacts
   const pipe = createMemo(() => p.catalog?.pipelines.find(item => key(item) === key(p.run)))
   const permissions = () => p.catalog?.permissions?.[key(p.run)]
+  const admin = () => !!p.coordinator && !p.runner && !!p.me?.admin
+  const launchable = createMemo(() => {
+    const target = pipe()
+    if (p.coordinator && p.run.revision && detail.status && !detail.rerun?.only &&
+        target && canRun(target, admin()) && permissions()?.includes("run")) return target
+  })
+  const rerunnable = createMemo(() => canRerun(p.run, detail, admin(), !!launchable()))
+  const [draft, setDraft] = createSignal<RerunDraft>()
+  createEffect(rerunnable, allowed => { if (!allowed) setDraft() })
+  function closeDraft() {
+    setDraft()
+    onSettled(() => document.querySelector<HTMLElement>(".rerun-toggle")?.focus({ preventScroll: true }))
+  }
 
   // The URL pins explicit selections. Otherwise follow work and failures
   // across invocation windows, including a wait after a handled failure.
@@ -160,6 +175,7 @@ function RunWorkspace(p: Props) {
     setSearch("")
   }
   function inspectIssue(n: number, output: boolean) {
+    setDraft()
     setTab("Graph")
     if (output && canReadLogs() && p.run.logCursor) {
       logs.reset(n)
@@ -195,6 +211,7 @@ function RunWorkspace(p: Props) {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || !ready()) return
     const key = e.key.toLowerCase()
     if (ownsKeyboard(e)) return
+    if (key === "escape" && draft()) return closeDraft()
     if (key === "escape" && showing() && execution()) return close()
     if (key !== "j" && key !== "k") return
     const n = adjacent(key === "j")
@@ -317,7 +334,7 @@ function RunWorkspace(p: Props) {
       logs.reset()
     }
   })
-  const reading = () => canReadLogs() && (tab() === "Logs" || (execution() && showing() && panel() === "Logs"))
+  const reading = () => canReadLogs() && (tab() === "Logs" || (!draft() && execution() && showing() && panel() === "Logs"))
   watch<{ cursor: number; logs: Log[] }>(reading, () => p.run.logCursor,
     () => p.run.logCursor > cursor ? `/api/logs?id=${id}&after=${cursor}` : undefined, data => {
       cursor = data.cursor
@@ -347,12 +364,14 @@ function RunWorkspace(p: Props) {
     <Inspector node={node} nodes={nodes()} values={canReadPreviews() ? detail.values?.[node.id] : undefined}
       logs={canReadLogs() ? logs : undefined} canReadPreviews={canReadPreviews()} now={now()} run={detail} live={live()}
       runID={p.id} canReadArtifacts={canReadArtifacts()} tab={panel()} change={changePanel}
+      rerun={rerunnable() && selectableStep(node) ? () => setDraft({ mode: "selected", step: node.id }) : undefined}
       signalRun={canSignal() ? p.id : undefined} previous={adjacent(false)} next={adjacent(true)}
       close={close} select={inspect} />
   }</Show>
   return <>
-    <RunHeader run={p.run} detail={detail} now={now()} live={live()} pages={p.pages} coordinator={p.coordinator} runner={p.runner}
-      pipe={pipe()} parent={lineage.parent()} recovery={recovery()} issue={issue()} failed={step(issue() ?? 0)}
+    <RunHeader run={p.run} detail={detail} now={now()} live={live()} pages={p.pages} coordinator={p.coordinator} admin={admin()}
+      pipe={launchable()} parent={lineage.parent()} recovery={recovery()} issue={issue()} failed={step(issue() ?? 0)}
+      rerun={rerunnable() ? setDraft : undefined} editing={!!draft()}
       activeStep={step(detail.totals?.active ?? 0)} canSignal={!!canSignal()} inspect={inspectIssue} logs={() => switchTab("Logs")}
       cancel={cancel} canceling={canceling()} resume={resume} resuming={resuming()} error={error()}
       refresh={() => { setError(""); refresh(v => v + 1) }} />
@@ -381,7 +400,7 @@ function RunWorkspace(p: Props) {
           <Show when={detail.totals?.steps}>{n =>
             <span title={`${detail.totals?.passed} passed`}><Layers />{n()} {n() === 1 ? "step" : "steps"}</span>
           }</Show>
-          <Show when={execution() && current() && !layout.compact()}>
+          <Show when={!draft() && execution() && current() && !layout.compact()}>
             <button class="icon" title={showing() ? "Hide inspector" : "Show inspector"} aria-pressed={showing() ? "true" : "false"}
               onClick={() => showing() ? close() : open(true)}><PanelRight /></button>
           </Show>
@@ -426,7 +445,12 @@ function RunWorkspace(p: Props) {
             </Show>
           </Tabs.Content>
         </Show>
-        <Show when={execution() && current()}>{node =>
+        <Show when={rerunnable() && draft()} keyed>{target => <>
+          <Show when={!layout.compact()}>{layout.splitter}</Show>
+          <RerunPanel source={p.id} draft={target} compact={layout.compact()} close={closeDraft}
+            run={detail} nodes={nodes()} count={count()} offset={offset()} limit={limit} page={inspect} />
+        </>}</Show>
+        <Show when={!draft() && execution() && current()}>{node =>
           <Show when={layout.compact()} fallback={<Show when={showing()}>{layout.splitter}{inspector()}</Show>}>
             <button class="step-peek" aria-expanded={showing() ? "true" : "false"} onClick={() => open(true)}>
               <span>#{node().id}</span><strong>{node().name}</strong><Status value={stepStatus(node(), detail)} badge />

@@ -101,7 +101,7 @@
   box-shadow: var(--shadow), 0 10px 30px #10152318; font-size: 13px; white-space: normal;
 }
 @supports (top: anchor(bottom)) {
-  .run-toggle { anchor-name: --run-toggle }
+  .run-toggle, .rerun-toggle { anchor-name: --run-toggle }
   .run-options {
     position-anchor: --run-toggle; margin: 0; position-try-fallbacks: flip-block;
     inset: calc(anchor(bottom) + 6px) clamp(8px, anchor(right), 100vw - 314px) auto auto;
@@ -111,12 +111,11 @@
   display: flex; width: 100%; align-items: flex-start; justify-content: flex-start; gap: 10px;
   border-radius: var(--radius); padding: 10px; text-align: left; font-weight: 580;
 }
-.run-options :is(a,button):hover { background: var(--side); color: var(--accent) }
+.run-options :is(a,button:enabled):hover { background: var(--side); color: var(--accent) }
+.run-options hr { margin: 4px 8px; border: 0; border-top: 1px solid var(--edge) }
 .run-options svg { margin-top: 1px; color: var(--accent) }
-.run-options p, .run-options span > span { display: block; font-size: 12px; font-weight: 420; line-height: 1.5; color: var(--mute) }
-.run-options p { padding: 8px 10px 10px; border-bottom: 1px solid var(--edge); margin-bottom: 4px }
-.run-options span > span { margin-top: 3px }
-.run-options strong, .run-options code { color: var(--secondary) }
+.run-options span > span { display: block; margin-top: 3px; font-size: 12px; font-weight: 420; line-height: 1.5; color: var(--mute) }
+.run-options code { color: var(--secondary) }
 
 @container summary (max-width: 350px) {
   .run-actions .primary:first-child { padding-inline: 8px }

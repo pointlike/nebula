@@ -28,7 +28,7 @@ func (s *Store) write(r *appendRequest) error {
 		defer s.appends.Unlock()
 		return s.appendOne(r)
 	}
-	size := len(r.body) + len(r.values.checkpoint) + len(r.values.preview) + len(r.event.ChildOutput)
+	size := len(r.body) + len(r.values.checkpoint) + len(r.values.inputs) + len(r.values.preview) + len(r.event.ChildOutput)
 	for _, c := range r.event.Children {
 		size += len(c.Input)
 	}

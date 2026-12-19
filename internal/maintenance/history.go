@@ -95,7 +95,7 @@ const collectReceipts = `
 // Both planning and commit use the same guards. Coordinator tables may be
 // absent, and the analytics worker creates its projection lazily.
 type historyTables struct {
-	inbox, leases, deliveries, stats, children bool
+	inbox, leases, deliveries, stats, children, attempts bool
 }
 
 func (t *historyTables) load(ctx context.Context, q queryRower, pg bool) error {
@@ -104,14 +104,15 @@ func (t *historyTables) load(ctx context.Context, q queryRower, pg bool) error {
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='leases'),
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='trigger_deliveries'),
 		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='execution_stats'),
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='child_runs')`
+		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='child_runs'),
+		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='run_attempts')`
 	if pg {
 		query = `SELECT to_regclass('submissions') IS NOT NULL, to_regclass('leases') IS NOT NULL,
 			to_regclass('trigger_deliveries') IS NOT NULL, to_regclass('execution_stats') IS NOT NULL,
-			to_regclass('child_runs') IS NOT NULL`
+			to_regclass('child_runs') IS NOT NULL, to_regclass('run_attempts') IS NOT NULL`
 	}
 	return q.QueryRowContext(ctx, query).
-		Scan(&t.inbox, &t.leases, &t.deliveries, &t.stats, &t.children)
+		Scan(&t.inbox, &t.leases, &t.deliveries, &t.stats, &t.children, &t.attempts)
 }
 
 func (t historyTables) eligible() string {
@@ -123,6 +124,14 @@ func (t historyTables) eligible() string {
 		AND NOT EXISTS (SELECT 1 FROM signals WHERE run=p.run AND closed=0)`
 	if t.inbox {
 		guard += ` AND NOT EXISTS (SELECT 1 FROM submissions WHERE run=p.run)`
+	}
+	if t.attempts {
+		// A paused or interrupted rerun can still reach a recorded branch.
+		// Once terminal it owns independent checkpoints and artifact roots.
+		guard += ` AND NOT EXISTS (SELECT 1 FROM run_attempts a WHERE a.source=p.run
+			AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run=a.run)
+			AND NOT EXISTS (SELECT 1 FROM event_headers h WHERE h.run=a.run
+				AND h.seq=(SELECT max(seq) FROM events WHERE run=a.run) AND h.kind IN ('finished','canceled')))`
 	}
 	if t.deliveries {
 		guard += ` AND NOT EXISTS (SELECT 1 FROM trigger_deliveries WHERE status='pending' AND dedupe='run:'||p.run)
@@ -413,6 +422,9 @@ func pruneBatch(ctx context.Context, db *sql.DB, after, last string, now time.Ti
 			}
 		}
 		remove := []string{"activity", "signals", "run_endings", "pipeline_runs", "launch_failures", "checkpoints", "run_objects", "events"}
+		if tables.attempts {
+			remove = append(remove, "run_attempts", "step_inputs")
+		}
 		if tables.stats {
 			remove = append(remove, "execution_stats")
 		}

@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { ArrowRight, ChevronDown, ChevronUp, Clock3, Download, GitFork, X } from "@lucide/solid"
+import { ArrowRight, ChevronDown, ChevronUp, Clock3, Download, GitFork, RotateCw, X } from "@lucide/solid"
 import { Tabs } from "./Tabs"
 import { post } from "./catalog"
 import {
@@ -157,7 +157,7 @@ export function stepName(nodes: Step[], id: number) {
 type InspectorProps = Selection & {
   node: Step; values?: Values; logs?: Logs; canReadPreviews: boolean; signalRun?: string; close: () => void
   tab: string; change: (tab: string) => void; previous?: number; next?: number
-  runID: string; canReadArtifacts: boolean; live: boolean
+  runID: string; canReadArtifacts: boolean; live: boolean; rerun?: () => void
 }
 
 function Facts(p: Selection & { node: Step }) {
@@ -170,13 +170,15 @@ function Facts(p: Selection & { node: Step }) {
   const dependencies = createMemo(() => [...new Set([...(p.node.data || []), ...(p.node.control || [])])])
   return <dl class="step-facts">
     <Show when={p.node.agent}><div><dt>Agent</dt><dd>{p.node.agent}</dd></div></Show>
-    <div><dt>Started</dt><dd title={p.node.startedAt ? dateTime(p.node.startedAt) : undefined}>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
-    <Show when={p.node.kind === "step"}>
-      <div><dt>Queue time</dt><dd>{queueTime()}</dd></div>
-      <Show when={p.node.options?.queueTimeoutMs}>{ms => <div><dt>Queue timeout</dt><dd>{duration(ms() * 1000)}</dd></div>}</Show>
-      <Show when={p.node.options?.timeoutMs}>{ms => <div><dt>Attempt timeout</dt><dd>{duration(ms() * 1000)}</dd></div>}</Show>
+    <Show when={!p.node.reusedFrom}>
+      <div><dt>Started</dt><dd title={p.node.startedAt ? dateTime(p.node.startedAt) : undefined}>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
+      <Show when={p.node.kind === "step"}>
+        <div><dt>Queue time</dt><dd>{queueTime()}</dd></div>
+        <Show when={p.node.options?.queueTimeoutMs}>{ms => <div><dt>Queue timeout</dt><dd>{duration(ms() * 1000)}</dd></div>}</Show>
+        <Show when={p.node.options?.timeoutMs}>{ms => <div><dt>Attempt timeout</dt><dd>{duration(ms() * 1000)}</dd></div>}</Show>
+      </Show>
+      <div><dt>{wait() ? "Elapsed" : "Execution"}</dt><dd>{p.node.durationUs != null ? duration(p.node.durationUs) : elapsed(p.node, p.node.endedAt || p.now, wait() ? p.run.endedAt : undefined)}</dd></div>
     </Show>
-    <div><dt>{wait() ? "Elapsed" : "Execution"}</dt><dd>{p.node.durationUs != null ? duration(p.node.durationUs) : elapsed(p.node, p.node.endedAt || p.now, wait() ? p.run.endedAt : undefined)}</dd></div>
     <div><dt>Depends on</dt><dd>
       <For each={dependencies()} fallback="None">{id =>
         <button class="link" title={`Inspect step #${id}`} onClick={() => inspectStep(id, p.select)}><GitFork />{stepName(p.nodes, id)}</button>
@@ -187,7 +189,7 @@ function Facts(p: Selection & { node: Step }) {
     </Show>
     <Show when={!wait()}>
       <div><dt>Handler</dt><dd>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</dd></div>
-      <Show when={p.node.kind === "step"}>
+      <Show when={p.node.kind === "step" && !p.node.reusedFrom}>
         <div><dt>Attempts</dt><dd>{p.node.attempts || 0}</dd></div>
         <Show when={p.node.retry}>{retry => <div><dt>Retry limit</dt><dd>{retry().attempts - 1}</dd></div>}</Show>
         <Show when={p.node.recovery === "repeat"}>
@@ -199,9 +201,9 @@ function Facts(p: Selection & { node: Step }) {
         }</Show>
         <Show when={p.node.options?.concurrency?.group}>{key => <div><dt>Permit</dt><dd>{key()}</dd></div>}</Show>
       </Show>
-      <div><dt>Cache</dt><dd>{p.node.cache ? label(p.node.cache.status) : "Off"} {p.node.cache?.reason && `· ${p.node.cache.reason}`}
+      <Show when={!p.node.reusedFrom}><div><dt>Cache</dt><dd>{p.node.cache ? label(p.node.cache.status) : "Off"} {p.node.cache?.reason && `· ${p.node.cache.reason}`}
         <Show when={p.node.cache?.key}>{key => <CopyButton what="cache key" value={key()} />}</Show>
-      </dd></div>
+      </dd></div></Show>
     </Show>
   </dl>
 }
@@ -267,7 +269,7 @@ export function Inspector(p: InspectorProps) {
   // inspection can show recorded trees, but has no export endpoint.
   const exports = () => p.canReadArtifacts && p.run.canReadArtifacts
   const previews = createMemo(() => p.canReadArtifacts && p.canReadPreviews ? artifacts([p.node], p.run) : [])
-  const hasLogs = () => !!p.logs && (!wait() || !!p.logs.lines().some(l => l.id === p.node.id))
+  const hasLogs = () => !!p.logs && !p.node.reusedFrom && (!wait() || !!p.logs.lines().some(l => l.id === p.node.id))
   const tabs = createMemo(() => [
     "Overview", ...(hasLogs() ? ["Logs"] : []),
     ...(p.canReadPreviews && (!wait() || values()) ? ["Input", "Output"] : []),
@@ -288,6 +290,14 @@ export function Inspector(p: InspectorProps) {
         <strong aria-live="polite" title={`#${p.node.id} · ${p.node.name}`}>{p.node.name}</strong>
         <Status value={status()} badge />
       </div>
+      <Show when={p.rerun || p.node.reusedFrom && p.run.rerun}>
+        <div class="step-rerun">
+          <Show when={!!p.node.reusedFrom && p.run.rerun}>{r =>
+            <a class="link" href={runHref(r().source, p.node.reusedFrom)}>Reused from #{p.node.reusedFrom} · {r().source}</a>
+          }</Show>
+          <Show when={p.rerun}><button class="link" onClick={p.rerun}><RotateCw />Rerun from here</button></Show>
+        </div>
+      </Show>
       <Tabs.List aria-label="Step information">
         <For each={tabs()}>{name => <Tabs.Trigger value={name}>{name}</Tabs.Trigger>}</For>
       </Tabs.List>
@@ -321,7 +331,7 @@ export function Inspector(p: InspectorProps) {
           <WaitInfo node={p.node} signalRun={p.signalRun} />
         </Show>
         <Facts node={p.node} nodes={p.nodes} run={p.run} now={p.now} select={p.select} />
-        <EnvironmentDetails node={p.node} />
+        <Show when={!p.node.reusedFrom}><EnvironmentDetails node={p.node} /></Show>
         <Show when={p.node.history?.length}>
           <h3>Attempts</h3>
           <AttemptHistory node={p.node} canReadPreviews={p.canReadPreviews} />

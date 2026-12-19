@@ -46,7 +46,8 @@ FOR EACH ROW EXECUTE FUNCTION trigger_completion();
 CREATE OR REPLACE FUNCTION trigger_failed_start() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
 	INSERT INTO run_endings(run,status,ended)
-	SELECT NEW.run,'failed',NEW.ended WHERE NOT EXISTS (SELECT 1 FROM child_runs WHERE child=NEW.run);
+	SELECT NEW.run,'failed',NEW.ended WHERE NOT EXISTS (SELECT 1 FROM child_runs WHERE child=NEW.run)
+		AND NOT EXISTS (SELECT 1 FROM run_attempts WHERE run=NEW.run AND diagnostic=1);
 	RETURN NULL;
 END; $$;
 CREATE OR REPLACE TRIGGER trigger_failed_start AFTER INSERT ON launch_failures

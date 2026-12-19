@@ -194,6 +194,29 @@ func testCompletion(t *testing.T, path string) {
 			t.Fatal(err)
 		}
 	}
+	// A diagnostic that fails before Started must still be inspectable, but
+	// must never trigger the normal downstream pipeline.
+	launch, err := c.Prepare(ctx, "demo", "a", catalog.Parameters{}, true, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	who, err := ledger.Access.Run(ctx, "passed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	diag := &engine.Rerun{Source: "passed", Root: "passed", Mode: "selected", Steps: []engine.ID{2}, Only: true}
+	if err := ledger.SubmitAs(ctx, "diag", "profile", []byte("body"), "normal", launch, who, diag); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Fail(ctx, "diag", errors.New("initialization error")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.LaunchFailure(ctx, "diag"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pending(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("unexpected completion from diagnostic: %v", err)
+	}
 }
 
 func publishHooks(t *testing.T, c *catalog.Store, job, rules string) string {

@@ -111,6 +111,7 @@ func checkHistory(ctx context.Context, path, store string, deep bool) error {
 	var orphan bool
 	query := `SELECT EXISTS(
 		SELECT 1 FROM checkpoints c WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.run=c.run AND e.seq=c.seq))
+		OR EXISTS(SELECT 1 FROM step_inputs i WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.run=i.run AND e.seq=i.seq))
 		OR EXISTS(SELECT 1 FROM wakeups w WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.run=w.run AND e.seq=w.seq))`
 	if !pg {
 		query += ` OR EXISTS(SELECT 1 FROM pragma_foreign_key_check)`
@@ -169,8 +170,9 @@ func checkJournal(ctx context.Context, tx *sql.Tx, store string, pg bool) error 
 	// runs without children in the same scan, in one repeatable snapshot.
 	var after, end sql.NullString
 	for {
-		query := `SELECT e.run,e.seq,e.body,c.value,c.seq IS NOT NULL,w.seq FROM events e
-			LEFT JOIN checkpoints c USING(run,seq) LEFT JOIN wakeups w ON w.run=e.run`
+		query := `SELECT e.run,e.seq,e.body,c.value,c.seq IS NOT NULL,w.seq,i.value FROM events e
+			LEFT JOIN checkpoints c USING(run,seq) LEFT JOIN step_inputs i USING(run,seq)
+			LEFT JOIN wakeups w ON w.run=e.run`
 		var args []any
 		if pg && children.byParent != nil {
 			if err := tx.QueryRowContext(ctx, `SELECT min(parent) FROM child_runs WHERE parent>?1 OR ?1 IS NULL`, after).Scan(&end); err != nil {
@@ -220,10 +222,10 @@ func checkJournalRows(ctx context.Context, rows *sql.Rows, store string, childre
 	for rows.Next() {
 		var id string
 		var seq int
-		var body, value sql.RawBytes
+		var body, value, inputs sql.RawBytes
 		var hasCheckpoint bool
 		var w sql.NullInt64
-		if rows.Scan(&id, &seq, &body, &value, &hasCheckpoint, &w) != nil || id == "" {
+		if rows.Scan(&id, &seq, &body, &value, &hasCheckpoint, &w, &inputs) != nil || id == "" {
 			return errors.New("invalid journal row")
 		}
 		if id != run {
@@ -239,6 +241,15 @@ func checkJournalRows(ctx context.Context, rows *sql.Rows, store string, childre
 		var e engine.Event
 		if seq != len(events)+1 || json.Unmarshal(body, &e) != nil {
 			return fmt.Errorf("run %q event %d: journal gap or invalid event", run, seq)
+		}
+		if inputs != nil || e.Kind != engine.Fired && len(e.Attempts)+len(e.Reused) != 0 {
+			if !history.RestoreInputs(&e, inputs) {
+				return fmt.Errorf("run %q event %d: missing or invalid command input checkpoint", run, seq)
+			}
+			// Don't retain private sql.RawBytes across rows.Next.
+			for _, a := range e.StepCommands() {
+				a.Input = nil
+			}
 		}
 		for _, v := range e.Invocations {
 			handlers = append(handlers, cmp.Or(v.Handler, v.Name))

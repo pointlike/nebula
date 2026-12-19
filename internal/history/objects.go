@@ -111,7 +111,7 @@ func objectRefs(e engine.Event) []string {
 	for _, c := range e.Children {
 		artifact.Digests(c.Input, add)
 	}
-	for _, a := range e.Attempts {
+	for _, a := range e.StepCommands() {
 		artifact.Digests(a.Input, add)
 	}
 	for _, r := range e.Results {

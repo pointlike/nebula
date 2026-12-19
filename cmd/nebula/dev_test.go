@@ -241,8 +241,11 @@ export default pipeline("job",async input => {
 	if got := exec(args...); got != `"real"` {
 		t.Fatal(got)
 	}
-	if r := devJSON(t, "failed", path, "--from", "x", "--db", db); len(r.Calls) != 0 {
-		t.Fatal("missing input should require --input")
+	// Completion consumes the wakeup. The private start snapshot still
+	// supplies the original input, without opting into public previews.
+	r = devJSON(t, "passed", path, "--from", "x", "--db", db)
+	if len(r.Calls) != 1 || r.Calls[0].Source != "recorded" || r.OutputMatch == nil || !*r.OutputMatch || r.Output != nil || r.Calls[0].Output != nil {
+		t.Fatal("completed replay lost its input or exposed private values")
 	}
 	r = devJSON(t, "passed", path, "--from", "x", "--db", db, "--input", args[len(args)-1])
 	if len(r.Calls) != 1 || r.Calls[0].Source != "recorded" || r.OutputMatch == nil || !*r.OutputMatch {

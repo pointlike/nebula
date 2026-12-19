@@ -31,7 +31,8 @@ func (s *Store) catalogStarts() (query, order string) {
 		LEFT JOIN events ON events.run=p.run AND events.seq=1
 		LEFT JOIN launch_failures f ON f.run=p.run
 		WHERE (events.run IS NOT NULL OR f.run IS NOT NULL)
-			AND NOT EXISTS (SELECT 1 FROM child_runs WHERE child=p.run)`,
+			AND NOT EXISTS (SELECT 1 FROM child_runs WHERE child=p.run)
+			AND NOT EXISTS (SELECT 1 FROM run_attempts WHERE run=p.run AND diagnostic=1)`,
 		` ORDER BY started DESC NULLS LAST, ` + id + ` DESC`
 }
 

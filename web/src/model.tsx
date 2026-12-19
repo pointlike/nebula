@@ -1,10 +1,11 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
   Ban, Check, Circle, CircleCheck, CircleDashed, CircleHelp, CirclePause, CircleX, Clock3, ClockAlert,
-  Copy, Folder, GitFork, GitMerge, Package, Radio, SquareFunction, Terminal, UserRound, Workflow, Zap,
+  Copy, CopyCheck, Folder, GitFork, GitMerge, Package, Radio, SquareFunction, Terminal, UserRound, Workflow, Zap,
 } from "@lucide/solid"
 import { checkSession } from "./session"
 import type { Prediction, WorkProgress } from "./forecast"
+import type { Rerun } from "./rerun"
 import { age, duration } from "./timing"
 export { age, duration, elapsed, queuedSince } from "./timing"
 
@@ -53,11 +54,12 @@ export type Step = Times & {
   usage?: Usage; progress?: WorkProgress
   failure?: Failure; deadline?: number; history?: Attempt[]; retry?: { attempts: number }
   signalKey?: string; signalStatus?: "received" | "timeout"
-  childId?: string
+  childId?: string; reusedFrom?: number
   cache?: { status: string; key?: string; reason?: string }
 }
 export type Values = { inputHash: string; outputHash?: string; input?: unknown; output?: unknown; size?: number }
 export type Detail = Times & RunState & {
+  rerun?: Rerun
   queueUs?: number; executionUs?: number; timingAt?: number
   forecast?: Prediction; progress?: WorkProgress
   actor?: string; origin?: string; runAs?: string
@@ -165,6 +167,7 @@ export function label(status: string) {
 
 // A stale heartbeat leaves authorized work uncertain. Ready work is still queued.
 export function stepStatus(node: Step, run: Times) {
+  if (node.status === "passed" && node.reusedFrom) return "reused"
   if (node.status === "dispatched" && run.status === "interrupted" && !run.endedAt && !node.endedAt && !node.failure) return "unknown"
   return node.signalStatus ?? node.status
 }
@@ -179,6 +182,7 @@ export function scheduleKind(attempt: Attempt | Step) {
 export const recoveryCount = (n: number) => `${n} ${n === 1 ? "recovery" : "recoveries"}`
 
 export function stepNote(node: Step, run: Times) {
+  if (node.reusedFrom) return `Reused from #${node.reusedFrom}`
   if (node.kind === "child") return `Child · ${label(node.status)}`
   if (node.kind === "signal") return `Signal · ${label(stepStatus(node, run))}`
   if (stepStatus(node, run) === "unknown" || node.failure?.kind === "indeterminate") return label("unknown")
@@ -188,6 +192,7 @@ export function stepNote(node: Step, run: Times) {
 export function stepTitle(node: Step, run: Times) {
   if (node.kind === "child") return `${node.name} · Child run · ${label(node.status)}` + (node.childId ? `\n${node.childId}` : "")
   const note = stepNote(node, run)
+  if (node.reusedFrom) return `${node.name} · ${note}`
   if (node.kind !== "signal") {
     const status = label(stepStatus(node, run))
     return `${node.name} · ${status}` + (note && note !== status ? ` · ${note}` : "")
@@ -203,6 +208,7 @@ export function Status(p: { value: string; badge?: boolean }) {
     <Switch fallback={<Circle />}>
       <Match when={p.value === "passed" || p.value === "received"}><CircleCheck /></Match>
       <Match when={p.value === "cached"}><Zap /></Match>
+      <Match when={p.value === "reused"}><CopyCheck /></Match>
       <Match when={p.value === "unknown"}><CircleHelp /></Match>
       <Match when={p.value === "timeout"}><ClockAlert /></Match>
       <Match when={p.value === "failed"}><CircleX /></Match>

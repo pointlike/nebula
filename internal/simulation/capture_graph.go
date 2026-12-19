@@ -33,7 +33,7 @@ func (c *capture) settlements(t *engine.Trace, events []engine.Event) []captureN
 			if len(e.Attempts) == 0 {
 				settle(e.Timers[0].Invocation)
 			}
-		case engine.Completed, engine.ChildCompleted, engine.Finished, engine.Canceled:
+		case engine.Ready, engine.Completed, engine.ChildCompleted, engine.Finished, engine.Canceled:
 			for _, r := range e.Results {
 				if r.Attempt > 0 && (r.Timing == nil || r.Timing.StartedAt <= 0 || r.Timing.EndedAt < r.Timing.StartedAt) {
 					// A reconciled receipt can lack a worker clock. Estimate from
@@ -140,7 +140,7 @@ func (c *capture) graph(r *Run, t *engine.Trace, events []engine.Event, arrival 
 		case "step":
 			if n.CompletedAttempts > 0 {
 				span = c.work(&s, n, r.Scope)
-			} else {
+			} else if n.ReusedFrom == 0 {
 				// Blocked consumers and canceled queue entries did not run.
 				if n.QueuedAt != 0 {
 					span = captureTime{n.QueuedAt, n.QueuedAt}

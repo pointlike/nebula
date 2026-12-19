@@ -19,7 +19,7 @@ func (r *Run) grants() scheduler.Agent {
 func (s *execution) prepareOptions(ctx context.Context, turn *Turn) error {
 	grants := s.run.grants()
 	turn.Commands = slices.Clone(turn.Commands) // The adapter can reuse its turn.
-	waits := 0
+	waits, reused := 0, 0
 	for i := range turn.Commands {
 		cmd := &turn.Commands[i]
 		step := invocation(s.trace.Nodes, turn.Invocations, cmd.ID)
@@ -40,11 +40,21 @@ func (s *execution) prepareOptions(ctx context.Context, turn *Turn) error {
 		if prior := bindings.environments[env.Name]; prior != nil {
 			env.Pin = prior.Pin
 		} else if s.replaying() {
-			e, index := &s.past[s.version], i-waits
-			if e.Kind != Ready || index >= len(e.Attempts) || e.Attempts[index].Invocation != cmd.ID {
+			e, pos := &s.past[s.version], i-waits
+			// A mixed Ready event retains original command positions.
+			for reused < len(e.Reused) && e.Reused[reused].Position < pos {
+				reused++
+			}
+			var a *Attempt
+			if reused < len(e.Reused) && e.Reused[reused].Position == pos {
+				a = &e.Reused[reused].Attempt
+			} else if index := pos - reused; index >= 0 && index < len(e.Attempts) {
+				a = &e.Attempts[index]
+			}
+			if e.Kind != Ready || a == nil || a.Invocation != cmd.ID {
 				return ErrDiverged
 			}
-			recorded := e.Attempts[index].Options
+			recorded := a.Options
 			if recorded == nil || recorded.Environment == nil || recorded.Environment.Pin == nil {
 				return ErrDiverged
 			}

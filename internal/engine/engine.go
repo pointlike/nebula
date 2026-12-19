@@ -151,8 +151,12 @@ type Run struct {
 	StartData        []byte          // optional private adapter checkpoint committed with Started
 	Input            json.RawMessage // transient adapter input for the start commit
 	History          History
-	Signals          SignalReader // Defaults to History if it implements SignalReader.
-	ChildDepth       int          // Root runs are at depth zero.
+	Rerun            *Rerun
+	// Source reads bypass this execution's recorder and telemetry clocks.
+	Source     RerunReader
+	rerun      *rerunState
+	Signals    SignalReader // Defaults to History if it implements SignalReader.
+	ChildDepth int          // Root runs are at depth zero.
 	// Children starts or checks outstanding children without waiting for
 	// completion. Return the ready subset in delivery order, or none.
 	// The requests and their inputs are read-only.
@@ -198,9 +202,23 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Verify a fresh selection before claiming its ID. Recovery instead
+	// takes the selection from the checked Started event below.
+	if !r.Resume && r.Rerun != nil {
+		next, err = r.prepareRerun(ctx, r.Rerun, nil, next)
+		if err != nil {
+			return nil, err
+		}
+	}
 	j, err := r.open(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if r.Resume && j.trace.Rerun != nil {
+		next, err = r.prepareRerun(ctx, j.trace.Rerun, j.past, next)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(r.Scopes) != 0 {
 		r.active = make(scopes)
@@ -262,7 +280,7 @@ func (r Run) Execute(ctx context.Context, next Advance) (output json.RawMessage,
 		if len(turn.Progress) != 0 && j.version > len(j.past) {
 			r.publishProgress(j.trace.Nodes, turn.Progress)
 		}
-		results, err = s.await(ctx, commands)
+		results, err = s.await(ctx, commands, batch.Results)
 		if err != nil {
 			return nil, err
 		}
@@ -292,7 +310,7 @@ func (s *execution) validate(ctx context.Context, turn *Turn, batch *Event) erro
 			// A failed preflight has no ready attempt. Replay the decision
 			// without consulting today's registry or permissions.
 			switch e.Issue.Kind {
-			case "environment", "binding", "agent_access":
+			case "environment", "binding", "agent_access", "rerun":
 				return errors.New(e.Failure)
 			}
 		}
@@ -419,6 +437,11 @@ func (s *execution) validate(ctx context.Context, turn *Turn, batch *Event) erro
 		// Resolve only after validating the whole turn, including handlers.
 		if err := s.prepareOptions(ctx, turn); err != nil {
 			return protocolError{"environment", err}
+		}
+	}
+	if !j.replaying() && r.rerun != nil {
+		if err := s.inherit(ctx, turn, batch); err != nil {
+			return protocolError{"rerun", err}
 		}
 	}
 	return nil

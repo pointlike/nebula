@@ -95,6 +95,9 @@ func (s Service) Project(ctx context.Context, id string) (Projection, error) {
 	if err != nil {
 		return Projection{}, err
 	}
+	if len(x.events) != 0 && x.events[0].Rerun != nil && x.events[0].Rerun.Only {
+		return Projection{}, nil // a diagnostic doesn't measure pipeline success or duration
+	}
 	p := project(x.summary)
 	if p.Status == "passed" {
 		p.SingleTurn = true

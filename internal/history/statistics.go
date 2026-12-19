@@ -167,6 +167,7 @@ func (s *Store) candidates(ctx context.Context, after string, limit int) (ids []
 	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT e.run, CASE
 			WHEN EXISTS (SELECT 1 FROM execution_stats s WHERE s.run=e.run) THEN FALSE
+			WHEN EXISTS (SELECT 1 FROM run_attempts a WHERE a.run=e.run AND a.diagnostic=1) THEN FALSE
 			ELSE (SELECT `+terminalSQL+` FROM events WHERE run=e.run ORDER BY seq DESC LIMIT 1)
 			END
 		FROM `+from+` WHERE e.seq=1 AND e.run>?1
@@ -249,6 +250,7 @@ func (s *Store) ProjectRecent(ctx context.Context, root string) error {
 		WITH recent AS (SELECT run FROM events WHERE seq=1 ORDER BY `+order+` LIMIT 64)
 		SELECT r.run FROM recent r
 		WHERE NOT EXISTS (SELECT 1 FROM execution_stats WHERE run=r.run)
+			AND NOT EXISTS (SELECT 1 FROM run_attempts WHERE run=r.run AND diagnostic=1)
 			AND NOT EXISTS (SELECT 1 FROM pipeline_runs WHERE run=r.run)
 			AND (SELECT root_name FROM event_headers WHERE run=r.run AND seq=2)=?
 			AND (SELECT kind='finished' AND NOT failed FROM event_headers

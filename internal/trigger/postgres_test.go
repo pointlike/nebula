@@ -79,7 +79,7 @@ func testCatalogAccess(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	who := actor.ForLaunch(actor.Name, launch.Scope(), launch.Revision())
-	if err := ledger.SubmitAs(ctx, "one", "profile", []byte("body"), "normal", launch, who); err != nil {
+	if err := ledger.SubmitAs(ctx, "one", "profile", []byte("body"), "normal", launch, who, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := auth.Run(ctx, "one"); err != nil || got != who || got.RunAs != "service:ci" {

@@ -457,13 +457,13 @@ build must use exactly the same application inputs.
 - **Revisions** compares changed source files, runs a particular revision or
   makes it current. Publishing again moves the current pointer and retains
   operator settings. A watched directory also publishes on service startup.
-- **Run again** creates a fresh run with the recorded revision, inputs and
-  execution settings. Open **More run options** for **Run with changes**
-  (edit a copy) or **Run latest** (revalidate the recorded inputs against
-  the current revision).
-  These actions can repeat effects. **Resume** uses the original run ID and
-  checks the retained coordinator submission, history version, grants and
-  outstanding authorizations. Waiting runs wake automatically.
+- On a finished run, open **Rerun** for **Rerun all**, **Rerun failed** or
+  **Rerun selected**. The [impact preview](#rerun-a-pipeline) shows what can
+  be reused. **Run with changes** edits a copy; **Run latest** revalidates
+  the recorded inputs against the current revision.
+- **Resume** continues the original run. It checks the retained coordinator
+  submission, history version, grants and outstanding authorizations.
+  Waiting runs wake automatically.
 - **Settings** overrides the queue and priority declared in code. An explicit
   administrator launch override takes precedence. Disabling or archiving a
   pipeline blocks new launches and leaves existing runs intact.
@@ -2922,8 +2922,8 @@ microseconds. Here, `sha256` and `lineCount` both consume the result of `readTex
 returns the original result without reading the granted file or logging again.
 Supply the same pipeline, JSON input, grants and artifact store. The fingerprint
 covers the compiled bundle, including imported helpers. Changing executable
-code in a local helper can invalidate replay. Named standalone runs that
-import npm packages save those dependencies in a private, checksummed start
+code in a local helper can invalidate replay. Named standalone runs save
+the reachable module graph and input in a private, checksummed start
 checkpoint. `resume` uses those exact versions even after `node_modules`
 changes or disappears; it still reads the local pipeline and its local
 helpers. Operator-installed handlers are pinned separately. Supply the
@@ -2931,7 +2931,7 @@ original [extension bundles](examples/extensions/README.md#run-on-a-worker)
 and [binding contracts](examples/providers/README.md#rotation-recovery-and-trust)
 even for a completed run. Replaying a completed step does not fetch its
 credentials. Resume also verifies recorded artifacts
-and stops if one is missing or corrupt. Use a new ID to rerun the work.
+and stops if one is missing or corrupt.
 
 Independent branches can advance as soon as their inputs are ready and a
 worker is available. For example, the debug check in [build.ts](examples/build.ts)
@@ -2950,8 +2950,8 @@ The coordinator checks interrupted submissions on startup. The dashboard's
 submission. Outstanding remote attempts require the startup receipt check.
 
 SQLite stores recovery checkpoints separately from the dashboard's previews.
-Keep the database private: it contains step results, error details and logs,
-plus the module sources and input of suspended runs. `--previews` opts into
+Keep the database private: it contains source snapshots, run inputs, resolved
+step arguments, results, error details and logs. `--previews` opts into
 showing small inputs, outputs and failure messages (up to 16 KiB each),
 including command arguments. Logs remain visible without previews. Each
 execution captures up to 1 MiB or 8,192 log writes, whichever comes first. A local terminal still
@@ -2959,6 +2959,61 @@ receives all output; remote log streaming is best effort.
 
 Omit `--db` and `--id` for an in-memory run. Use `--jobs N` to cap simultaneous
 handlers or `--jobs 1` for serial execution.
+
+### Rerun a pipeline
+
+`rerun` starts a new attempt from a finished root run. Each attempt has its
+own ID, history and signal inbox. Pick any retained attempt as the source;
+the dashboard's **Attempt** menu switches between them. The pipeline needs
+no extra TypeScript options.
+
+Using `first` from [the example above](#record-inspect-and-resume):
+
+```sh
+nebula rerun first --file README.md --steps 3 --dry-run
+nebula rerun first --file README.md --steps 3 --id check-digest
+nebula rerun first --file README.md --steps 3,4 --only
+nebula rerun first --file README.md
+```
+
+`--db` defaults to `runs.db`. Supply the original host grants, including
+the same artifact store if used. Nebula loads the recorded code, inputs
+and limits. Omit `--id` to generate a new ID.
+
+| Action | CLI | What runs |
+| --- | --- | --- |
+| Rerun all | `nebula rerun ID` | Every step the new execution reaches |
+| Rerun failed | `nebula rerun ID --failed` | Steps whose final attempt failed, plus downstream work |
+| Rerun selected | `nebula rerun ID --steps 3,4` | The chosen invocation IDs and their downstream work |
+
+Find IDs in `inspect` or the step inspector. **Rerun from here** selects
+one step. Downstream includes both data dependencies and control flow such
+as an `await`. In the example, selecting `sha256` (#3) reuses `readText` and
+`lineCount` and runs the final `log` again. Select `readText` (#2) to read
+the file afresh. Steps that run can repeat external effects.
+
+`--dry-run` prints a JSON plan with a reason for each `run`, `reuse` or
+`skip` decision. The plan describes the source graph. The new execution
+can take a different branch or reach steps the source never requested.
+Nebula verifies reusable results and artifacts, checks commands against
+the new execution and marks inherited steps **Reused** with a link to the
+source. They use no worker slot. Timers, signals, child runs and mutable
+workspaces start fresh. Unknown execution outcomes block selective reruns.
+
+Clear **Include downstream steps** or add `--only` to run an **isolated
+diagnostic**. Each selected step receives its own recorded arguments, even
+when another selected step produced them. These are real executions with
+normal scheduling and retries. They do not continue the pipeline, fire
+completion triggers or count toward pipeline success rates. Steps without a
+recorded command and mutable workspace operations cannot run in isolation.
+
+For coordinator runs, administrators can use the dashboard or
+`nebula rerun ID --remote --failed [--server URL]`. Current access and
+pipeline settings must permit a launch. `POST /api/rerun` accepts
+`{"source":"ID","mode":"selected","steps":[3,4],"dryRun":true}`.
+Modes are `all`, `failed` and `selected`; only `selected` takes `steps`
+and optional `only`. Omit `dryRun` to launch, optionally supplying `id`.
+`GET /api/attempts?id=ID` lists the visible attempts in chronological order.
 
 ## Manage storage
 
@@ -3035,7 +3090,8 @@ only `runs`. `prune` previews by default; `--apply` requires a duration.
   terminal root runs per project and pipeline, with one group for uncataloged runs.
   Retention treats each tree as a unit. Pinning any member protects the tree.
   Their logs and previews can still expire. **Pin** a run to keep all its data.
-- Active, waiting, recoverable and indeterminate runs are protected. A retained
+- Active, waiting, recoverable and indeterminate runs are protected. An active
+  rerun also protects its source. Finished attempts can expire independently. A retained
   run keeps its private checkpoints for replay. A retired run loses its entire
   history, including logs, previews and analytics; its ID stays reserved.
 - Current revisions, revisions used by retained runs, explicit trigger pins

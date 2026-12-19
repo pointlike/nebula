@@ -112,13 +112,13 @@ and export bindings, not the package's whole manifest, unrelated modules,
 or install scripts. A published revision, remote submission or suspension
 can be compiled entirely from that captured graph.
 
-For a named standalone file run with package imports, the `started` commit
-includes a private dependency checkpoint. Its hash is in the journal and
+For a named standalone CLI run, the `started` commit includes a private
+snapshot of the reachable modules, input and limits. Its hash is in the journal and
 its bytes use the existing checkpoint, verification and retention paths.
 On explicit `resume`, the CLI reloads project-local modules through the
 confined root and supplies the recorded dependencies instead of looking in
 the current installation. The compiler digest and normal run fingerprint
-still have to match. Runs without installed imports need no such checkpoint.
+still have to match. A fresh rerun compiles entirely from the snapshot.
 
 Step and pipeline calls have positional arguments. The resolver schedules
 every direct task argument before waiting for any result. It preserves
@@ -456,8 +456,8 @@ applies the same transitions during execution and `inspect`:
 
 | Event | Information recorded | When it is committed |
 | --- | --- | --- |
-| `started` | Fingerprint of the program, input and host profile; optional private dependency checkpoint hash | Once per run ID |
-| `ready` | Ready attempts, input hashes, scheduling options, graph changes, wait registrations and deadlines | Before shared admission; safe to requeue |
+| `started` | Fingerprint of the program, input and host profile; optional private snapshot hash and rerun selection | Once per run ID |
+| `ready` | Ready attempts, input hashes, scheduling options, graph changes, inherited results, wait registrations and deadlines | Before shared admission; safe to requeue |
 | `authorized` | Invocation, physical attempt and agent | After acceptance and before permission to start |
 | `dispatched` | New invocations, settlements, attempt IDs, input hashes, retry and recovery policies, wait registrations and deadlines | Before any handler in the dispatch can run |
 | `completed` | Ordered physical outcomes or queue expirations, checkpoint hashes, timings, cache decisions and any retry deadlines | Before final results reach the VM |
@@ -500,7 +500,42 @@ The CLI pins the absolute file, source and artifact paths, process and network
 grants, and sorted host overrides. It does not hash the live checkout on resume.
 The host verifies recorded
 artifacts before their references reach the VM. Files remain in the artifact
-store. Sleeping CLI runs also save their source modules and input in SQLite.
+store.
+
+### Selective reruns
+
+A rerun is a new root execution. Its immutable `started` record names the
+exact source attempt, the original family root, the mode and the canonical
+selection. `run_attempts` indexes those links without walking an ancestor
+chain. The coordinator reserves the source in the submission transaction,
+before acknowledging admission; standalone execution pins it at `started`.
+Retention keeps the source while the new run can still demand work from it.
+Completed attempts own their replay checkpoints and artifact references.
+
+The [planner](internal/engine/rerun_plan.go) inspects the terminal trace
+and walks reverse data and control edges. A changed input invalidates a
+nested pipeline's body. A changed member invalidates its enclosing result
+and consumers while leaving independent siblings eligible. Failed or
+incomplete work, waits, children and mutable scopes cannot supply results.
+Indeterminate effects rule out selective execution.
+
+The [engine](internal/engine/rerun.go) checks the source fingerprint and
+verified checkpoints, then evaluates the original orchestration in a new VM.
+It matches declarations, resolved input hashes, handlers, options, environment
+pins and retry contracts. A changed branch or command stops substitution
+for the remaining execution, including after a wake. A mixed `ready` event
+keeps inherited command positions and their results in source delivery
+order. Only the physical remainder enters scheduling and authorization.
+Replay consumes the new journal's actual deliveries, including those
+committed before a crash with a physical sibling still queued.
+
+`step_inputs` stores a single private, length-delimited batch per first
+dispatch, independently of optional previews. Each command's journal digest
+authenticates its resolved JSON. A [diagnostic](internal/engine/diagnostic.go)
+uses those inputs under a synthetic root with no pipeline continuation.
+Selected commands enter normal admission independently and settle before the
+root completes. Diagnostics have their own trace and logs, but never enqueue
+pipeline completion triggers, including on failure before `started`.
 
 ### Interrupted attempts and idempotency (11)
 

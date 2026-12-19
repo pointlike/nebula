@@ -73,6 +73,28 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 		observer = api.Forecast
 	}
 	mux.HandleFunc("GET /api/run", inspect(service, observer))
+	mux.HandleFunc("GET /api/attempts", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			http.Error(w, "expected a run ID", http.StatusBadRequest)
+			return
+		}
+		if _, ok := checkRun(w, r, id); !ok {
+			return
+		}
+		store, ok := service.Store.(interface {
+			Attempts(context.Context, string, *runs.Scope) ([]history.RunAttempt, error)
+		})
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		ctx := r.Context()
+		attempts, err := store.Attempts(ctx, id, access(ctx).scope())
+		respondRun(w, r, struct {
+			Attempts []history.RunAttempt `json:"attempts"`
+		}{attempts}, err)
+	})
 	mux.HandleFunc("GET /api/lineage", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := pageQuery(w, r)
 		if !ok {

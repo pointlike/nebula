@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"path/filepath"
@@ -61,12 +62,19 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
  CREATE TABLE IF NOT EXISTS holds(kind TEXT NOT NULL,name TEXT NOT NULL, PRIMARY KEY(kind,name)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS fleet_agents(name TEXT PRIMARY KEY,changed INTEGER NOT NULL,info BLOB NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS fleet_rollout(id INTEGER PRIMARY KEY CHECK(id=1),data BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS run_policies(
+  run TEXT PRIMARY KEY REFERENCES run_access(run) ON DELETE CASCADE, policy BLOB NOT NULL
+ ) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS submissions(
   run TEXT PRIMARY KEY, profile TEXT NOT NULL, payload BLOB NOT NULL, priority TEXT NOT NULL,
   created INTEGER NOT NULL
  ) WITHOUT ROWID;`
 	if postgres.IsDB(db) {
 		schema = postgres.DDL(schema)
+	} else {
+		// SQLite maintenance connections don't enable foreign keys.
+		schema += `CREATE TRIGGER IF NOT EXISTS retire_run_policy AFTER DELETE ON run_access
+			BEGIN DELETE FROM run_policies WHERE run=OLD.run; END;`
 	}
 	_, err = db.ExecContext(ctx, schema)
 	if err != nil {
@@ -245,17 +253,17 @@ func (l *Ledger) acknowledged(ctx context.Context, agent, token string, h engine
 // A submit is accepted only once. Interrupted orchestration can reconstruct
 // its exact source closure and input without trusting grants from the client.
 func (l *Ledger) Submit(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch) error {
-	return l.SubmitAs(ctx, run, profile, data, priority, launch, access.Run{Actor: access.Admin, RunAs: access.Admin, Origin: "internal"})
+	return l.SubmitAs(ctx, run, profile, data, priority, launch, access.Run{Actor: access.Admin, RunAs: access.Admin, Origin: "internal"}, nil)
 }
 
-func (l *Ledger) SubmitAs(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch, who access.Run) error {
+func (l *Ledger) SubmitAs(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch, who access.Run, rerun *engine.Rerun) error {
 	if engine.IsChildID(run) {
 		return errors.New("child run IDs are reserved")
 	}
-	return l.submit(ctx, run, profile, data, priority, launch, who, "")
+	return l.submit(ctx, run, profile, data, priority, launch, who, "", rerun)
 }
 
-func (l *Ledger) submit(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch, who access.Run, parent string) error {
+func (l *Ledger) submit(ctx context.Context, run, profile string, data []byte, priority string, launch *catalog.Launch, who access.Run, parent string, rerun *engine.Rerun) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -270,6 +278,23 @@ func (l *Ledger) submit(ctx context.Context, run, profile string, data []byte, p
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errors.New("run ID already exists")
+	}
+	if rerun != nil {
+		// Pin the source before acknowledging admission. Retention could have
+		// retired it since planning, and a crash can precede Started.
+		diagnostic := 0
+		if rerun.Only {
+			diagnostic = 1
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO run_attempts(run,root,source,diagnostic)
+			SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM events WHERE run=?3 AND seq=1)`,
+			run, rerun.Root, rerun.Source, diagnostic)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return engine.ErrConflict
+		}
 	}
 	if parent != "" {
 		if err := recordChild(ctx, tx, parent, run, profile, who); err != nil {
@@ -289,6 +314,35 @@ func (l *Ledger) Priority(ctx context.Context, id, priority string) error {
 	_, err := l.db.ExecContext(ctx, `UPDATE submissions SET priority=? WHERE run=?`, priority, id)
 	return err
 }
+
+// RecordPolicy saves the root's resolved defaults before its first dispatch.
+// On restart the VM can rediscover them, but cannot replace the original.
+func (l *Ledger) RecordPolicy(ctx context.Context, id string, policy engine.RunPolicy) error {
+	data, err := json.Marshal(policy)
+	if err != nil {
+		return err
+	}
+	_, err = l.db.ExecContext(ctx, `INSERT OR IGNORE INTO run_policies(run,policy) VALUES(?,?)`, id, data)
+	return err
+}
+
+func (l *Ledger) RunPolicy(ctx context.Context, id string) (*engine.RunPolicy, error) {
+	var data []byte
+	err := l.readers.QueryRowContext(ctx, `SELECT policy FROM run_policies WHERE run=?`, id).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The launch already contains all non-default scheduling settings.
+		return &engine.RunPolicy{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var policy engine.RunPolicy
+	if err := json.Unmarshal(data, &policy); err != nil {
+		return nil, err
+	}
+	return &policy, nil
+}
+
 func (l *Ledger) Forget(ctx context.Context, id string) error {
 	_, err := l.db.ExecContext(ctx, "DELETE FROM submissions WHERE run=?", id)
 	return err
@@ -317,9 +371,13 @@ func (l *Ledger) Fail(ctx context.Context, id string, cause error) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM submissions WHERE run=?", id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM run_access WHERE run=?1 AND NOT EXISTS (SELECT 1 FROM pipeline_runs WHERE run=?1)
-	 AND NOT EXISTS (SELECT 1 FROM events WHERE run=?1)`, id); err != nil {
-		return err
+	// A raw submission that never started has no retained launch failure.
+	// Discard its provisional access and source pin together.
+	for _, table := range []string{"run_access", "run_attempts"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE run=?1 AND NOT EXISTS (SELECT 1 FROM pipeline_runs WHERE run=?1)
+		 AND NOT EXISTS (SELECT 1 FROM events WHERE run=?1)`, id); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err

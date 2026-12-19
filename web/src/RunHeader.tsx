@@ -7,16 +7,19 @@ import { analysisHref } from "./insightRoutes"
 import { dateTime, label, recoveryCount, runHref, runPhase, Status, type Detail, type Run, type Step } from "./model"
 import type { Destination } from "./Navigation"
 import { RunActions } from "./RunActions"
+import { RunAttempts } from "./RunAttempts"
+import type { RerunDraft } from "./rerun"
 import { ProjectIcon } from "./ProjectIcon"
 import { activityTarget, RunActivity, RunTiming } from "./RunPhase"
 import { ForecastBasis, ForecastLine } from "./RunEstimate"
 
 type Props = {
-  run: Run; detail: Detail; now: number; live: boolean; pages: Destination[]; coordinator?: boolean; runner?: boolean
+  run: Run; detail: Detail; now: number; live: boolean; pages: Destination[]; coordinator?: boolean; admin: boolean
   pipe?: Pipeline; parent?: { id: string; name?: string; invocation?: number }
   recovery?: Step; issue?: number; failed?: Step; activeStep?: Step; canSignal: boolean
   inspect: (id: number, logs: boolean) => void; logs: () => void
   cancel: () => void; canceling: boolean; resume: () => void; resuming: boolean
+  rerun?: (draft: RerunDraft) => void; editing: boolean
   error: string; refresh: () => void
 }
 
@@ -79,7 +82,7 @@ export function RunHeader(p: Props) {
         <button class="run-details" aria-expanded={expanded() ? "true" : "false"} onClick={() => expand(!expanded())}>
           Run details <ChevronDown />
         </button>
-        <RunActions run={p.run} admin={!p.runner} pipe={p.coordinator && p.run.revision ? p.pipe : undefined}
+        <RunActions run={p.run} admin={p.admin} pipe={p.pipe} rerun={p.rerun} editing={p.editing} steps={totals()?.steps}
           cancel={(!p.coordinator || p.detail.canCancel) && (p.run.status === "waiting" || (p.run.status === "running" && p.run.heartbeat)) ? p.cancel : undefined}
           canceling={p.canceling || !!p.run.canceling} primary={action()} issue={p.issue} />
       </div>
@@ -100,6 +103,9 @@ export function RunHeader(p: Props) {
             <RunActivity run={state()} pages={p.pages} signals={totals()?.waiting} now={p.now} />
           </Show>
           <Show when={p.issue && phase() !== "failed"}><button class="link" onClick={() => p.inspect(p.issue!, false)}>Inspect #{p.issue}</button></Show>
+          <Show when={p.run.version && p.detail.status}>
+            <RunAttempts run={p.run} rerun={p.detail.rerun} />
+          </Show>
         </div>
       </div>
       <div class="run-wall"><RunTiming detail={p.detail} now={p.now} /></div>
@@ -123,7 +129,7 @@ export function RunHeader(p: Props) {
             <button class="link" onClick={() => p.inspect(step().id, false)}><History />{recoveryCount(n())} scheduled</button>
           }</Show>
         }</Show>
-        <Show when={!p.runner}><a class="link" href={analysisHref(p.run.id)}><ChartSpline />Run analysis</a></Show>
+        <Show when={!p.coordinator || p.admin}><a class="link" href={analysisHref(p.run.id)}><ChartSpline />Run analysis</a></Show>
         <Show when={p.coordinator && p.detail.status}>
           <Show when={p.detail.actor}><span>Actor <strong>{p.detail.actor}</strong></span></Show>
           <Show when={p.detail.origin}>{origin =>

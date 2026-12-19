@@ -337,6 +337,7 @@ func (t *localTree) child(ctx context.Context, depth int, request engine.ChildRe
 		t = &branch
 	}
 	run := t.profile
+	run.Rerun = nil
 	run.ChildDepth, run.ExpectedVersion = depth, 0
 	run.ApplyPolicy, run.Observe, run.StartData, run.ResumeData = nil, nil, nil, nil
 	if t.store == nil {

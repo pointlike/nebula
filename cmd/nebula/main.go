@@ -51,6 +51,11 @@ func (g *grants) flags(flags *flag.FlagSet) {
 	g.environmentFlags(flags)
 }
 
+func (g grants) requested() bool {
+	return g.file != "" || g.allowExec || g.source != "" || g.artifacts != "" || g.noCache ||
+		g.containerRuntime != "" || g.network || len(g.hostOverrides) != 0 || len(g.extensions.dirs) != 0 || g.extensions.path != ""
+}
+
 func (g grants) configureRun(execution *engine.Run, logs io.Writer, pipeline string) error {
 	if g.file != "" {
 		path, err := filepath.Abs(g.file)
@@ -138,6 +143,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 			return envCommand(ctx, args[1:], out, logs)
 		case "signal":
 			return signalCommand(ctx, args[1:], out, logs)
+		case "rerun":
+			return rerunCommand(ctx, args[1:], out, logs)
 		case "insights", "compare":
 			return insightCommand(ctx, args, out, logs)
 		case "simulate":
@@ -175,6 +182,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula describe [FILE|DIR] [--json]")
 		fmt.Fprintln(logs, "       nebula check [--json | --format human|plain|github|json] [--input JSON] [DIR|pipeline.ts]")
 		fmt.Fprintln(logs, "       nebula resume --db PATH --id ID [flags] pipeline.ts")
+		fmt.Fprintln(logs, "       "+rerunUsage)
 		fmt.Fprintln(logs, "       nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
 		fmt.Fprintln(logs, "       nebula inspect --db PATH --id ID [--tree [--after INVOCATION]]")
 		fmt.Fprintln(logs, "       nebula env list|check [flags] [file.ts] | env inspect NAME [file.ts]")
@@ -257,8 +265,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		return errors.New("--progress requires a standalone run or resume")
 	}
 	if *remote {
-		if args[0] != "run" || *db != "" || host.file != "" || host.allowExec || host.source != "" || host.artifacts != "" || host.noCache ||
-			host.containerRuntime != "" || host.network || len(host.hostOverrides) != 0 || len(host.extensions.dirs) != 0 || host.extensions.path != "" {
+		if args[0] != "run" || *db != "" || host.requested() {
 			return errors.New("remote runs use the coordinator's database and host grants")
 		}
 		return submit(ctx, *server, *id, pos[0], *moduleRoot, *input, *priority, *queue, *jobs, *timeout, hasFlag(flags, "jobs"), *previews, *detach, out)
@@ -330,31 +337,45 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if err := host.configureRun(&execution, logs, pos[0]); err != nil {
 		return err
 	}
-	if host.artifacts != "" && execution.Verify != nil {
-		if *db != "" {
-			if err := maintenance.RegisterStore(ctx, *db, host.artifacts, false); err != nil {
-				return err
-			}
-		}
-		release, err := maintenance.AcquireStore(host.artifacts)
-		if err != nil {
-			return err
-		}
-		defer release()
+	release, err := host.acquireArtifacts(ctx, *db, &execution)
+	if err != nil {
+		return err
 	}
-	if service.Store != nil {
-		var flush func() error
-		ctx, flush = service.Record(ctx, &execution)
-		defer func() {
-			if err := flush(); err != nil {
-				fmt.Fprintln(logs, "monitor:", err)
-			}
-		}()
-	}
+	defer release()
+	ctx, flush := recordStandalone(ctx, service, &execution, logs)
+	defer flush()
 	if *progress {
 		enableProgress(&execution, logs)
 	}
 	result, err := orchestration.ExecutePortableFile(ctx, pos[0], *moduleRoot, json.RawMessage(*input), execution, *timeout)
+	return writeRunResult(out, result, err)
+}
+
+func (g grants) acquireArtifacts(ctx context.Context, db string, execution *engine.Run) (func(), error) {
+	if g.artifacts == "" || execution.Verify == nil {
+		return func() {}, nil
+	}
+	if db != "" {
+		if err := maintenance.RegisterStore(ctx, db, g.artifacts, false); err != nil {
+			return nil, err
+		}
+	}
+	return maintenance.AcquireStore(g.artifacts)
+}
+
+func recordStandalone(ctx context.Context, service runs.Service, execution *engine.Run, logs io.Writer) (context.Context, func()) {
+	if service.Store == nil {
+		return ctx, func() {}
+	}
+	ctx, flush := service.Record(ctx, execution)
+	return ctx, func() {
+		if err := flush(); err != nil {
+			fmt.Fprintln(logs, "monitor:", err)
+		}
+	}
+}
+
+func writeRunResult(out io.Writer, result json.RawMessage, err error) error {
 	var waiting *engine.WaitingError
 	if errors.As(err, &waiting) {
 		return json.NewEncoder(out).Encode(struct {

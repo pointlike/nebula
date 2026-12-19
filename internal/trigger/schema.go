@@ -117,7 +117,12 @@ CREATE TRIGGER IF NOT EXISTS trigger_completion AFTER INSERT ON run_endings BEGI
 		CAST(json_object('run',json_object('id',r.run,'project',r.project,'pipeline',r.pipeline,
 			'revision',r.revision,'status',NEW.status)) AS BLOB)` + completions + `
 END;
-CREATE TRIGGER IF NOT EXISTS trigger_failed_start AFTER INSERT ON launch_failures
-WHEN NOT EXISTS (SELECT 1 FROM child_runs WHERE child=NEW.run) BEGIN
+-- Replace the original trigger on existing databases as well.
+SAVEPOINT upgrade_failed_start;
+DROP TRIGGER IF EXISTS trigger_failed_start;
+CREATE TRIGGER IF NOT EXISTS trigger_failed_start_v2 AFTER INSERT ON launch_failures
+WHEN NOT EXISTS (SELECT 1 FROM child_runs WHERE child=NEW.run)
+	AND NOT EXISTS (SELECT 1 FROM run_attempts WHERE run=NEW.run AND diagnostic=1) BEGIN
 	INSERT INTO run_endings(run,status,ended) VALUES(NEW.run,'failed',NEW.ended);
-END;`
+END;
+RELEASE upgrade_failed_start;`

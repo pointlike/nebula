@@ -141,7 +141,13 @@ func (t *Tape) record(e *engine.Event, nodes []engine.Node) bool {
 		if len(t.Turns) != len(t.Deliveries) {
 			return false // two orchestration turns without a delivery
 		}
-		return t.turn(e, nodes)
+		if !t.turn(e, nodes) {
+			return false
+		}
+		if len(e.Reused) == 0 {
+			return true
+		}
+		batch = e.Results
 	case engine.Completed, engine.ChildCompleted:
 		// Physical failures with a retry deadline never settle a promise.
 		batch = slices.DeleteFunc(e.Results, func(r engine.Result) bool { return r.RetryAt != 0 })
@@ -182,7 +188,7 @@ func (t *Tape) record(e *engine.Event, nodes []engine.Node) bool {
 
 func (t *Tape) turn(e *engine.Event, nodes []engine.Node) bool {
 	first := len(t.Order)
-	for _, a := range e.Attempts {
+	for _, a := range e.StepCommands() {
 		if a.Number != 1 || !validDigest(a.InputHash) {
 			return false
 		}
@@ -207,7 +213,7 @@ func (t *Tape) turn(e *engine.Event, nodes []engine.Node) bool {
 		t.add(Call{Invocation: t.Declarations[child.Invocation-1], InputHash: child.InputHash})
 	}
 	requested := len(t.Order) - first
-	largest := max(len(e.Attempts), len(e.Timers), len(e.Signals), len(e.Children))
+	largest := max(len(e.Attempts)+len(e.Reused), len(e.Timers), len(e.Signals), len(e.Children))
 	t.Turns = append(t.Turns, Turn{Declared: len(e.Invocations), Requested: requested, Ambiguous: requested > largest})
 	return true
 }

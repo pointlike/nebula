@@ -118,7 +118,10 @@ func (s *execution) recoverReady(commands []Command) ([]Command, error) {
 			continue
 		}
 		n := &s.trace.Nodes[cmd.ID-1]
-		if s.run.Steps[n.target()] == nil {
+		// A live mixed turn bound its scopes before delivering inherited
+		// results. Only replayed commands need to recreate that binding.
+		scope := s.run.active[n.Parent]
+		if s.run.Steps[n.target()] == nil && (scope == nil || scope.busy != cmd.ID) {
 			if cmd.mayRetry() {
 				return nil, fmt.Errorf("missing handler for retry of invocation %d", cmd.ID)
 			}

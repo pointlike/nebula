@@ -9,12 +9,12 @@ function groupSummary(steps: Step[], run: Selection["run"]) {
     return state === "ready" || state === "dispatched" ? "queued" : state
   })
   const status = ["failed", "unknown", "running", "queued", "waiting"].find(s => states.includes(s))
-    ?? states.find(s => s !== "passed") ?? "passed"
+    ?? states.find(s => s !== "passed" && s !== "reused") ?? (states.includes("reused") ? "reused" : "passed")
   const count = states.filter(s => s === status).length
   const total = count === steps.length ? String(count) : `${count} of ${steps.length}`
   const caption = `${total} ${label(status).toLowerCase()}`
   let timing: string | undefined
-  if (count === steps.length && steps.every(s => s.startedAt && s.endedAt)) {
+  if (status !== "reused" && count === steps.length && steps.every(s => s.startedAt && s.endedAt)) {
     const span = Math.max(...steps.map(s => s.endedAt!)) - Math.min(...steps.map(s => s.startedAt!))
     timing = duration(span)
   }
@@ -195,7 +195,7 @@ export function Graph(p: Selection & { focus: number; loading: boolean; follow: 
               onFocus={focus} onClick={() => p.select(node().id)}>
               <span class="node-title"><Status value={status()} /><strong>{name()}</strong></span>
               <span class="node-meta">
-                <Show when={!group() && node().cache?.status === "hit"}><Zap /></Show>
+                <Show when={!group() && !node().reusedFrom && node().cache?.status === "hit"}><Zap /></Show>
                 <span>{caption() ?? label(status())}</span>
                 <Show when={timing()}>{value => <><span>·</span><span>{value()}</span></>}</Show>
               </span>

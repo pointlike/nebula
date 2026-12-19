@@ -341,7 +341,7 @@ func (s Service) inspect(ctx context.Context, id string, values bool, offset, li
 					detail.Values[child.Invocation] = Values{InputHash: child.InputHash}
 				}
 			}
-			for _, a := range e.Attempts {
+			for _, a := range e.StepCommands() {
 				if a.Number == 1 && visible(a.Invocation) {
 					detail.Values[a.Invocation] = Values{InputHash: a.InputHash, Input: a.Input}
 				}

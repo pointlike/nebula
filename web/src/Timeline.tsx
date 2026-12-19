@@ -136,7 +136,7 @@ export function Steps(p: Rows & { live: boolean; search: string; setSearch: (q: 
                 <StepEstimate run={p.run} node={node} now={p.now} />
               </Show>
             </Name>
-            <Status value={node.cache?.status === "hit" ? "cached" : stepStatus(node, p.run)} badge />
+            <Status value={!node.reusedFrom && node.cache?.status === "hit" ? "cached" : stepStatus(node, p.run)} badge />
             <span class="row-kind">{label(node.kind)}</span>
             <span class="row-agent">{node.agent || "—"}</span>
             <span class="row-attempts">{node.attempts || "—"}</span>

@@ -30,6 +30,27 @@ type execution struct {
 	checkedBindings bool // validate the run's catalog once, on first live use
 }
 
+// Filter by command position, not by result order. On replay all evidence
+// comes from the current journal, including the inherited input hashes.
+func (s *execution) physicalCommands(commands []Command, e *Event) ([]Command, error) {
+	if len(e.Reused) > len(commands) || len(e.Reused) != len(e.Results) {
+		return nil, ErrDiverged
+	}
+	work := make([]Command, 0, len(commands)-len(e.Reused))
+	start := 0
+	for i, u := range e.Reused {
+		if u.Position < start || u.Position >= len(commands) {
+			return nil, ErrDiverged
+		}
+		if s.replaying() && (len(e.Results[i].Output) == 0 || !sameAttempt(u.Attempt, s.attempt(commands[u.Position], 1))) {
+			return nil, ErrDiverged
+		}
+		work = append(work, commands[start:u.Position]...)
+		start = u.Position + 1
+	}
+	return append(work, commands[start:]...), nil
+}
+
 func (s *execution) dispatch(ctx context.Context, commands []Command, event *Event) ([]Command, error) {
 	// An unnamed run can apply dispatches directly, without allocating a
 	// journal batch for every turn. Both paths use the same trace checks.
@@ -48,11 +69,21 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 			s.pollAt = 0
 		}
 	}
-	if s.replaying() {
-		if s.past[s.version].Kind == Ready {
-			event.Kind = Ready
+	replay := s.replaying()
+	if replay && s.past[s.version].Kind == Ready {
+		past := &s.past[s.version]
+		event.Kind, event.Reused, event.Results = Ready, past.Reused, past.Results
+	}
+	if len(event.Reused) != 0 {
+		// Keep the physical remainder ready across a crash. This checkpoint
+		// delivers inherited results but grants no permission to execute.
+		event.Kind = Ready
+		var err error
+		commands, err = s.physicalCommands(commands, event)
+		if err != nil {
+			return nil, err
 		}
-	} else {
+	} else if !replay {
 		if s.run.Scheduler == nil {
 			for _, cmd := range commands {
 				if cmd.Options != nil || len(s.recovered) != 0 {
@@ -67,13 +98,16 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 			event.Kind = Ready
 		}
 	}
-	if s.store != nil {
+	prepared := len(event.Attempts) != 0
+	if s.store == nil {
+		if err := s.trace.update(event.Changes); err != nil {
+			return nil, err
+		}
+		if event.Kind == Ready && event.At == 0 {
+			event.At = s.timestamp()
+		}
+	} else if !prepared {
 		event.Attempts = make([]Attempt, 0, len(commands))
-	} else if err := s.trace.update(event.Changes); err != nil {
-		return nil, err
-	}
-	if s.store == nil && event.Kind == Ready && event.At == 0 {
-		event.At = s.timestamp()
 	}
 	for _, cmd := range commands {
 		if cmd.mayRetry() {
@@ -81,6 +115,9 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 				s.retries = make(map[ID]Command)
 			}
 			s.retries[cmd.ID] = cmd
+		}
+		if prepared {
+			continue // inherit already hashed this command.
 		}
 		attempt := s.attempt(cmd, 1)
 		if s.store == nil {
@@ -97,7 +134,6 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 		}
 		return commands, nil
 	}
-	replay := s.replaying()
 	if err := s.commit(ctx, *event); err != nil {
 		if errors.Is(err, ErrCanceled) {
 			// Dispatch lost the cancellation fence. No attempt from
@@ -109,7 +145,9 @@ func (s *execution) dispatch(ctx context.Context, commands []Command, event *Eve
 		}
 		return nil, err
 	}
-	if replay {
+	if replay || len(event.Reused) != 0 {
+		// Inherited results are already deliverable. The first subsequent
+		// wait for physical work submits its ready siblings in demand order.
 		if event.Kind == Ready && len(commands) != 0 {
 			s.remember(commands)
 		}
@@ -227,8 +265,7 @@ func (s *execution) fire(ctx context.Context, timer Timer) ([]Command, []Result,
 
 // Consume the recorded prefix up to the next continuation. Only after
 // verifying the last event can we consider outstanding authorizations.
-func (s *execution) replay(ctx context.Context) ([]Result, error) {
-	var delivery []Result
+func (s *execution) replay(ctx context.Context, delivery []Result) ([]Result, error) {
 	for s.replaying() && ctx.Err() == nil {
 		if len(delivery) != 0 && !s.past[s.version].Joined {
 			return delivery, nil
@@ -289,9 +326,9 @@ func joinDelivery(prior, more []Result) []Result {
 
 // Wait until at least one logical result can be delivered. A recorded
 // delivery always wins over today's wall clock during replay.
-func (s *execution) await(ctx context.Context, commands []Command) ([]Result, error) {
+func (s *execution) await(ctx context.Context, commands []Command, inherited []Result) ([]Result, error) {
 	if s.version <= len(s.past) {
-		results, err := s.replay(ctx)
+		results, err := s.replay(ctx, slices.Clip(inherited))
 		if err != nil || len(results) != 0 {
 			return results, err
 		}
@@ -302,6 +339,8 @@ func (s *execution) await(ctx context.Context, commands []Command) ([]Result, er
 				return nil, err
 			}
 		}
+	} else if len(inherited) != 0 {
+		return inherited, nil
 	}
 	for ctx.Err() == nil {
 		var err error

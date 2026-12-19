@@ -195,6 +195,10 @@ func (c *coordinator) serveAs(w http.ResponseWriter, r *http.Request, u access.P
 	// Use the matched route, never an arbitrary query, body or credential.
 	if resp.status < 400 {
 		switch r.Pattern {
+		case "POST /api/rerun":
+			if resp.status == http.StatusAccepted {
+				return // admitted reruns already recorded a launch in the inbox transaction
+			}
 		case "POST /api/fleet", "POST /api/fleet/rollout":
 			return // recorded with the actual operation and targets
 		case "POST /auth/password", "POST /api/access", "POST /api/submit", "POST " + pipelinePath + "/run", "POST /api/control", "POST /api/signal", "POST /api/publish":

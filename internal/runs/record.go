@@ -24,6 +24,7 @@ func (s Service) RecordLive(ctx context.Context, run *engine.Run) (context.Conte
 		progress: make(map[engine.ID]Progress),
 	}
 	run.History, run.Observe = r, r.observe
+	run.Source, _ = s.Store.(engine.RerunReader)
 	// Recording and exporter wrappers decorate journal writes, not inbox
 	// reads. Keep the optional reader attached across those layers.
 	if run.Signals == nil {

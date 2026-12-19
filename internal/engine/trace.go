@@ -2,6 +2,7 @@ package engine
 
 import (
 	"container/heap"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +16,7 @@ import (
 // It retains the graph and statuses, not the step payloads.
 type Trace struct {
 	Status     string   `json:"status"`
+	Rerun      *Rerun   `json:"rerun,omitempty"`
 	Nodes      []Node   `json:"invocations"`
 	Error      string   `json:"error,omitempty"`
 	Failure    *Failure `json:"failure,omitempty"`
@@ -59,6 +61,7 @@ type AttemptDetail struct {
 }
 
 type Node struct {
+	ReusedFrom   ID                 `json:"reusedFrom,omitempty"`
 	Recovery     string             `json:"recovery,omitempty"`
 	Recoveries   int                `json:"recoveries,omitempty"`
 	Preemptions  int                `json:"preemptions,omitempty"`
@@ -111,6 +114,8 @@ func Inspect(events []Event) (Trace, error) {
 
 func (e *Event) hasDelivery() bool {
 	switch e.Kind {
+	case Ready:
+		return len(e.Reused) != 0
 	case Signaled, ChildCompleted:
 		return true
 	case Fired:
@@ -156,7 +161,10 @@ func (t *Trace) applyWake(e Event) {
 }
 
 func (t *Trace) apply(e Event) error {
-	if len(e.Results) != 0 && e.Kind != Completed && e.Kind != ChildCompleted && e.Kind != Finished && e.Kind != Canceled {
+	if e.Rerun != nil && e.Kind != Started || len(e.Reused) != 0 && e.Kind != Ready {
+		return fmt.Errorf("unexpected rerun metadata on %s event", e.Kind)
+	}
+	if len(e.Results) != 0 && len(e.Reused) == 0 && e.Kind != Completed && e.Kind != ChildCompleted && e.Kind != Finished && e.Kind != Canceled {
 		return fmt.Errorf("unexpected results on %s event", e.Kind)
 	}
 	if e.isWake() {
@@ -174,6 +182,7 @@ func (t *Trace) apply(e Event) error {
 	}
 	if t.Status == "" && e.Kind == Started {
 		t.Status = "running"
+		t.Rerun = e.Rerun
 		t.StartedAt = e.At
 		return nil
 	}
@@ -195,6 +204,9 @@ func (t *Trace) apply(e Event) error {
 	case Authorized:
 		return t.authorize(e)
 	case Ready, Dispatched:
+		if len(e.Attempts) == 0 && len(e.Reused) == 0 && e.waitCount() == 0 {
+			return errors.New("empty dispatch")
+		}
 		if err := t.update(e.Changes); err != nil {
 			return err
 		}
@@ -202,11 +214,14 @@ func (t *Trace) apply(e Event) error {
 			if err := t.registerWaits(&e); err != nil {
 				return err
 			}
-			if len(e.Attempts) == 0 {
-				return nil
-			}
 		}
-		return t.dispatch(e.Attempts, e.At, e.Kind == Ready)
+		if err := t.dispatch(e.Attempts, e.At, e.Kind == Ready); err != nil {
+			return err
+		}
+		if len(e.Reused) != 0 {
+			return t.inherit(e)
+		}
+		return nil
 	case Advanced:
 		if (t.pending == 0 && !t.hasWaits()) || (len(e.Invocations) == 0 && len(e.Settled) == 0 && len(e.Observations) == 0) {
 			return errors.New("unexpected orchestration changes")
@@ -328,33 +343,72 @@ func (t *Trace) ready(n *Node) error {
 }
 
 func (t *Trace) dispatch(attempts []Attempt, at int64, queued bool) error {
-	if len(attempts) == 0 {
-		return errors.New("empty dispatch")
-	}
 	for _, a := range attempts {
-		if a.Invocation <= 0 || int(a.Invocation) > len(t.Nodes) {
-			return fmt.Errorf("unknown invocation %d", a.Invocation)
-		}
-		n := &t.Nodes[a.Invocation-1]
-		if n.Status != "pending" {
-			return fmt.Errorf("unexpected attempt for invocation %d", n.ID)
-		}
-		if err := t.checkAttempt(n, a, queued); err != nil {
+		n, err := t.checkCommand(a, queued)
+		if err != nil {
 			return err
-		}
-		if a.Options != nil && a.Options.Environment != nil {
-			if err := t.bindings().bindEnvironment(a.Options.Environment); err != nil {
-				return err
-			}
-		}
-		if n.Parent != 0 {
-			if err := t.bindWorkspace(&n.Invocation, a.Options); err != nil {
-				return err
-			}
 		}
 		t.startAttempt(n, a, at, queued)
 	}
 	return nil
+}
+
+// Check every command before settling any of them. A sibling in the same
+// turn cannot already have consumed an inherited output as a dependency.
+func (t *Trace) inherit(e Event) error {
+	if t.Rerun == nil || t.Rerun.Source == "" || t.Rerun.Only || (t.Rerun.Mode != "selected" && t.Rerun.Mode != "failed") ||
+		len(e.Reused) != len(e.Results) || len(e.Authorizations) != 0 || e.Joined {
+		return errors.New("invalid inherited delivery")
+	}
+	prev := -1
+	for _, u := range e.Reused {
+		if u.ReusedFrom != u.Invocation || u.Position <= prev || u.Position >= len(e.Attempts)+len(e.Reused) || !digestPattern.MatchString(u.InputHash) {
+			return fmt.Errorf("invalid inherited command for invocation %d", u.Invocation)
+		}
+		prev = u.Position
+		n, err := t.checkCommand(u.Attempt, true)
+		if err != nil {
+			return err
+		}
+		n.ReusedFrom, n.Options, n.Retry, n.Recovery = u.ReusedFrom, u.Options, u.Retry, u.Recovery
+	}
+	for _, r := range e.Results {
+		if r.Invocation < 1 || int(r.Invocation) > len(t.Nodes) || r.status() != "passed" ||
+			r.Attempt != 0 || r.RetryAt != 0 || r.Cache != nil || r.Usage != nil || r.Timing != nil || r.Failure != nil ||
+			r.Output != nil && !json.Valid(r.Output) {
+			return fmt.Errorf("invalid inherited result for invocation %d", r.Invocation)
+		}
+		n := &t.Nodes[r.Invocation-1]
+		if n.ReusedFrom == 0 || n.Status != "pending" {
+			return fmt.Errorf("unexpected inherited result for invocation %d", n.ID)
+		}
+		n.Status = "passed"
+	}
+	return nil
+}
+
+func (t *Trace) checkCommand(a Attempt, queued bool) (*Node, error) {
+	if a.Invocation <= 0 || int(a.Invocation) > len(t.Nodes) {
+		return nil, fmt.Errorf("unknown invocation %d", a.Invocation)
+	}
+	n := &t.Nodes[a.Invocation-1]
+	if n.Status != "pending" || n.ReusedFrom != 0 {
+		return nil, fmt.Errorf("unexpected command for invocation %d", n.ID)
+	}
+	if err := t.checkAttempt(n, a, queued); err != nil {
+		return nil, err
+	}
+	if a.Options != nil && a.Options.Environment != nil {
+		if err := t.bindings().bindEnvironment(a.Options.Environment); err != nil {
+			return nil, err
+		}
+	}
+	if n.Parent != 0 {
+		if err := t.bindWorkspace(&n.Invocation, a.Options); err != nil {
+			return nil, err
+		}
+	}
+	return n, nil
 }
 
 func (t *Trace) checkAttempt(n *Node, a Attempt, queued bool) error {
