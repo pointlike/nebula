@@ -277,7 +277,8 @@ page. Administrators can also see slot usage across the whole fleet.
 **Run activity** counts top-level catalog runs by completion time over
 the last 6 hours, 24 hours or 7 days. Canceled runs count toward the
 total but not the pass rate. Press `Ctrl+K` (`⌘K` on Mac) to jump to a
-page, pipeline or recent run.
+page, pipeline or recent run. Search for **Permission matrix** or
+**Cleanup simulator** to open those views directly.
 
 **Pipelines** groups definitions by project. Each strip shows up to 12
 launches, newest on the right, and links to the full run history.
@@ -468,8 +469,16 @@ password or supply the exact OpenID Connect issuer and subject. An optional
 initial role and scope are saved with the account. Open a user to see
 direct and inherited grants, manage teams and credentials, reset a password
 or disable access. **Service accounts** use tokens instead of passwords.
+Their inspector lists pipelines pinned to that identity. Disabling it
+blocks new launches of those pipelines. Under **Teams**, preview which
+grants a member would lose before confirming removal. The preview
+compares known scopes with the account's remaining grants.
 
-Use **Permissions → Permission matrix** to compare roles. For example,
+Use **Permissions → Permission matrix** to compare users, teams and service
+accounts at a selected scope. Select a cell to trace its direct and team
+grants. A grant describes a capability; **Access explorer** checks a
+specific launch against the current policy and revision. Use **Grants**
+to review and confirm changes. For example,
 give a team `runner` on a project and `use` on an eligible pool to let
 members launch its pipelines. The equivalent CLI workflow is:
 
@@ -494,6 +503,8 @@ nebula logout
 ```
 
 Search **Administration → Audit log** for account and permission changes.
+Combine actor, action, target, result and local time filters. Select an
+event for its recorded details and links to related identities and scopes.
 `nebula access list` and `nebula audit --q alice` expose access and audit
 records on the CLI. The audit log has its own `auditRetentionDays` setting
 (default 90, range 1–3650).
@@ -554,9 +565,13 @@ execution identity's rights, never expand them. A step's `requires.pool`,
 labels, resources and environment further narrow placement. Queues and
 labels confer no privileges. An explicitly forbidden pool fails immediately;
 an eligible but busy or offline worker waits within the run timeout.
-Administrators can use **Administration → Permissions → Check effective access** or
-`nebula access check ACCOUNT PROJECT/PIPELINE` to see the account's teams,
-actions, execution identity and permitted machines for the current revision.
+Administrators can open **Administration → Permissions → Access explorer**
+or choose **Check access** on a pipeline to select it in the explorer.
+Choose an account to see its teams, actions, execution identity and
+permitted machines for the current revision. The equivalent CLI command
+is `nebula access check ACCOUNT PROJECT/PIPELINE`.
+Expand **Why this result?** to inspect the revision pin, project and pipeline
+boundaries, pools and execution grants.
 `nebula explain RUN` returns JSON with reasons, codes and next steps for
 up to 100 invocations of a visible run. For example, check a failed data
 dependency before its blocked consumer. `--json` emits compact output.
@@ -1240,6 +1255,12 @@ export default pipeline("probe", () => exec("check token file", {
   secretFiles: { TOKEN_FILE: secret("api-token") },
 }))
 ```
+
+In **Administration → Secrets & resources**, select a binding to inspect
+its metadata, available agents, authorized identities and assigned steps.
+Preview removal from selected agents or the entire fleet to see which
+pipelines used it during the chosen history window. The preview simulates
+a change; it never removes a binding or retrieves its secret value.
 
 Point `--bindings` at operator configuration. Here the source is an
 environment variable on the worker. Use an absolute `file` path instead
@@ -2795,6 +2816,22 @@ nebula unpin --db runs.db first
 `GET /api/storage` provide the same read-only report on demand. On a
 coordinator, use administrator access. For a standalone dashboard, pass
 `--artifacts objects` and optionally `--config policy.json` to `nebula ui`.
+
+In **Storage → Cleanup simulator**, edit a copy of the retention rules
+and choose **Preview cleanup**. The report shows eligible records, reusable
+database space and removable files separately. The preview never saves
+the rules or applies a prune. Copy the generated `policy.json` and dry-run
+command to repeat the check on the host, adjusting the database and
+artifact paths to match the instance. Open **Pinned runs** to inspect
+the first 100 pinned IDs and follow a link to run history.
+
+`POST /api/storage/plan` takes the retention object itself, for example
+`{"runs":"90d","logs":"14d","keepLast":20}`, with
+`X-Nebula-Action: schedule`. Omitted rules are off for this preview.
+The response contains the storage `report` and the prune `summary`
+with `applied: false`. Reports and previews share a single scan slot;
+a concurrent scan returns HTTP 429. Use the CLI for long scans or
+offline PostgreSQL object cleanup.
 
 The database and write-ahead log (WAL) sizes are file sizes. Categories
 measure logical payloads and exclude SQLite indexes and row overhead.

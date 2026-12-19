@@ -217,6 +217,9 @@ func (a *catalogAPI) routes(db string, admin bool, api *dashboard.Insights) *htt
 	if admin && api != nil && api.Simulation != nil {
 		mux.Handle("POST /api/simulations", view)
 	}
+	if admin && api != nil && api.Storage != nil {
+		mux.Handle("POST /api/storage/plan", view)
+	}
 	mux.HandleFunc("GET /api/pipelines", func(w http.ResponseWriter, r *http.Request) {
 		items, err := a.store.List(r.Context())
 		u := principal(r)

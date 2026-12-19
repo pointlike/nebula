@@ -92,12 +92,15 @@ type Pipeline struct {
 }
 
 type Report struct {
+	Engine        string     `json:"engine"`
 	DatabaseBytes int64      `json:"databaseBytes"`
 	WALBytes      int64      `json:"walBytes"`
 	FreeBytes     int64      `json:"freeBytes"`
+	Runs          int64      `json:"runs"`
 	Categories    []Category `json:"categories"`
 	Pipelines     []Pipeline `json:"pipelines"`
 	Pins          int64      `json:"pins"`
+	PinnedRuns    []string   `json:"pinnedRuns,omitempty"`
 	Retention     Settings   `json:"retention"`
 	Notes         []string   `json:"notes,omitempty"`
 }

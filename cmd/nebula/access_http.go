@@ -327,8 +327,26 @@ func (c *coordinator) accessRoutes(mux *http.ServeMux, admin bool, passwords pas
 	})
 	mux.HandleFunc("GET /api/audit", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-		rows, err := s.Events(r.Context(), before, q.Get("q"))
+		f := access.AuditFilter{
+			Query: q.Get("q"), Actor: q.Get("actor"), Action: q.Get("action"),
+			Target: q.Get("target"), Result: q.Get("result"),
+		}
+		for key, dst := range map[string]*int64{"before": &f.Before, "from": &f.From, "to": &f.To} {
+			if !q.Has(key) {
+				continue
+			}
+			n, err := strconv.ParseInt(q.Get(key), 10, 64)
+			if err != nil || n < 0 || key != "from" && n == 0 {
+				http.Error(w, "invalid audit "+key, http.StatusBadRequest)
+				return
+			}
+			*dst = n
+		}
+		if f.To > 0 && f.From >= f.To {
+			http.Error(w, "invalid audit time range", http.StatusBadRequest)
+			return
+		}
+		rows, err := s.Events(r.Context(), f)
 		catalogResponse(w, 200, rows, err)
 	})
 }
@@ -353,6 +371,7 @@ func (c *coordinator) effective(w http.ResponseWriter, r *http.Request) {
 	who := u.ForLaunch(name, scope, revision)
 	teams, grants := u.Effective(name)
 	eligible := []string{}
+	agentPools := map[string]string{}
 	reason := ""
 	switch {
 	case state != "active":
@@ -368,13 +387,32 @@ func (c *coordinator) effective(w http.ResponseWriter, r *http.Request) {
 		for _, agent := range c.agentViews(u) {
 			if !agent.Disabled && (placement == nil || placement.Agents[agent.ID] == agent.Pool) {
 				eligible = append(eligible, agent.ID)
+				agentPools[agent.ID] = agent.Pool
 			}
 		}
 		if len(eligible) == 0 {
 			reason = "No permitted agents"
 		}
 	}
+	// Return provenance from the same policy snapshot as the decision. An
+	// administrator may have changed the binding since the directory loaded.
+	limits := []access.Boundary{}
+	for _, id := range []string{project, scope} {
+		if b := u.Binding(id); b.Scope != "" {
+			limits = append(limits, b)
+		}
+	}
+	var delegated []access.Grant
+	if who.RunAs != name {
+		_, assigned := u.Effective(who.RunAs)
+		for _, g := range assigned {
+			if g.Role == "admin" || g.Role == "use" && (strings.HasPrefix(g.Scope, "agent:") || strings.HasPrefix(g.Scope, "pool:")) {
+				delegated = append(delegated, g)
+			}
+		}
+	}
 	catalogResponse(w, 200, map[string]any{
+		"agentPools": agentPools, "limits": limits, "delegatedGrants": delegated,
 		"name": name, "scope": scope, "teams": teams, "grants": grants,
 		"actions": pipelineActions(u.Policy, name, scope), "runAs": who.RunAs,
 		"revision": revision, "agents": eligible, "reason": reason,

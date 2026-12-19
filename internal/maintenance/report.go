@@ -12,12 +12,12 @@ import (
 	"nebula/internal/postgres"
 )
 
-func databaseReport(ctx context.Context, db *sql.DB, path string, p Policy, now time.Time) (Report, error) {
+func databasePlan(ctx context.Context, db *sql.DB, path string, p Policy, now time.Time) (Plan, error) {
 	pg := postgres.IsDB(db)
 	planned := p.Runs > 0 || p.Logs > 0 || p.Previews > 0
 	if planned {
 		if err := planHistory(ctx, db, p, now); err != nil {
-			return Report{}, err
+			return Plan{}, err
 		}
 		defer db.ExecContext(context.WithoutCancel(ctx), historyScratch(pg))
 	}
@@ -26,7 +26,7 @@ func databaseReport(ctx context.Context, db *sql.DB, path string, p Policy, now 
 	// write transactions normally use BEGIN IMMEDIATE.
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return Report{}, err
+		return Plan{}, err
 	}
 	defer tx.Rollback()
 
@@ -36,79 +36,106 @@ func databaseReport(ctx context.Context, db *sql.DB, path string, p Policy, now 
 		"bundles", "trigger_programs", "trigger_configs", "trigger_deliveries", "source_events"} {
 		ok, err := tableExists(ctx, tx, pg, table)
 		if err != nil {
-			return Report{}, err
+			return Plan{}, err
 		}
 		present[table] = ok
 	}
 
-	var r Report
+	var plan Plan
+	r := &plan.Report
 	var mapped bool
 	if pg {
+		r.Engine = "postgres"
 		err = tx.QueryRowContext(ctx, `SELECT pg_database_size(current_database()), EXISTS(SELECT 1 FROM pipeline_runs)`).
 			Scan(&r.DatabaseBytes, &mapped)
 		r.Notes = append(r.Notes, "PostgreSQL size includes the entire database. WAL and reusable space are not measured.")
 	} else {
+		r.Engine = "sqlite"
 		err = tx.QueryRowContext(ctx, `SELECT page_size * freelist_count, EXISTS(SELECT 1 FROM pipeline_runs)
 			FROM pragma_page_size, pragma_freelist_count`).Scan(&r.FreeBytes, &mapped)
 	}
 	if err != nil {
-		return Report{}, err
+		return Plan{}, err
 	}
 	if present["run_pins"] {
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM run_pins`).Scan(&r.Pins); err != nil {
-			return Report{}, err
+			return Plan{}, err
+		}
+		if r.Pins > 0 {
+			// Like the pipeline ranking, bound the drill-down independently of
+			// the total. The run_pins primary key supplies this order.
+			rows, err := tx.QueryContext(ctx, `SELECT run FROM run_pins ORDER BY run LIMIT 100`)
+			if err != nil {
+				return Plan{}, err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					return Plan{}, err
+				}
+				r.PinnedRuns = append(r.PinnedRuns, id)
+			}
+			if err := rows.Err(); err != nil {
+				return Plan{}, err
+			}
 		}
 	}
 	if planned {
-		var anyEligible bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM prune_plan)`).Scan(&anyEligible); err != nil {
-			return Report{}, err
+		// Count whole runs from the plan itself: closed child reservations
+		// can be retired even if they never wrote a journal.
+		var candidates int64
+		if err := tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE whole) FROM prune_plan`).
+			Scan(&candidates, &plan.Summary.Runs); err != nil {
+			return Plan{}, err
 		}
-		if !anyEligible {
+		if candidates == 0 {
 			p = Policy{} // Skip all plan lookups.
 		}
 	}
-	if err := reportPayloads(ctx, tx, &r, p, mapped, pg, present); err != nil {
-		return Report{}, err
+	if err := reportPayloads(ctx, tx, &plan, p, mapped, pg, present); err != nil {
+		return Plan{}, err
 	}
 	if pg {
-		return r, nil
+		return plan, nil
 	}
 
 	file, err := regular(path)
 	if err != nil {
-		return Report{}, err
+		return Plan{}, err
 	}
 	r.DatabaseBytes = file.Size()
 	if wal, err := regular(path + "-wal"); err == nil {
 		r.WALBytes = wal.Size()
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return Report{}, err
+		return Plan{}, err
 	}
-	return r, nil
+	return plan, nil
 }
+
+const (
+	categoryHistory = iota
+	categoryCheckpoints
+	categoryLogs
+	categoryPreviews
+	categoryTelemetry
+	categoryRevisions
+	categoryAutomation
+)
 
 // Count stored payloads, not keys, indexes or SQLite record headers. Scan
 // each source once, driven by its own rows: a sparse log or checkpoint table
 // should cost nothing for the many runs without an entry.
-func reportPayloads(ctx context.Context, tx *sql.Tx, r *Report, p Policy, mapped, pg bool, present map[string]bool) error {
-	const (
-		history = iota
-		checkpoints
-		logs
-		previews
-		telemetry
-		revisions
-		automation
-	)
+func reportPayloads(ctx context.Context, tx *sql.Tx, plan *Plan, p Policy, mapped, pg bool, present map[string]bool) error {
+	r := &plan.Report
 	r.Categories = []Category{
-		history:     {Name: "Run history"},
-		checkpoints: {Name: "Checkpoints"},
-		logs:        {Name: "Logs"},
-		previews:    {Name: "Previews"},
-		telemetry:   {Name: "Telemetry"},
-		revisions:   {Name: "Revisions"},
-		automation:  {Name: "Automation"},
+		categoryHistory:     {Name: "Run history"},
+		categoryCheckpoints: {Name: "Checkpoints"},
+		categoryLogs:        {Name: "Logs"},
+		categoryPreviews:    {Name: "Previews"},
+		categoryTelemetry:   {Name: "Telemetry"},
+		categoryRevisions:   {Name: "Revisions"},
+		categoryAutomation:  {Name: "Automation"},
 	}
 	r.Pipelines = []Pipeline{}
 
@@ -123,26 +150,26 @@ func reportPayloads(ctx context.Context, tx *sql.Tx, r *Report, p Policy, mapped
 		previewFlag = "previews"
 	}
 	sources := []runPayload{
-		{history, "events", "body", whole},
-		{history, "launch_failures", "message", whole},
-		{history, "pipeline_runs", "parameters", whole},
-		{history, "activity", "progress", whole},
-		{history, "wakeups", "metadata", ""},
-		{history, "signals", "data", whole},
-		{checkpoints, "checkpoints", "value", whole},
-		{logs, "logs", "body", logFlag},
-		{previews, "previews", "value", previewFlag},
+		{categoryHistory, "events", "body", whole},
+		{categoryHistory, "launch_failures", "message", whole},
+		{categoryHistory, "pipeline_runs", "parameters", whole},
+		{categoryHistory, "activity", "progress", whole},
+		{categoryHistory, "wakeups", "metadata", ""},
+		{categoryHistory, "signals", "data", whole},
+		{categoryCheckpoints, "checkpoints", "value", whole},
+		{categoryLogs, "logs", "body", logFlag},
+		{categoryPreviews, "previews", "value", previewFlag},
 	}
 	if present["submissions"] {
-		sources = append(sources, runPayload{history, "submissions", "payload", ""})
+		sources = append(sources, runPayload{categoryHistory, "submissions", "payload", ""})
 	}
 	if present["child_runs"] {
-		sources = append(sources, runPayload{checkpoints, "child_runs", "", whole})
+		sources = append(sources, runPayload{categoryCheckpoints, "child_runs", "", whole})
 	}
 	if present["execution_stats"] {
-		sources = append(sources, runPayload{telemetry, "execution_stats", "value", whole})
+		sources = append(sources, runPayload{categoryTelemetry, "execution_stats", "value", whole})
 	}
-	if err := reportRuns(ctx, tx, r, sources, mapped, pg); err != nil {
+	if err := reportRuns(ctx, tx, plan, sources, mapped, pg); err != nil {
 		return err
 	}
 
@@ -153,12 +180,12 @@ func reportPayloads(ctx context.Context, tx *sql.Tx, r *Report, p Policy, mapped
 		table    string
 		size     string
 	}{
-		{telemetry, "system_samples", "count(*)*14*8"},
-		{revisions, "bundles", "sum(octet_length(code)+octet_length(metadata))"},
-		{automation, "trigger_programs", "sum(octet_length(code))"},
-		{automation, "trigger_configs", "sum(octet_length(spec))"},
-		{automation, "trigger_deliveries", "sum(octet_length(payload))"},
-		{automation, "source_events", "sum(octet_length(payload))"},
+		{categoryTelemetry, "system_samples", "count(*)*14*8"},
+		{categoryRevisions, "bundles", "sum(octet_length(code)+octet_length(metadata))"},
+		{categoryAutomation, "trigger_programs", "sum(octet_length(code))"},
+		{categoryAutomation, "trigger_configs", "sum(octet_length(spec))"},
+		{categoryAutomation, "trigger_deliveries", "sum(octet_length(payload))"},
+		{categoryAutomation, "source_events", "sum(octet_length(payload))"},
 	} {
 		if !present[src.table] {
 			continue
@@ -172,7 +199,8 @@ func reportPayloads(ctx context.Context, tx *sql.Tx, r *Report, p Policy, mapped
 	return nil
 }
 
-func reportRuns(ctx context.Context, tx *sql.Tx, r *Report, sources []runPayload, mapped, pg bool) error {
+func reportRuns(ctx context.Context, tx *sql.Tx, plan *Plan, sources []runPayload, mapped, pg bool) error {
+	r := &plan.Report
 	parts := make([]string, len(sources))
 	for i, src := range sources {
 		parts[i] = src.subtotal(mapped, pg)
@@ -180,12 +208,12 @@ func reportRuns(ctx context.Context, tx *sql.Tx, r *Report, sources []runPayload
 
 	// Reuse the compact per-source subtotals for both views. The limit
 	// applies only to the ranking, never to the category totals.
-	rows, err := tx.QueryContext(ctx, `WITH usage(category,project,pipeline,runs,bytes,reclaimable) AS MATERIALIZED (
+	rows, err := tx.QueryContext(ctx, `WITH usage(category,project,pipeline,runs,bytes,reclaimable,eligible) AS MATERIALIZED (
 		`+strings.Join(parts, "\nUNION ALL\n")+`
 	)
-	SELECT category,'','',0,coalesce(sum(bytes),0),coalesce(sum(reclaimable),0) FROM usage GROUP BY category
+	SELECT category,'','',sum(runs),coalesce(sum(bytes),0),coalesce(sum(reclaimable),0),sum(eligible) FROM usage GROUP BY category
 	UNION ALL
-	SELECT -1,project,pipeline,runs,bytes,0 FROM (
+	SELECT -1,project,pipeline,runs,bytes,0,0 FROM (
 		SELECT project,pipeline,sum(runs) AS runs,coalesce(sum(bytes),0) AS bytes
 		FROM usage GROUP BY project,pipeline ORDER BY bytes DESC,project,pipeline LIMIT 100
 	) AS ranking`)
@@ -196,15 +224,23 @@ func reportRuns(ctx context.Context, tx *sql.Tx, r *Report, sources []runPayload
 	for rows.Next() {
 		var category int
 		var pipe Pipeline
-		var reclaimable int64
-		if err := rows.Scan(&category, &pipe.Project, &pipe.Pipeline, &pipe.Runs, &pipe.Bytes, &reclaimable); err != nil {
+		var reclaimable, eligible int64
+		if err := rows.Scan(&category, &pipe.Project, &pipe.Pipeline, &pipe.Runs, &pipe.Bytes, &reclaimable, &eligible); err != nil {
 			return err
 		}
 		if category == -1 {
 			r.Pipelines = append(r.Pipelines, pipe)
-		} else {
-			r.Categories[category].Bytes = pipe.Bytes
-			r.Categories[category].Reclaimable = reclaimable
+			continue
+		}
+		r.Categories[category].Bytes = pipe.Bytes
+		r.Categories[category].Reclaimable = reclaimable
+		switch category {
+		case categoryHistory:
+			r.Runs = pipe.Runs
+		case categoryLogs:
+			plan.Summary.Logs = eligible
+		case categoryPreviews:
+			plan.Summary.Previews = eligible
 		}
 	}
 	return rows.Err()
@@ -217,10 +253,14 @@ type runPayload struct {
 
 func (s runPayload) subtotal(mapped, pg bool) string {
 	keys, scope, group := "run", "'',''", " HAVING count(*)>0"
-	join, reclaim, limit := "", "0", ""
+	join, reclaim, eligible, limit := "", "0", "0", ""
 	if s.flag != "" {
 		join = " LEFT JOIN prune_plan AS plan USING(run)"
-		reclaim = "sum(size) FILTER (WHERE plan." + s.flag + ")"
+		filter := " FILTER (WHERE plan." + s.flag + ")"
+		reclaim = "sum(size)" + filter
+		if s.category == categoryLogs || s.category == categoryPreviews {
+			eligible = "count(*)" + filter
+		}
 	}
 	// With no catalog runs, skip both the identity lookup and sorting
 	// the entire journal into a single standalone group.
@@ -264,6 +304,6 @@ func (s runPayload) subtotal(mapped, pg bool) string {
 		reduce = " WHERE delivered=0"
 	}
 	source := "SELECT " + keys + "," + size + " AS size FROM " + s.table + reduce + limit
-	return `SELECT ` + strconv.Itoa(s.category) + `,` + scope + `,` + runs + `,sum(size),` + reclaim + `
+	return `SELECT ` + strconv.Itoa(s.category) + `,` + scope + `,` + runs + `,sum(size),` + reclaim + `,` + eligible + `
 		FROM (` + source + `) AS payload` + join + group
 }

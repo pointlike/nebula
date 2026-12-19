@@ -87,7 +87,7 @@ func TestConcurrentSetup(t *testing.T) {
 		len(state.Tokens) != 1 || state.Tokens[0] != u.Token {
 		t.Fatal("unexpected setup state", state, err)
 	}
-	events, err := s.Events(ctx, 0, "")
+	events, err := s.Events(ctx, AuditFilter{})
 	if err != nil || len(events) != 3 || events[0].Action != "login" || events[1].Action != "grant" ||
 		events[2].Action != "setup" || events[2].Target != u.Name {
 		t.Fatal("setup audit", events, err)
@@ -117,7 +117,7 @@ func TestSetupRollbackAndTokenMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = accountService(t, path)
-	events, err := s.Events(ctx, 0, "")
+	events, err := s.Events(ctx, AuditFilter{})
 	if err != nil || len(events) != 0 || !s.Policy().NeedsSetup() || s.Policy().LocalAuth() {
 		t.Fatal("partial setup", events, err)
 	}
@@ -160,7 +160,7 @@ func TestCreateWithGrant(t *testing.T) {
 		p.Can(c.Name, "run", "app/other") || p.Can(c.Name, "operate", c.Scope) {
 		t.Fatal("wrong account state or grant scope")
 	}
-	events, err := s.Events(ctx, 0, "")
+	events, err := s.Events(ctx, AuditFilter{})
 	if err != nil || len(events) != 2 || events[0].Action != "grant" || events[0].Target != "service:ci runner app/test" ||
 		events[1].Action != "create" || events[1].Target != c.Name {
 		t.Fatal("expected only committed create and grant", events, err)
@@ -295,7 +295,7 @@ func TestChangePassword(t *testing.T) {
 	if _, err := s.Login(ctx, name, "new password", false); err != nil {
 		t.Fatal("new password did not work", err)
 	}
-	events, err := s.Events(ctx, 0, "user:alice password")
+	events, err := s.Events(ctx, AuditFilter{Query: "user:alice password"})
 	if err != nil || len(events) != 1 || events[0].Target != name || events[0].Result != "ok" {
 		t.Fatal("self-service audit", events, err)
 	}

@@ -110,6 +110,8 @@ func TestStorageAdminAndScheduledRetention(t *testing.T) {
 	q := coordinatorQuery(t, ctx, logs.expect(t, "Nebula coordinator: "))
 	q("runner", "/api/storage", "", 404)
 	q("", "/api/storage", "", 401)
+	q("runner", "/api/storage/plan", "{}", 405)
+	q("", "/api/storage/plan", "{}", 401)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		events, err := h.Load(ctx, "old")
@@ -121,10 +123,18 @@ func TestStorageAdminAndScheduledRetention(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// Omitting keepLast and logs must disable the configured rules for
+	// this request only. The scheduled policy and all three runs survive.
+	var plan maintenance.Plan
+	data := q("operator", "/api/storage/plan", `{"runs":"1d"}`, 200)
+	if err := json.Unmarshal([]byte(data), &plan); err != nil || plan.Report.Retention != (maintenance.Settings{Runs: "1d"}) ||
+		plan.Report.Engine != "sqlite" || plan.Report.Runs != 3 || plan.Summary.Runs != 3 || plan.Summary.Applied {
+		t.Fatalf("plan: %s (%v)", data, err)
+	}
 	var report maintenance.Report
-	data := q("operator", "/api/storage", "", 200)
+	data = q("operator", "/api/storage", "", 200)
 	if err := json.Unmarshal([]byte(data), &report); err != nil || report.Retention.KeepLast != 3 ||
-		report.DatabaseBytes == 0 || len(report.Pipelines) != 1 || report.Pipelines[0].Runs != 3 {
+		report.Engine != "sqlite" || report.DatabaseBytes == 0 || report.Runs != 3 || len(report.Pipelines) != 1 || report.Pipelines[0].Runs != 3 {
 		t.Fatalf("storage: %s (%v)", data, err)
 	}
 }

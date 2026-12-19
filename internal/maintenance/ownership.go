@@ -17,6 +17,14 @@ import (
 
 var errStoreBusy = errors.New("artifact collection requires exclusive access")
 
+type storeLockMode int
+
+const (
+	sharedStore storeLockMode = iota
+	trySharedStore
+	exclusiveStore
+)
+
 // RegisterArchive binds a PostgreSQL journal to its authoritative store.
 // Identical absolute paths on different hosts need not be the same volume.
 // Check even after all submissions finish: prior exports must stay readable.
@@ -80,14 +88,22 @@ func AcquireStore(dir string) (func(), error) {
 	if dir == "" {
 		return func() {}, nil
 	}
-	return lockStore(dir, false)
+	return lockStore(dir, sharedStore)
 }
 
 func WithStoreLock(dir string, exclusive bool, fn func() error) error {
+	mode := sharedStore
+	if exclusive {
+		mode = exclusiveStore
+	}
+	return withStoreLock(dir, mode, fn)
+}
+
+func withStoreLock(dir string, mode storeLockMode, fn func() error) error {
 	if dir == "" {
 		return fn()
 	}
-	release, err := lockStore(dir, exclusive)
+	release, err := lockStore(dir, mode)
 	if err != nil {
 		return err
 	}

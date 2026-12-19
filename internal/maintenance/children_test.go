@@ -213,7 +213,8 @@ func TestVerifyChildRecoveryAndBackup(t *testing.T) {
 	damage(`UPDATE child_runs SET input='"private damage"'`, `UPDATE child_runs SET input_hash='bad'`,
 		`UPDATE child_runs SET child='other' WHERE invocation=1`, `DELETE FROM child_runs`,
 		`UPDATE child_runs SET delivered=1`, `UPDATE child_runs SET name='other'`)
-	r, err := databaseReport(ctx, db, path, Policy{Runs: time.Hour}, time.Now())
+	plan, err := databasePlan(ctx, db, path, Policy{Runs: time.Hour}, time.Now())
+	r := plan.Report
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,8 @@ import {
   ArrowRight, ChartSpline, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, GitCommitHorizontal,
   History, LayoutDashboard, ListFilter, Play, Search, Settings, Timer, Zap, type LucideIcon,
 } from "@lucide/solid"
-import { api, boundaryHref, canRun, description, href, key, short, title, type Catalog, type Pipeline } from "./catalog"
+import { boundaryHref, permissionsHref } from "./admin/routes"
+import { api, canRun, description, href, key, short, title, type Catalog, type Pipeline } from "./catalog"
 import { createPager, watchRuns, type Feed } from "./history"
 import { dateTime, duration, elapsed, label, request, runHref, RunSource, RunStart, type Run } from "./model"
 import { ProjectIcon } from "./ProjectIcon"
@@ -42,7 +43,10 @@ export function PipelineHeader(p: { pipe: Pipeline; catalog: Catalog; admin: boo
     <Show when={p.catalog.permissions?.[key(p.pipe)]}>{actions =>
       <div class="pd-access">
         <details><summary>Your access</summary><p>{actions().join(", ")}</p></details>
-        <Show when={p.admin && p.managed}><a class="link" href={boundaryHref(key(p.pipe))}>Execution boundary</a></Show>
+        <Show when={p.admin && p.managed}>
+          <a class="link" href={permissionsHref("explorer", "", key(p.pipe))}>Check access</a>
+          <a class="link" href={boundaryHref(key(p.pipe))}>Execution boundary</a>
+        </Show>
       </div>
     }</Show>
     <nav class="subnav pd-tabs" aria-label="Pipeline">

@@ -38,18 +38,47 @@ func (s *Service) Audit(ctx context.Context, actor, action, target, result strin
 	return record(ctx, s.db, actor, action, target, result)
 }
 
-func (s *Service) Events(ctx context.Context, before int64, q string) ([]Event, error) {
-	if before == 0 {
-		before = 1<<63 - 1
+type AuditFilter struct {
+	Before, From, To                     int64
+	Query, Actor, Action, Target, Result string
+}
+
+func (s *Service) Events(ctx context.Context, f AuditFilter) ([]Event, error) {
+	// Only add active predicates. In particular unfiltered paging can seek
+	// directly on the primary key without folding or concatenating row text.
+	query := `SELECT id,at,actor,action,target,result FROM access_audit WHERE 1=1`
+	var args []any
+	add := func(condition string, value any) {
+		query += " AND " + condition
+		args = append(args, value)
 	}
-	const fields = `actor||' '||action||' '||target||' '||result`
-	match := `instr(lower(` + fields + `),lower(?2))`
-	if postgres.IsDB(s.readers) {
+	if f.Before > 0 {
+		add("id<?", f.Before)
+	}
+	if f.From > 0 {
+		add("at>=?", f.From)
+	}
+	if f.To > 0 {
+		add("at<?", f.To)
+	}
+	pg := postgres.IsDB(s.readers)
+	match := func(column, value string) {
+		if value == "" {
+			return
+		}
 		// SQLite's lower() folds ASCII only. Treat wildcards literally on both.
-		match = `strpos(lower((` + fields + `) COLLATE "C"),lower(?2 COLLATE "C"))`
+		if pg {
+			add(`strpos(lower((`+column+`) COLLATE "C"),lower(? COLLATE "C"))>0`, value)
+		} else {
+			add(`instr(lower(`+column+`),lower(?))>0`, value)
+		}
 	}
-	rows, err := s.readers.QueryContext(ctx, `SELECT id,at,actor,action,target,result FROM access_audit
-	 WHERE id<? AND (?2='' OR `+match+`>0) ORDER BY id DESC LIMIT 100`, before, q)
+	match(`actor||' '||action||' '||target||' '||result`, f.Query)
+	match("actor", f.Actor)
+	match("action", f.Action)
+	match("target", f.Target)
+	match("result", f.Result)
+	rows, err := s.readers.QueryContext(ctx, query+` ORDER BY id DESC LIMIT 100`, args...)
 	if err != nil {
 		return nil, err
 	}

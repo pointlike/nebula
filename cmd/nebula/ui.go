@@ -44,7 +44,9 @@ func ui(ctx context.Context, args []string, logs io.Writer) error {
 	}
 	api, closeInsights := startInsights(ctx, *path, logs, nil)
 	defer closeInsights()
-	storageAPI(api, maintenance.Service{Path: *path, Artifacts: *objects, Retention: cfg.Retention})
+	if api != nil {
+		api.Storage = maintenance.Service{Path: *path, Artifacts: *objects, Retention: cfg.Retention}
+	}
 	server := http.Server{
 		Handler:           dashboard.WithInsights(runs.Service{Store: store}, *path, api),
 		ReadHeaderTimeout: 5 * time.Second,

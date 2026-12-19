@@ -6,6 +6,7 @@ import {
   Layers3, LogOut, Menu, MonitorSmartphone, Moon, PanelLeft, Radio, ScrollText, Search, Server, Settings,
   ShieldCheck, ShieldHouse, ShieldUser, SquareDashed, Sun, UserRound, UsersRound, Workflow, X, Zap,
 } from "@lucide/solid"
+import { permissionViews } from "./admin/routes"
 import { href, key, type Catalog } from "./catalog"
 import { CopyButton, createAction, dateTime, runHref, runPhase, RunStart, Status, type Run } from "./model"
 import { runLabel } from "./RunPhase"
@@ -28,11 +29,14 @@ const routes = [
   { group: "Infrastructure", path: "@cluster", name: "Agents", icon: Server, needs: "admin" },
   { group: "Infrastructure", path: "@access/agents", name: "Agents", icon: Server, needs: "scoped" },
   { group: "Infrastructure", path: "@cluster/queues", name: "Queues", icon: ListOrdered, needs: "admin" },
-  { group: "Infrastructure", path: "@storage", name: "Storage", icon: HardDrive, needs: "reports" },
+  { group: "Infrastructure", path: "@storage", name: "Storage", icon: HardDrive, needs: "reports", views: [
+    { id: "pipelines", name: "Storage by pipeline", icon: Workflow },
+    { id: "cleanup", name: "Cleanup simulator", icon: FlaskConical },
+  ] },
 
   { group: "Administration", path: "@access/accounts", name: "Users", icon: UserRound, needs: "manage" },
   { group: "Administration", path: "@access/teams", name: "Teams", icon: UsersRound, needs: "manage" },
-  { group: "Administration", path: "@access/grants", name: "Permissions", icon: ShieldCheck, needs: "manage" },
+  { group: "Administration", path: "@access/grants", name: "Permissions", icon: ShieldCheck, needs: "manage", views: permissionViews },
   { group: "Administration", path: "@access/boundaries", name: "Execution boundaries", icon: SquareDashed, needs: "manage", parent: "@access/grants" },
   { group: "Administration", path: "@access/services", name: "Service accounts", icon: Bot, needs: "manage" },
   { group: "Administration", path: "@access/tokens?all", name: "All tokens and sessions", icon: KeyRound, needs: "manage", parent: "@access/accounts" },

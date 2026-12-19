@@ -2,7 +2,8 @@ import { createEffect, createMemo, createSignal, For, Repeat, Show } from "solid
 import {
   ChevronDown, ChevronLeft, ChevronRight, Folder, GitCommitHorizontal, ListFilter, Play, Search, SquareDashed, Terminal, X,
 } from "@lucide/solid"
-import { boundaryHref, canRun, description, href, key, short, title, type Catalog, type Pipeline } from "./catalog"
+import { boundaryHref } from "./admin/routes"
+import { canRun, description, href, key, short, title, type Catalog, type Pipeline } from "./catalog"
 import { age, CopyButton, elapsed, label, request, runHref, runPhase, RunStart, Status, type Run } from "./model"
 import { historySize, recentPage, type Batch, type RecentPage, type RecentRun } from "./pipelineHistory"
 import { ProjectIcon } from "./ProjectIcon"

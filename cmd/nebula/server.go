@@ -253,7 +253,9 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	api, closeInsights := startInsights(ctx, path, logs, c.obs)
 	defer closeInsights()
 	storage := maintenance.Service{Path: path, Artifacts: host.artifacts, Retention: cfg.Retention}
-	storageAPI(api, storage)
+	if api != nil {
+		api.Storage = storage
+	}
 	defer func() { cancel(engine.ErrShutdown); c.mu.Lock(); c.mu.Unlock(); c.wg.Wait() }()
 	catalog := newCatalogAPI(c, options.projects)
 	displayDB := path

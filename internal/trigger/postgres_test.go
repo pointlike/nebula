@@ -89,14 +89,14 @@ func testCatalogAccess(t *testing.T, path string) {
 	if _, err := auth.Authenticate(ctx, session.Secret, true); !errors.Is(err, access.ErrDenied) {
 		t.Fatal("session survived disable", err)
 	}
-	events, err := auth.Events(ctx, 0, "ALICE LAUNCH")
+	events, err := auth.Events(ctx, access.AuditFilter{Query: "ALICE LAUNCH"})
 	if err != nil || len(events) != 1 || events[0].Result != "accepted" {
 		t.Fatal(events, err)
 	}
 	if err := auth.Expire(ctx, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if events, err := auth.Events(ctx, 0, ""); err != nil || len(events) != 0 {
+	if events, err := auth.Events(ctx, access.AuditFilter{}); err != nil || len(events) != 0 {
 		t.Fatal(events, err)
 	}
 }

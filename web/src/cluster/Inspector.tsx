@@ -5,11 +5,12 @@ import { createInspectorLayout } from "../InspectorLayout"
 import { Dialog } from "./ui"
 
 export function Inspector(p: {
-  open: string; title: string; agent: boolean; close: () => void; children: JSX.Element
+  open: string; title: string; agent?: boolean; icon?: typeof Server; close: () => void; children: JSX.Element
   sheetActions?: JSX.Element; widthKey?: string
 }) {
   const layout = createInspectorLayout(p.widthKey ?? "nebula.clusterInspectorWidth", 390)
   function Panel() {
+    const Glyph = p.icon ?? (p.agent ? Server : SquareFunction)
     let close!: HTMLButtonElement
     onSettled(() => {
       const origin = document.activeElement
@@ -20,7 +21,7 @@ export function Inspector(p: {
     })
     return <aside class="inspector cx-inspector" aria-label={p.title} style={{ "--inspector": `${layout.width()}px` }}>
       <header class="cx-inspector-head">
-        <span class="glyph"><Show when={p.agent} fallback={<SquareFunction />}><Server /></Show></span>
+        <span class="glyph"><Glyph /></span>
         <h2 title={p.title}>{p.title}</h2>
         <Show when={layout.compact()}>{p.sheetActions}</Show>
         <button ref={close} class="icon" aria-label="Close inspector" onClick={p.close}><X /></button>

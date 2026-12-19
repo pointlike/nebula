@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"nebula/internal/artifact"
-	"nebula/internal/dashboard"
 	"nebula/internal/maintenance"
 	"nebula/internal/postgres"
 )
@@ -242,22 +241,6 @@ func printStorage(out io.Writer, r maintenance.Report) error {
 		fmt.Fprintln(w, note)
 	}
 	return w.Flush()
-}
-
-func storageAPI(api *dashboard.Insights, s maintenance.Service) {
-	if api == nil {
-		return
-	}
-	scan := make(chan struct{}, 1)
-	api.Storage = func(ctx context.Context) (any, error) {
-		select {
-		case scan <- struct{}{}:
-			defer func() { <-scan }()
-		default:
-			return nil, errors.New("another storage scan is running")
-		}
-		return s.Inspect(ctx)
-	}
 }
 
 // Keep scheduled maintenance independent of the trigger timer and journal

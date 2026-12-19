@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,73 @@ import (
 	"nebula/internal/engine"
 	"nebula/internal/history"
 )
+
+func TestStoragePlanMatchesPrunePreview(t *testing.T) {
+	ctx := t.Context()
+	_, db, path := historyDB(t)
+	if _, err := catalog.Open(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	s := Service{Path: path, Artifacts: t.TempDir()}
+	if err := RegisterStore(ctx, path, s.Artifacts, false); err != nil {
+		t.Fatal(err)
+	}
+	// The old run's revision and archive only become eligible on a later
+	// pass. The independent log rule also affects the newest retained run.
+	live, orphan := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, sum := range []string{live, orphan} {
+		putObject(t, s.Artifacts, "sha256/"+sum+".tar", "test", time.Now().Add(-48*time.Hour))
+	}
+	historySQL(t, db, `
+		INSERT INTO pipeline_runs VALUES ('old','p','ci','used','{}'),('new','p','ci','used','{}');
+		INSERT INTO launch_failures VALUES ('old',1,2,'failed'),('new',2,3,'failed');
+		INSERT INTO logs(run,body) VALUES ('old','[]'),('old','[]'),('new','[]');
+		INSERT INTO previews VALUES ('old',2,X'00'),('new',2,X'01');
+		INSERT INTO pipeline_revisions VALUES ('p','ci','used',1,''),('p','ci','unused',1,'');
+		INSERT INTO bundles SELECT digest,X'00',X'7B7D','job.ts' FROM pipeline_revisions;
+		INSERT INTO run_objects VALUES ('old',?)`, "sha256:"+live)
+	version := func() int {
+		var v int
+		if err := db.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	before := version()
+	settings := Settings{Runs: "1d", KeepLast: 1, Logs: "24h", Revisions: "2d", UnusedArtifacts: "1d"}
+	plan, err := s.Plan(ctx, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version() != before || s.Retention.Enabled() || plan.Report.Retention != settings || plan.Report.Runs != 2 {
+		t.Fatalf("unexpected state after preview: %+v", plan)
+	}
+	checkObjects(t, s.Artifacts, true, "sha256/"+live+".tar", "sha256/"+orphan+".tar")
+	checkCategory(t, plan.Report, "Artifacts", 8, 4)
+	checkCategory(t, plan.Report, "Revisions", 6, 3)
+	checkCategory(t, plan.Report, "Logs", 6, 6)
+	checkCategory(t, plan.Report, "Previews", 2, 1)
+	s.Retention = settings
+	want, err := s.Prune(ctx, false)
+	if err != nil || want.Pruned != (Pruned{Runs: 1, Logs: 3, Previews: 1, Revisions: 1, Bundles: 1}) ||
+		!reflect.DeepEqual(plan.Summary, want) {
+		t.Fatalf("plan %+v, prune preview %+v, %v", plan.Summary, want, err)
+	}
+}
+
+func TestStoragePlanDefersBusyStore(t *testing.T) {
+	_, _, path := historyDB(t)
+	s := Service{Path: path, Artifacts: t.TempDir()}
+	if err := WithStoreLock(s.Artifacts, true, func() error {
+		plan, err := s.Plan(t.Context(), Settings{UnusedArtifacts: "1d"})
+		if err != nil || len(plan.Summary.Files) != 0 || len(plan.Summary.Notes) == 0 || len(plan.Report.Notes) == 0 {
+			t.Fatalf("expected file estimate to be deferred: %+v, %v", plan, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestSweepRespectsJournalOwnershipAndReaders(t *testing.T) {
 	dir := t.TempDir()

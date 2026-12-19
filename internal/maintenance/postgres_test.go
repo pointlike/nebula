@@ -61,12 +61,14 @@ func testPostgresReceipts(t *testing.T, path string) {
 		INSERT INTO hold_receipt VALUES('5')`)
 
 	s := Service{Path: path, Artifacts: filepath.Join(t.TempDir(), "absent"), Retention: Settings{Runs: "1d"}}
-	r, err := s.Inspect(ctx)
-	if err != nil || r.DatabaseBytes <= 0 || r.Pins != 1 || len(r.Pipelines) != 2 || len(r.Notes) == 0 {
-		t.Fatal(r, err)
+	want := Pruned{Runs: 1, Logs: 1}
+	plan, err := s.Plan(ctx, s.Retention)
+	r := plan.Report
+	if err != nil || r.Engine != "postgres" || r.DatabaseBytes <= 0 || r.Pins != 1 || r.Runs != 12 ||
+		len(r.Pipelines) != 2 || len(r.Notes) == 0 || plan.Summary.Pruned != want {
+		t.Fatal(plan, err)
 	}
 	checkCategory(t, r, "Logs", 24, 2)
-	want := Pruned{Runs: 1, Logs: 1}
 	if got, err := s.Prune(ctx, false); err != nil || got.Pruned != want {
 		t.Fatal(got, err)
 	}
@@ -127,6 +129,9 @@ func testPostgresTree(t *testing.T, path string) {
 	}
 	if _, err := s.Prune(ctx, true); err == nil || !strings.Contains(err.Error(), "unusedArtifacts") {
 		t.Fatal("expected explicit rejection of file GC:", err)
+	}
+	if _, err := s.Plan(ctx, s.Retention); !errors.Is(err, ErrInvalidRetention) {
+		t.Fatal("expected explicit rejection of online PostgreSQL file preview:", err)
 	}
 	checkHistoryRows(t, db, "child_runs", 1)
 	for _, err := range []error{

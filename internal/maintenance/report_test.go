@@ -68,7 +68,8 @@ func TestDatabaseReportPayloads(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM logs`); err != nil {
 		t.Fatal(err)
 	}
-	r, err := databaseReport(ctx, db, path, Policy{Runs: time.Hour}, time.Now())
+	plan, err := databasePlan(ctx, db, path, Policy{Runs: time.Hour}, time.Now())
+	r := plan.Report
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,8 +78,8 @@ func TestDatabaseReportPayloads(t *testing.T) {
 			t.Errorf("%s: reported %d, stat %v, %v", file, got, info, err)
 		}
 	}
-	if r.FreeBytes != free*page || r.Pins != 1 {
-		t.Errorf("free bytes %d, pins %d", r.FreeBytes, r.Pins)
+	if r.FreeBytes != free*page || r.Pins != 1 || !slices.Equal(r.PinnedRuns, []string{"a"}) || r.Runs != 3 || plan.Summary.Runs != 1 {
+		t.Errorf("unexpected totals: %+v", plan)
 	}
 	// Only the rejected launch is eligible: its parameters, UTF-8 message
 	// and projection. Shared bundles and system samples stay out of rankings.
@@ -119,7 +120,8 @@ func TestDatabaseReportEligibility(t *testing.T) {
 		{Policy{}, 0, 0, 0, 0}, // No stale plan on the same connection.
 		{Policy{Runs: time.Hour, KeepLast: 2}, 0, 0, 0, 0},
 	} {
-		r, err := databaseReport(ctx, db, path, tt.policy, time.Unix(86400, 0))
+		plan, err := databasePlan(ctx, db, path, tt.policy, time.Unix(86400, 0))
+		r := plan.Report
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,14 +142,15 @@ func TestDatabaseReportTopPipelines(t *testing.T) {
 		INSERT INTO pipeline_runs SELECT i,printf('p%03d',i),'ci','r',X'' FROM n;
 		INSERT INTO events SELECT run,1,X'00' FROM pipeline_runs;
 		INSERT INTO logs(run,body) VALUES ('103',zeroblob(8));`)
-	r, err := databaseReport(t.Context(), db, path, Policy{}, time.Now())
+	plan, err := databasePlan(t.Context(), db, path, Policy{}, time.Now())
+	r := plan.Report
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkCategory(t, r, "Run history", 103, 0)
-	if len(r.Pipelines) != 100 || r.Pipelines[0].Project != "p103" || r.Pipelines[0].Bytes != 9 ||
+	if r.Runs != 103 || len(r.Pipelines) != 100 || r.Pipelines[0].Project != "p103" || r.Pipelines[0].Bytes != 9 ||
 		r.Pipelines[1].Project != "p001" || r.Pipelines[99].Project != "p099" {
-		t.Fatalf("ranking: %+v", r.Pipelines)
+		t.Fatalf("runs: %d, ranking: %+v", r.Runs, r.Pipelines)
 	}
 }
 
@@ -167,7 +170,8 @@ func BenchmarkDatabaseReportSparse(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		r, err := databaseReport(ctx, db, path, Policy{}, time.Now())
+		plan, err := databasePlan(ctx, db, path, Policy{}, time.Now())
+		r := plan.Report
 		if err != nil || len(r.Pipelines) != 2 || r.Pipelines[0].Runs != int64(n-n/100) {
 			b.Fatalf("pipelines: %+v, %v", r.Pipelines, err)
 		}

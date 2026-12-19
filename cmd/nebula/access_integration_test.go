@@ -131,6 +131,8 @@ func TestDelegatedExecutionAndRevocation(t *testing.T) {
 	const check = "/api/access/effective?name=service:launcher&scope=releases/build"
 	query(key, check, "", 404)
 	if data := query("root", check, "", 200); !strings.Contains(data, `"agents":["worker"]`) ||
+		!strings.Contains(data, `"agentPools":{"worker":"prod"}`) || !strings.Contains(data, `"limits":[{"scope":"releases"`) ||
+		!strings.Contains(data, `"delegatedGrants":[{"subject":"service:deploy","role":"use","scope":"pool:prod"}`) ||
 		!strings.Contains(data, `"runAs":"service:deploy"`) || !strings.Contains(data, "team:release") {
 		t.Fatal(data)
 	}
@@ -243,6 +245,13 @@ func TestDelegatedExecutionAndRevocation(t *testing.T) {
 	}
 	if accepted != 1 || denied != 2 || drained != 1 {
 		t.Fatal(events)
+	}
+	for _, invalid := range []string{"before=0", "before=-1", "from=yesterday", "to=0", "from=3&to=3"} {
+		query("root", "/api/audit?"+invalid, "", 400)
+	}
+	data = query("root", "/api/audit?from=0&actor=LAUNCHER&action=launch&target="+id+"&result=accepted", "", 200)
+	if json.Unmarshal([]byte(data), &events) != nil || len(events) != 1 || events[0].Actor != "service:launcher" {
+		t.Fatal(data)
 	}
 }
 

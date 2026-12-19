@@ -2,16 +2,25 @@ package dashboard
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
 
 	"nebula/internal/insights"
+	"nebula/internal/maintenance"
 )
+
+type storageReports interface {
+	Inspect(context.Context) (maintenance.Report, error)
+	Plan(context.Context, maintenance.Settings) (maintenance.Plan, error)
+}
 
 type Insights struct {
 	Simulation http.Handler
-	Storage    func(context.Context) (any, error)
+	Storage    storageReports
 	Service    insights.Service
 	System     func(ctx context.Context, from, to int64) (insights.System, error)
 	Revision   func(context.Context) (int64, error) // excludes analytics-only writes
@@ -22,10 +31,9 @@ func (i Insights) routes(mux *http.ServeMux) {
 		mux.Handle("/api/simulations", i.Simulation)
 	}
 	if i.Storage != nil {
-		mux.HandleFunc("GET /api/storage", func(w http.ResponseWriter, r *http.Request) {
-			report, err := i.Storage(r.Context())
-			respond(w, report, err)
-		})
+		scan := storageHandler(i.Storage)
+		mux.Handle("GET /api/storage", scan)
+		mux.Handle("POST /api/storage/plan", scan)
 	}
 	mux.HandleFunc("GET /api/insights", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := Window(w, r)
@@ -82,6 +90,90 @@ func (i Insights) routes(mux *http.ServeMux) {
 		report, err := i.Service.Compare(r.Context(), q.Get("first"), q.Get("second"))
 		respond(w, report, err)
 	})
+}
+
+// Reports and previews share a single scan budget. Read the small policy
+// before admission so a slow request body cannot hold the scanner.
+func storageHandler(store storageReports) http.Handler {
+	busy := make(chan struct{}, 1)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var settings maintenance.Settings
+		var err error
+		if r.Method == http.MethodPost {
+			if r.Header.Get("X-Nebula-Action") != "schedule" {
+				http.Error(w, "missing action header", http.StatusForbidden)
+				return
+			}
+			if r.URL.RawQuery != "" {
+				http.Error(w, "expected retention settings in the body only", http.StatusBadRequest)
+				return
+			}
+			rc := http.NewResponseController(w)
+			rc.SetReadDeadline(time.Now().Add(5 * time.Second))
+			settings, err = retentionSettings(http.MaxBytesReader(w, r.Body, 4<<10))
+			rc.SetReadDeadline(time.Time{})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		select {
+		case busy <- struct{}{}:
+			defer func() { <-busy }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "another storage scan is running", http.StatusTooManyRequests)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		var body any
+		if r.Method == http.MethodPost {
+			body, err = store.Plan(ctx, settings)
+		} else {
+			body, err = store.Inspect(ctx)
+		}
+		switch {
+		case !access(ctx).valid():
+			forbidden(w)
+		case errors.Is(err, maintenance.ErrInvalidRetention):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		case ctx.Err() == context.DeadlineExceeded:
+			http.Error(w, "storage scan timed out; use the offline CLI", http.StatusGatewayTimeout)
+		default:
+			respond(w, body, err)
+		}
+	})
+}
+
+// Decode exact, unique keys. A struct decoder silently accepts nulls,
+// differently cased aliases and repeated rules.
+func retentionSettings(body io.Reader) (maintenance.Settings, error) {
+	var s maintenance.Settings
+	d := json.NewDecoder(body)
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
+		return s, errors.New("expected a retention settings object")
+	}
+	fields := map[string]any{
+		"runs": &s.Runs, "logs": &s.Logs, "previews": &s.Previews,
+		"revisions": &s.Revisions, "unusedArtifacts": &s.UnusedArtifacts, "keepLast": &s.KeepLast,
+	}
+	for d.More() {
+		key, err := d.Token()
+		name, ok := key.(string)
+		dst := fields[name]
+		if err != nil || !ok || dst == nil {
+			return s, errors.New("unknown or duplicate retention setting")
+		}
+		delete(fields, name)
+		if err := d.Decode(&dst); err != nil || dst == nil {
+			return s, errors.New("invalid value for retention." + name)
+		}
+	}
+	if end, err := d.Token(); err != nil || end != json.Delim('}') || d.Decode(new(json.RawMessage)) != io.EOF {
+		return s, errors.New("expected one retention settings object of at most 4 KiB")
+	}
+	return s, nil
 }
 
 // Window parses the shared history filters for insights and simulations.

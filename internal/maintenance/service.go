@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -23,34 +24,58 @@ func (s Service) Inspect(ctx context.Context) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	plan, err := s.inspect(ctx, p)
+	return plan.Report, err
+}
+
+type Plan struct {
+	Report  Report  `json:"report"`
+	Summary Summary `json:"summary"`
+}
+
+var ErrInvalidRetention = errors.New("invalid retention policy")
+
+// Plan previews a complete replacement policy on a copy of the service.
+// The byte estimates and row counts share one cutoff and candidate set.
+func (s Service) Plan(ctx context.Context, settings Settings) (Plan, error) {
+	s.Retention = settings
+	p, err := s.prunePolicy()
+	if err != nil {
+		return Plan{}, fmt.Errorf("%w: %w", ErrInvalidRetention, err)
+	}
+	return s.inspect(ctx, p)
+}
+
+func (s Service) inspect(ctx context.Context, p Policy) (Plan, error) {
 	// A history plan needs session-local temporary tables. With no plan the
 	// report can use a reader throughout, including schema discovery.
 	db, err := open(ctx, s.Path, s.Remote == nil && p.Runs == 0 && p.Logs == 0 && p.Previews == 0)
 	if err != nil {
-		return Report{}, err
+		return Plan{}, err
 	}
 	defer db.Close()
 	now := time.Now()
-	r, err := databaseReport(ctx, db, s.Path, p, now)
+	plan, err := databasePlan(ctx, db, s.Path, p, now)
 	if err != nil {
-		return Report{}, err
+		return Plan{}, err
 	}
+	r := &plan.Report
 	r.Retention = s.Retention
 	if p.Revisions > 0 {
-		_, size, err := pruneRevisions(ctx, db, p, now, false)
+		n, size, err := pruneRevisions(ctx, db, p, now, false)
 		if err != nil {
-			return Report{}, err
+			return Plan{}, err
 		}
-		for i := range r.Categories {
-			if r.Categories[i].Name == "Revisions" {
-				r.Categories[i].Reclaimable = size
-			}
-		}
+		plan.Summary.Revisions, plan.Summary.Bundles = n.Revisions, n.Bundles
+		r.Categories[categoryRevisions].Reclaimable = size
 	}
 	rows, notes, err := s.objects(ctx, db, p, now, false)
 	r.Notes = append(r.Notes, notes...)
 	r.Categories = append(r.Categories, rows...)
-	return r, err
+	if p.UnusedArtifacts > 0 {
+		plan.Summary.Files, plan.Summary.Notes = rows, notes
+	}
+	return plan, err
 }
 
 type Summary struct {
@@ -60,16 +85,21 @@ type Summary struct {
 	Notes   []string   `json:"notes,omitempty"`
 }
 
+func (s Service) prunePolicy() (Policy, error) {
+	p, err := s.Retention.Policy()
+	if p.UnusedArtifacts > 0 && postgres.IsPath(s.Path) && s.Remote == nil {
+		return Policy{}, errors.New("retention.unusedArtifacts requires offline --s3-config with PostgreSQL")
+	}
+	return p, err
+}
+
 // Collect dependencies first. The same set is eligible for a preview and
 // an apply; artifacts and bundles released by this pass wait for the next.
 func (s Service) Prune(ctx context.Context, apply bool) (Summary, error) {
 	result := Summary{Applied: apply}
-	p, err := s.Retention.Policy()
+	p, err := s.prunePolicy()
 	if err != nil {
 		return result, err
-	}
-	if p.UnusedArtifacts > 0 && postgres.IsPath(s.Path) && s.Remote == nil {
-		return result, errors.New("retention.unusedArtifacts requires offline --s3-config with PostgreSQL")
 	}
 	db, err := Open(ctx, s.Path)
 	if err != nil {
@@ -112,7 +142,13 @@ func (s Service) objects(ctx context.Context, db *sql.DB, p Policy, now time.Tim
 	}
 	var rows []Category
 	var notes []string
-	err := WithStoreLock(s.Artifacts, apply, func() error {
+	// A blocking flock cannot honor a report's context deadline. Defer the
+	// file estimate if a collector already holds the directory exclusively.
+	mode := trySharedStore
+	if apply {
+		mode = exclusiveStore
+	}
+	err := withStoreLock(s.Artifacts, mode, func() error {
 		var cutoff time.Time
 		if p.UnusedArtifacts > 0 {
 			base := filepath.Join(s.Artifacts, "sha256")

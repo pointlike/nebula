@@ -3,21 +3,11 @@
 }
 .access h2 { flex-wrap: wrap }
 .access .subnav { flex-wrap: wrap; gap: 0 20px }
-.access-settings { display: grid; justify-items: start; gap: 10px; font-size: 13px }
-.access-settings .command { margin: 0; max-width: 100%; min-width: 0 }
-.access-settings .command code { min-width: 0 }
-.access .access-bar + p, .access .token-secret + p { margin-top: 12px }
 .access .report-tools .search { max-width: 100%; min-width: 0 }
 .access :is(p, form, .token-secret) + .sheet, .access form + :is(p,.error) { margin-top: 14px }
-.access > .error { position: sticky; top: 0; z-index: 1 }
-.access .report-tools h2 { margin: 0 }
-.access .access-bar { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap }
-.access form.access-bar label { flex: 1 1 168px; min-width: 0 }
 .access input::placeholder { color: var(--mute); opacity: 1 }
-.access .access-bar button { min-height: 38px }
 .access .access-check { display: grid; gap: 14px; font-size: 13px }
 .access-check label { display: grid; gap: 7px; grid-template-columns: minmax(0,1fr); font-weight: 520 }
-.access-check [role=status] { border-top: 1px solid var(--edge); padding-top: 14px; line-height: 1.6 }
 .access-check p { margin-top: 4px }
 
 .access table { position: relative; text-align: left }
@@ -54,7 +44,6 @@
   .access td button:not(.icon) { min-height: 36px }
 }
 @container (max-width: 560px) {
-  .access form.access-bar label { flex-basis: 100% }
   .token-secret code { flex-basis: 100% }
 }
 @container (max-width: 330px) {

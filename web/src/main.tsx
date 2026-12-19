@@ -101,7 +101,7 @@ function App(p: { me?: Me }) {
       }</Match>
       <Match when={section() === "@resources" && admin()}>
         <Loading fallback={<div class="blank">Loading resources…</div>}>
-          <Resources page />
+          <Resources hash={hash()} managed={p.me?.managed} />
         </Loading>
       </Match>
       <Match when={section() === "@insights"}>
@@ -116,7 +116,7 @@ function App(p: { me?: Me }) {
         </Loading>
       </Match>
       <Match when={section() === "@storage"}>
-        <Loading fallback={<div class="blank">Loading storage…</div>}><Storage /></Loading>
+        <Loading fallback={<div class="blank">Loading storage…</div>}><Storage hash={hash()} coordinator={!!data.coordinator} /></Loading>
       </Match>
       <Match when={["@overview", "@pipelines", "@triggers", "@sources"].includes(section())}>
         <Errored fallback={(err, reset) => <div class="error" role="alert">{String(err())} <button onClick={() => { void catalog.refetch(); reset() }}>Retry</button></div>}>

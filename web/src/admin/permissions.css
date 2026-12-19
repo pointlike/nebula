@@ -1,0 +1,121 @@
+/* Permissions: the live check, grant projection and editor share one status vocabulary. */
+.access .ap-lookup, .access .ap-matrix-controls {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 14px;
+}
+.ap-lookup :is(select, input), .ap-matrix-controls select, .ap-editor select { text-overflow: ellipsis }
+.ap-lookup .primary { min-height: 38px }
+.ap-lookup + :is(p, .error), .access .ap-note { margin-top: 14px }
+.access .ap-result { display: grid; gap: 18px; font-size: 13px; padding-block: 17px }
+.ap-verdict, .ap-verdict :is(strong, a), .ap-note, .ap-name, .ap-editor h3,
+.ap-why summary, .ap-guide summary, .ap-capabilities summary { display: flex; align-items: center; gap: 8px }
+.ap-verdict { flex-wrap: wrap; gap: 10px 14px; font-weight: 520 }
+.ap-verdict strong { padding: 6px 9px; font-size: 12.5px; border-radius: 7px }
+.ap-pass { color: var(--green-ink); background: var(--green-bg) }
+.ap-block { color: var(--red); background: var(--red-bg) }
+.ap-verdict a { margin-left: auto; font-size: 12.5px }
+.ap-verdict a svg { width: 15px }
+.ap-flow { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 18px }
+.ap-node {
+  display: flex; align-items: flex-start; gap: 10px; min-width: 0; position: relative; font-size: 13px; line-height: 1.45;
+}
+.ap-connector { width: 15px; position: absolute; left: -18px; top: 8px; color: var(--faint) }
+.ap-node:first-child .ap-connector { display: none }
+.ap-node .glyph { width: 32px; height: 32px }
+.ap-node:nth-child(2) .glyph { background: var(--blue-bg); color: var(--blue) }
+.ap-node > div { min-width: 0 }
+.ap-node > div > span { display: block; font-size: 12px; color: var(--mute); font-weight: 500 }
+.ap-node strong { display: block; margin-block: 3px; font-weight: 590 }
+.ap-node strong a:not(:hover) { color: var(--text) }
+.ap-why { padding-top: 12px; border-top: 1px solid var(--rule) }
+.ap-why summary, .ap-guide summary { width: fit-content; min-height: 25px }
+.ap-why > * + *, .ap-guide > * + *, .ap-reasons > * + * { margin-top: 10px }
+:is(.ap-why, .ap-guide, .ap-capabilities details) summary::-webkit-details-marker { display: none }
+:is(.ap-why, .ap-guide, .ap-capabilities details) summary > svg:last-child { width: 15px }
+:is(.ap-why, .ap-guide, .ap-capabilities details)[open] summary > svg:last-child { transform: rotate(180deg) }
+.ap-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px }
+.access .ap-columns .ap-capabilities { padding: 0; overflow: clip }
+.ap-capabilities details + details { border-top: 1px solid var(--rule) }
+.ap-capabilities details summary { min-height: 49px; padding: 10px 15px; color: var(--text); font-weight: 510 }
+.ap-capabilities summary > svg { color: var(--mute) }
+.ap-capabilities summary:hover, .ap-capabilities details[open] summary { color: var(--accent); background: var(--side) }
+.ap-capabilities .ap-reasons { padding: 12px 14px 14px }
+.ap-reasons { container-type: inline-size; min-width: 0 }
+.ap-status {
+  display: inline-flex; gap: 5px; flex: none; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 550; line-height: 16px; letter-spacing: 0;
+  color: var(--mute); background: var(--side); border-radius: 6px; padding: 4px 7px; margin-left: auto;
+}
+.ap-status[data-status="Granted"] { background: var(--green-bg); color: var(--green-ink) }
+.ap-status[data-status="Source only"] { background: var(--blue-bg); color: var(--blue) }
+.ap-status[data-status="Disabled"] { color: var(--mute); background: transparent }
+.catalog .ap-status svg { width: 14px; height: 14px; stroke-width: 2.25; color: inherit }
+.ap-caption { margin-top: 14px }
+
+.access .ap-matrix-controls { grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr); align-items: center; gap: 20px }
+.ap-matrix-controls :is(input, select) { width: 100%; font-size: 13px }
+.ap-matrix-controls p { margin: 0 }
+.ap-matrix .rows table { table-layout: fixed }
+.ap-matrix .rows table :is(th,td):not(:first-child) { text-align: center; padding: 6px 2px }
+.ap-matrix .rows :is(th,td):first-child { width: 23%; padding-block: 10px }
+.ap-matrix .rows th:not(:first-child) { white-space: nowrap }
+.ap-matrix .rows button { display: flex; width: 100%; border-radius: 7px; gap: 4px; min-height: 34px }
+.ap-matrix .rows button:is(:hover, [aria-pressed=true]) { background: var(--tint); box-shadow: inset 0 0 0 1px var(--ring) }
+.ap-matrix .ap-status { width: 26px; height: 26px; padding: 0; margin: 0 }
+.ap-matrix .ap-status[data-status="Not granted"] { background: transparent }
+.ap-matrix .ap-status + span { display: none }
+.ap-name { font-weight: 540 }
+.ap-name svg { width: 16px; color: var(--mute) }
+.ap-name a:not(:hover) { color: var(--text) }
+.ap-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; justify-items: start }
+.ap-detail > :is(h2,.ap-reasons) { width: 100%; margin: 0 }
+.ap-detail .ap-reasons { padding-block: 12px; border-block: 1px solid var(--edge) }
+
+.ap-guide { margin: 16px 0 }
+.access .ap-guide table :is(th,td):last-child { text-align: left }
+.ap-editor h3 svg { color: var(--accent) }
+.ap-editor fieldset {
+  margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+.ap-editor fieldset p { grid-column: 1 / -1 }
+.ap-editor fieldset:disabled :is(input, select) { color: var(--secondary); background: var(--side); opacity: 1 }
+.ap-editor .form-end { padding-top: 12px }
+.ap-review, .ap-limits { padding: 14px; background: var(--side); border-radius: var(--radius) }
+.ap-review { display: grid; gap: 6px; border-left: 3px solid var(--accent) }
+.ap-sensitive { background: var(--amber-bg); color: var(--amber-ink) }
+.ap-mismatch { color: var(--red); font-size: 12px; font-weight: 560 }
+.ap-limits .ap-node:last-child .glyph { background: var(--paper); color: var(--secondary) }
+
+@container (min-width: 701px) and (max-width: 810px) {
+  .ap-matrix .rows table { min-width: 805px }
+  .ap-matrix .rows :is(th,td):first-child { z-index: 1 }
+}
+@container (max-width: 830px) {
+  .ap-result > .ap-flow { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .ap-result > .ap-flow .ap-node:nth-child(3) .ap-connector { display: none }
+  .ap-editor fieldset { grid-template-columns: minmax(0, 1fr) }
+}
+@container (max-width: 700px) {
+  .ap-columns, .access .ap-matrix-controls { grid-template-columns: minmax(0,1fr); gap: 12px }
+  .ap-columns { gap: 0 }
+  .access .ap-lookup { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .ap-lookup .primary { grid-column: 1 / -1; justify-self: end }
+  .ap-limits { grid-auto-flow: row }
+  .ap-limits .ap-connector { display: none }
+  .ap-matrix .rows tbody tr { grid-template-columns: repeat(3, minmax(0,1fr)); gap: 5px }
+  .ap-matrix .rows table tr td:first-child { grid-column: 1 / -1; width: auto; padding: 0 0 5px }
+  .ap-matrix .rows table tr td:not(:first-child) { padding: 0 }
+  .ap-matrix .rows table td button { justify-content: flex-start; border: 1px solid var(--rule); padding: 4px; min-height: 37px }
+  .ap-matrix .ap-status + span { display: inline; font-size: 12px; color: var(--secondary) }
+}
+@container (max-width: 510px) {
+  .access .ap-lookup, .ap-result > .ap-flow { grid-template-columns: minmax(0,1fr) }
+  .ap-connector { display: none }
+  .ap-flow { gap: 13px }
+  .ap-verdict a { margin-left: 0 }
+  .ap-verdict { flex-direction: column; align-items: flex-start }
+  .ap-capabilities details summary { padding-inline: 10px; gap: 5px; font-size: 12px }
+  .ap-capabilities .ap-status { font-size: 11px; gap: 3px; padding-inline: 5px }
+  .ap-matrix .rows table td button { flex-direction: column; gap: 2px }
+  .ap-matrix .ap-status + span { font-size: 11px }
+}

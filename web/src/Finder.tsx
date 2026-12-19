@@ -29,10 +29,16 @@ export function Finder(p: Props) {
     if (all()) return rows
     const q = term()
     for (const page of p.pages) {
-      // Filtered admin views are deep links, not separate page commands.
       if (page.path.includes("?")) continue
-      if (q && !`${page.name} ${page.group} ${page.path}`.toLowerCase().includes(q)) continue
-      rows.push({ group: page.group, href: "#" + page.path, name: page.name, icon: page.icon })
+      const match = !q || `${page.name} ${page.group}`.toLowerCase().includes(q)
+      const views = "views" in page ? page.views.filter(view => match || view.name.toLowerCase().includes(q)) : []
+      // Prefer a named view over a parent path match (e.g. "Grants" in @access/grants).
+      if (match || !views.length && page.path.includes(q)) {
+        rows.push({ group: page.group, href: "#" + page.path, name: page.name, icon: page.icon })
+      }
+      for (const view of views) {
+        rows.push({ group: page.group, href: `#${page.path}?view=${view.id}`, name: view.name, icon: view.icon })
+      }
     }
     let shown = 0
     for (const pipe of p.catalog?.pipelines || []) {

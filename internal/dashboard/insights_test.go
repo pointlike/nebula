@@ -1,18 +1,102 @@
 package dashboard_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"nebula/internal/dashboard"
 	"nebula/internal/engine"
 	"nebula/internal/history"
 	"nebula/internal/insights"
+	"nebula/internal/maintenance"
 	"nebula/internal/runs"
 )
+
+func TestStandaloneStoragePlan(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runs.db")
+	db, err := history.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	appendEvents(t, db, "old", engine.Event{Kind: engine.Started, At: 1}, engine.Event{Kind: engine.Finished, At: 2})
+	store := maintenance.Service{Path: path, Retention: maintenance.Settings{Runs: "7d"}}
+	h := dashboard.WithInsights(runs.Service{Store: db}, path, &dashboard.Insights{Storage: store})
+	post := func(body, action, query string, status int) string {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/api/storage/plan"+query, strings.NewReader(body))
+		r.Header.Set("X-Nebula-Action", action)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%.100q: expected %d, got %d: %s", body, status, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	post(`{}`, "", "", 403)
+	post(`{}`, "cancel", "", 403)
+	post(`{}`, "schedule", "?apply=true", 400)
+	for _, invalid := range []string{
+		"", `null`, `[]`, `{"runs":`,
+		`{"runs":"1d","apply":true}`, `{"path":"other"}`, `{"artifacts":"other"}`, `{"retention":{}}`,
+		`{"runs":"12h","runs":"2d"}`, `{"Runs":"12h"}`, `{"runs":null}`, `{"keepLast":null}`,
+		`{"logs":3}`, `{"previews":"500ms"}`, `{"revisions":"1.5d"}`, `{"unusedArtifacts":"0"}`,
+		`{"keepLast":-1}`, `{"keepLast":1.5}`, `{} {}`, `{} garbage`, `{}` + strings.Repeat(" ", 4096),
+	} {
+		post(invalid, "schedule", "", 400)
+	}
+	for _, settings := range []maintenance.Settings{
+		{},
+		{Runs: "1d", Logs: "24h", Previews: "1s", Revisions: "2d", UnusedArtifacts: "7d", KeepLast: 1},
+	} {
+		body, _ := json.Marshal(settings)
+		got := post(string(body), "schedule", "", 200)
+		var plan maintenance.Plan
+		if err := json.Unmarshal([]byte(got), &plan); err != nil || plan.Report.Retention != settings ||
+			plan.Report.Runs != 1 || plan.Summary.Runs != 0 || !strings.Contains(got, `"applied":false`) {
+			t.Fatalf("plan: %s, %v", got, err)
+		}
+	}
+}
+
+type duringPlan struct {
+	maintenance.Service
+	check func(context.Context)
+}
+
+func (s duringPlan) Plan(ctx context.Context, _ maintenance.Settings) (maintenance.Plan, error) {
+	s.check(ctx)
+	return maintenance.Plan{Report: maintenance.Report{Notes: []string{"private"}}}, nil
+}
+
+func TestStorageScanBudgetAndRevocation(t *testing.T) {
+	var h http.Handler
+	valid := true
+	a := &dashboard.Access{All: true, Valid: func() bool { return valid }}
+	store := duringPlan{check: func(ctx context.Context) {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 30*time.Second {
+			t.Fatal("expected a bounded scan")
+		}
+		request(t, h, a, "storage", 429)
+		valid = false
+	}}
+	h = dashboard.CoordinatorHandler(runs.Service{Store: scopedDB(t)}, "history", func() uint64 { return 1 }, false, &dashboard.Insights{Storage: store})
+	ctx := dashboard.WithAccess(t.Context(), a)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/storage/plan", strings.NewReader("{}"))
+	r.Header.Set("X-Nebula-Action", "schedule")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 || strings.Contains(w.Body.String(), "private") {
+		t.Fatalf("revoked access: %d %s", w.Code, w.Body)
+	}
+}
 
 func TestInsightsExploreHTTP(t *testing.T) {
 	ctx := t.Context()
