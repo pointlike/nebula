@@ -37,7 +37,7 @@ func (d *Delivery) fields() []any {
 }
 
 func (s *Store) History(ctx context.Context, id string) ([]Delivery, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+deliveryColumns+`
+	rows, err := s.readers.QueryContext(ctx, `SELECT `+deliveryColumns+`
 		FROM trigger_deliveries d LEFT JOIN source_routes r ON r.delivery=d.id
 		WHERE d.trigger_id=? ORDER BY d.received DESC,d.rowid DESC LIMIT 100`, id)
 	if err != nil {
@@ -69,15 +69,10 @@ type SourceEvent struct {
 // Two indexed reads, regardless of the number of receipts or subscriptions.
 // Neither query reads the private event payload.
 func (s *Store) SourceHistory(ctx context.Context, id string) ([]SourceEvent, error) {
-	// A route was applied atomically at intake. Read that version's
-	// destination, not the current source, even after a republish.
-	signal := `json_extract(CAST(c.spec AS TEXT),'$.signals."'||e.type||'"')`
-	if postgres.IsDB(s.db) {
-		signal = `convert_from(c.spec,'UTF8')::json->'signals'->e.type`
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT receipt,event_id,type,version,received,duplicates,
+	signal := signalRoute(postgres.IsDB(s.db))
+	rows, err := s.readers.QueryContext(ctx, `SELECT receipt,event_id,type,version,received,duplicates,
 		CASE WHEN remaining>0 THEN 'pending' WHEN type='' THEN 'ignored' ELSE 'processed' END,`+signal+`
-		FROM source_events e JOIN trigger_configs c ON c.hash=e.config
+		FROM source_events e JOIN trigger_configs sc ON sc.hash=e.config
 		WHERE source_id=? ORDER BY received DESC LIMIT 100`, id)
 	if err != nil {
 		return nil, err
@@ -104,7 +99,7 @@ func (s *Store) SourceHistory(ctx context.Context, id string) ([]SourceEvent, er
 	if err := rows.Err(); err != nil || len(out) == 0 {
 		return out, err
 	}
-	routes, err := s.db.QueryContext(ctx, `SELECT `+deliveryColumns+`,r.receipt
+	routes, err := s.readers.QueryContext(ctx, `SELECT `+deliveryColumns+`,r.receipt
 		FROM source_routes r JOIN trigger_deliveries d ON d.id=r.delivery
 		WHERE r.receipt IN (?`+strings.Repeat(",?", len(ids)-1)+`) ORDER BY d.rowid`, ids...)
 	if err != nil {
@@ -157,7 +152,7 @@ func (s *Store) Replay(ctx context.Context, trigger, original string) (string, e
 		WHERE d.trigger_id=? AND d.id=? AND d.status<>'pending'
 		AND (d.scheduled>0 OR d.payload IS NOT NULL OR e.payload IS NOT NULL)
 		AND EXISTS(SELECT 1 FROM triggers WHERE id=d.trigger_id AND paused=0)`,
-		d, time.Now().UnixMicro(), "replay:"+d, trigger, original)
+		d, time.Now().UnixMicro(), "replay:"+original+":"+d, trigger, original)
 	if err != nil {
 		return "", err
 	}

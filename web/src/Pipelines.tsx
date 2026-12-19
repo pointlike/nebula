@@ -9,8 +9,7 @@ import { Insights } from "./insightRoutes"
 import { createQuery } from "./query"
 import "./pipelineForms.css"
 
-const Triggers = lazy(() => import("./Triggers"))
-const Sources = lazy(() => import("./Sources"))
+const Automation = lazy(() => import("./automation/Automation"))
 
 type Props = {
   catalog: Catalog; runs: Run[]; hasMore: boolean; admin: boolean; managed?: boolean; hash: string; now: number; refresh: () => void
@@ -83,7 +82,6 @@ function Details(p: Selected) {
       <Match when={page() === "insights"}>
         <p>Insights require administrator access.</p>
       </Match>
-      <Match when={page() === "triggers" && p.admin}><Triggers catalog={p.catalog} hash={p.hash} pipe={p.pipe} /></Match>
       <Match when={page() === "settings" && maintain()}><Settings {...p} /></Match>
       <Match when={page() === "run" && !canRun(p.pipe, p.admin)}>
         <p>Launching is unavailable for this pipeline. <a class="link" href={href(p.pipe)}>Back to pipeline</a></p>
@@ -112,18 +110,18 @@ export default function Pipelines(p: Props) {
   const route = createMemo(() => p.hash.split("?")[0])
   const selection = createMemo(() => {
     const [,project,pipe] = route().split("/")
-    return pipe ? `${project}/${pipe}` : ""
+    return route().startsWith("@pipelines/") && pipe ? `${project}/${pipe}` : ""
   })
   const pipe = createMemo(() => p.catalog.pipelines.find(item => key(item) === selection()))
   let scroll!: HTMLDivElement
   createEffect(route, () => { if (scroll) scroll.scrollTop = 0 })
-  return <Show when={p.admin && route().split("/")[3] === "insights" && pipe()} fallback={
+  const automation = createMemo(() => p.admin && (["@triggers", "@sources"].includes(route().split("/")[0]) ||
+    route().split("/")[3] === "triggers" && !!pipe()))
+  return <Switch fallback={
     <div ref={scroll} class={route().startsWith("@pipelines") ? "catalog scroll pipelines" : "catalog scroll"}>
       <div class="catalog-body">
         <For each={p.catalog.diagnostics}>{message => <div class="error">{message}</div>}</For>
         <Switch fallback={<PipelineCatalog {...p} />}>
-          <Match when={p.admin && route() === "@triggers"}><Triggers catalog={p.catalog} hash={p.hash} /></Match>
-          <Match when={p.admin && route() === "@sources"}><Sources hash={p.hash} /></Match>
           <Match when={selection()}>
             <Show when={pipe() && selection()} keyed fallback={<p>Pipeline not found. <a href="#@pipelines">Browse pipelines</a></p>}>{_id =>
               <Details {...p} pipe={pipe()!} />
@@ -132,9 +130,16 @@ export default function Pipelines(p: Props) {
         </Switch>
       </div>
     </div>
-  }>{entry =>
-    <Insights hash={p.hash} runs={p.runs} pipe={entry()} coordinator>
-      <Header {...p} pipe={entry()} page="insights" />
-    </Insights>
-  }</Show>
+  }>
+    <Match when={automation()}>
+      <Automation catalog={p.catalog} hash={p.hash} runs={p.runs} pipe={pipe()}>
+        <Show when={pipe()}>{item => <Header {...p} pipe={item()} page="triggers" />}</Show>
+      </Automation>
+    </Match>
+    <Match when={p.admin && route().split("/")[3] === "insights" && pipe()}>{entry =>
+      <Insights hash={p.hash} runs={p.runs} pipe={entry()} coordinator>
+        <Header {...p} pipe={entry()} page="insights" />
+      </Insights>
+    }</Match>
+  </Switch>
 }

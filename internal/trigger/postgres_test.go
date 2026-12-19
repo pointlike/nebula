@@ -21,6 +21,8 @@ func TestPostgres(t *testing.T) {
 		{"SharedReceipt", testSharedReceipt},
 		{"Removal", testSourceBoundsAndRemoval},
 		{"Signals", testSignals},
+		{"AutomationHistory", testAutomationHistory},
+		{"AutomationSignal", testAutomationSignal},
 		{"Access", testCatalogAccess},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

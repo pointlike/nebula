@@ -265,6 +265,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 		return err
 	}
 	c.triggerRoutes(mux)
+	c.automationRoutes(mux)
 	hooks := http.NewServeMux()
 	hooks.HandleFunc("POST /hooks/{id}", c.hook)
 	c.sourceRoutes(mux, hooks)

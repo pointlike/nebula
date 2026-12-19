@@ -654,6 +654,28 @@ priority, concurrency policy and host grants. A dry run checks mapping and
 validation without submitting a run. Trigger administration, testing and
 delivery history are unavailable to runner credentials.
 
+### Inspect automation
+
+**Triggers** and **Sources** share two additional views. **Upcoming** groups
+active schedules by start time in the browser's timezone. Choose today,
+tomorrow or the next seven days, then use the collisions filter to see
+simultaneous starts. Dense days show the first 300 distinct times. These
+are planned occurrences, not guarantees of available execution capacity.
+
+**Activity** lists deliveries, signals to existing runs and source events
+with no routes. Filter by project, source, trigger or outcome, or search for
+an event, delivery or run ID. Open a receipt to follow each subscription
+separately. Retries with the same event ID and content count as duplicates
+of that receipt. The delivery links to its run; the expanded run header
+links back to the delivery.
+
+Open **Dry run** on a saved definition to test an example or load a retained
+event. Edit the JSON and choose **Run test**. A dry run evaluates the
+current definition without writing a delivery, submitting a run or sending
+a signal. In contrast, **Replay** on a delivery submits only that route,
+using its original trigger version and pipeline revision. It does not repeat
+source ingestion or other subscriptions.
+
 ### Schedules
 
 - Cron uses five fields: minute, hour, day of month, month and day of week.

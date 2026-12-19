@@ -40,6 +40,7 @@ CREATE INDEX IF NOT EXISTS pending_completion ON trigger_deliveries(dedupe) WHER
 CREATE INDEX IF NOT EXISTS pending_run ON trigger_deliveries(run) WHERE status='pending' AND run<>'';
 CREATE INDEX IF NOT EXISTS trigger_expiry ON trigger_deliveries(received) WHERE status<>'pending';
 CREATE INDEX IF NOT EXISTS delivery_config ON trigger_deliveries(config);
+CREATE INDEX IF NOT EXISTS delivery_activity ON trigger_deliveries(received DESC,id,status);
 
 -- A source has a stable address across publications. Its immutable definition
 -- shares the configuration and compiled project storage used by triggers.
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS source_events (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS source_recent ON source_events(source_id,received DESC);
 CREATE INDEX IF NOT EXISTS event_config ON source_events(config);
+CREATE INDEX IF NOT EXISTS event_activity ON source_events(received DESC,receipt);
 CREATE INDEX IF NOT EXISTS event_expiry ON source_events(received) WHERE remaining=0;
 CREATE TABLE IF NOT EXISTS source_routes (
 	delivery TEXT PRIMARY KEY, receipt TEXT NOT NULL, trigger_id TEXT NOT NULL, retain INTEGER NOT NULL

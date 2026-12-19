@@ -1,0 +1,54 @@
+.dry-run .eyebrow, .dry-line, .dry-run header, .dry-editor footer, .dry-output h3 {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.dry-run .eyebrow { display: inline-flex; gap: 4px }
+.dry-run .eyebrow:hover, .dry-run .link:hover { text-decoration: underline }
+.dry-run .catalog-title .dry-line { gap: 12px }
+.dry-run p.dry-pause { color: var(--amber-ink); margin-top: 6px }
+.dry-split {
+  display: grid; grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr); gap: 18px;
+  align-items: start; margin-top: 20px;
+}
+.dry-run .sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; padding: 18px }
+.dry-run header, .dry-output .dry-line { justify-content: space-between }
+.dry-run h2 { margin: 0 }
+.dry-run .dry-editor .launch-link { position: relative; display: inline-flex; gap: 6px; height: 31px; font-size: 12px; padding: 0 9px }
+.dry-editor .launch-link svg, .dry-editor .link svg { width: 14px; height: 14px }
+.dry-editor .launch-link:focus-within { outline: 2px solid var(--accent) }
+.dry-editor .launch-link select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+.dry-run .dry-editor textarea, .dry-run pre {
+  font: 12.5px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  border-radius: var(--radius); background: var(--side); color: var(--secondary); padding: 10px 12px;
+}
+.dry-run .dry-editor textarea { color: var(--text); min-height: 120px; padding: 14px; font-weight: 400; resize: vertical }
+.dry-run .dry-editor textarea[aria-invalid=true] { border-color: var(--red) }
+.dry-run .dry-editor .error .link { text-decoration: underline }
+.dry-run .error { margin: 0 }
+.dry-editor footer { justify-content: end; gap: 8px 14px }
+.dry-editor .link { margin-right: auto; font-size: 12.5px; min-height: 32px }
+.dry-output { scroll-margin-top: 14px }
+.dry-output header { min-height: 31px }
+.dry-output pre { overflow: auto; max-height: 180px; margin-top: 6px }
+.dry-output summary { font-size: 12.5px; color: var(--secondary); line-height: 20px }
+.dry-output summary code { font-size: 12px; color: var(--mute); margin-left: 5px; font-weight: 400 }
+.dry-output summary:hover { color: var(--accent) }
+.dry-output article { border-top: 1px solid var(--rule); padding-top: 14px; margin-top: 2px }
+.dry-output h3 { font-size: 13px; font-weight: 590; line-height: 1.5; letter-spacing: -.01em; gap: 3px 7px }
+.dry-output h3 svg { width: 14px; color: var(--faint) }
+.dry-output h3 a:first-child { color: var(--text) }
+.dry-output article p { margin-top: 5px; font-size: 12.5px }
+.dry-output .dry-line.hint { margin-top: 10px; font-size: 12px }
+.dry-output .hint strong { font-weight: 550; color: var(--secondary) }
+@container (min-width: 761px) {
+  .dry-editor { position: sticky; top: 0 }
+}
+@container (max-width: 760px) {
+  .dry-split { grid-template-columns: minmax(0, 1fr); gap: 14px }
+  .dry-run .dry-editor textarea { height: 200px }
+}
+@container (max-width: 440px) {
+  .dry-run .sheet { padding: 14px; gap: 10px }
+  .dry-run .dry-editor textarea { padding: 10px; font-size: 12px }
+  .dry-editor footer { column-gap: 8px }
+  .dry-editor footer .hint { order: 1; width: 100%; text-align: right }
+}

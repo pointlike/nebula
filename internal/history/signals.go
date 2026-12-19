@@ -30,6 +30,7 @@ const signalIndexes = `,
 	PRIMARY KEY(run,name,key)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS signal_ids ON signals(run,id) WHERE id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS signal_receipt ON signals(id,received,run) WHERE id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS signal_waits ON signals(run,invocation) WHERE invocation IS NOT NULL;
 CREATE INDEX IF NOT EXISTS signal_active ON signals(run,ready,invocation,bytes) WHERE closed=0;
 CREATE INDEX IF NOT EXISTS signal_sizes ON signals(run,bytes) WHERE bytes>0;`

@@ -30,7 +30,7 @@ var (
 )
 
 type Store struct {
-	db                    *sql.DB
+	db, readers           *sql.DB
 	schedules, deliveries chan struct{}
 	normalizers           chan struct{}
 }
@@ -39,9 +39,13 @@ func Open(ctx context.Context, db *sql.DB) (*Store, error) {
 	if _, err := db.ExecContext(ctx, schema(postgres.IsDB(db))); err != nil {
 		return nil, err
 	}
-	return &Store{db: db, schedules: make(chan struct{}, 1), deliveries: make(chan struct{}, 1),
+	return &Store{db: db, readers: db, schedules: make(chan struct{}, 1), deliveries: make(chan struct{}, 1),
 		normalizers: make(chan struct{}, min(16, max(2, runtime.GOMAXPROCS(0))))}, nil
 }
+
+// SetReaders lets the ledger share its read-only pool before serving requests.
+// In particular, history searches must not occupy the single admission writer.
+func (s *Store) SetReaders(readers *sql.DB) { s.readers = readers }
 
 func (s *Store) Schedules() <-chan struct{}  { return s.schedules }
 func (s *Store) Deliveries() <-chan struct{} { return s.deliveries }
@@ -173,7 +177,7 @@ func (s *Store) List(ctx context.Context) ([]Trigger, error) {
 }
 
 func (s *Store) list(ctx context.Context, suffix string, args ...any) ([]Trigger, error) {
-	rows, err := s.db.QueryContext(ctx, selection+suffix, args...)
+	rows, err := s.readers.QueryContext(ctx, selection+suffix, args...)
 	if err != nil {
 		return nil, err
 	}

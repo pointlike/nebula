@@ -1,0 +1,109 @@
+.act-list { margin-top: 20px }
+.act-tools { display: grid; grid-template-columns: minmax(210px, 1fr) 132px 136px 163px 140px; gap: 8px }
+.act-tools select, .act-tools .search { height: 36px; width: 100%; min-width: 0; text-overflow: ellipsis }
+.act-status, .act-status a, .act-table footer, .act-time, .act-dupes, .act-event a, .act-run a > span {
+  display: flex; align-items: center;
+}
+.act-status { flex-wrap: wrap; gap: 3px; margin: 12px 0; font-size: 12.5px; font-weight: 530; color: var(--secondary) }
+.act-status a { border-radius: 7px; padding: 7px 10px; gap: 7px }
+.act-status a:hover { background: var(--hover) }
+.act-status a[aria-current] { color: var(--accent); background: var(--tint) }
+.act-status span { font-size: 11.5px; color: var(--mute); font-weight: 460 }
+.act-status [aria-current] span { color: inherit }
+.act-status .link:last-child { margin-left: auto }
+.act-scope { border: 1px solid var(--ring); max-width: 100%; overflow-wrap: anywhere }
+.act-scope svg { width: 14px; height: 14px }
+.act-loading { padding-block: 12px; color: var(--mute); font-size: 13px }
+.act-table .act-loading { padding: 40px 12px; text-align: center }
+.act-table .error, .act-detail > .error:first-child { margin: 0 }
+.act-empty { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; padding: 40px 12px; font-size: 13px }
+.act-empty strong { width: 100%; text-align: center }
+
+.act-table :is(.cx-head,.cx-row) { grid-template-columns: minmax(0,1.3fr) minmax(0,1.15fr) minmax(109px,.8fr) minmax(105px,.8fr) 92px }
+.act-table .cx-head { border-radius: var(--radius-lg) var(--radius-lg) 0 0 }
+.act-table .cx-row { position: relative; isolation: isolate }
+.act-table [role=cell], .act-table [role=cell] a { min-width: 0 }
+.act-table [role=cell]:not(.act-time), .act-run a, .act-outcome a { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px }
+.act-event strong, .act-sub, .act-route > *, .act-run code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.act-event a { gap: 7px }
+.act-event a:is(:hover,:focus-visible) strong, .act-route a, .act-run a:hover code { color: var(--accent) }
+.act-dupes { gap: 4px; font-size: 11.5px; font-weight: 510; color: var(--mute) }
+.act-dupes svg, .act-sub svg { width: 13px; height: 13px }
+.act-sub svg { margin-right: 5px; vertical-align: middle; color: var(--accent) }
+.act-sub, .act-run code, .act-table footer, .act-table time { font-size: 12px; color: var(--mute); font-weight: 430 }
+.act-table code { font-size: 11.5px }
+.act-route a { font-weight: 550 }
+.act-run a > span { gap: 6px }
+.act-run svg { width: 14px; height: 14px }
+.act-time { justify-content: space-between; white-space: nowrap }
+.act-time svg, .act-none { color: var(--faint) }
+.act-table .cx-row:hover .act-time svg { color: var(--accent) }
+/* Open the delivery from the row, leaving independent event, trigger and run links. */
+.act-outcome a::after { content: ""; position: absolute; inset: 0 }
+.act-table :is(.act-event,.act-route,.act-run) a, .act-time time { position: relative; z-index: 1 }
+.act-outcome a:is(:hover,:focus-visible) .act-sub { color: var(--accent) }
+.act-table footer { gap: 6px; justify-content: end; padding: 7px 13px; border-top: 1px solid var(--rule); min-height: 41px }
+.act-table footer span { margin-right: 5px }
+.act-table footer button { border: 1px solid var(--edge) }
+
+.act-detail { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere }
+.act-detail p { color: var(--mute); margin-top: 7px; font-size: 12.5px }
+.act-detail h3 { font-size: 14px; font-weight: 620; letter-spacing: -.02em; margin: 20px 0 8px }
+.act-detail code { font-size: 12px }
+.act-detail dl { grid-template-columns: minmax(0,1fr); gap: 0; padding: 0 }
+.act-detail dl > div, .act-lead, .act-execution, .act-actions { display: flex; gap: 9px; align-items: center }
+.act-detail dl > div { align-items: baseline; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--rule) }
+.act-detail dt { flex: none; max-width: 43%; font-size: 12.5px; margin: 0 }
+.act-detail dd { justify-content: end; text-align: right; min-width: 0; font-size: 12.5px }
+.act-detail pre {
+  border-radius: 8px; padding: 12px; background: var(--side); white-space: pre-wrap; font: 12px/1.65 var(--mono);
+  max-height: 45dvh; overflow: auto; tab-size: 2;
+}
+.act-lead { justify-content: space-between; flex-wrap: wrap; margin-bottom: 8px }
+.act-lead > :first-child { color: var(--text); font-size: 15px; font-weight: 610; letter-spacing: -.025em }
+.act-reason { color: var(--ink); background: var(--wash); margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 12.5px }
+.act-actions { margin: 16px 0 8px; flex-wrap: wrap }
+.act-actions button:disabled { background: var(--side); border-color: var(--edge); color: var(--mute) }
+.act-signal { padding: 7px 0 }
+.act-signal strong { margin-left: 4px }
+.act-trace, .act-execution { border-bottom: 1px solid var(--rule); padding: 11px 0; font-size: 12.5px }
+.act-execution > span:first-child { flex: 1; color: var(--accent); font-weight: 530 }
+.act-trace { display: grid; grid-template-columns: minmax(0,1fr) auto 15px; gap: 4px 7px; align-items: center }
+.act-trace > span:nth-child(n+4) { grid-column: 1 / -1; color: var(--mute); font-size: 12px }
+.act-trace > svg, .act-execution > svg { width: 15px; color: var(--accent) }
+.act-trace:is(:hover,:focus-visible), .act-execution:is(:hover,:focus-visible) { background: var(--hover) }
+
+@container (max-width: 850px) {
+  .act-tools { grid-template-columns: repeat(4, minmax(0,1fr)) }
+  .act-tools .search { grid-column: 1 / -1 }
+  .act-table :is(.cx-head,.cx-row) { padding-inline: 12px; column-gap: 9px }
+  .act-status a { padding-inline: 7px; gap: 5px; font-size: 12px }
+}
+@container (max-width: 650px) {
+  .act-table .cx-head { display: none }
+  .act-table .cx-row { grid-template-columns: minmax(0,1fr) minmax(108px,.6fr); gap: 9px 10px }
+  .act-table .cx-row:nth-child(2) { border-top: 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0 }
+  .act-event { grid-area: 1 / 1 }
+  .act-route { grid-area: 2 / 1 }
+  .act-outcome { grid-area: 1 / 2 }
+  .act-run { grid-area: 2 / 2 }
+  .act-time { grid-column: 1 / -1 }
+  .act-status { margin-block: 9px }
+}
+@container (max-width: 560px) {
+  .act-tools { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .act-tools select { font-size: 12.5px }
+}
+@container (max-width: 360px) {
+  .act-table .cx-row { padding-inline: 10px; gap: 8px; font-size: 12.5px }
+  .act-status a { padding-inline: 5px }
+}
+
+.act-compare { margin-top: 18px; border-block: 1px solid var(--edge); padding: 12px 0 }
+.act-compare summary { color: var(--accent); cursor: pointer; font-weight: 560 }
+.act-compare label { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; margin-block: 14px; color: var(--mute); font-size: 12px }
+.act-compare select { width: 100%; padding-inline: 8px; min-width: 0; text-overflow: ellipsis }
+.act-pair { display: grid; grid-template-columns: .9fr 1fr 1fr; gap: 7px; padding: 6px 4px; font-size: 12px }
+.act-pair > :first-child { color: var(--mute) }
+.act-pair[data-changed] { background: var(--tint) }
+.act-compare pre { margin-top: 6px }

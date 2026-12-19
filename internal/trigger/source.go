@@ -139,7 +139,17 @@ func reconcileSources(ctx context.Context, tx *sql.Tx, name string, specs []orch
 		if s.Dynamic {
 			code = program
 		}
-		config, err := putConfig(ctx, tx, spec, code)
+		// Old receipts may outlive both the source and all of its routes.
+		// Pin the project with the name, without treating an upgrade from
+		// an identical, project-less spec as an edit to the source.
+		legacy, err := json.Marshal(spec)
+		if err != nil {
+			return nil, err
+		}
+		config, err := putConfig(ctx, tx, struct {
+			orchestration.SourceSpec
+			Project string `json:"project"`
+		}{spec, name}, code)
 		if err != nil {
 			return nil, err
 		}
@@ -147,8 +157,9 @@ func reconcileSources(ctx context.Context, tx *sql.Tx, name string, specs []orch
 			s.ID = id("src_")
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO event_sources(id,project,name,config,version)
-			VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET config=excluded.config,version=event_sources.version+1
-			WHERE event_sources.config<>excluded.config`, s.ID, name, s.Name, config)
+			VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET config=excluded.config,
+			version=event_sources.version+CASE WHEN event_sources.config=? THEN 0 ELSE 1 END
+			WHERE event_sources.config<>excluded.config`, s.ID, name, s.Name, config, hash(append(legacy, code...)))
 		if err != nil {
 			return nil, err
 		}
@@ -191,7 +202,7 @@ func (s *Store) Sources(ctx context.Context) ([]Source, error) {
 	if postgres.IsDB(s.db) {
 		subscriptions = `coalesce(json_agg(trigger_id ORDER BY event,trigger_id),'[]')`
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+sourceColumns+`,
+	rows, err := s.readers.QueryContext(ctx, "SELECT "+sourceColumns+`,
 		(SELECT `+subscriptions+` FROM source_subscriptions WHERE source_id=s.id)`+sourceJoin+"ORDER BY s.project,s.name")
 	if err != nil {
 		return nil, err

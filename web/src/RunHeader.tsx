@@ -123,7 +123,14 @@ export function RunHeader(p: Props) {
         <Show when={!p.runner}><a class="link" href={analysisHref(p.run.id)}><ChartSpline />Run analysis</a></Show>
         <Show when={p.coordinator && p.detail.status}>
           <Show when={p.detail.actor}><span>Actor <strong>{p.detail.actor}</strong></span></Show>
-          <Show when={p.detail.origin}><span>Origin <strong>{p.detail.origin}</strong></span></Show>
+          <Show when={p.detail.origin}>{origin =>
+            <Show when={origin().startsWith("trigger:") && p.pages.some(page => page.path === "@triggers")}
+              fallback={<span>Origin <strong>{origin()}</strong></span>}>
+              <a class="link" href={"#@triggers/activity?inspect=delivery:" + encodeURIComponent(origin().slice(8))}>
+                Delivery {origin().slice(8)}
+              </a>
+            </Show>
+          }</Show>
           <Show when={p.detail.runAs}><span>Run as <strong>{p.detail.runAs}</strong></span></Show>
           <a class="link" href="#@access">Access: {["view", logs() && "logs", p.detail.canReadPreviews && "previews", p.detail.canReadArtifacts && "artifacts",
             p.detail.canCancel && "cancel", p.detail.canResume && "resume", p.canSignal && "signal"].filter(Boolean).join(", ")}</a>

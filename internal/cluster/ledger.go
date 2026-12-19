@@ -78,7 +78,7 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 		db.Close()
 		return nil, err
 	}
-	// Browsing audit history and checking credentials must not queue behind
+	// Browsing history and checking credentials must not queue behind
 	// (or occupy) the single lease writer.
 	readers, err := openLedgerDB(path, true)
 	if err != nil {
@@ -86,6 +86,7 @@ func OpenLedger(ctx context.Context, path string) (*Ledger, error) {
 		return nil, err
 	}
 	readers.SetMaxOpenConns(2)
+	pipelines.Triggers.SetReaders(readers)
 	auth, err := access.Open(ctx, db, readers)
 	if err != nil {
 		readers.Close()

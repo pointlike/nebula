@@ -1,12 +1,10 @@
-import { createSignal, onSettled, createStore, reconcile } from "solid-js"
 import type { Identity } from "./catalog"
-import { request } from "./model"
 
-export const dashboardKinds = {
+export const kinds = {
   cron: "Cron", interval: "Interval", webhook: "Webhook",
   github: "GitHub", gitlab: "GitLab", completion: "Pipeline completion",
+  subscription: "Subscription",
 }
-export const kinds = { ...dashboardKinds, subscription: "Subscription" }
 export const events: Record<string, string> = {
   push: "Push", tag: "Tag", pull_request: "Pull request",
   success: "Successful runs", completed: "All completed runs",
@@ -46,44 +44,3 @@ export const hook = (kind: Kind) => kind === "webhook" || kind === "github" || k
 export const editable = (t: Trigger | Source): t is Trigger & { owner: "dashboard" } =>
   "owner" in t && t.owner === "dashboard" && t.kind !== "subscription"
 export const endpoint = (t: Trigger | Source, action: string) => `/api/${"pipeline" in t ? "triggers" : "sources"}/${encodeURIComponent(t.id)}/${action}`
-export const link = (base: string, id: string) => `${base}?id=${encodeURIComponent(id)}`
-export const sourceLink = (project: string, name: string) => `#@sources?${new URLSearchParams({ project, name })}`
-
-// Keep the last good rows on a failed refresh. Reconcile by ID so an unchanged
-// response doesn't replace focused controls or reset a delivery's open details.
-export function liveList<T extends { id: string }>(url: string | (() => string)) {
-  const [items, setItems] = createStore<T[]>([])
-  const [loaded, setLoaded] = createSignal(false)
-  const [error, fail] = createSignal("")
-  let pending: AbortController | undefined
-  let disposed = false
-  async function refresh() {
-    if (disposed) return
-    pending?.abort()
-    const controller = pending = new AbortController()
-    try {
-      const rows = await request<T[]>(typeof url === "string" ? url : url(), { signal: controller.signal })
-      if (controller.signal.aborted) return
-      setItems(reconcile(rows || []))
-      setLoaded(true)
-      fail("")
-    } catch (e) {
-      if (!controller.signal.aborted) fail((e as Error).message)
-    } finally {
-      if (pending === controller) pending = undefined
-    }
-  }
-  onSettled(() => {
-    const update = () => { if (!document.hidden && !pending) void refresh() }
-    update()
-    const timer = setInterval(update, 15_000)
-    document.addEventListener("visibilitychange", update)
-    return () => {
-      disposed = true
-      pending?.abort()
-      clearInterval(timer)
-      document.removeEventListener("visibilitychange", update)
-    }
-  })
-  return { items, loaded, error, refresh }
-}

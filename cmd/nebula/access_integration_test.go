@@ -483,6 +483,11 @@ func TestScopedPublicationAndSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := login.Secret
+	// Scoped maintainers can inspect their pipeline code, but automation
+	// history (including retained inputs) belongs to the admin mux only.
+	for _, path := range []string{"summary", "activity", "receipts", "events/rcpt_test", "deliveries/evt_test"} {
+		q(key, "/api/automation/"+path, "", 404)
+	}
 	const api = "/api/pipelines/app/build"
 	bundle := fmt.Sprintf(`{"entry":"a.ts","sources":{"a.ts":%q}}`, catalogEntry)
 	body := `{"name":"app","pipelines":{"build":` + bundle + `}}`

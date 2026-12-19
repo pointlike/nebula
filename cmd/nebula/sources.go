@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"nebula/internal/orchestration"
 	"nebula/internal/project"
 	"nebula/internal/telemetry/export/otlp"
 	"nebula/internal/trigger"
@@ -216,7 +217,10 @@ type subscriptionTest struct {
 }
 
 func (c *coordinator) testSource(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Payload json.RawMessage }
+	var body struct {
+		Payload    json.RawMessage `json:"payload"`
+		Normalized bool            `json:"normalized"`
+	}
 	if err := decodeBody(w, r, 2<<20, &body); err != nil {
 		catalogResponse(w, 0, nil, err)
 		return
@@ -229,13 +233,20 @@ func (c *coordinator) testSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := struct {
-		Status  string             `json:"status"`
-		Error   string             `json:"error,omitempty"`
-		Event   *trigger.Event     `json:"event,omitempty"`
-		Results []subscriptionTest `json:"results"`
+		Status  string                     `json:"status"`
+		Error   string                     `json:"error,omitempty"`
+		Event   *trigger.Event             `json:"event,omitempty"`
+		Signal  *orchestration.SignalRoute `json:"signal,omitempty"`
+		Results []subscriptionTest         `json:"results"`
 	}{Status: "filtered", Results: []subscriptionTest{}}
 	raw := body.Payload
-	if src.Kind == "external" {
+	if body.Normalized {
+		// Retention stores the decoder output, never the original request.
+		// Skip only the VM on this local copy. Decode still checks the
+		// published event types and validates any signal envelope.
+		src.Dynamic = false
+	}
+	if src.Kind == "external" || body.Normalized {
 		// Use the same strict field and event-name checks as live ingress.
 		// Previews do not require a sender ID.
 		_, raw, err = envelope(raw)
@@ -262,10 +273,10 @@ func (c *coordinator) testSource(w http.ResponseWriter, r *http.Request) {
 		out.Status, out.Error = "invalid", err.Error()
 	} else if event.Type != "" {
 		out.Event = &event
-		if _, ok := src.Signals[event.Type]; ok {
+		if route, ok := src.Signals[event.Type]; ok {
 			// Decode already validated the address and data. A preview
 			// matches the route without looking up or changing a live run.
-			out.Status = "matched"
+			out.Status, out.Signal = "matched", &route
 		}
 		items, err := store.Subscriptions(ctx, src.ID)
 		if err != nil {
