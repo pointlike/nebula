@@ -1,0 +1,208 @@
+.properties {
+  container: properties / inline-size;
+  width: 100%;
+  min-width: 0;
+  flex: none;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  letter-spacing: -.008em;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.properties .prop-body {
+  --inset: clamp(14px, 5cqi, 21px);
+  --space: 14px;
+  --divider: 1px solid var(--edge);
+  --row: 25px;
+  padding: var(--space) var(--inset) calc(24px + env(safe-area-inset-bottom));
+}
+.properties :is(h2,h3) { color: var(--text); font-weight: 605; text-align: left }
+.properties h2 { font-size: 15px; line-height: 1.4; letter-spacing: -.023em }
+.properties h3 { font-size: 12.5px; line-height: 20px; letter-spacing: -.012em }
+.properties code { font-size: 11.75px; letter-spacing: 0; white-space: pre-wrap }
+.properties svg { width: 14px; height: 14px }
+.properties .icon { width: 25px; height: 25px; border-radius: var(--radius); color: var(--mute) }
+.properties .icon:hover:enabled { color: var(--text); background: color-mix(in oklch, var(--text) 7%, transparent) }
+.properties .icon:disabled { opacity: .35; background: none }
+.properties .icon svg { width: 14px; height: 14px }
+.properties button { overflow-wrap: anywhere; letter-spacing: inherit; text-align: left }
+.properties .prop-identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 8px;
+  padding-bottom: var(--space);
+}
+.properties h2 .sb-mark { display: inline-block; margin-right: 8px; vertical-align: 1px }
+.properties h2 span { color: var(--faint); font-weight: 400 }
+.properties .prop-meta, .properties .prop-meta > span {
+  display: flex; align-items: center; gap: 5px;
+}
+.properties .prop-meta {
+  min-width: 0;
+  grid-column: 1/-1;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  color: var(--mute);
+  font-size: 12px;
+  font-weight: 450;
+}
+.properties .prop-meta > span { min-width: 0 }
+.properties .prop-meta > span + span::before {
+  content: ""; width: 2px; height: 2px; border-radius: 50%; background: var(--faint); margin-right: 4px;
+}
+.properties .prop-meta > span:not(.state) svg { width: 12px; height: 12px }
+.properties .prop-actions {
+  grid-area: 1 / 2;
+  display: flex;
+  align-items: center;
+  align-self: start;
+  margin: -2px 0 0;
+}
+.properties .prop-actions button:is([aria-label="Previous step"], [aria-label="Next step"]) svg {
+  width: 16px; height: 16px;
+}
+.properties .prop-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0;
+}
+.properties .prop-grid > * + * { border-top: var(--divider) }
+.properties .prop-section { padding-block: var(--space) }
+.properties .prop-grid > :first-child { padding-top: 0 }
+.properties .prop-section:empty { display: none }
+.properties .prop-section:empty + .prop-section { border-top: 0; padding-top: 0 }
+.properties .prop-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.properties .prop-heading > span:not(.state), .properties .prop-note {
+  font-size: 11.75px; color: var(--mute); letter-spacing: -.003em;
+}
+.properties .prop-section > h3 + :is(dl,.prop-note), .properties .prop-heading + .prop-note {
+  display: block; margin-top: 7px;
+}
+.properties dl {
+  display: block; margin: 0; padding: 0; font-size: inherit; color: inherit;
+}
+.properties dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 36%) minmax(0, 1fr);
+  min-height: var(--row);
+  gap: 10px;
+  align-items: baseline;
+  padding-block: 3px;
+}
+.properties dt, .properties dd { margin: 0; font-size: inherit; line-height: 1.5; min-width: 0 }
+.properties dt { color: var(--mute); font-weight: 425 }
+.properties dd {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;
+  color: var(--text); font-weight: 485;
+}
+.properties dd > svg { color: var(--mute); align-self: center }
+.properties dd .lucide-check { color: var(--green) }
+.properties dd :is(code,span) { min-width: 0 }
+.properties dd .icon { margin-block: -4px; color: var(--mute) }
+.properties dd .icon svg { width: 13px; height: 13px }
+
+.properties [data-tone] { --tone: var(--mute); --wash: var(--rule) }
+.properties [data-tone="passed"], .properties [data-tone="cached"] { --tone: var(--green); --wash: var(--green-bg) }
+.properties [data-tone="running"] { --tone: var(--blue); --wash: var(--blue-bg) }
+.properties [data-tone="failed"], .properties [data-tone="interrupted"] { --tone: var(--red); --wash: var(--red-bg) }
+.properties [data-tone="waiting"], .properties [data-tone="queued"] { --tone: var(--amber); --wash: var(--amber-bg) }
+.properties [data-tone="reused"] { --tone: var(--accent); --wash: var(--tint) }
+.properties .prop-context {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
+  padding: 10px 12px;
+  color: var(--tone);
+  background: color-mix(in oklch, var(--wash) 85%, transparent);
+  border-radius: calc(var(--radius) + 2px);
+}
+.properties .prop-context > span { min-width: 0 }
+.properties .prop-context strong { display: block; font-size: 12px; font-weight: 570 }
+.properties .prop-context > span > span {
+  display: block; margin-top: 2px; white-space: pre-wrap; color: var(--secondary); font-weight: 440;
+}
+.properties .prop-context .icon { align-self: flex-start; margin: -3px -5px 0 0; color: var(--tone) }
+.properties button.prop-context > span > span { color: var(--text); font-size: 13px; font-weight: 570; letter-spacing: -.014em }
+.properties button.prop-context:hover { background: color-mix(in oklch, var(--tone) 8%, var(--wash)) }
+.properties button.prop-context > svg { width: 16px; height: 16px }
+.properties .prop-context + * { margin-top: var(--space) }
+.properties .prop-run-steps .prop-heading { flex-wrap: wrap; gap: 2px 8px }
+.properties .prop-run-steps .prop-heading > span { font-variant-numeric: tabular-nums }
+.properties .prop-run-steps > .prop-context { margin-top: 8px }
+.properties .prop-key-step {
+  display: flex; width: 100%; gap: 7px; align-items: center;
+  margin-top: 6px; min-height: 34px; padding: 5px 7px;
+  background: var(--canvas); border-radius: var(--radius);
+}
+.properties .prop-key-step:hover { background: var(--side) }
+.properties .prop-key-step strong { font-weight: 525; color: var(--text); min-width: 0 }
+.properties .prop-key-step > span:not(.state) {
+  color: var(--tone); margin-left: auto; font-size: 11.75px; font-weight: 500; white-space: nowrap;
+}
+.properties .prop-key-step > svg { color: var(--mute); width: 13px }
+.properties .prop-key-step:hover > svg { color: var(--text) }
+@media (pointer: coarse) {
+  .properties .prop-key-step { min-height: 42px }
+}
+
+.properties .prop-command > div:last-child {
+  display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; padding: 9px 8px 9px 10px;
+  border-radius: var(--radius); border: 1px solid var(--rule); background: var(--canvas);
+}
+.properties .prop-command code { flex: 1; min-width: 0; color: var(--text); line-height: 1.6 }
+.properties .prop-command > div > svg { color: var(--mute); margin-top: 2px }
+.properties .prop-command .icon { margin: -3px -3px -3px 0 }
+.properties .prop-heading + dl { margin-top: 7px }
+.properties .prop-step-time dl { display: flex; flex-wrap: wrap; gap: 5px 12px; justify-content: space-between }
+.properties .prop-step-time dl > div { display: block; min-width: 0; padding-block: 0 }
+.properties .prop-step-time dt { font-size: 11.5px; margin-bottom: 2px }
+.properties .prop-links { margin-top: 7px }
+.properties .prop-links > span { display: block; margin-bottom: 3px; font-size: 11.75px; color: var(--mute) }
+.properties .prop-links button {
+  display: flex; justify-content: flex-start; width: 100%; min-height: 29px;
+  padding: 4px 6px; font-weight: 495; gap: 8px; border-radius: var(--radius);
+}
+.properties .prop-links button > span:not(.state) { min-width: 0 }
+.properties .prop-links button > svg { color: var(--faint); margin-left: auto }
+.properties .prop-links button:hover { color: var(--text); background: var(--hover) }
+.properties .prop-links button:hover > svg { color: var(--accent) }
+
+.properties .prop-fold > summary {
+  display: flex; align-items: center; gap: 8px; padding-block: 12px;
+  list-style: none; font-weight: 500; border-radius: var(--radius);
+}
+.properties .prop-fold > summary::-webkit-details-marker { display: none }
+.properties .prop-fold > summary:hover { color: var(--accent) }
+.properties .prop-fold > summary strong { flex: none; font-weight: 565 }
+.properties .prop-fold > summary svg { color: var(--mute) }
+.properties .prop-fold > summary > span {
+  min-width: 0; font-size: 11.5px; font-weight: 440; color: var(--mute); text-align: right; margin-left: auto;
+}
+.properties .prop-fold[open] > summary > span { visibility: hidden }
+.properties .prop-fold[open] > summary > svg:last-child { transform: rotate(90deg) }
+.properties .prop-fold-body { padding-bottom: 14px }
+.properties .prop-fold-body dl + p { margin-top: 8px }
+.properties .prop-attempt { color: var(--mute); font-size: 12px }
+.properties .prop-attempt + .prop-attempt { margin-top: 10px }
+.properties .prop-attempt .prop-heading { color: var(--text) }
+.properties .prop-attempt p { margin-top: 3px }
+
+@container properties (width < 630px) {
+  .properties .prop-command h3 {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .properties .prop-context + .prop-command { margin-top: 9px }
+  .properties .prop-command > div:last-child { margin-top: 0 }
+  .properties .prop-summary + .prop-step-time { padding-top: 0; border-top: 0 }
+}
+@container properties (width < 321px) {
+  .properties .prop-actions .icon { width: 24px }
+  .properties .prop-fold > summary { gap: 6px }
+  .properties .prop-fold > summary > span { font-size: 11px }
+  .properties dt { font-size: 12px }
+}
+@media (pointer: coarse) {
+  .properties .prop-actions .icon { width: 31px; height: 32px }
+  .properties .prop-links button { min-height: 38px }
+  .properties .prop-fold > summary { min-height: 46px }
+}

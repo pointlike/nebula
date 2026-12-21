@@ -324,9 +324,10 @@ already done work and needs a worker again, it shows **Waiting** with
 the reason. A pipeline waiting for a signal, timer, retry or child also
 shows **Waiting**. Open the run for details, or use `nebula explain RUN`.
 
-The run header separates elapsed time from time spent in the worker
-queue and time executing steps. Parallel steps count once: if two steps
-run for ten seconds while a third queues, that's ten seconds of execution.
+Click the status beside the run ID to open **Run** properties. Timing
+separates elapsed time from time in the worker queue and time executing
+steps. Parallel steps count once: if two steps run for ten seconds while
+a third queues, that's ten seconds of execution.
 Approval waits and retry delays add to elapsed time only.
 
 For a named local run, `nebula inspect --db runs.db --id RUN` includes
@@ -910,8 +911,8 @@ are planned occurrences, not guarantees of available execution capacity.
 with no routes. Filter by project, source, trigger or outcome, or search for
 an event, delivery or run ID. Open a receipt to follow each subscription
 separately. Retries with the same event ID and content count as duplicates
-of that receipt. The delivery links to its run; the expanded run header
-links back to the delivery.
+of that receipt. The delivery links to its run. Click the run status and follow
+the delivery link under **Source** to return to the receipt.
 
 Open **Dry run** on a saved definition to test an example or load a retained
 event. Edit the JSON and choose **Run test**. A dry run evaluates the
@@ -2455,16 +2456,24 @@ at a time. Select a run to open it. It stays live as new runs arrive,
 even after it leaves the first page.
 
 The standalone dashboard reads the journal and worker heartbeats. Open
-a run for step counts and timing. For live queue filters and placement
+a run and click the status beside the run ID to see step counts, timing
+and the recorded revision. The **Run** tab in **Properties** shows these
+details alongside the current view. For live queue filters and placement
 reasons, use the [coordinator dashboard](#manage-pipelines-from-the-dashboard).
 
-- **Developer** opens first. Search the step list or press `J` and `K`
-  to move between steps. Selecting a step pins it across views. Choose
-  **Follow active step** to track live work again, even across pages.
-  With log access, you see up to 16 KiB from the latest attempt. Choose
-  **Load full logs** for earlier output or attempts. Use **Details** for
-  timing, dependencies and available previews. Steps without a log viewer
-  open directly on their details.
+- **Developer** opens first. Use the tabs below the run ID to switch
+  views. When a tab has focus, use `←` and `→` to change views or
+  `Home` and `End` for the first and last views. On narrow screens,
+  open **More** for the remaining views.
+  Choose **Filter steps** to search or press `J` and `K` to move between steps.
+  On small screens, tap the current step name to open the step list.
+  Selecting a step pins it across views. Choose **Follow active step**
+  to track live work again, even across pages.
+- With log access, you see up to 16 KiB from the latest attempt. Choose
+  **Load full logs** for earlier output or attempts. For a completed step
+  without logs, look for its output preview or execution details. Open
+  **Properties** and choose **Step** for timing, dependencies and resource
+  usage. The panel follows your selection as you move between steps.
 - **Graph** shows the selected step in context. Solid lines show
   data dependencies and dashed lines show control dependencies. Select a
   group to inspect a step, or use the layers button to expand the group
@@ -2473,12 +2482,15 @@ reasons, use the [coordinator dashboard](#manage-pipelines-from-the-dashboard).
 - **Timeline** shows queue and execution times. **Steps** lets you search
   by name, status, agent or invocation number. **Copy step link** opens
   that invocation directly.
-- To resize the inspector, drag its divider or focus it and use `←` and `→`.
-  Double-click or press `Enter` to reset the saved width. On narrow screens
-  tap **Details** in Developer or the selected step below the graph or timeline.
-- **Inspect failure** opens the failed step's logs when available. It looks
-  for a common diagnostic and otherwise starts at the end. **Expand** opens
-  the full **Logs** view. Switch to **All steps** for combined output.
+- In **Properties**, use `←` and `→` on the **Run** and **Step** tabs to switch
+  between them. To resize the panel, drag its divider or focus the divider
+  and use the same arrow keys.
+  Double-click or press `Enter` to reset the saved width. On narrow screens,
+  tap the panel icon beside the run actions or the selected step below the
+  graph or timeline. Press `Esc` to close the panel.
+- Failed runs open on the failed step when one is known. The log viewer
+  looks for the first recognizable error and otherwise starts at the end.
+  Open **All logs** and select **All steps** for combined output.
   Scroll up to pause following; click the unread count to catch up.
 - Press `/` in the log viewer to search. Use `Enter` and `Shift+Enter` to
   move between matches. Filter by step, attempt or stream. Copy and download
@@ -2491,10 +2503,10 @@ reasons, use the [coordinator dashboard](#manage-pipelines-from-the-dashboard).
 
 Large runs show 200 invocations at a time. Use **Go to #**, a dependency
 link or a step name in **Developer** or **Steps** to reach another page.
-Edges connect visible nodes; the counts above the graph cover the whole run.
+Edges connect visible nodes. The counts on the **Run** tab cover the whole run.
 
-**More run options → Cancel run** is available while waiting or after an
-active writer's first heartbeat. Cancellation is terminal; start a fresh run
+**Cancel** is available while waiting or after an active writer's first
+heartbeat. Cancellation is terminal; start a fresh run
 with a new ID to try again. Waiting runs show the next wake time and need no
 heartbeat. A lost heartbeat marks an active run **Interrupted**. Check its
 history before resuming.
@@ -2506,10 +2518,10 @@ or internet access is required to use it.
 ### Read a live estimate
 
 Nebula estimates remaining time automatically from recorded runs. Open a
-pipeline or its launch form to see the typical duration. During a run, the
-header shows the estimated finish. **Run details** explains the estimate;
-**Steps** and the step inspector show individual estimates. A finish time
-can move as new work appears or a step takes longer than usual.
+pipeline or its launch form to see the typical duration. During a run, click
+the run status to see the estimated finish and how Nebula calculated it.
+**Steps** and the **Step** tab in **Properties** show individual estimates.
+A finish time can move as new work appears or a step takes longer than usual.
 
 - Nebula prefers the selected revision. A historical estimate needs three
   independent successes that lasted longer than the time already spent.

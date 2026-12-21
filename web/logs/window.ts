@@ -38,9 +38,10 @@ export function anchorRow(rows: Row[], saved: LogLine) {
 export function indexOutput(lines: LogLine[], query: string, expanded: Set<string>, range?: LogRange) {
   const rows: Row[] = [], hits: Hit[] = []
   const needle = query.toLowerCase()
-  let longest = 0
+  let longest = 0, cause = -1
   for (let i = 0; i < lines.length;) {
     const line = lines[i]
+    if (cause < 0 && line.tone === "error") cause = rows.length
     let end = i + 1
     while (end < lines.length) {
       const next = lines[end]
@@ -65,7 +66,7 @@ export function indexOutput(lines: LogLine[], query: string, expanded: Set<strin
     }
     i = end
   }
-  return { rows, hits, longest }
+  return { rows, hits, longest, cause }
 }
 
 // A single prefix sum per resize/filter, then two binary searches per scroll.

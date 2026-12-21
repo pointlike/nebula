@@ -7,8 +7,7 @@
 .ix-tools, .ix-controls, .ix-filters { display: flex; align-items: center; min-width: 0 }
 .ix-tools { justify-content: space-between; gap: 0 22px; min-height: var(--header-height); margin-bottom: 14px; border-bottom: 1px solid var(--edge) }
 .ix-tools:has(+ .ix-stats) { margin-bottom: 0 }
-.ix-tools .subnav { margin: 0 0 -1px; border: 0; flex: none; max-width: 100%; align-self: stretch; align-items: stretch }
-.ix-tools .subnav a { display: flex; align-items: center }
+.ix-tools .subnav { margin: 0; border: 0; flex: none; max-width: 100% }
 .ix-controls { gap: 4px 16px; padding-block: 7px }
 .ix-controls:only-child { flex: 1 }
 .ix-controls:only-child .ix-filters { margin-right: auto }
@@ -40,7 +39,7 @@
 .ix-custom input { min-width: 0; max-width: 100% }
 @container (max-width: 960px) {
   .ix-tools:has(.ix-controls > label) { flex-wrap: wrap }
-  .ix-tools:has(.ix-controls > label) .subnav { width: 100%; border-bottom: 1px solid var(--edge); margin-bottom: 0 }
+  .ix-tools:has(.ix-controls > label) .subnav { width: 100%; border-bottom: 1px solid var(--edge) }
   .ix-controls:has(> label) { width: 100% }
   .ix-controls .ix-filters { margin-right: auto }
 }
@@ -51,7 +50,7 @@
 }
 @container (max-width: 530px) {
   .ix-tools { flex-wrap: wrap }
-  .ix-tools .subnav:has(+ .ix-controls) { width: 100%; border-bottom: 1px solid var(--edge); margin-bottom: 0 }
+  .ix-tools .subnav:has(+ .ix-controls) { width: 100%; border-bottom: 1px solid var(--edge) }
   .ix-controls { width: 100%; column-gap: 8px }
   .ix-controls:not(:has(> a)) .ix-filters { display: contents }
   .ix-controls:not(:has(> a)) .ix-period { flex-basis: auto }
@@ -63,13 +62,11 @@
 
 /* Summary controls shared with simulation results. */
 .ix-stats {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 14px;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding-block: 5px;
   border-bottom: 1px solid var(--rule); overflow-wrap: anywhere;
 }
-.ix-stats .cx-metric { padding-block: 16px; gap: 4px 6px }
-.ix-stats .cx-metric[aria-pressed=true] { background: none; box-shadow: inset 0 -2px var(--secondary) }
+.ix-stats .cx-metric { padding: 11px; gap: 4px 6px; border-radius: var(--radius) }
 .ix-stats .cx-metric[aria-pressed=true] :is(.cx-label,.cx-tile) { color: var(--text); font-weight: 550 }
-.ix-stats .cx-metric:hover { background: var(--hover); color: var(--text) }
 .ix-stats .cx-tile { color: var(--mute) }
 .ix-stats .cx-tile svg { width: 14px; height: 14px }
 .ix-stats .cx-label { font-size: 12px; font-weight: 475 }
@@ -78,7 +75,7 @@
 .ix-stats .cx-note > span { display: inline-flex; align-items: center; gap: 3px }
 .ix-delta { display: inline-flex; align-items: center; gap: 2px; font-weight: 520; color: var(--ink) }
 .ix-delta svg { width: 13px; height: 13px }
-[data-density=compact] .ix-stats .cx-metric { padding-block: 11px }
+[data-density=compact] .ix-stats .cx-metric { padding-block: 6px }
 .ix-legend { margin-top: 16px }
 .ix-empty { display: grid; justify-items: center; text-align: center; gap: 12px; min-height: 250px; align-content: center }
 .ix-empty > svg { width: 30px; height: 30px; color: var(--mute) }
@@ -149,7 +146,7 @@
 .catalog .ix-recovery { padding-block: 4px 10px }
 @container (max-width: 680px) {
   .ix-stats { grid-template-columns: repeat(2, minmax(0,1fr)) }
-  .ix-stats .cx-metric { padding-block: 12px }
+  .ix-stats .cx-metric { padding: 7px }
   .ix-recovery { grid-template-columns: repeat(2, minmax(0,1fr)) }
 }
 @container (max-width: 440px) {

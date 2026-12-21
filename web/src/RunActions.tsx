@@ -1,6 +1,6 @@
 import { createUniqueId, onCleanup, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
-import { ArrowRight, ChevronDown, CircleX, Ellipsis, Info, ListChecks, Play, RotateCw, SlidersHorizontal, Square } from "@lucide/solid"
+import { ArrowRight, ChevronDown, CircleX, Ellipsis, ListChecks, PanelRight, Play, RotateCw, SlidersHorizontal, Square } from "@lucide/solid"
 import { href, launch, launchRerun, short, type Pipeline } from "./catalog"
 import { createAction, type Run } from "./model"
 import { HeaderActions } from "./PageHeader"
@@ -8,7 +8,7 @@ import type { RerunDraft } from "./rerun"
 
 export function RunActions(p: {
   run: Run; admin: boolean; pipe?: Pipeline; primary: JSX.Element; issue?: number; cancel?: () => void; canceling: boolean
-  expanded: boolean; toggleDetails: () => void
+  expanded: boolean; toggleProperties?: () => void
   rerun?: (draft: RerunDraft) => void; editing: boolean; steps?: number
 }) {
   const action = createAction()
@@ -16,19 +16,20 @@ export function RunActions(p: {
   onCleanup(() => lifetime.abort())
   const options = createUniqueId()
   const recorded = () => short(p.run.revision!)
-  const primaryRun = () => p.run.status === "passed" || p.run.status === "canceled" || (p.run.status === "failed" && !p.issue)
-  const hasOptions = () => p.cancel || (p.pipe && (p.admin || !primaryRun()))
+  const primaryRun = () => p.run.status === "passed" || p.run.status === "canceled" || p.run.status === "failed"
+  const hasOptions = () => p.pipe && (p.admin || !primaryRun())
   const start = () => <a class={primaryRun() ? "primary" : ""} href={`${href(p.run)}/run`} title="Run pipeline">
     <Play /><span>Run pipeline</span>
   </a>
   return <>
     <HeaderActions>
       <div class="run-actions">
-        <button class="run-details" title="Run details" aria-expanded={p.expanded ? "true" : "false"} onClick={p.toggleDetails}>
-          <Info /><span>Run details</span>
+        <button class="run-details" type="button" aria-label="Properties" title={p.expanded ? "Close properties" : "Open properties"}
+          aria-expanded={p.expanded ? "true" : "false"} disabled={!p.toggleProperties} onClick={() => p.toggleProperties?.()}>
+          <PanelRight /><span>Properties</span>
         </button>
         <Show when={hasOptions()}>
-          <button class={p.rerun ? `rerun-toggle${primaryRun() ? " primary" : ""}` : "run-toggle"}
+          <button class={p.rerun ? "rerun-toggle primary" : "run-toggle"}
             popovertarget={options} disabled={action.busy() || p.editing} aria-label={p.rerun ? undefined : "More run options"}
             title="More run options" onClick={action.clearError}>
             <Show when={p.rerun} fallback={<Ellipsis />}>
@@ -36,16 +37,16 @@ export function RunActions(p: {
             </Show>
           </button>
         </Show>
+        <Show when={p.cancel}>
+          <button class="run-cancel" title="Cancel run" aria-label={p.canceling ? "Canceling…" : "Cancel run"} disabled={p.canceling} onClick={() => p.cancel?.()}>
+            <Square /><span>{p.canceling ? "Canceling…" : "Cancel"}</span>
+          </button>
+        </Show>
         <Show when={p.pipe && !p.admin && primaryRun()} fallback={p.primary}>{start()}</Show>
       </div>
     </HeaderActions>
     <Show when={hasOptions()}>
       <div id={options} popover="auto" class="run-options">
-        <Show when={p.cancel}>
-          <button class="stop-run" disabled={p.canceling} popovertarget={options} popovertargetaction="hide" onClick={() => p.cancel?.()}>
-            <Square />{p.canceling ? "Canceling…" : "Cancel run"}
-          </button>
-        </Show>
         <Show when={p.pipe && !p.admin && !primaryRun()}>{start()}</Show>
         <Show when={p.rerun}>
           <button popovertarget={options} popovertargetaction="hide"

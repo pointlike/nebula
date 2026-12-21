@@ -2,8 +2,8 @@
   --sb-row: 32px;
   --sb-width: 210px;
   --sb-gap: 17px;
-  --sb-hover: color-mix(in srgb, var(--edge) 52%, var(--side));
-  flex: none; width: var(--sb-width); border-right: 1px solid var(--edge);
+  --sb-hover: color-mix(in oklch, var(--selected) 48%, var(--side));
+  flex: none; width: var(--sb-width); border-right: 1px solid color-mix(in oklch, var(--edge) 60%, var(--side));
   background: var(--side); color: var(--secondary);
   font-size: 13px; font-weight: 480; letter-spacing: -.012em; line-height: 1.5;
 }
@@ -25,7 +25,13 @@
   padding: 5px 8px 5px 6px; gap: 7px; color: var(--text);
   font: 650 15px/1.3 Inter, sans-serif; letter-spacing: -.035em;
 }
-.sb-brand img { width: 22px; height: 22px }
+.sb-brand::before {
+  content: ""; flex: none; width: 22px; height: 22px;
+  background: var(--accent); mask: url("/nebula.svg") center / contain no-repeat;
+}
+@media (forced-colors: active) {
+  .sb-brand::before { forced-color-adjust: none; background: ButtonText }
+}
 .sb-top .sb-brand svg, .sb-bottom .sb-account > svg { width: 14px; height: 14px }
 .shell-sidebar .sb-collapse { flex: none; width: 31px; height: 31px; justify-content: center }
 .sb-top .sb-collapse svg { width: 17px; height: 17px }
@@ -57,11 +63,7 @@
 .sb-pair { display: flex; align-items: center; border-radius: 6px }
 .sb-pair:hover, .sb-pair:focus-within, .shell-sidebar [popovertarget][aria-expanded=true] { background: var(--sb-hover) }
 .sb-pair .sb-item { flex: 1; padding-right: 3px }
-.sb-mark {
-  width: 10px; height: 10px; margin-inline: 2.5px; border-radius: 3px; flex: none;
-  background: color-mix(in srgb, var(--mark) 32%, transparent);
-  box-shadow: inset 0 0 0 1.5px var(--mark);
-}
+.sb-mark { margin-inline: 2.5px }
 .shell-sidebar .sb-side { flex: 0 0 var(--sb-row); height: var(--sb-row); justify-content: center }
 .sb-side svg, .sb-group > svg:last-child, .sb-projects svg { width: 14px; height: 14px; color: var(--faint) }
 .sb-projects[aria-expanded=true] svg, .sb-side[aria-expanded=true] svg, .sb-group[aria-expanded=true] > svg:last-child { transform: rotate(90deg) }
@@ -74,7 +76,8 @@
 .shell-sidebar .sb-scroll [aria-current], .sb-pair:has([aria-current]) {
   color: var(--text); background: var(--selected); font-weight: 555;
 }
-.sb-scroll [aria-current] svg, .sb-pair[data-scope] svg, .sb-picker a svg { color: var(--text) }
+.sb-pair[data-scope] svg, .sb-picker a svg { color: var(--text) }
+.sb-scroll [aria-current] svg { color: var(--accent) }
 
 /* Native popovers stay in the drawer's focus order and escape the scroll container. */
 .sb-popup {

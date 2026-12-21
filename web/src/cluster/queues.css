@@ -5,7 +5,7 @@
 .q-running { color: color-mix(in srgb, var(--blue) 72%, #84b5ff) }
 .q-queued { color: color-mix(in srgb, var(--amber) 46%, #ffc353) }
 .q-page i:is(.q-running,.q-queued) { display: inline-block; width: 9px; height: 9px; border-radius: 3px; background: currentColor }
-.q-bar, .q-bar .link, .q-tabs a, .q-legend, .q-legend a, .q-tip span, .q-priority, .q-actions {
+.q-bar, .q-bar .link, .q-legend, .q-legend a, .q-tip span, .q-priority, .q-actions {
   display: flex; align-items: center; gap: 7px;
 }
 .q-bar { flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--mute) }
@@ -175,7 +175,6 @@
 @container (max-width: 800px) {
   .q-list > :is(.cx-head,.cx-row) { column-gap: 9px }
   .q-list .cx-head { font-size: 11.5px }
-  .q-tabs { gap: 17px }
 }
 @container (max-width: 750px) {
   .q-activity { grid-template-columns: minmax(0,1fr); gap: 14px }
@@ -232,8 +231,6 @@
   .q-stats .cx-tile { display: none }
   .q-activity .q-legend { width: 100%; gap: 12px }
   .q-legend .cx-filter { margin-left: auto }
-  .q-tabs { justify-content: space-between; gap: 10px; margin-block: 8px 15px }
-  .q-tabs a { gap: 5px; font-size: 12.5px }
   .q-settings { gap: 0 16px }
   .q-blocker { grid-template-columns: minmax(0,1fr) 2ch 12px }
   .q-blocker .cx-meter { display: none }
@@ -258,8 +255,6 @@
   .q-activity .q-legend { font-size: 11.5px; gap: 9px }
   .q-legend .cx-filter { font-size: 11.5px; gap: 2px }
   .q-stats .cx-label { font-size: 11.5px }
-  .q-tabs { gap: 6px }
-  .q-tabs a { font-size: 11.5px }
 }
 
 /* Selected step in the resizable inspector or mobile sheet. */

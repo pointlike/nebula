@@ -1,15 +1,13 @@
 .ad-workspace { min-width: 0 }
 .catalog-body.ad-page { padding-top: 0 }
 .ad-page > :is(p, .error) { margin-top: 12px }
-.ad-page .subnav { margin: 0 }
-.ad-page .subnav a { display: flex; align-items: center; gap: 6px; min-height: var(--header-height) }
+.ad-page .subnav { margin: 0; min-height: var(--header-height) }
 .ad-page .subnav svg { width: 14px; height: 14px }
 .ad-page .rows td { overflow-wrap: anywhere }
 .ad-page .rows th { white-space: normal }
 .ad-workspace .ad-inspector { background: transparent; padding: 0; min-width: 0; flex: none }
 .ad-inspector h2:first-child { margin-top: 0 }
-.ad-inspector .subnav { margin-top: 0; gap: 0 14px }
-.ad-inspector .subnav a { font-size: 12px }
+.ad-inspector .subnav { margin-top: 0 }
 .ad-metadata { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 0; line-height: 1.5 }
 .ad-metadata > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; align-items: baseline }
 .ad-metadata > div > dt { margin: 0; max-width: none; font-weight: 500; color: var(--secondary) }
@@ -18,10 +16,6 @@
 .ad-message[role=alert] { background: var(--red-bg); color: var(--red) }
 .ad-message .icon { flex: none; color: inherit }
 
-@container (max-width: 620px) {
-  .ad-page .subnav { gap: 0 13px }
-  .ad-page .subnav a { font-size: 12px; min-height: 40px }
-}
 @container (max-width: 540px) {
   .ad-page .subnav svg { display: none }
 }

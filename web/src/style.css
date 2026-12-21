@@ -14,35 +14,42 @@
 :root {
   font: 13px Inter, system-ui, sans-serif;
   color-scheme: light;
-  --paper: #fff;
-  --side: #f8f8f9;
-  --canvas: #fafafb;
-  --dot: #d6d7dc;
-  --edge: #e7e7ea;
-  --rule: #f0f0f2;
-  --text: #202126;
-  --secondary: #484950;
-  --mute: #65676f;
-  --faint: #8b8e97;
-  --line: color-mix(in srgb, var(--mute) 35%, var(--paper));
-  --hover: #f7f7f9;
-  --selected: #ebebee;
-  --accent: #5951bd;
-  --button: #625ac8;
-  --tint: #efeffb;
-  --bar: #908fc9;
-  --ring: #d4d2f3;
-  --green: #187b5d;
-  --green-bg: #e8f6f0;
-  --red: #bd3841;
-  --red-bg: #fff0f1;
-  --blue: #3063bc;
-  --blue-bg: #eef4fe;
-  --amber: #975e12;
-  --amber-bg: #fcf3e5;
-  /* Keep small text above 4.5:1 on the pale status backgrounds. */
-  --green-ink: color-mix(in srgb, var(--green) 95%, var(--text));
-  --amber-ink: color-mix(in srgb, var(--amber) 94%, var(--text));
+  --paper: oklch(99.65% 0.0006 265);
+  --side: oklch(96.3% 0.003 265);
+  --canvas: oklch(97.8% 0.002 265);
+  --layer: oklch(100% 0 0);
+  --backdrop: color-mix(in oklch, var(--text) 26%, transparent);
+  --dot: oklch(85% 0.007 265);
+  --edge: oklch(91.5% 0.004 265);
+  --rule: oklch(95.2% 0.002 265);
+  --text: oklch(25% 0.012 265);
+  --secondary: oklch(40% 0.013 265);
+  --mute: oklch(49.3% 0.013 265);
+  --faint: oklch(62% 0.013 265);
+  --line: color-mix(in oklch, var(--mute) 35%, var(--paper));
+  --hover: oklch(97.5% 0.0025 265);
+  --selected: oklch(90.6% 0.006 265);
+  --accent: oklch(47% 0.177 286);
+  --button: oklch(51% 0.176 286);
+  --tint: oklch(94.6% 0.035 286);
+  --bar: oklch(65% 0.108 286);
+  --ring: oklch(87% 0.05069 286);
+  --green: oklch(49% 0.104 167);
+  --green-bg: oklch(96.5% 0.016 167);
+  --red: oklch(53% 0.196 20);
+  --red-bg: oklch(96.5% 0.016 20);
+  --blue: oklch(51% 0.173 258);
+  --blue-bg: oklch(96.5% 0.016 258);
+  --amber: oklch(51% 0.108 72);
+  --amber-bg: oklch(96.5% 0.016 76);
+  --green-ink: var(--green);
+  --amber-ink: var(--amber);
+  --project-violet: oklch(61% 0.132 300);
+  --project-sky: oklch(60% 0.106 231);
+  --project-pink: oklch(61% 0.125 347);
+  --project-teal: oklch(59% 0.103 168);
+  --project-orange: oklch(61% 0.124 59);
+  --project-blue: oklch(60% 0.118 266);
   --shadow: 0 1px 3px #11192f06, 0 2px 6px #10142a03;
   --mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --radius: 6px;
@@ -57,32 +64,39 @@
 }
 [data-theme="dark"] {
   color-scheme: dark;
-  --paper: #1d1e22;
-  --side: #191a1d;
-  --canvas: #151619;
-  --dot: #41424b;
-  --edge: #34353b;
-  --rule: #2b2c31;
-  --text: #ededf0;
-  --secondary: #c6c7ce;
-  --mute: #a4a5ae;
-  --faint: #858691;
-  --hover: #27292e;
-  --selected: #303137;
-  --accent: #b5acf9;
-  --tint: #36334c;
-  --bar: #8988c6;
-  --ring: #4c486b;
-  --green: #6ac7a6;
-  --green-ink: var(--green);
-  --green-bg: #193b33;
-  --red: #ff888d;
-  --red-bg: #42282d;
-  --blue: #83aff6;
-  --blue-bg: #22334d;
-  --amber: #eab66b;
-  --amber-ink: var(--amber);
-  --amber-bg: #413222;
+  --paper: oklch(21.4% 0.005 265);
+  --side: oklch(17.4% 0.005 265);
+  --canvas: oklch(16.5% 0.004 265);
+  --layer: oklch(25.4% 0.005 265);
+  --backdrop: #08090e75;
+  --dot: oklch(36% 0.011 265);
+  --edge: oklch(30.7% 0.008 265);
+  --rule: oklch(26.8% 0.006 265);
+  --text: oklch(93.5% 0.004 265);
+  --secondary: oklch(81.5% 0.009 265);
+  --mute: oklch(70.6% 0.012 265);
+  --faint: oklch(59.5% 0.012 265);
+  --hover: oklch(25.2% 0.006 265);
+  --selected: oklch(30.7% 0.011 265);
+  --accent: oklch(77% 0.125 286);
+  --button: oklch(53% 0.172 286);
+  --tint: oklch(30% 0.045 286);
+  --bar: oklch(69% 0.129 286);
+  --ring: oklch(40% 0.05069 286);
+  --green: oklch(76% 0.129 167);
+  --green-bg: oklch(29% 0.031 167);
+  --red: oklch(76% 0.15 20);
+  --red-bg: oklch(29% 0.031 20);
+  --blue: oklch(76% 0.127 258);
+  --blue-bg: oklch(29% 0.031 258);
+  --amber: oklch(78% 0.137 76);
+  --amber-bg: oklch(29% 0.031 76);
+  --project-violet: oklch(72% 0.126 300);
+  --project-sky: oklch(72% 0.104 231);
+  --project-pink: oklch(72% 0.119 347);
+  --project-teal: oklch(71% 0.11 168);
+  --project-orange: oklch(73% 0.126 59);
+  --project-blue: oklch(72% 0.12 266);
 }
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--dot) transparent }
 body, h1, h2, h3, p, pre, dl, dd { margin: 0 }
@@ -152,13 +166,41 @@ h1 { font-size: 18px; font-weight: 610; letter-spacing: -.028em; line-height: 1.
   :is(.summary, .workspace, .pipelines) .state.running svg { animation: spin 5s linear infinite }
 }
 @keyframes spin { to { transform: rotate(360deg) } }
-[data-part="list"] { display: flex; align-items: stretch; gap: 22px }
-[data-part="trigger"] { position: relative; font-size: 13px; gap: 8px; color: var(--secondary); font-weight: 530; white-space: nowrap }
-[data-part="trigger"]:hover, [data-part="trigger"][data-selected] { color: var(--text) }
-[data-part="trigger"][data-selected] { font-weight: 560 }
-[data-part="trigger"][data-selected]::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; bottom: -1px; background: currentColor }
+
+/* Links, quick filters and tablists keep their own selection semantics. */
+.run-tabs, .developer-tabs, [data-part=list], .list-tabs, .pd-links, .subnav, .sw-tabs,
+.perf-switch, .ae-modes, .ac-summary, .au-quick {
+  display: flex; align-items: center; gap: 3px;
+
+  & > :is(a, button, label) {
+    display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 6px;
+    height: var(--tab-height, 27px); padding: 0 var(--tab-pad, 11px); border-radius: var(--radius);
+    font-size: var(--tab-size, 12.5px); font-weight: 500; line-height: 1; letter-spacing: -.009em;
+    white-space: nowrap; color: var(--secondary);
+
+    &:hover { color: var(--text); background: var(--hover) }
+    &:is([aria-selected=true], [data-selected], [aria-pressed=true], [aria-current], [data-active]) {
+      color: var(--text); background: var(--selected); font-weight: 575;
+    }
+  }
+
+  @container (max-width: 620px) { --tab-pad: 9px; --tab-size: 12px }
+  @container (max-width: 425px) { --tab-pad: 6px; --tab-size: 11.5px; gap: 2px }
+}
+.developer-tabs, .inspector :is([data-part=list], .subnav), .perf-switch, .ae-modes {
+  --tab-height: 24px; gap: 2px;
+  @container (width > 620px) { --tab-pad: 9px; --tab-size: 12px }
+  @container (max-width: 620px) { --tab-pad: 6px }
+}
+.developer-tabs, [data-part=list], .list-tabs, .pd-links, .subnav, .sw-tabs { overflow-x: auto; scrollbar-width: none }
+.subnav { margin: 6px 0 16px; padding-block: 5px; border-bottom: 1px solid var(--edge) }
 [data-part="content"] { min-height: 0 }
 
+.sb-mark, .pc-mark {
+  flex: none; width: 10px; height: 10px; border-radius: 3px;
+  background: color-mix(in oklch, var(--mark) 33%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--mark);
+}
 .project-icon { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--accent); background: var(--tint) }
 .project-icon svg { width: 16px; height: 16px }
 .project-icon[data-color="1"] { color: var(--blue); background: var(--blue-bg) }

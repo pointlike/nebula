@@ -2,7 +2,7 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 13px;
 }
 .access h2 { flex-wrap: wrap }
-.access .subnav { flex-wrap: wrap; gap: 0 clamp(14px, 1.8cqi, 26px) }
+.access .subnav { flex-wrap: wrap }
 .access :is(p, form, .token-secret) + .sheet, .access form + :is(p,.error) { margin-top: 14px }
 .access input::placeholder { color: var(--mute); opacity: 1 }
 .access .access-check { display: grid; gap: 14px; font-size: 13px }
@@ -27,7 +27,6 @@
 .token-secret .icon { color: var(--accent); background: var(--paper); width: 36px; height: 36px }
 
 @container (max-width: 700px) {
-  .access .subnav a { padding-block: 10px }
   .access :is(table,tbody) { display: block }
   .access thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
   .access tbody tr { display: grid; gap: 5px; grid-template-columns: minmax(0,1fr); padding: 10px 0; background: var(--paper) }
@@ -44,8 +43,4 @@
 }
 @container (max-width: 560px) {
   .token-secret code { flex-basis: 100% }
-}
-@container (max-width: 330px) {
-  .access .subnav { gap: 0 10px }
-  .access .subnav a { font-size: 12px }
 }

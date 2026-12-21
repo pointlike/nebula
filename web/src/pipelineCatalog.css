@@ -35,10 +35,6 @@
 .pc-identity a { min-height: 30px }
 .pc-project { gap: 3px; color: var(--secondary); font-weight: 445 }
 .pc-project > a:first-child { gap: 9px }
-.pc-mark {
-  flex: none; width: 10px; height: 10px; border-radius: 3px;
-  background: color-mix(in srgb, var(--mark) 32%, transparent); box-shadow: inset 0 0 0 1.5px var(--mark);
-}
 .pc-name strong { font-weight: 555; letter-spacing: -.015em }
 .pc-grid .pc-latest {
   grid-area: latest; display: grid; grid-template-columns: minmax(96px, 1.4fr) minmax(62px, 1fr);

@@ -3,7 +3,7 @@
 /* Top spacing scrolls away so sticky headers meet the edge of the scroll area. */
 .catalog-body { padding-top: 16px; overflow-wrap: anywhere }
 .catalog-body h1:not(.sr-only) { font-size: 17px; white-space: normal }
-.catalog-title, .catalog h2, .catalog-tools, .subnav, .form-end, .command {
+.catalog-title, .catalog h2, .catalog-tools, .form-end, .command {
   display: flex; align-items: center; gap: 12px;
 }
 .catalog-title, .catalog-tools, .command { justify-content: space-between }
@@ -44,10 +44,6 @@
 :is(.catalog, .shell-actions, .run-actions) .primary:focus-visible { outline-color: white; outline-offset: -4px }
 .primary svg, .launch-link svg { width: 16px; height: 16px }
 .primary .lucide-play, .launch-link .lucide-play { fill: currentColor; width: 13px; height: 13px }
-.subnav { margin: 6px 0 16px; border-bottom: 1px solid var(--edge); gap: 24px; overflow-x: auto }
-.subnav a { font-size: 12.5px; color: var(--mute); font-weight: 510; padding-block: 11px; border-bottom: 2px solid transparent; white-space: nowrap }
-.subnav a:hover, .subnav a[aria-current] { color: var(--text) }
-.subnav a[aria-current] { border-color: currentColor; font-weight: 555 }
 
 /* Projects and pipelines */
 .catalog.pipelines {
@@ -94,7 +90,6 @@
 .launch-fields input[type="checkbox"] { order: -1 }
 
 /* Run actions use the recorded revision unless the user chooses latest. */
-.run-options .stop-run, .run-options .stop-run svg { color: var(--red) }
 .run-options :is(a,button) {
   display: flex; width: 100%; align-items: flex-start; justify-content: flex-start; gap: 10px;
   border-radius: var(--radius); padding: 10px; text-align: left; font-weight: 535;
@@ -107,7 +102,6 @@
 
 
 @container (max-width: 560px) {
-  .subnav { gap: 15px }
   .form-pair, .launch-fields { grid-template-columns: minmax(0, 1fr) }
   .catalog-tools { flex-direction: column; align-items: stretch }
   .catalog-tools .search { flex: auto; max-width: initial }

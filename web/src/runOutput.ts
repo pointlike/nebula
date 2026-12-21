@@ -1,10 +1,61 @@
 import { logBuffer } from "./logOutput.ts"
-import type { Log, Step } from "./model"
+import type { Log, Step, Values } from "./model"
 
 type LogPage = { cursor: number; logs: Log[] }
 type Excerpt = { logs: Log[] | null; truncated: boolean }
 export type LogResponse = LogPage | Excerpt
 export type LogScope = false | "journal" | `invocation=${number}&attempt=${number}`
+
+// A setup snapshot may be the only step with a JSON preview. Keep the
+// final handler's logs in view even when its result is null.
+export function passedResult(nodes: Step[]) {
+  let completed: Step | undefined
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i]
+    if (node.status !== "passed") continue
+    if (node.kind === "step") return node
+    completed ??= node
+  }
+  return completed
+}
+
+export type StepPanel = "Logs" | "Input" | "Output" | "Overview"
+
+// An empty *unfiltered* response is meaningful only after the read finishes.
+// Keep a live tail or explicit line link in place even before its first line.
+export function defaultPanel(node: Step, values: Values | undefined,
+  logs: "hidden" | "loading" | "empty" | "present", linked: boolean): StepPanel {
+  if (logs !== "hidden" && (linked || logs !== "empty" || node.status === "running")) return "Logs"
+  return node.status === "passed" && values?.output != null ? "Output" : "Overview"
+}
+
+// Line numbers and positions are stable, but a later write can finish an
+// earlier line. Index only new positions and resolve them in the latest
+// snapshot, so stepping through a loaded journal never scans other steps.
+export function journalBuffer() {
+  const append = logBuffer()
+  const positions = new Map<number, number[]>()
+  let indexed = 0
+  return (writes: Log[]) => {
+    const lines = append(writes)
+    for (; indexed < lines.length; indexed++) {
+      const id = lines[indexed].id
+      if (!positions.has(id)) positions.set(id, [])
+      positions.get(id)!.push(indexed)
+    }
+    return {
+      lines,
+      forStep(id: number) {
+        const result = []
+        for (const i of positions.get(id) ?? []) {
+          if (i >= lines.length) break
+          result.push(lines[i])
+        }
+        return result
+      },
+    }
+  }
+}
 
 // Line links require absolute numbers from the journal. Otherwise, request
 // only a physical handler's latest attempt. Waits, reused results and steps

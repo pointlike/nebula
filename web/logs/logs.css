@@ -22,6 +22,7 @@
 .log-viewer .picker > svg:last-of-type { margin: 0; color: var(--muted) }
 .log-scope { max-width: 205px }
 .log-attempt { font-size: 11.5px; padding: 0 4px; white-space: nowrap; color: var(--muted) }
+.log-short { display: none }
 .log-expand { margin-left: auto; gap: 3px; white-space: nowrap }
 .log-search {
   flex: 1; min-width: 170px; max-width: 365px; gap: 2px; padding: 0 3px 0 10px; height: 32px;
@@ -67,13 +68,15 @@
 .log-line[data-tone=warning] { color: var(--amber) }
 .log-line[data-tone=red] { color: var(--red) }
 .log-line[data-current] { --row-bg: var(--amber-bg) }
-.log-line[data-tone=error] { color: var(--red); --row-bg: var(--red-bg); --edge: var(--red) }
-.log-line[data-selected] { --row-bg: var(--tint); --edge: var(--violet) }
+.log-line[data-tone=error] { color: var(--red) }
+:where(.log-viewer:not([data-focus-tabs])) .log-line[data-tone=error],
+.log-line[data-cause] { --row-bg: var(--red-bg); --log-edge: var(--red) }
+.log-line[data-selected] { --row-bg: var(--tint); --log-edge: var(--violet) }
 .log-line > :where(a,time) { flex: none; user-select: none; text-decoration: none; color: var(--muted); white-space: nowrap }
 .log-line time { width: var(--clock) }
 .log-line .log-number {
-  position: sticky; left: 0; align-self: stretch; background: var(--row-bg); box-shadow: inset 3px 0 var(--edge, transparent);
-  width: var(--gutter); text-align: right; padding-right: 1.8ch; color: var(--faint);
+  position: sticky; left: 0; align-self: stretch; background: var(--row-bg); box-shadow: inset 3px 0 var(--log-edge, transparent);
+  width: var(--gutter); text-align: right; padding-right: 1.8ch; color: var(--muted);
 }
 .log-line:is([data-selected],:hover) .log-number, .log-line a:hover { color: var(--violet); text-decoration: underline }
 .log-number:focus-visible, .log-source:focus-visible { outline: 2px solid var(--bar); outline-offset: -2px }
@@ -154,4 +157,57 @@
   .log-viewer .picker { padding-inline: 5px; gap: 2px }
   .log-attempt { padding-inline: 1px }
   .log-search { padding-left: 6px; gap: 0 }
+}
+
+/* The step tabs and console controls share a single row in Developer. */
+.log-viewer[data-focus-tabs] {
+  --log-start: 22px; --log-end: 16px;
+  flex: 1; min-height: 0;
+}
+[data-focus-tabs] .log-tools, [data-focus-tabs] .log-foot, [data-focus-tabs] .log-search {
+  padding: 0 var(--log-end) 0 var(--log-start); border-color: var(--edge);
+}
+[data-focus-tabs] .log-tools { height: 39px; gap: 6px; flex-wrap: nowrap; justify-content: space-between }
+[data-focus-tabs] .log-filters { width: auto; margin-left: auto; gap: 4px; flex-wrap: nowrap }
+[data-focus-tabs] .log-options { gap: 4px }
+[data-focus-tabs] .log-options [aria-expanded=true] { background: var(--selected); color: var(--text) }
+[data-focus-tabs] .log-filters .picker {
+  flex-shrink: 1; padding-inline: 5px; border: 0; min-height: 28px; font-size: 11.5px; gap: 7px;
+}
+[data-focus-tabs] .picker:hover { background: var(--hover); color: var(--text) }
+[data-focus-tabs] .log-search {
+  flex: none; width: 100%; max-width: none; min-width: 0; height: 38px; border-width: 0 0 1px; border-radius: 0; gap: 5px;
+}
+[data-focus-tabs] .log-search:focus-within { border-color: var(--accent); box-shadow: none }
+[data-focus-tabs] .log-body { --bg: var(--canvas); --gutter: max(8ch, var(--digits) + 2.5ch); font-size: 12.5px }
+:where([data-focus-tabs]) .log-line .log-number { box-shadow: inset 2px 0 var(--log-edge, transparent) }
+[data-focus-tabs] .log-body[data-partial] { --gutter: var(--log-start) }
+[data-focus-tabs] [data-partial] .log-line { padding-left: var(--gutter); box-shadow: inset 2px 0 var(--log-edge, transparent) }
+[data-focus-tabs] .log-foot { min-height: 38px; font-size: 11.5px; flex-wrap: wrap }
+[data-focus-tabs] .log-foot > button { width: auto; font-size: inherit }
+[data-focus-tabs] .log-error span { display: inline }
+[data-focus-tabs] .log-export span { display: none }
+[data-focus-tabs] .tiny, [data-focus-tabs] .log-search .tiny { width: 28px; height: 28px; padding: 0 }
+[data-focus-tabs] .tiny svg { width: 15px; height: 15px }
+
+@container logs (max-width: 560px) {
+  [data-focus-tabs] .log-tools, [data-focus-tabs] .log-foot, [data-focus-tabs] .log-search {
+    --log-start: 12px; --log-end: 10px;
+  }
+  [data-focus-tabs] .log-body { --gutter: max(6ch, var(--digits) + 2ch); --log-start: 12px; font-size: 12px }
+  [data-focus-tabs] .log-line .log-number { padding-right: 1.4ch }
+  [data-focus-tabs] .log-options, [data-focus-tabs] .log-filters, [data-focus-tabs] .log-search { gap: 2px }
+  [data-focus-tabs] .log-filters .picker { padding-inline: 2px; gap: 3px }
+  [data-focus-tabs] .log-short { display: inline }
+  [data-focus-tabs] .log-long { display: none }
+}
+@container logs (max-width: 385px) {
+  [data-focus-tabs] .log-tools { gap: 3px }
+  [data-focus-tabs] .log-options { gap: 0 }
+  [data-focus-tabs] .log-options .tiny { width: 25px }
+  [data-focus-tabs] .log-filters .picker { padding: 0; gap: 1px; font-size: 11px }
+}
+@media (pointer: coarse) {
+  [data-focus-tabs] .log-search input { font-size: 16px }
+  [data-focus-tabs] .log-search input::placeholder { font-size: 12px }
 }

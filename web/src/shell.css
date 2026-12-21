@@ -15,11 +15,35 @@
 }
 .shell-crumbs a { display: block; overflow: hidden; text-overflow: ellipsis }
 .shell-crumbs a > svg { width: 14px; vertical-align: middle; margin-right: 7px; color: var(--mute) }
+.shell-crumbs .pc-mark { display: inline-block; margin-right: 8px; vertical-align: baseline }
 .shell-crumbs a:last-child, .shell-run { min-width: min(6ch, 35%); color: var(--text); font-weight: 555 }
 .shell-crumbs :is(a,button):hover { color: var(--accent) }
 .shell-crumbs .icon { margin-left: -6px }
 .shell-crumbs .icon svg { width: 14px }
+.shell-crumbs:has(.shell-run) { container: crumbs / inline-size }
+.shell-run { max-width: min(44ch, 54%); min-width: min(7ch, 35%) }
 .shell-run svg { width: 13px }
+.shell-phase { display: flex; flex: none; margin-left: 3px }
+.shell-phase .state.badge { gap: 5px; font-weight: 530; line-height: 1 }
+.shell-phase .state.passed { color: var(--green) }
+.shell-phase .state.running { color: var(--blue) }
+@media (prefers-reduced-motion: no-preference) {
+  .shell-phase .state.running svg { animation: spin 5s linear infinite }
+}
+@container crumbs (max-width: 420px) {
+  .shell-crumbs :is(.shell-parent, .shell-parent + i) { display: none }
+}
+@container crumbs (max-width: 300px) {
+  .shell-crumbs :is(a,i) { display: none }
+  .shell-run { min-width: 0; max-width: none; gap: 3px }
+  .shell-phase { margin-left: 0 }
+  .shell-phase .state.badge { font-size: 11.5px; gap: 4px }
+  .shell-phase .state svg { width: 14px; height: 14px }
+}
+@container crumbs (max-width: 190px) {
+  .shell-crumbs .icon { width: 24px }
+  .shell-phase .state.badge { font-size: 11px; gap: 3px }
+}
 .shell-run span, .shell-project label span, .finder-list :is(strong,div > span), .finder-time time {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -62,10 +86,10 @@
 
 .shell-dialog {
   margin: 7.5dvh auto auto; padding: 0; width: min(568px, 94vw); max-width: none; max-height: 85dvh; overscroll-behavior: contain;
-  color: var(--text); background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius-lg);
+  color: var(--text); background: var(--layer); border: 1px solid var(--edge); border-radius: var(--radius-lg);
   box-shadow: 0 20px 70px #08091530; font-size: 13px;
 }
-.shell-dialog::backdrop { background: #10152360; backdrop-filter: blur(3px) }
+.shell-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(3px) }
 .shell-dialog.shell-drawer { margin: 0; height: 100dvh; max-height: none; width: min(300px, 88vw); overflow: visible; border-radius: 0; border: 0 }
 .shell-drawer .shell-sidebar { width: 100%; height: 100%; border: 0 }
 .shell-finder { display: flex; flex-direction: column; padding: 16px 20px; max-height: calc(85dvh - 2px) }
@@ -119,8 +143,6 @@
   .shell-connection { padding-inline: 3px }
   .shell-connection span { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
   .shell-connection svg { width: 8px; height: 8px; color: var(--amber) }
-  .shell-crumbs:has(.shell-run) :is(.shell-parent, .shell-parent + i) { display: none }
-  .shell-crumbs:has(.shell-run) a { max-width: 30% }
   .shell-pipeline-project svg { display: none }
   .shell-crumbs .icon { margin-left: 0 }
   .shell-run { gap: 3px }
@@ -130,9 +152,12 @@
   .finder-time { max-width: 48%; font-size: 11px }
   .finder-time time { font-size: 10.5px }
 }
+@media (max-width: 380px) {
+  .shell-header:has(.shell-run) > .shell-search { display: none }
+  .shell-header:has(.shell-run) > .icon { width: 27px }
+}
 @media (max-width: 359px) {
   .shell-crumbs { gap: 4px }
   .shell-crumbs:has(.shell-run) { gap: 2px }
-  .shell-crumbs .icon { width: 26px }
   .shell-connection { padding-inline: 0 }
 }

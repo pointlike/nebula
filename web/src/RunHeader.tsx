@@ -1,30 +1,27 @@
-import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
-import {
-  ArrowRight, ChartSpline, Clock3, CornerLeftUp, GitCommitHorizontal, History, Play, Radio, ScanSearch, SquareTerminal, Timer, Zap,
-} from "@lucide/solid"
-import { href, short, type Pipeline } from "./catalog"
-import { analysisHref } from "./insightRoutes"
-import { dateTime, elapsed, label, recoveryCount, runHref, runPhase, RunSource, RunStart, Status, type Detail, type Run, type Step } from "./model"
-import type { Destination } from "./Navigation"
+import { createMemo, Match, Show, Switch } from "solid-js"
+import { ArrowRight, ChevronDown, ClockAlert, CornerDownRight, Play, Radio, Timer } from "@lucide/solid"
+import type { Pipeline } from "./catalog"
+import { elapsed, label, runPhase, Status } from "./model"
+import { HeaderPhase } from "./PageHeader"
+import type { PropertyScope } from "./PropertyPanel"
 import { RunActions } from "./RunActions"
-import { RunConfiguration } from "./LaunchConfiguration"
-import { RunAttempts } from "./RunAttempts"
+import type { RunPropertiesProps } from "./RunProperties"
+import { RunViews, type RunViewsState } from "./RunViews"
 import type { RerunDraft } from "./rerun"
-import { activityTarget, RunActivity, RunTiming } from "./RunPhase"
-import { ForecastBasis, ForecastLine } from "./RunEstimate"
+import { activityTarget, runNote } from "./RunPhase"
 
-type Props = {
-  run: Run; detail: Detail; now: number; live: boolean; pages: Destination[]; coordinator?: boolean; admin: boolean
-  pipeline?: Pipeline; launchable?: Pipeline; parent?: { id: string; name?: string; invocation?: number }
-  recovery?: Step; issue?: number; failed?: Step; activeStep?: Step; canSignal: boolean
-  inspect: (id: number, logs: boolean) => void; logs: () => void
+type Props = RunPropertiesProps & {
+  properties: PropertyScope | undefined; toggleProperties: () => void; toggleRun: () => void
+  launchable?: Pipeline
   cancel: () => void; canceling: boolean; resume: () => void; resuming: boolean
   rerun?: (draft: RerunDraft) => void; editing: boolean
-  error: string; refresh: () => void
+  error: string; refresh: () => void; views: RunViewsState
 }
 
 export function RunHeader(p: Props) {
-  const [expanded, expand] = createSignal(false)
+  const expanded = () => p.properties === "run"
+  // Opening Properties shares the rerun slot. Keep an unsubmitted draft intact.
+  const unavailable = () => p.editing || !p.detail.status
   // Use one detail snapshot for timing, phase and signals after initial load.
   const state = () => p.detail.status ? p.detail : p.run
   const phase = () => runPhase(state())
@@ -34,38 +31,50 @@ export function RunHeader(p: Props) {
     return path ? `${path} #${p.run.id}` : `Run ${p.run.id}`
   }
   const totals = () => p.detail.totals
+  const warning = createMemo(() => {
+    if (!p.live) return
+    const f = p.detail.forecast
+    if (f?.atRisk) return f.slow ? "Slow · deadline at risk" : "Deadline at risk"
+    if (f?.slow) return "Slow · over P90"
+  })
   const waiting = () => phase() === "waiting" && state().reason === "signal"
   const logs = () => !p.coordinator || p.detail.canReadLogs
   const target = createMemo(() => phase() === "queued" && activityTarget(state(), p.pages))
-  const summary = createMemo(() => {
+  const jump = createMemo(() => {
+    if (p.editing) return
+    const selected = p.views.value === "Developer" ? p.views.selected : undefined
+    const active = totals()?.active
+    if (active && active !== selected && p.live && !waiting()) {
+      return { id: active, name: phase() === "running" ? "Running step" : "Active step", failed: false }
+    }
+    if (p.issue && p.issue !== selected) {
+      const failed = phase() === "failed"
+      return { id: p.issue, name: failed ? "Failed step" : `Inspect #${p.issue}`, failed }
+    }
+  })
+  const note = createMemo(() => {
     if (p.run.canceling) return "Cancel requested"
+    if (p.detail.rerun?.only) return "Isolated diagnostic"
     switch (phase()) {
-      case "failed": {
-        if (!p.issue) return p.run.version ? "Pipeline failed" : "Launch failed"
-        return `${p.failed?.name || `Step #${p.issue}`} failed`
-      }
       case "interrupted": return "No recent heartbeat"
-      case "passed": return p.issue ? "Completed with a handled failure" : undefined
-      case "queued": return totals()?.passed ? "Waiting for the next step" : "Waiting to start"
-      case "waiting": return waiting() && p.activeStep ? `Awaiting “${p.activeStep.name}”` : "Execution paused"
+      case "passed": return p.issue ? "Handled failure" : undefined
+      case "queued": return runNote(state()) || (totals()?.passed ? "Waiting for the next step" : "Waiting to start")
+      case "waiting": return waiting() && p.activeStep ? `Awaiting “${p.activeStep.name}”` : runNote(state()) || "Execution paused"
     }
   })
   const failure = createMemo(() => {
     if (phase() !== "failed") return
     const f = p.failed?.failure
     if (f?.exitCode != null) return `Exit code ${f.exitCode}`
-    return f ? label(f.kind) : p.detail.error
+    return f && label(f.kind)
   })
-  const inspectLabel = () => phase() === "failed" ? "Inspect failure" : "Inspect issue"
+  // A run can fail before it creates a step, or without any readable output.
+  const showFailure = () => phase() === "failed" && !jump() && (!p.issue || !logs() || !p.run.logCursor) &&
+    (p.detail.error || failure())
   const action = () => <Switch>
     <Match when={p.coordinator && p.detail.canResume && p.run.status === "interrupted" && p.detail.status === "interrupted" && totals()?.canResume}>
       <button class="primary" disabled={p.resuming} onClick={p.resume} title="Resume">
         <Play /><span>{p.resuming ? "Resuming…" : "Resume"}</span>
-      </button>
-    </Match>
-    <Match when={p.issue && (phase() === "failed" || phase() === "interrupted")}>
-      <button class="primary" title={inspectLabel()} onClick={() => p.inspect(p.issue!, phase() === "failed")}>
-        <ScanSearch /><span>{inspectLabel()}</span>
       </button>
     </Match>
     <Match when={waiting() && totals()?.active}>{id =>
@@ -76,84 +85,51 @@ export function RunHeader(p: Props) {
         <ArrowRight /><span>View {page().name.toLowerCase()}</span>
       </a>
     }</Match>
-    <Match when={phase() === "running" && logs()}>
-      <button class="primary" title="View logs" onClick={p.logs}><SquareTerminal /><span>View logs</span></button>
-    </Match>
   </Switch>
   return <section class="summary">
     <h1 class="sr-only">{heading()}</h1>
-    <div class="run-summary run-reason">
-      <Status value={phase()} badge />
-      <Show when={summary()}>{text => <strong title={text()}>{text()}</strong>}</Show>
-      <Show when={failure()}>{message => <span class="run-message" title={p.detail.error}>{message()}</span>}</Show>
-      <Show when={phase() === "interrupted" && totals()?.unknown}>{n =>
-        <span>{n()} {n() === 1 ? "step with an unknown outcome" : "steps with unknown outcomes"}</span>
+    <HeaderPhase>
+      <button class="run-status" type="button" title="Run properties" aria-label={`${label(phase())} · Run properties`} disabled={unavailable()}
+        aria-expanded={expanded() ? "true" : "false"} onClick={p.toggleRun}>
+        <Status value={phase()} badge /><ChevronDown />
+      </button>
+    </HeaderPhase>
+    <div class="run-summary">
+      <RunViews views={p.views} logs={!!logs()} artifacts={!p.coordinator || !!p.detail.canReadArtifacts} />
+      <Show when={note()}>{text => <strong class="run-note" title={text()}>{text()}</strong>}</Show>
+      <Show when={warning()}>{text =>
+        <button class="run-warning" title={text()} aria-label={text()} disabled={unavailable()}
+          aria-expanded={expanded() ? "true" : "false"} onClick={p.toggleRun}>
+          <ClockAlert /><span>{text()}</span>
+        </button>
       }</Show>
-      <Show when={state().reason || state().executing || state().queued || state().wakeAt} fallback={
-        <Show when={totals()}>{t =>
-          <span>{t().passed} of {t().steps} {t().steps === 1 ? "step" : "steps"} passed</span>
-        }</Show>
-      }>
-        <RunActivity run={state()} pages={p.pages} signals={totals()?.waiting} now={p.now} />
-      </Show>
-      <Show when={p.issue && phase() !== "failed"}><button class="link" onClick={() => p.inspect(p.issue!, false)}>Inspect #{p.issue}</button></Show>
-      <Show when={p.run.version && p.detail.status}>
-        <RunAttempts run={p.run} rerun={p.detail.rerun} />
-      </Show>
-      <Show when={expanded()} fallback={
-        <Show when={p.detail.startedAt}>
-          <span title="Elapsed time"><Timer /><span class="sr-only">Elapsed </span>{elapsed(p.detail, p.now)}</span>
-        </Show>
-      }>
-        <RunTiming detail={p.detail} now={p.now} />
-      </Show>
-      <Show when={p.run.startedAt}><span><Clock3 /><RunStart at={p.run.startedAt} now={p.now} /></span></Show>
-      <Show when={p.run.source}><span><RunSource source={p.run.source} /></span></Show>
-      <Show when={p.run.revision}>{revision =>
-        <a title={revision()} href={p.pipeline ? href(p.pipeline) + "/revisions" : undefined}><GitCommitHorizontal /><code>{short(revision())}</code></a>
+      <Show when={jump()}>{step =>
+        <button class="run-jump" title={step().name} aria-label={step().name} data-failed={step().failed}
+          onClick={() => p.inspect(step().id, step().failed)}>
+          <CornerDownRight /><span>{step().name}</span>
+        </button>
       }</Show>
-      <Show when={p.live}><ForecastLine run={p.detail} now={p.now} /></Show>
+      <Show when={showFailure()}>{message =>
+        <button class="run-failure" title={message()} aria-label={p.issue ? "Failure details" : message()}
+          disabled={unavailable()} aria-expanded={expanded() ? "true" : "false"} onClick={p.toggleRun}>
+          <span>{p.issue ? "Failure details" : message()}</span><ChevronDown />
+        </button>
+      }</Show>
+      <Show when={p.live && totals()?.steps}>{steps =>
+        <span class="run-progress" title={`${totals()!.passed} of ${steps()} steps passed`}>
+          {totals()!.passed}/{steps()} steps<span class="sr-only"> passed</span>
+        </span>
+      }</Show>
+      <Show when={state().startedAt}>
+        <span class="run-duration" title="Elapsed time" data-live={p.live}>
+          <Timer /><span class="sr-only">Elapsed </span>{elapsed(state(), state().endedAt || p.now)}
+        </span>
+      </Show>
     </div>
     <RunActions run={p.run} admin={p.admin} pipe={p.launchable} rerun={p.rerun} editing={p.editing} steps={totals()?.steps}
-      expanded={expanded()} toggleDetails={() => expand(!expanded())}
+      expanded={!!p.properties} toggleProperties={unavailable() ? undefined : p.toggleProperties}
       cancel={(!p.coordinator || p.detail.canCancel) && (p.run.status === "waiting" || (p.run.status === "running" && p.run.heartbeat)) ? p.cancel : undefined}
       canceling={p.canceling || !!p.run.canceling} primary={action()} issue={p.issue} />
     <Show when={p.error}><div class="error" role="alert">{p.error} <button class="link" onClick={p.refresh}>Refresh</button></div></Show>
-    <Show when={expanded()}>
-      <div class="run-meta">
-        <Show when={p.run.project}><span>Project <strong>{p.run.project}</strong></span></Show>
-        <span>Run ID <code>{p.run.id}</code></span>
-        <Show when={p.live && p.detail.forecast}>{f => <ForecastBasis estimate={f()} reason={f().reason} />}</Show>
-        <Show when={p.run.startedAt}>{at => <span>Started <strong>{dateTime(at())}</strong></span>}</Show>
-        <Show when={p.parent}>{parent =>
-          <a class="link" href={runHref(parent().id, parent().invocation)} title={parent().id}>
-            <CornerLeftUp />Parent run {parent().name || parent().id}
-          </a>
-        }</Show>
-        <Show when={totals()?.cached}>{n => <span><Zap />{n()} cached</span>}</Show>
-        <Show when={totals()?.recoveries}>{n =>
-          <Show when={p.recovery} fallback={<span><History />{recoveryCount(n())} scheduled</span>}>{step =>
-            <button class="link" onClick={() => p.inspect(step().id, false)}><History />{recoveryCount(n())} scheduled</button>
-          }</Show>
-        }</Show>
-        <Show when={!p.coordinator || p.admin}><a class="link" href={analysisHref(p.run.id)}><ChartSpline />Run analysis</a></Show>
-        <Show when={p.coordinator && p.detail.status}>
-          <Show when={p.detail.actor}><span>Actor <strong>{p.detail.actor}</strong></span></Show>
-          <Show when={p.detail.origin}>{origin =>
-            <Show when={origin().startsWith("trigger:") && p.pages.some(page => page.path === "@triggers")}
-              fallback={<span>Origin <strong>{origin()}</strong></span>}>
-              <a class="link" href={"#@triggers/activity?inspect=delivery:" + encodeURIComponent(origin().slice(8))}>
-                Delivery {origin().slice(8)}
-              </a>
-            </Show>
-          }</Show>
-          <Show when={p.detail.runAs}><span>Run as <strong>{p.detail.runAs}</strong></span></Show>
-          <a class="link" href="#@access">Access: {["view", logs() && "logs", p.detail.canReadPreviews && "previews", p.detail.canReadArtifacts && "artifacts",
-            p.detail.canCancel && "cancel", p.detail.canResume && "resume", p.canSignal && "signal"].filter(Boolean).join(", ")}</a>
-        </Show>
-        <Show when={p.detail.error}><p>{p.detail.error}</p></Show>
-      </div>
-      <Show when={p.coordinator && p.admin && p.detail.status}><RunConfiguration id={p.run.id} /></Show>
-    </Show>
   </section>
 }

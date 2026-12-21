@@ -176,11 +176,6 @@ export function Graph(p: Selection & { focus: number; loading: boolean; follow: 
             if (value !== "—") return value
           })
           const title = () => members()?.map(n => `#${n.id} ${stepTitle(n, p.run)}`).join("\n") ?? stepTitle(node(), p.run)
-          const description = () => {
-            const batch = group()
-            const step = `#${node().id} ${stepTitle(node(), p.run)}`
-            return batch ? `${name()}, ${batch.caption}${batch.timing ? ` · ${batch.timing}` : ""}. Inspect ${step}` : step
-          }
           const focus = (e: FocusEvent & { currentTarget: HTMLButtonElement }) => {
             if (e.currentTarget.matches(":focus-visible")) {
               highlight()
@@ -191,14 +186,15 @@ export function Graph(p: Selection & { focus: number; loading: boolean; follow: 
             onPointerEnter={e => { if (e.pointerType === "mouse") highlight(node().id) }} onPointerLeave={() => highlight()}
             style={{ left: `${card().x}px`, top: `${card().y}px`, width: `${card().width}px`, height: `${card().height}px` }}>
             <button class="node" aria-pressed={p.selected === node().id ? "true" : "false"} title={title()}
-              aria-label={description()}
               onFocus={focus} onClick={() => p.select(node().id)}>
-              <span class="node-title"><Status value={status()} /><strong>{name()}</strong></span>
+              <span class="node-title"><span aria-hidden="true"><Status value={status()} /></span><strong>{name()}</strong></span>
               <span class="node-meta">
                 <Show when={!group() && !node().reusedFrom && node().cache?.status === "hit"}><Zap /></Show>
                 <span>{caption() ?? label(status())}</span>
                 <Show when={timing()}>{value => <><span>·</span><span>{value()}</span></>}</Show>
               </span>
+              <span class="sr-only">{group() ? `Inspect #${node().id} ${stepTitle(node(), p.run)}`
+                : `#${node().id}${caption() ? " " + label(status()) : ""}`}</span>
             </button>
             <Show when={members()}>
               <button class="parallel" aria-expanded="false" title={`Expand ${name()}`} onFocus={focus}

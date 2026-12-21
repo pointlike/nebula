@@ -1,51 +1,126 @@
 /* Controls live in the shell; their popover and alerts stay with the run. */
 .shell-actions .run-actions { display: flex; align-items: center; gap: 6px }
-.run-details, .run-toggle, .rerun-toggle:not(.primary) {
+.run-details, .run-toggle, .run-cancel {
   height: 28px; padding-inline: 8px; border-radius: var(--radius); gap: 6px;
   color: var(--secondary); font-size: 12px; font-weight: 510; white-space: nowrap;
 }
 .run-toggle { width: 28px; padding: 0 }
-.run-details svg, .rerun-toggle svg { width: 14px; height: 14px }
-:is(.run-details, .run-toggle, .rerun-toggle:not(.primary)):hover { background: var(--hover); color: var(--text) }
+.run-details svg, .rerun-toggle svg, .run-cancel svg { width: 14px; height: 14px }
+:is(.run-details, .run-toggle, .run-more):hover, .run-more:has(+ :popover-open) { background: var(--hover); color: var(--text) }
 .run-details[aria-expanded=true] { background: var(--selected); color: var(--text) }
-@media (max-width: 960px) {
+.run-status { display: flex; border-radius: var(--radius); gap: 4px; padding: 5px 6px; margin-inline: -6px }
+.run-status:hover, .run-status[aria-expanded=true] { background: var(--hover) }
+.run-status > svg { width: 12px; height: 12px; color: var(--mute) }
+@media (max-width: 380px) {
+  .run-status { gap: 1px; margin-inline: -2px; padding-inline: 2px }
+  .run-status > svg { width: 10px }
+}
+.run-cancel { color: var(--red); border: 1px solid var(--edge) }
+.run-cancel:enabled:hover { background: var(--red-bg); color: var(--red) }
+@media (max-width: 900px) {
   .shell-actions .run-actions { gap: 3px }
-  .shell-actions .run-actions > :is(a,button) { width: 30px; height: 30px; padding: 0; justify-content: center }
+  .shell-actions .run-actions > :is(a,button):not(.rerun-toggle,.run-cancel:last-child) {
+    width: clamp(26px, 8vw, 30px); height: 30px; padding: 0; justify-content: center;
+  }
   /* Keep the same accessible name when the label collapses to an icon. */
-  .shell-actions .run-actions > :is(a,button) > span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
-  .run-actions .rerun-toggle svg:last-child { display: none }
+  .shell-actions .run-actions > :is(a,button):not(.rerun-toggle,.run-cancel:last-child) > span {
+    position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
+  }
+}
+@media (max-width: 420px) {
+  .shell-actions .run-actions { gap: 1px }
+  .shell-actions .run-cancel:last-child { width: 30px; padding: 0 }
+  .shell-actions .run-cancel span, .shell-actions .rerun-toggle svg:first-child { display: none }
+  .shell-actions .run-actions .rerun-toggle { padding-inline: 5px }
 }
 
-.summary { padding: 0 var(--pad); flex: none; container: summary / inline-size }
-.run-summary, .run-meta {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px clamp(12px, 1.6cqi, 20px);
-  color: var(--mute); font-size: 12px; line-height: 1.5; font-weight: 450; overflow-wrap: anywhere;
+.summary { padding: 0 var(--pad); flex: none; container: summary / inline-size; border-bottom: 1px solid var(--edge) }
+.run-summary {
+  display: flex; align-items: center; min-height: 42px; gap: 14px; white-space: nowrap;
+  color: var(--mute); font-size: 12px; line-height: 1.5; font-weight: 450;
 }
-.run-summary { min-height: calc(var(--row-height) + 3px); padding-block: 11px 4px }
-.run-summary > :where(span:not(.state,.run-message),a), .run-activity a, .attempt-menu a, .run-meta > :is(span,a,button) {
-  display: flex; align-items: center; gap: 4px 6px; min-width: 0;
+.run-duration { display: flex; align-items: center; gap: 5px; flex: none; font-weight: 460 }
+.run-duration[data-live] { justify-content: flex-end; min-width: calc(7ch + 18px) }
+.run-summary svg { vertical-align: middle; width: 14px; height: 14px }
+.run-duration svg, .run-more svg { width: 13px; height: 13px }
+.run-jump, .run-failure, .run-warning { color: var(--blue); gap: 5px; font-weight: 510; height: 30px }
+.run-jump[data-failed], .run-failure { color: var(--red) }
+.run-warning { color: var(--amber-ink) }
+:is(.run-jump,.run-failure,.run-warning):hover { text-decoration: underline; text-underline-offset: 2px }
+.run-note, .run-failure span { overflow: hidden; text-overflow: ellipsis }
+.run-failure { min-width: 0; max-width: min(42ch, 30cqi) }
+.run-failure svg { width: 12px }
+.run-note { color: var(--secondary); font-weight: 510; max-width: min(28ch, 20cqi) }
+.summary > .error { margin: 0; padding: 5px 0; background: none; font-size: 12.5px; white-space: pre-wrap }
+
+/* Links and activity that supplement the run's step summary. */
+.run-activity a, .attempt-menu a { display: flex; align-items: center; gap: 4px 6px; min-width: 0 }
+.properties .prop-run-steps .prop-context > span { max-height: 120px; overflow: auto }
+.properties .run-reason, .properties .run-reason > span {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; min-width: 0;
 }
-.run-summary .run-activity, .run-meta > :is(span,a,button) { flex-wrap: wrap }
-.run-summary .attempt-source { max-width: min(100%, 30ch) }
-.run-summary > strong, .run-summary > span strong { color: var(--secondary); font-weight: 510 }
-.run-summary > strong, .run-message {
-  max-width: 100%; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+.properties .run-reason { margin-top: 8px; color: var(--secondary); font-size: 12px }
+.properties .run-reason:empty { display: none }
+.properties .run-reason > span { gap: 4px 6px }
+.properties .run-reason > a { min-width: 0; max-width: 100% }
+.properties .prop-run-timing :is(.forecast-line,.forecast-basis) { margin-top: 8px; font-size: 12px }
+.properties .prop-actions a.icon { display: grid; place-items: center }
+.properties .prop-actions a.icon:hover { color: var(--text); background: var(--hover) }
+
+.run-views {
+  container: views / inline-size; position: relative; display: flex; align-items: center; gap: 4px;
+  flex: 1; min-width: min(145px, 100%); min-height: 28px; color: var(--secondary);
 }
-.run-summary > :is(.failed,.interrupted) + strong, .run-message { color: var(--red) }
-.run-summary a:not([href]) { cursor: auto; color: inherit }
-.run-summary svg, .run-meta svg { vertical-align: middle; width: 14px; height: 14px }
-.run-summary code, .run-meta code { font-size: 11.5px }
-.summary .run-summary .forecast-line { width: auto; border: 0; padding: 0; font-size: inherit }
-.run-meta { gap: 8px 20px; padding-block: 9px 5px }
-.run-meta strong, .run-meta code { color: var(--text); font-weight: 510 }
-.run-meta p { color: var(--red); white-space: pre-wrap; max-height: 120px; overflow: auto; width: 100% }
-.summary > .error { margin-top: 6px; padding: 5px 0; background: none; font-size: 12.5px; white-space: pre-wrap }
-.summary > .launch-config { margin-block: 10px 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--rule); border-radius: 0 }
-@container summary (max-width: 520px) {
-  .run-summary { font-size: 11.5px; gap: 5px 12px }
+.run-views .run-tabs, .run-more { flex: none }
+.run-more { height: 28px; padding-inline: 7px; border-radius: 6px; gap: 4px; font-weight: 510 }
+/* Leave overflowed controls measurable without taking space or focus. */
+.run-views .run-tabs > button[inert], .run-views > button[inert] {
+  position: absolute; left: 0; visibility: hidden; width: max-content;
+}
+.run-views-menu {
+  position: fixed; inset: calc(var(--header-height) + 42px) var(--pad) auto auto; margin: 0;
+  width: min(172px, 94vw); max-height: min(350px, 60dvh);
+  overflow: auto; overscroll-behavior: contain; padding: 5px;
+  background: var(--paper); color: var(--text); border: 1px solid var(--edge);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow), 0 8px 26px #10152318;
+}
+@supports (top: anchor(bottom)) {
+  .run-more { anchor-name: --run-more }
+  .run-views-menu { position-anchor: --run-more; inset: calc(anchor(bottom) + 5px) min(anchor(right), 100vw - 180px) auto auto }
+}
+.run-views-menu button {
+  display: flex; justify-content: flex-start; padding: 0 10px; width: 100%; min-height: 34px;
+  font-size: 12.5px; border-radius: var(--radius); color: var(--secondary);
+}
+.run-views-menu button:hover { color: var(--text); background: var(--hover) }
+@container views (max-width: 209px) {
+  .run-more { min-width: 29px; padding-inline: 6px }
+  .run-more span { display: none }
+  .run-more svg { width: 15px }
+}
+@container summary (max-width: 780px) {
+  .run-summary { gap: 10px }
+  .run-views .run-tabs { --tab-pad: 9px }
+  .run-progress, .run-warning span { display: none }
+  .run-warning { width: 24px }
+}
+@container summary (max-width: 580px) {
+  .run-summary { gap: 7px }
+  .run-views .run-tabs { --tab-size: 12px; --tab-height: 28px; --tab-pad: 8px }
+  .run-jump { width: 24px }
+  .run-jump span { display: none }
+  .run-jump svg { width: 16px; height: 16px }
+  .run-note { max-width: 28cqi }
+}
+@container summary (max-width: 475px) {
+  .run-duration { display: none }
+}
+@container summary (max-width: 355px) {
+  .run-summary { gap: 5px; font-size: 11.5px }
+  .run-views { gap: 0 }
 }
 
-.run-toolbar, .run-outcome, .run-outcome > span, .node-title, .node-meta, .zoom, .legend, .step-filter, .row-name, .time-key {
+.node-title, .node-meta, .zoom, .legend, .step-filter, .row-name, .time-key {
   display: flex; align-items: center;
 }
 
@@ -58,18 +133,9 @@
    inspector get too short for their controls. */
 main:has(> .workspace) { overflow-y: auto }
 main > .workspace { container: run / inline-size; min-height: 420px }
-.run-toolbar { padding: 0 var(--pad); gap: 15px; justify-content: space-between; flex: none; border-bottom: 1px solid var(--edge) }
-.run-toolbar [data-part=list] { gap: clamp(14px, 1.8cqi, 26px); overflow-x: auto; min-width: 0 }
-.run-toolbar [data-part=trigger] { font-size: 12.5px; gap: 6px; height: var(--header-height); color: var(--mute); font-weight: 510 }
-.run-toolbar [data-part=trigger] svg { width: 14px; height: 14px }
-.run-toolbar [data-part=trigger] small { padding: 0; font-size: 11.5px; font-weight: 465; color: inherit; background: none }
-.run-toolbar [data-part=trigger][data-selected]::after { bottom: 0 }
-.run-outcome { color: var(--mute); font-size: 12px; gap: 14px; white-space: nowrap }
-.run-outcome:empty { display: none }
-.run-outcome > span, .run-outcome button { gap: 6px }
-.run-outcome button[aria-pressed=true], .graph-follow[aria-pressed=true] { color: var(--text); background: var(--selected) }
+.graph-follow[aria-pressed=true] { color: var(--text); background: var(--selected) }
 .run-body { display: flex; min-height: 0; flex: 1; position: relative }
-.run-body > [data-part=content] { container: view / inline-size; min-width: 0; flex: 1 }
+.run-panel { container: view / inline-size; min-width: 0; flex: 1; min-height: 0 }
 @container run (max-width: 899px) { .run-body { flex-direction: column } }
 .workspace > .history-pager { border-bottom: 1px solid var(--edge); padding: 5px var(--pad); font-size: 12px; flex: none }
 .workspace > .history-pager button { gap: 4px }
@@ -105,6 +171,7 @@ main > .workspace { container: run / inline-size; min-height: 420px }
 }
 .node:hover { color: var(--text) }
 .node-title { gap: 8px; font-size: 13px; letter-spacing: -.02em; line-height: 1.45 }
+.node-title > span { display: flex }
 .node .state svg { width: 17px; height: 17px }
 .node-meta { padding-left: 25px; color: var(--mute); gap: 6px; font-size: 11.5px; line-height: 1.45; font-weight: 440; white-space: nowrap }
 .node-meta span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
@@ -202,10 +269,6 @@ main > .workspace { container: run / inline-size; min-height: 420px }
 .time-key span { display: inline-flex; align-items: center; gap: 6px }
 .time-key i { width: 14px; height: 9px; border-radius: 3px }
 
-@container run (max-width: 970px) {
-  .run-toolbar [data-part=list] { gap: 12px }
-  .run-outcome > span { display: none }
-}
 @container view (max-width: 900px) {
   .step-grid { --columns: 40px minmax(0, 1fr) 108px 14% 64px 78px }
   .step-grid .row-kind { display: none }
@@ -226,22 +289,10 @@ main > .workspace { container: run / inline-size; min-height: 420px }
   .track { grid-area: 1 / 2 / span 2 }
   .time-grid .execution-row > span:last-child { grid-area: 1 / 3 / span 2 }
 }
-@container run (max-width: 720px) {
-  .run-toolbar { gap: 7px }
-  .run-toolbar [data-part=list] { gap: 16px }
-  .run-toolbar [data-part=trigger] { font-size: 12px; gap: 5px }
-  .run-toolbar [data-part=trigger] :is(small,svg) { display: none }
-  .run-outcome { display: none }
-}
 @container run (max-width: 580px) {
-  .run-toolbar [data-part=list] { gap: 0 15px; width: 100%; flex-wrap: wrap }
-  .run-toolbar [data-part=trigger] { height: 35px }
   .workspace > .history-pager { font-size: 11.5px; padding-inline: 12px; flex-wrap: wrap; gap: 4px }
   .workspace > .history-pager button svg { display: none }
   .workspace > .history-pager input { width: 7ch; margin-left: 2px }
-}
-@container run (max-width: 440px) {
-  .run-toolbar [data-part=list] { display: grid; grid-template-columns: repeat(4, auto); justify-items: start; justify-content: space-between; gap: 0 10px }
 }
 @container view (max-width: 580px) {
   .node-title { gap: 5px; font-size: 11.75px }

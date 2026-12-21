@@ -1,5 +1,5 @@
 /* Account details and shared list controls */
-.ac-identity, .ac-tags, .ac-role, .ac-owner, .ac-summary, .ac-copy, .ac-secret {
+.ac-identity, .ac-tags, .ac-role, .ac-owner, .ac-copy, .ac-secret {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
 }
 .ac-identity { padding-block: 16px; border-bottom: 1px solid var(--rule); gap: 10px }
@@ -12,14 +12,8 @@
 .ac-role svg, .ac-summary svg { width: 15px; height: 15px; color: var(--mute) }
 .ac-table .rows :is(th,td):only-child { text-align: left; width: auto; max-width: none }
 .ac-table .rows tr .ad-open { overflow-wrap: anywhere }
-.ac-summary { gap: 0 clamp(14px, 1.8cqi, 26px); border-bottom: 1px solid var(--edge) }
-.ac-summary button {
-  min-height: 44px; border-bottom: 2px solid transparent; gap: 6px;
-  font-size: 12.5px; color: var(--mute); font-weight: 480;
-}
+.ac-summary { flex-wrap: wrap; min-height: 44px; padding-block: 5px; border-bottom: 1px solid var(--edge) }
 .ac-summary button strong { font-size: 12px; font-weight: 480 }
-.ac-summary button:hover, .ac-summary button[aria-pressed=true] { color: var(--text) }
-.ac-summary button[aria-pressed=true] { border-color: currentColor; font-weight: 540 }
 .ac-summary button[aria-pressed=true] svg { color: inherit }
 .ac-choice { max-width: 100%; min-width: 0 }
 .ac-choice label { display: flex; gap: 8px; align-items: center; color: var(--mute); font-size: 12.5px }
@@ -72,7 +66,6 @@
 .ac-details .ac-links { display: flex }
 
 @container (max-width: 700px) {
-  .ac-summary button { min-height: 38px }
   .ac-credentials .rows tbody tr { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px }
   .ac-credentials .rows tbody tr td { grid-column: 1 }
   .ac-credentials .rows tbody tr td:last-child { grid-column: 2; grid-row: 1 / span 4; align-self: center; justify-self: end }

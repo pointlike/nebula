@@ -813,9 +813,12 @@ time to read 100 summaries from 1,000 SQLite runs went from 1.22 to
 the benchmark fixtures, not a latency guarantee.
 
 The [run workspace](web/src/RunView.tsx) shares one invocation ID across
-Developer, Graph, Timeline, Steps and the inspector. The URL pins an explicit
-selection. Otherwise the server's [run-wide summary](internal/dashboard/detail.go)
-identifies an issue even outside the current 200-invocation window.
+Developer, Graph, Timeline, Steps and the **Step** tab in **Properties**.
+The **Run** tab uses the same run snapshot. The workspace owns panel state
+and uses the same content in the desktop sidebar and mobile sheet.
+The URL pins an explicit selection. Otherwise the server's
+[run-wide summary](internal/dashboard/detail.go) identifies an issue even
+outside the current 200-invocation window.
 Name searches can fetch an index without loading every preview.
 The [graph](web/src/Graph.tsx) lays out nodes in topological order,
 batching edges by type and highlighting the selected node's edges.
@@ -826,6 +829,9 @@ requests a [bounded tail](web/src/runOutput.ts) for the selected attempt
 when authorized. It caches up to six tails by invocation and attempt,
 checking the run's log cursor for freshness. Full logs and line links
 switch to the journal, which supplies a cursor for incremental reads.
+The workspace indexes line positions by invocation as writes arrive, so
+switching steps only reads the selected step's lines. The [step console](web/src/StepConsole.tsx)
+shows the result or execution details when a completed step has no logs.
 The [log viewer](web/logs/LogViewer.tsx)
 renders the visible rows with a small buffer on either side. Search and
 export use the full set of matching lines in memory. Standalone

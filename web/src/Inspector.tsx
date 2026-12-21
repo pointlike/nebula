@@ -1,16 +1,82 @@
-import { createMemo, createSignal, For, Show } from "solid-js"
-import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, Download, GitFork, LocateFixed, PanelRight, RotateCw, X } from "@lucide/solid"
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js"
+import type { JSX } from "@solidjs/web"
+import {
+  ArrowRight, ChevronDown, ChevronRight, ChevronUp, Clock3, Cpu, Download, History, RotateCw, Server,
+  SlidersHorizontal, SquareTerminal,
+} from "@lucide/solid"
 import { Tabs } from "./Tabs"
 import { post } from "./catalog"
 import {
-  CopyButton, createAction, dateTime, deadline, duration, elapsed, label, Resources, runHref, scheduleKind, Selection, size, Status,
-  queuedSince, Step, stepStatus, stepType, time, UsageDetails, UsageDisclosure, Values,
+  CopyButton, createAction, dateTime, deadline, duration, elapsed, label, measured, Resources, runHref, scheduleKind,
+  Selection, size, Status, queuedSince, Step, stepStatus, stepType, time, UsageDetails, UsageDisclosure, Values,
 } from "./model"
 import { artifacts, Artifacts, RunArtifacts } from "./Artifacts"
 import { LogViewer, type Logs } from "../logs/LogViewer"
 import { inspectStep } from "./InspectorLayout"
 import { ForecastLine } from "./RunEstimate"
+import { Context, Fact, Fold, Identity, Timestamp } from "./PropertyFields"
+import { commandText, dependencies, implicitHost, outputSummary, relatedStep, stepAt } from "./stepInfo"
 import "./inspector.css"
+
+export function stepName(nodes: Step[], id: number) {
+  return stepAt(nodes, id)?.name ?? `#${id}`
+}
+
+export type StepContext = Selection & {
+  node: Step; values?: Values; canReadPreviews: boolean; signalRun?: string
+  previous?: number; next?: number; runID: string; canReadArtifacts: boolean; live: boolean; rerun?: () => void
+  canReadOptions: boolean; dependents: number[]
+}
+
+type InspectorProps = StepContext & {
+  logs?: Logs; tab: string; change: (tab: string) => void
+}
+
+function Properties(p: { children: JSX.Element }) {
+  return <div class="properties" data-scope="step"><div class="prop-body">{p.children}</div></div>
+}
+
+function wait(node: Step) {
+  return node.kind === "child" || node.kind === "signal"
+}
+
+function StepIdentity(p: StepContext) {
+  // Keep the same arrow focused across the keyed step change when possible.
+  function move(button: HTMLButtonElement, id?: number) {
+    if (!id) return
+    const area = button.closest<HTMLElement>(".property-body")
+    const name = button.getAttribute("aria-label")
+    p.select(id)
+    onSettled(() => {
+      if (!area?.isConnected) return
+      // At the first or last step the browser blurs the disabled arrow.
+      const arrow = area.querySelector<HTMLElement>(`[aria-label="${name}"]:enabled`)
+      const target = arrow ?? area
+      target.focus({ preventScroll: true })
+    })
+  }
+  function runtime() {
+    const n = p.node
+    if (n.reusedFrom) return
+    if (n.durationUs != null) return duration(n.durationUs)
+    if (n.startedAt) return elapsed(n, n.endedAt || p.run.endedAt || p.now, wait(n) ? p.run.endedAt : undefined)
+  }
+  return <Identity title={p.node.name} id={String(p.node.id)} status={stepStatus(p.node, p.run)} runtime={runtime()}
+    actions={<>
+      <Show when={p.rerun}>
+        <button type="button" class="icon" title="Rerun from here" aria-label="Rerun from here" onClick={() => p.rerun?.()}>
+          <RotateCw />
+        </button>
+      </Show>
+      <Show when={p.node.id} keyed>{id =>
+        <CopyButton what="step link" value={new URL(runHref(p.runID, id), location.href).href} />
+      }</Show>
+      <button type="button" class="icon" title="Previous step" aria-label="Previous step" disabled={!p.previous}
+        onClick={e => move(e.currentTarget, p.previous)}><ChevronUp /></button>
+      <button type="button" class="icon" title="Next step" aria-label="Next step" disabled={!p.next}
+        onClick={e => move(e.currentTarget, p.next)}><ChevronDown /></button>
+    </>} />
+}
 
 function Payload(p: { value: unknown; digest?: string; filename: string; fallback: string }) {
   const json = createMemo(() => JSON.stringify(p.value, null, 2))
@@ -30,47 +96,15 @@ function Payload(p: { value: unknown; digest?: string; filename: string; fallbac
   </>
 }
 
-function ImageReference(p: { image: string; requested?: boolean }) {
-  return <div class="image-ref">
-    <dt>{p.requested ? "Requested image" : "Image"}</dt>
-    <dd><code>{p.image}</code><CopyButton what={p.requested ? "requested image" : "image"} value={p.image} /></dd>
-  </div>
-}
-
-function EnvironmentDetails(p: { node: Step }) {
-  const handler = () => p.node.handler || p.node.name
-  const env = () => p.node.options?.environment
-  const pin = () => env()?.pin
-  const container = () => pin()?.executor === "container"
-  const image = () => container() && (pin()?.image || env()?.image)
-  const network = () => container() ? pin()?.network ?? env()?.network : "host"
-
-  // Options arrive with the first attempt. Before then, an absent pin doesn't imply host execution.
-  return <Show when={p.node.kind === "step" && (handler() === "exec" || handler().startsWith("workspace.")) && (env() || p.node.attempts)}>
-    <dl class="environment" aria-label="Execution environment">
-      <Show when={env()?.name}>{name => <div><dt>Environment</dt><dd>{name()}</dd></div>}</Show>
-      <div><dt>Executor</dt><dd>{label(pin()?.executor ?? "host")}
-        <Show when={pin()?.executor === "host"}><small>Operator override</small></Show>
-      </dd></div>
-      <Show when={pin()}>{target => <div><dt>Platform</dt><dd>{target().os}/{target().arch}</dd></div>}</Show>
-      <div><dt>Network</dt><dd>{network()}
-        <Show when={env()?.network && env()?.network !== network()}> (requested: {env()?.network})</Show>
-      </dd></div>
-      <div><dt>Isolation</dt><dd>{container()
-        ? "Read-only root · Private workspace · Dropped capabilities"
-        : "Trusted host · Not isolated"}</dd></div>
-      <Show when={image()}>{ref => <ImageReference image={ref()} />}</Show>
-      <Show when={env()?.image !== image() && env()?.image}>{ref => <ImageReference image={ref()} requested />}</Show>
-    </dl>
+export function StepValue(p: Pick<StepContext, "values" | "node" | "runID"> & { output: boolean }) {
+  const filename = () => `${p.runID}-step-${p.node.id}`
+  return <Show when={p.output} fallback={
+    <Payload value={p.values?.input} digest={p.values?.inputHash} filename={`${filename()}-input.json`}
+      fallback={p.values?.inputHash ? "Only the input digest was recorded." : "No handler input."} />
+  }>
+    <Payload value={p.values?.output} digest={p.values?.outputHash} filename={`${filename()}-output.json`}
+      fallback={p.values?.size ? `Output preview unavailable (${size(p.values.size)}).` : "No output recorded."} />
   </Show>
-}
-
-function resourceRequest(r: Resources, preferred?: number) {
-  return [
-    `${r.cpuMillis / 1000} CPU${preferred && preferred > r.cpuMillis ? ` (${preferred / 1000} preferred)` : ""}`,
-    r.memory && `${size(r.memory)} memory`,
-    r.disk && `${size(r.disk)} disk`,
-  ].filter(Boolean).join(" · ")
 }
 
 function recoveryPolicy(node: Step) {
@@ -96,32 +130,6 @@ function RecoveryDetails(p: { node: Step; pending: boolean }) {
       <p>This attempt may have taken effect. {p.node.agent && p.node.agent !== "local" && "The coordinator checks for a receipt on restart. "}{decision()}</p>
     </Show>
   </section>
-}
-
-function AttemptHistory(p: { node: Step; canReadPreviews: boolean }) {
-  return <ol class="attempts" aria-label="Attempt history">
-    <For each={p.node.history}>{attempt => {
-      const kind = () => scheduleKind(attempt)
-      return <li>
-        <Status value={kind() === "Recovery" ? "interrupted" : attempt.status} />
-        <strong>Attempt {attempt.number} · {attempt.agent || "local"}</strong>
-        <span>{attempt.startedAt && attempt.endedAt
-          ? `${time(attempt.startedAt)} · ${duration(attempt.endedAt - attempt.startedAt)}` : "Timing unavailable"}</span>
-        <Show when={kind() === "Recovery"} fallback={<>
-          <Show when={attempt.failure}>{f => <span>{label(f().kind)}{f().exitCode != null && ` · Exit ${f().exitCode}`}</span>}</Show>
-          <Show when={p.canReadPreviews && attempt.error}><span>{attempt.error}</span></Show>
-        </>}>
-          <span>Interrupted · outcome unknown</span>
-        </Show>
-        <Show when={attempt.retryAt}>{at =>
-          <span>{kind() === "Recovery" ? "Recovery repeat" : kind()} scheduled for {dateTime(at())} · Attempt {attempt.number + 1}</span>
-        }</Show>
-        <Show when={attempt.usage}>{usage =>
-          <UsageDisclosure usage={usage()} summary="Resources & timing" open={attempt.number === p.node.attempts} />
-        }</Show>
-      </li>
-    }}</For>
-  </ol>
 }
 
 function SendSignal(p: { run: string; node: Step }) {
@@ -150,258 +158,334 @@ function SendSignal(p: { run: string; node: Step }) {
   </div>
 }
 
-export function stepName(nodes: Step[], id: number) {
-  return nodes[id - (nodes[0]?.id ?? 1)]?.name ?? `#${id}`
-}
-
-type InspectorProps = Selection & {
-  node: Step; values?: Values; logs?: Logs; canReadPreviews: boolean; signalRun?: string; close: () => void
-  tab: string; change: (tab: string) => void; previous?: number; next?: number
-  runID: string; canReadArtifacts: boolean; live: boolean; rerun?: () => void; inline?: boolean
-}
-
-type Navigation = Pick<InspectorProps, "runID" | "node" | "previous" | "next" | "select">
-
-function StepButtons(p: Navigation & { horizontal?: boolean }) {
-  return <>
-    <CopyButton what="step link" value={new URL(runHref(p.runID, p.node.id), location.href).href} />
-    <button class="icon" title="Previous step" aria-label="Previous step" disabled={!p.previous} onClick={() => p.select(p.previous!)}>
-      {p.horizontal ? <ChevronLeft /> : <ChevronUp />}
-    </button>
-    <button class="icon" title="Next step" aria-label="Next step" disabled={!p.next} onClick={() => p.select(p.next!)}>
-      {p.horizontal ? <ChevronRight /> : <ChevronDown />}
-    </button>
-  </>
-}
-
-export function DeveloperHeader(p: Navigation & Pick<Selection, "run" | "now"> & {
-  details: boolean; expanded: boolean; toggle: () => void; follow: boolean; toggleFollow?: () => void
-}) {
-  return <header class="developer-selected">
-    <h2 aria-live="polite" title={p.node.name}>{p.node.name}</h2>
-    <span title={`Invocation ${p.node.id} of ${p.run.totals?.count}`}>#{p.node.id}</span>
-    <Status value={stepStatus(p.node, p.run)} badge />
-    <Show when={p.node.startedAt}><time>{elapsed(p.node, p.now, p.run.endedAt)}</time></Show>
-    <div class="developer-actions">
-      <Show when={p.toggleFollow}>
-        <button class="icon" aria-label="Follow active step" aria-pressed={p.follow ? "true" : "false"}
-          title={p.follow ? "Pin this step" : "Follow active step"} onClick={p.toggleFollow}><LocateFixed /></button>
-      </Show>
-      <StepButtons {...p} horizontal />
-      <Show when={p.details}>
-        <button class="developer-toggle" aria-expanded={p.expanded ? "true" : "false"} onClick={p.toggle}>
-          <PanelRight />Details
-        </button>
-      </Show>
-    </div>
-  </header>
-}
-
-function Facts(p: Selection & { node: Step }) {
-  const wait = () => p.node.kind === "child" || p.node.kind === "signal"
-  const queueTime = () => {
-    if (p.node.startedAt || p.node.failure?.kind === "queue-timeout") return duration(p.node.queueUs ?? 0)
-    const queued = queuedSince(p.node, p.run)
-    return queued ? duration(p.now - queued, true) : "—"
-  }
-  const dependencies = createMemo(() => [...new Set([...(p.node.data || []), ...(p.node.control || [])])])
-  const dependents = createMemo(() => p.nodes.filter(n => n.data?.includes(p.node.id) || n.control?.includes(p.node.id)))
-  return <dl class="step-facts">
-    <Show when={p.node.agent}><div><dt>Agent</dt><dd>{p.node.agent}</dd></div></Show>
-    <Show when={!p.node.reusedFrom}>
-      <div><dt>Started</dt><dd title={p.node.startedAt ? dateTime(p.node.startedAt) : undefined}>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
-      <Show when={p.node.endedAt}>{at => <div><dt>Finished</dt><dd title={dateTime(at())}>{time(at())}</dd></div>}</Show>
-      <Show when={p.node.kind === "step"}>
-        <div><dt>Queue time</dt><dd>{queueTime()}</dd></div>
-        <Show when={p.node.options?.queueTimeoutMs}>{ms => <div><dt>Queue timeout</dt><dd>{duration(ms() * 1000)}</dd></div>}</Show>
-        <Show when={p.node.options?.timeoutMs}>{ms => <div><dt>Attempt timeout</dt><dd>{duration(ms() * 1000)}</dd></div>}</Show>
-      </Show>
-      <div><dt>{wait() ? "Elapsed" : "Execution"}</dt><dd>{p.node.durationUs != null ? duration(p.node.durationUs) : elapsed(p.node, p.node.endedAt || p.now, wait() ? p.run.endedAt : undefined)}</dd></div>
-    </Show>
-    <div><dt>Depends on</dt><dd>
-      <For each={dependencies()} fallback="None">{id =>
-        <button class="link" title={`Inspect step #${id}`} onClick={() => inspectStep(id, p.select)}><GitFork />{stepName(p.nodes, id)}</button>
-      }</For>
-    </dd></div>
-    <Show when={dependents().length}>
-      <div><dt>{p.nodes.length === p.run.totals?.count ? "Next" : "Next on page"}</dt><dd>
-        <For each={dependents()}>{node =>
-          <button class="link" title={`Inspect step #${node.id}`} onClick={() => inspectStep(node.id, p.select)}>{node.name}</button>
-        }</For>
-      </dd></div>
-    </Show>
-    <Show when={p.node.failure?.exitCode != null}>
-      <div><dt>Exit code</dt><dd>{p.node.failure?.exitCode}</dd></div>
-    </Show>
-    <Show when={!wait()}>
-      <div><dt>Handler</dt><dd>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</dd></div>
-      <Show when={p.node.kind === "step" && !p.node.reusedFrom}>
-        <div><dt>Attempts</dt><dd>{p.node.attempts || 0}</dd></div>
-        <Show when={p.node.retry}>{retry => <div><dt>Retry limit</dt><dd>{retry().attempts - 1}</dd></div>}</Show>
-        <Show when={p.node.recovery === "repeat"}>
-          <div><dt>Recovery policy</dt><dd>{recoveryPolicy(p.node)}</dd></div>
-        </Show>
-        <Show when={p.node.preemptions}><div><dt>Preemptions</dt><dd>{p.node.preemptions}</dd></div></Show>
-        <Show when={p.node.options?.resources}>{r =>
-          <div><dt>Reserved</dt><dd>{resourceRequest(r(), p.node.options?.preferredCPUMillis)}</dd></div>
-        }</Show>
-        <Show when={p.node.options?.concurrency?.group}>{key => <div><dt>Permit</dt><dd>{key()}</dd></div>}</Show>
-      </Show>
-      <Show when={!p.node.reusedFrom}><div><dt>Cache</dt><dd>{p.node.cache ? label(p.node.cache.status) : "Off"} {p.node.cache?.reason && `· ${p.node.cache.reason}`}
-        <Show when={p.node.cache?.key}>{key => <CopyButton what="cache key" value={key()} />}</Show>
-      </dd></div></Show>
-    </Show>
-  </dl>
-}
-
 function WaitInfo(p: { node: Step; signalRun?: string }) {
   const child = () => p.node.kind === "child"
   return <>
-    <dl class="step-facts">
-      <div><dt>{child() ? "Child run" : "Signal name"}</dt><dd>{p.node.name}</dd></div>
+    <dl>
+      <Fact name={child() ? "Child run" : "Signal name"}>{p.node.name}</Fact>
       <Show when={child()} fallback={<>
-        <div><dt>Signal key</dt><dd><Show when={p.node.signalKey} fallback="—">{key =>
+        <Fact name="Signal key"><Show when={p.node.signalKey} fallback="—">{key =>
           <><code>{key()}</code><CopyButton what="signal key" value={key()} /></>
-        }</Show></dd></div>
-        <div><dt>Deadline</dt><dd><Show when={deadline(p.node.deadline)} fallback="—">{at => dateTime(at())}</Show></dd></div>
+        }</Show></Fact>
+        <Fact name="Deadline"><Show when={deadline(p.node.deadline)} fallback="—">{at => dateTime(at())}</Show></Fact>
       </>}>
-        <div class="child-id"><dt>Child run ID</dt><dd><Show when={p.node.childId} fallback="Unavailable">{id => <>
+        <Fact name="Child run ID"><Show when={p.node.childId} fallback="Unavailable">{id => <>
           <a class="link" href={runHref(id())} title="Open child run"><code>{id()}</code></a>
           <CopyButton what="child run ID" value={id()} />
-        </>}</Show></dd></div>
+        </>}</Show></Fact>
       </Show>
     </dl>
-    <Show when={!child() && p.node.status === "waiting" && !p.node.signalStatus && p.node.signalKey && p.signalRun}>{id =>
-      <SendSignal run={id()} node={p.node} />
+    <Show when={!child() && p.node.status === "waiting" && !p.node.signalStatus && p.node.signalKey && p.signalRun} keyed>{id =>
+      <SendSignal run={id} node={p.node} />
     }</Show>
   </>
 }
 
-function StepMessage(p: { node: Step; status: string; command?: string; canReadPreviews: boolean }) {
-  const last = () => p.status === "failed" ? p.node.history?.at(-1) : undefined
-  const failure = () => p.node.failure || last()?.failure
-  const error = () => p.canReadPreviews && (p.node.error || last()?.error)
-  return <>
-    <Show when={failure() || error()}>
-      <div class="step-error">
-        <div>
-          <Show when={failure()}>{f => <strong>{label(f().kind)}{f().exitCode != null && ` · Exit ${f().exitCode}`}</strong>}</Show>
-          {failure() && error() && " · "}{error()}
-        </div>
-        <Show when={error()}>{message => <CopyButton what="error" value={message()} />}</Show>
-      </div>
+type SummaryProps = StepContext & {
+  viewLogs?: () => void; viewOutput?: () => void; viewArtifacts?: () => void; treeSize?: number
+}
+
+function Notice(p: SummaryProps & { foldCommand?: boolean }) {
+  const status = () => stepStatus(p.node, p.run)
+  const last = () => status() === "failed" ? p.node.history?.at(-1) : undefined
+  const failure = () => p.node.failure ?? last()?.failure
+  const error = () => p.canReadPreviews ? p.node.error || last()?.error : undefined
+  const command = createMemo(() => p.canReadPreviews && p.node.kind === "step" && stepType(p.node) === "exec" && commandText(p.values?.input))
+  const related = createMemo(() => relatedStep(p.node, p.nodes, p.run.totals?.issue))
+  const result = createMemo(() => {
+    if (!p.canReadPreviews || p.node.status !== "passed") return
+    if (p.treeSize != null) return `Output tree · ${size(p.treeSize)}`
+    return outputSummary(p.values?.output)
+  })
+  return <div class="prop-section prop-summary">
+    <Show when={status() === "unknown" || failure()?.kind === "indeterminate"}>
+      <RecoveryDetails node={p.node} pending={status() === "unknown"} />
     </Show>
-    <Show when={p.command}>{argv =>
-      <details class="step-command">
-        <summary>Command</summary>
-        <div><code>{argv()}</code><CopyButton what="command" value={argv()} /></div>
-      </details>
+    <Show when={failure() || error()}>
+      <Context tone="failed" title={failure()?.exitCode != null ? `Exit code ${failure()?.exitCode}` : label(failure()?.kind ?? status())}
+        message={error()} copy />
+    </Show>
+    <Show when={p.viewLogs && status() === "failed"}>
+      <button class="link step-output-link" onClick={() => p.viewLogs?.()}>View step logs <ArrowRight /></button>
+    </Show>
+    <Show when={related()} fallback={
+      <Show when={status() === "blocked"}><Context tone="blocked" title="This step was blocked when the run failed." /></Show>
+    }>{target =>
+      <Context tone={status()} title={target().title} message={stepName(p.nodes, target().id)}
+        inspect={() => p.select(target().id)} />
     }</Show>
+    <Show when={result()}>{text =>
+      <Context tone={status()} title="Result" message={text()} inspect={p.treeSize != null ? p.viewArtifacts : p.viewOutput} />
+    }</Show>
+    <Show when={command()}>{argv => {
+      const line = () => <div><SquareTerminal /><code>{argv()}</code><CopyButton what="command" value={argv()} /></div>
+      return <Show when={p.foldCommand} fallback={<div class="prop-command"><h3>Command</h3>{line()}</div>}>
+        <details class="prop-command"><summary>Command</summary>{line()}</details>
+      </Show>
+    }}</Show>
+    <Show when={!wait(p.node) && deadline(p.node.deadline)}>{at =>
+      <div class="deadline"><Clock3 />
+        {p.node.kind === "timer" ? "Deadline" : `${scheduleKind(p.node.history?.at(-1) ?? p.node)} · Attempt ${1 + (p.node.attempts || 0)} due`} · {dateTime(at())}
+      </div>
+    }</Show>
+    <Show when={p.live}><ForecastLine run={p.run} node={p.node} now={p.now} /></Show>
+  </div>
+}
+
+// The Developer console's Overview can also be the only surface for a wait.
+export function StepSummary(p: StepContext) {
+  return <Properties>
+    <Notice {...p} foldCommand select={id => inspectStep(id, p.select)} />
+    <Show when={wait(p.node)}><WaitInfo node={p.node} signalRun={p.signalRun} /></Show>
+  </Properties>
+}
+
+function StepTiming(p: StepContext) {
+  const queued = () => queuedSince(p.node, p.run)
+  // The trace omits zero counters. For a started attempt or a queue
+  // timeout, the queue interval has already been measured.
+  const measuredQueue = () => p.node.queueUs ?? (p.node.kind === "step" &&
+    (p.node.startedAt || p.node.failure?.kind === "queue-timeout") ? 0 : undefined)
+  return <Show when={!p.node.reusedFrom && (p.node.startedAt || p.node.endedAt || queued() || measuredQueue() != null)}>
+    <div class="prop-section prop-step-time">
+      <div class="prop-heading"><h3>Timing</h3></div>
+      <dl>
+        <Show when={p.node.startedAt}>{at => <Fact name="Started"><Timestamp at={at()} /></Fact>}</Show>
+        <Show when={p.node.endedAt}>{at => <Fact name="Finished"><Timestamp at={at()} /></Fact>}</Show>
+        <Show when={queued() || measuredQueue() != null}>
+          <Fact name="Queue time">{queued() ? duration(p.now - queued()!, true) : duration(measuredQueue())}</Fact>
+        </Show>
+      </dl>
+    </div>
+  </Show>
+}
+
+function Execution(p: Pick<StepContext, "node" | "run" | "signalRun">) {
+  return <div class="prop-section">
+    <h3>Execution</h3>
+    <Show when={!wait(p.node)} fallback={
+      <Show when={p.node} keyed>{node => <WaitInfo node={node} signalRun={p.signalRun} />}</Show>
+    }>
+      <dl>
+        <Show when={p.node.agent}><Fact name="Agent"><Server />{p.node.agent}</Fact></Show>
+        <Fact name="Handler"><code>{p.node.handler || (p.node.kind === "step" ? p.node.name : p.node.kind)}</code></Fact>
+        <Show when={p.node.kind === "step" && !p.node.reusedFrom}><Fact name="Attempts">{p.node.attempts ?? 0}</Fact></Show>
+        <Show when={p.node.reusedFrom}>{from =>
+          <Fact name="Reused from"><Show when={p.run.rerun} fallback={`Step #${from()}`}>{r =>
+            <a class="link" href={runHref(r().source, from())}>#{from()} · {r().source}</a>
+          }</Show></Fact>
+        }</Show>
+      </dl>
+    </Show>
+  </div>
+}
+
+function Dependencies(p: StepContext) {
+  const inputs = createMemo(() => dependencies(p.node))
+  const complete = () => p.nodes.length === p.run.totals?.count
+  const links = (name: string, ids: number[]) => <Show when={ids.length}>
+    <div class="prop-links">
+      <span>{name}</span>
+      <For each={ids}>{id => {
+        const node = () => stepAt(p.nodes, id)
+        return <button type="button" title={`Inspect step #${id}`} onClick={() => p.select(id)}>
+          <Show when={node()}>{n => <Status value={stepStatus(n(), p.run)} />}</Show>
+          <span>{node()?.name ?? `Step #${id}`}</span><ChevronRight />
+        </button>
+      }}</For>
+    </div>
+  </Show>
+  return <div class="prop-section">
+    <h3>Dependencies</h3>
+    {links("Depends on", inputs())}
+    {links(complete() ? "Required by" : "Required by (this page)", p.dependents)}
+    <Show when={!inputs().length && !p.dependents.length}>
+      <p class="prop-note">{complete() ? "No connected steps." : "No connected steps on this page."}</p>
+    </Show>
+  </div>
+}
+
+function ImageReference(p: { image: string; requested?: boolean }) {
+  return <Fact name={p.requested ? "Requested image" : "Image"}>
+    <code>{p.image}</code><CopyButton what={p.requested ? "requested image" : "image"} value={p.image} />
+  </Fact>
+}
+
+function EnvironmentDetails(p: StepContext) {
+  const env = () => p.node.options?.environment
+  const pin = () => env()?.pin
+  const container = () => pin()?.executor === "container"
+  const image = () => container() && (pin()?.image || env()?.image)
+  const network = () => container() ? pin()?.network ?? env()?.network : "host"
+  const host = () => implicitHost(p.node, p.canReadOptions)
+  return <Show when={env() || host()}>
+    <Fold name="Environment" icon={<Server />} hint={env()?.name || "Host"}>
+      <dl aria-label="Execution environment">
+        <Show when={env()?.name}>{name => <Fact name="Name">{name()}</Fact>}</Show>
+        <Show when={pin() || host()}>
+          <Fact name="Executor">{label(pin()?.executor ?? "host")}
+            <Show when={pin()?.executor === "host"}><small>Operator override</small></Show>
+          </Fact>
+          <Show when={pin()}>{target => <Fact name="Platform">{target().os}/{target().arch}</Fact>}</Show>
+          <Fact name="Network">{network()}
+            <Show when={env()?.network && env()?.network !== network()}> (requested: {env()?.network})</Show>
+          </Fact>
+          <Fact name="Isolation">{container()
+            ? "Read-only root · Private workspace · Dropped capabilities"
+            : "Trusted host · Not isolated"}</Fact>
+        </Show>
+        <Show when={env() && !pin()}><Fact name="Requested network">{env()?.network}</Fact></Show>
+        <Show when={image()}>{ref => <ImageReference image={ref()} />}</Show>
+        <Show when={env()?.image !== image() && env()?.image}>{ref => <ImageReference image={ref()} requested />}</Show>
+      </dl>
+    </Fold>
+  </Show>
+}
+
+function Reserved(p: { request: Resources; preferred?: number }) {
+  return <>
+    <p class="prop-note">Reserved</p>
+    <dl>
+      <Fact name="CPU">{p.request.cpuMillis / 1000} {p.request.cpuMillis === 1000 ? "core" : "cores"}
+        <Show when={p.preferred && p.preferred > p.request.cpuMillis}> ({p.preferred! / 1000} preferred)</Show>
+      </Fact>
+      <Show when={p.request.memory}>{n => <Fact name="Memory">{size(n())}</Fact>}</Show>
+      <Show when={p.request.disk}>{n => <Fact name="Disk">{size(n())}</Fact>}</Show>
+    </dl>
   </>
+}
+
+function AttemptHistory(p: { node: Step; canReadPreviews: boolean }) {
+  return <Fold name="Attempt history" icon={<History />} hint={String(p.node.history?.length)}>
+    <For each={p.node.history}>{attempt => {
+      const kind = () => scheduleKind(attempt)
+      return <div class="prop-attempt">
+        <div class="prop-heading"><strong>Attempt {attempt.number}</strong>
+          <Status value={kind() === "Recovery" ? "interrupted" : attempt.status} badge />
+        </div>
+        <p>{attempt.agent || "local"} · {attempt.startedAt && attempt.endedAt
+          ? `${time(attempt.startedAt)} · ${duration(attempt.endedAt - attempt.startedAt)}` : "Timing unavailable"}</p>
+        <Show when={kind() === "Recovery"} fallback={<>
+          <Show when={attempt.failure}>{f => <p>{label(f().kind)}{f().exitCode != null && ` · Exit ${f().exitCode}`}</p>}</Show>
+          <Show when={p.canReadPreviews && attempt.error}><p>{attempt.error}</p></Show>
+        </>}>
+          <p>Interrupted · outcome unknown</p>
+        </Show>
+        <Show when={attempt.retryAt}>{at =>
+          <p>{kind() === "Recovery" ? "Recovery repeat" : kind()} scheduled for {dateTime(at())} · Attempt {attempt.number + 1}</p>
+        }</Show>
+        <Show when={attempt.usage}>{usage =>
+          <UsageDisclosure usage={usage()} summary="Resources & timing" open={attempt.number === p.node.attempts} />
+        }</Show>
+      </div>
+    }}</For>
+  </Fold>
+}
+
+function StepOptions(p: StepContext) {
+  const options = () => p.node.options
+  const peak = () => measured(p.node.usage?.peakMemoryBytes, p.node.usage?.peakMemorySource)
+  const cache = () => p.node.cache
+  const step = () => p.node.kind === "step" && !p.node.reusedFrom
+  return <>
+    <Show when={p.node.usage || step() && options()?.resources}>
+      <Fold name="Resources" icon={<Cpu />} hint={peak() != null ? `${size(peak())} peak` : undefined}>
+        <Show when={p.node.usage}>{usage => <UsageDetails usage={usage()} />}</Show>
+        <Show when={step() && options()?.resources}>{r =>
+          <Reserved request={r()} preferred={options()?.preferredCPUMillis} />
+        }</Show>
+      </Fold>
+    </Show>
+    <Show when={step()}><EnvironmentDetails {...p} /></Show>
+    <Show when={step() || !p.node.reusedFrom && cache()}>
+      <Fold name="Execution policy" icon={<SlidersHorizontal />} hint={cache() ? label(cache()!.status) : "Cache off"}>
+        <dl>
+          <Fact name="Cache">{cache() ? label(cache()!.status) : "Off"}
+            <Show when={cache()?.key}>{key => <CopyButton what="cache key" value={key()} />}</Show>
+          </Fact>
+          <Show when={cache()?.reason}>{reason => <Fact name="Reason">{reason()}</Fact>}</Show>
+          <Show when={p.node.retry || p.node.attempts}><Fact name="Retry limit">{(p.node.retry?.attempts ?? 1) - 1}</Fact></Show>
+          <Show when={p.node.recovery || p.node.attempts}><Fact name="Recovery">{recoveryPolicy(p.node)}</Fact></Show>
+          <Show when={p.node.preemptions}>{n => <Fact name="Preemptions">{n()}</Fact>}</Show>
+          <Show when={options()?.queueTimeoutMs}>{ms => <Fact name="Queue timeout">{duration(ms() * 1000)}</Fact>}</Show>
+          <Show when={options()?.timeoutMs}>{ms => <Fact name="Attempt timeout">{duration(ms() * 1000)}</Fact>}</Show>
+          <Show when={options()?.concurrency?.group}>{key => <Fact name="Permit">{key()}</Fact>}</Show>
+        </dl>
+      </Fold>
+    </Show>
+    <Show when={p.node.history?.length}>
+      <AttemptHistory node={p.node} canReadPreviews={p.canReadPreviews} />
+    </Show>
+  </>
+}
+
+function StepOverview(p: SummaryProps & { summary?: boolean }) {
+  return <div class="prop-grid">
+    <Show when={p.summary !== false && p.node} keyed>{node => <Notice {...p} node={node} />}</Show>
+    <StepTiming {...p} />
+    <Execution node={p.node} run={p.run} signalRun={p.signalRun} />
+    <Dependencies {...p} />
+    <Show when={p.node} keyed>{node => <StepOptions {...p} node={node} />}</Show>
+  </div>
+}
+
+function stepPreviews(p: StepContext) {
+  return p.canReadArtifacts && p.canReadPreviews ? artifacts([p.node], p.run) : []
+}
+
+// A modal sheet covers the console, so include its notice there too.
+// Keep any signal form and in-flight submission in the console's Overview.
+export function StepDetails(p: StepContext & { overview: boolean; compact: boolean }) {
+  const treeSize = createMemo(() => stepPreviews(p)[0]?.ref.size, { lazy: true })
+  return <Properties>
+    <StepIdentity {...p} />
+    <StepOverview {...p} treeSize={treeSize()} summary={p.compact || !p.overview}
+      signalRun={p.overview ? undefined : p.signalRun} />
+  </Properties>
 }
 
 export function Inspector(p: InspectorProps) {
-  const status = () => stepStatus(p.node, p.run)
-  const uncertain = () => status() === "unknown" || p.node.failure?.kind === "indeterminate"
-  const wait = () => p.node.kind === "child" || p.node.kind === "signal"
-  const issue = () => p.run.totals?.issue || p.nodes.find(n => n.status === "failed")?.id
-  const values = () => p.canReadPreviews ? p.values : undefined
-  const command = createMemo(() => {
-    const argv = (values()?.input as { argv?: string[] } | undefined)?.argv
-    if (stepType(p.node) !== "exec" || !Array.isArray(argv)) return
-    return argv.map(arg => /^[\w./:=+-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(" ")
-  })
-  // Only coordinator responses carry a run-level artifact grant. Standalone
-  // inspection can show recorded trees, but has no export endpoint.
+  // A coordinator grant enables run exports. Standalone inspection only
+  // exposes trees present in this invocation's recorded previews.
   const exports = () => p.canReadArtifacts && p.run.canReadArtifacts
-  const previews = createMemo(() => p.canReadArtifacts && p.canReadPreviews ? artifacts([p.node], p.run) : [])
-  const hasLogs = () => !!p.logs && !p.node.reusedFrom && (!wait() || !!p.logs.lines().some(l => l.id === p.node.id))
+  const previews = createMemo(() => stepPreviews(p))
+  const logs = createMemo(() => {
+    if (!p.logs || p.node.reusedFrom) return
+    if (!wait(p.node) || p.logs.lines().some(l => l.id === p.node.id)) return p.logs
+  })
   const tabs = createMemo(() => [
-    "Overview", ...(hasLogs() ? ["Logs"] : []),
-    ...(p.canReadPreviews && (!wait() || values()) ? ["Input", "Output"] : []),
+    "Overview", ...(logs() ? ["Logs"] : []),
+    ...(p.canReadPreviews && (!wait(p.node) || p.values) ? ["Input", "Output"] : []),
     ...(exports() || previews().length ? ["Artifacts"] : []),
   ])
   const tab = () => tabs().includes(p.tab) ? p.tab : "Overview"
-  const filename = () => `${p.runID}-step-${p.node.id}`
-  return <section class="inspector" aria-label="Step inspector" tabindex={-1}>
-    <Tabs.Root class="inspector-body" value={tab()} onValueChange={e => p.change(e.value)}>
-      <Show when={!p.inline}>
-        <div class="inspect-top">
-          <span>Invocation #{p.node.id} of {p.run.totals?.count}</span>
-          <StepButtons {...p} />
-          <button class="icon" title="Close inspector" aria-label="Close inspector" onClick={p.close}><X /></button>
-        </div>
-        <div class="step-title">
-          <strong aria-live="polite" title={`#${p.node.id} · ${p.node.name}`}>{p.node.name}</strong>
-          <Status value={status()} badge />
-        </div>
-      </Show>
-      <Show when={p.rerun || p.node.reusedFrom && p.run.rerun}>
-        <div class="step-rerun">
-          <Show when={!!p.node.reusedFrom && p.run.rerun}>{r =>
-            <a class="link" href={runHref(r().source, p.node.reusedFrom)}>Reused from #{p.node.reusedFrom} · {r().source}</a>
-          }</Show>
-          <Show when={p.rerun}><button class="link" onClick={p.rerun}><RotateCw />Rerun from here</button></Show>
-        </div>
-      </Show>
-      <Tabs.List aria-label="Step information">
-        <For each={tabs()}>{name => <Tabs.Trigger value={name}>{name}</Tabs.Trigger>}</For>
-      </Tabs.List>
-      <Show when={hasLogs()}>
-        <Tabs.Content value="Logs" class="step-logs" unmountOnExit>
-          <LogViewer logs={p.logs!} scope={p.node.id} inspector />
-        </Tabs.Content>
-      </Show>
-      <Tabs.Content value="Overview" class="scroll step-details">
-        <Show when={uncertain()}><RecoveryDetails node={p.node} pending={status() === "unknown"} /></Show>
-        <Show when={p.live}><ForecastLine run={p.run} node={p.node} now={p.now} /></Show>
-        <Show when={status() === "blocked"}>
-          <div class="step-blocked">
-            This step was blocked when the run failed.
-            <Show when={issue() && issue() !== p.node.id}>
-              <button class="link" onClick={() => inspectStep(issue()!, p.select)}>Inspect {stepName(p.nodes, issue()!)}</button>
-            </Show>
-          </div>
-        </Show>
-        <StepMessage node={p.node} status={status()} command={command()} canReadPreviews={p.canReadPreviews} />
-        <Show when={hasLogs() && status() === "failed"}>
-          <button class="link step-output-link" onClick={() => p.change("Logs")}>View step logs <ArrowRight /></button>
-        </Show>
-        <Show when={wait()} fallback={
-          <Show when={deadline(p.node.deadline)}>{at =>
-            <div class="deadline"><Clock3 />
-              {p.node.kind === "timer" ? "Deadline" : `${scheduleKind(p.node.history?.at(-1) ?? p.node)} · Attempt ${1 + (p.node.attempts || 0)} due`} · {dateTime(at())}
-            </div>
-          }</Show>
-        }>
-          <WaitInfo node={p.node} signalRun={p.signalRun} />
-        </Show>
-        <Facts node={p.node} nodes={p.nodes} run={p.run} now={p.now} select={p.select} />
-        <Show when={!p.node.reusedFrom}><EnvironmentDetails node={p.node} /></Show>
-        <Show when={p.node.history?.length}>
-          <h3>Attempts</h3>
-          <AttemptHistory node={p.node} canReadPreviews={p.canReadPreviews} />
-        </Show>
-        <Show when={p.node.usage}>{usage => <><h3>Resources &amp; timing</h3><UsageDetails usage={usage()} /></>}</Show>
+  return <Tabs.Root class="inspector-body" value={tab()} onValueChange={e => p.change(e.value)}>
+    <Properties><StepIdentity {...p} /></Properties>
+    <Tabs.List aria-label="Step information">
+      <For each={tabs()}>{name => <Tabs.Trigger value={name}>{name}</Tabs.Trigger>}</For>
+    </Tabs.List>
+    <Tabs.Content value="Overview" class="scroll">
+      <Properties>
+        <StepOverview {...p} treeSize={previews()[0]?.ref.size} viewLogs={logs() ? () => p.change("Logs") : undefined}
+          viewOutput={() => p.change("Output")} viewArtifacts={() => p.change("Artifacts")} />
+      </Properties>
+    </Tabs.Content>
+    <Show when={logs()} keyed>{source =>
+      <Tabs.Content value="Logs" class="step-logs" unmountOnExit>
+        <LogViewer logs={source} scope={p.node.id} inspector />
       </Tabs.Content>
-      <Show when={tabs().includes("Input")}>
-        <Tabs.Content value="Input" class="scroll">
-          <Payload value={values()?.input} digest={values()?.inputHash} filename={`${filename()}-input.json`}
-            fallback={values()?.inputHash ? "Only the input digest was recorded." : "No handler input."} />
-        </Tabs.Content>
-        <Tabs.Content value="Output" class="scroll">
-          <Payload value={values()?.output} digest={values()?.outputHash} filename={`${filename()}-output.json`}
-            fallback={values()?.size ? `Output preview unavailable (${size(values()?.size)}).` : "No output recorded."} />
-        </Tabs.Content>
-      </Show>
-      <Show when={tabs().includes("Artifacts")}>
-        <Tabs.Content value="Artifacts" unmountOnExit>
-          <Show when={exports()} fallback={<Artifacts items={previews()} selected={p.node.id} />}>
-            <RunArtifacts id={p.runID} selected={p.node.id} inspect={p.select}
-              previews={p.canReadPreviews ? artifacts(p.nodes, p.run) : []} />
-          </Show>
-        </Tabs.Content>
-      </Show>
-    </Tabs.Root>
-  </section>
+    }</Show>
+    <Show when={tabs().includes("Input")}>
+      <Tabs.Content value="Input" class="scroll" unmountOnExit><StepValue {...p} output={false} /></Tabs.Content>
+      <Tabs.Content value="Output" class="scroll" unmountOnExit><StepValue {...p} output /></Tabs.Content>
+    </Show>
+    <Show when={tabs().includes("Artifacts")}>
+      <Tabs.Content value="Artifacts" unmountOnExit>
+        <Show when={exports()} fallback={<Artifacts items={previews()} selected={p.node.id} />}>
+          <RunArtifacts id={p.runID} selected={p.node.id} inspect={p.select}
+            previews={p.canReadPreviews ? artifacts(p.nodes, p.run) : []} />
+        </Show>
+      </Tabs.Content>
+    </Show>
+  </Tabs.Root>
 }

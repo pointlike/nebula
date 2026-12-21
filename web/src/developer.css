@@ -1,91 +1,109 @@
-/* Developer uses the same invocation window and resizable inspector as
-   Graph and Timeline. A small screen keeps the console in the page. */
-.developer, .developer-step, .developer-main, .developer-logs { display: flex; min-height: 0; min-width: 0 }
-.developer-step, .developer-main, .developer-logs { flex: 1 }
-.developer-step, .developer-logs { flex-direction: column }
-.developer-step { container: selected-step / inline-size }
-.developer .step-list[data-compact] {
-  flex: none; width: clamp(215px, 22cqw, 296px); padding: 0 16px 10px var(--pad); border-right: 1px solid var(--edge);
+/* A small screen keeps the console in the page and puts the list in a sheet. */
+.developer, .developer-step, .developer-logs { display: flex; min-height: 0; min-width: 0 }
+.developer { --step-heading: calc(var(--row-height) + 10px) }
+.developer-step, .developer-logs { flex: 1; flex-direction: column }
+.developer-step { container: selected-step / inline-size; --pad: 22px }
+.developer > .step-list[data-compact] {
+  flex: none; width: 244px; border-right: 1px solid var(--edge);
 }
-.developer .step-list[data-compact] .step-filter { padding: 0 0 12px; gap: 8px }
-.developer .step-filter h2, .developer-selected { display: flex; align-items: center; gap: 10px; min-height: calc(var(--row-height) + 10px) }
-.developer .step-filter h2, .developer-selected h2 { font-size: 14px; font-weight: 590; color: var(--text); letter-spacing: -.015em }
-.developer .step-filter h2 { width: 100%; margin-bottom: -8px }
-.developer .step-filter h2 span { font-size: 12px; font-weight: 450; color: var(--mute); letter-spacing: normal }
-.developer .step-list[data-compact] .search { flex-basis: 100% }
+.developer .step-list[data-compact] { padding-inline: 11px }
+.developer .step-list[data-compact] .step-filter { padding: 0; gap: 0 }
+.developer-list-title, .developer-selected {
+  display: flex; align-items: center; min-height: var(--step-heading); flex: none;
+}
+.developer-list-title { padding: 0 5px 0 11px; width: 100% }
+.developer-list-title h2 { font-size: 13px; font-weight: 590; letter-spacing: -.02em; color: var(--text); margin-right: auto }
+.developer-list-title h2 span { font-size: 12px; font-weight: 440; color: var(--mute); margin-left: 4px; letter-spacing: normal }
+.developer-list-title [aria-expanded=true] { color: var(--text); background: var(--selected) }
+.developer .step-list[data-compact] .search { flex-basis: 100%; max-width: none; margin: 0 4px 10px }
 .developer .step-filter .search:focus-within { box-shadow: 0 0 0 2px var(--tint) }
-.developer .step-filter .link { min-height: 28px }
+.developer .step-filter .link { min-height: 28px; margin: 0 4px 6px }
+.developer-list { padding-bottom: 10px }
 .developer-list button {
-  display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: calc(var(--row-height) - 3px);
-  padding: 0 8px; border-radius: var(--radius);
-  font-size: 12.5px; font-weight: 490; text-align: left;
+  justify-content: flex-start; gap: 10px; width: 100%; min-height: calc(var(--row-height) - 4px); padding: 0 11px;
+  color: var(--secondary); border-radius: var(--radius); font-size: 12.5px; font-weight: 465; letter-spacing: -.01em; text-align: left;
 }
-.developer-list button > span:not(.state) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.developer-list button time { font-size: 12px; white-space: nowrap; margin-left: auto; font-weight: 440; color: var(--mute) }
+.developer-list button > span:not(.state), .developer-selected h2, .developer-selected strong, .developer-worker span {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.developer-list button time { font-size: 12px; white-space: nowrap; margin-left: auto; font-weight: 435; color: var(--mute) }
+.developer-list button:is([data-state=blocked],[data-state=pending]) { color: var(--mute) }
 .developer-list button:hover { background: var(--hover); color: var(--text) }
-.developer-list button[aria-pressed=true] { color: var(--text); background: var(--selected); font-weight: 550 }
+.developer-list button[aria-pressed=true] { color: var(--text); background: var(--selected); font-weight: 560 }
 .developer-list button[aria-pressed=true] time { color: var(--secondary) }
-.developer-list .missing { padding: 14px 0; font-size: 12.5px }
+.developer-list .missing { padding: 14px 10px; font-size: 12.5px }
+.developer-keys {
+  display: flex; align-items: center; gap: 5px; margin-top: auto; padding: 12px 10px 14px; color: var(--mute); font-size: 11.5px;
+}
+.developer-keys kbd { font: 11px Inter, sans-serif; padding: 2px 4px; border: 1px solid var(--edge); border-radius: 4px }
+.developer-keys kbd:last-child { margin-right: 4px }
 
-.developer-selected {
-  flex: none; flex-wrap: wrap; gap: 4px 11px; padding: 6px var(--pad) 6px 20px;
-  color: var(--mute); font-size: 12px;
-}
-.developer-selected h2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere }
-.developer-actions { margin-left: auto; display: flex; align-items: center; gap: 3px }
-.developer-toggle { margin-left: 6px; height: 30px; padding: 0 9px; color: var(--secondary); border-radius: var(--radius) }
-.developer-toggle svg { width: 15px; height: 15px }
-.developer-toggle:hover { background: var(--hover); color: var(--text) }
-.developer-toggle[aria-expanded=true], .developer-actions button[aria-pressed=true] { background: var(--selected); color: var(--text) }
-.developer-main > .inspector:only-child { flex: 1 }
-.developer-main > .inspector .step-rerun { padding-top: 6px }
-.developer-main > .inspector .step-facts dd { gap: 4px 10px }
-@container inspector (min-width: 600px) {
-  .developer-main :is(.step-facts, .environment, .usage-details) {
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 15px 32px;
-  }
-}
-.developer-logs { --pad: 20px }
-.workspace .developer-logs .log-viewer { --bg: var(--paper); flex: 1; min-height: 0 }
-.developer-logs .log-tools { padding-top: 0 }
-.developer-logs .log-search { height: 30px; border-radius: var(--radius) }
+.developer-selected { gap: 13px; padding: 0 14px 0 var(--pad); color: var(--mute); font-size: 12px; font-weight: 435 }
+.developer-selected h2 { color: var(--text); font-size: 14px; font-weight: 605; letter-spacing: -.025em }
+.developer-selected h2 button { max-width: 100%; min-height: 38px; letter-spacing: inherit }
+.developer-selected h2 button > svg { width: 13px; color: var(--mute) }
+.developer-selected time, .developer-exit { flex: none; white-space: nowrap }
+.developer-worker { display: flex; align-items: center; max-width: 28%; min-width: 0; gap: 6px }
+.developer-worker svg { width: 13px }
+.developer-exit { color: var(--red); font-weight: 510 }
+.developer-selected .icon { margin-left: auto }
+.developer-selected .icon[aria-pressed=true] { background: var(--selected); color: var(--text) }
+
+.developer-tabrow { flex: none; height: 39px; display: flex; padding-inline: var(--pad); border-bottom: 1px solid var(--edge) }
+.developer-tabs { flex: none; max-width: 100% }
 .developer-excerpt {
-  display: flex; flex-wrap: wrap; gap: 5px 12px; padding: 4px var(--pad) 10px;
-  color: var(--mute); font-size: 12px;
+  display: flex; flex-wrap: wrap; gap: 5px 12px; padding: 0 var(--pad) 6px; color: var(--mute); font-size: 12px;
 }
-/* Earlier lines/attempts may be missing. Don't expose unstable numbers
-   or links until the full log is loaded. */
-.developer-logs[data-partial] .log-number { display: none }
-.developer-logs[data-partial] .log-body { --gutter: 0ch; margin-left: var(--pad) }
+.developer-value { flex: 1; overscroll-behavior: contain }
+.developer-status {
+  display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; padding: 18px var(--pad);
+  font-size: 12.5px; color: var(--secondary); border-bottom: 1px solid var(--rule); overflow-wrap: anywhere;
+}
+.developer-result { padding-block: 14px; margin-inline: var(--pad); max-width: 730px }
+.developer-artifact {
+  width: 100%; padding: 10px 0 16px; justify-content: start; gap: 9px;
+  color: var(--accent); font-size: 13px; border-bottom: 1px solid var(--edge);
+}
+.developer-artifact span { font-size: 11.5px; font-weight: 410; color: var(--mute) }
+.developer-artifact svg:last-child { margin-left: auto }
+.developer-result dl { display: block; padding: 1px 0 10px; border-bottom: 1px solid var(--edge) }
+.developer-result dl > div { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr); gap: 20px; padding-block: 8px; overflow-wrap: anywhere }
+.developer-result dt { margin: 0; font-size: 12.5px }
+.developer-result dd { display: block; font: 12px var(--mono); white-space: pre-wrap }
+.developer-result details { --pad: 0px }
+.developer-result summary { line-height: 28px; font-size: 12px; font-weight: 515; color: var(--secondary) }
+.developer-result summary:hover { color: var(--accent) }
+.developer-result :is(dl, button) + details { margin-top: 10px }
+.developer-value .payload pre { padding: 16px 20px; flex: 1; background: var(--canvas); border-radius: var(--radius); font: 12px/1.8 var(--mono) }
 
-@container selected-step (max-width: 580px) {
-  .developer-selected { padding-inline: 14px; gap: 5px 8px }
+@container view (max-width: 945px) {
+  .developer > .step-list[data-compact] { width: 208px; padding-inline: 7px }
+  .developer-list button { gap: 7px; padding-inline: 6px; font-size: 12px }
 }
-@container view (max-width: 740px) {
-  .developer .step-list[data-compact] { width: 198px; padding-inline: 12px }
-}
-@container view (max-width: 625px) {
-  .developer .step-list[data-compact] {
-    width: 100%; height: auto; padding: 8px var(--pad); border: 0; border-bottom: 1px solid var(--edge);
-  }
-  .developer .step-list[data-compact] .scroll { max-height: clamp(78px, 17dvh, 156px) }
-  .developer .step-list[data-compact] .step-filter { padding-bottom: 6px; justify-content: space-between }
-  .developer .step-filter h2 { width: auto; min-height: 34px; margin: 0; gap: 7px }
-  .developer .step-list[data-compact] .search { max-width: 220px; flex: 1 1 115px }
+@container view (max-width: 760px) {
+  .developer-selected { min-height: 45px }
+  .developer-selected h2 { font-size: 13px }
+  .developer .step-sheet .step-list { padding-bottom: env(safe-area-inset-bottom) }
   .developer .step-filter input { font-size: 16px }
-  .developer .step-filter input::placeholder { font-size: 12px }
-  .developer-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 6px }
-  .developer-list button { gap: 5px; font-size: 12px; min-height: min(38px, var(--row-height)); padding: 0 5px }
-  .developer-list .missing { grid-column: 1 / -1; padding-block: 8px }
+  .developer-list button { min-height: 42px; font-size: 13px; padding-inline: 11px }
 }
-@container run (max-width: 625px) {
-  .run-body > .developer { flex-direction: column }
-  .run-body:has(> .developer) { min-height: 520px; flex-shrink: 0 }
+@container selected-step (max-width: 560px) {
+  .developer-selected, .developer-value, .developer-tabrow, .developer-excerpt { --pad: 12px }
+  .developer-selected { padding-right: 10px; gap: 9px }
+  .developer-worker { display: none }
 }
-@container view (max-width: 495px) {
-  .developer-list time { display: none }
+/* Keep the stream, attempt and action controls together below a long tab row. */
+@container selected-step (max-width: 470px) {
+  .developer-logs .log-tools {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; height: auto; min-height: 39px; padding-block: 5px;
+  }
+  .developer-logs .log-filters { grid-column: 2 }
+  .developer-logs .log-options { grid-column: 3 }
+  .developer-tabs:has(> :nth-child(4)) { grid-column: 1 / -1 }
 }
-@container logs (max-width: 360px) {
-  .developer-logs .log-filters { flex-wrap: wrap }
-  .developer-logs .log-foot { flex-wrap: wrap }
+@container selected-step (max-width: 425px) {
+  .developer-selected { gap: 7px; font-size: 11.5px }
+}
+@container selected-step (max-width: 360px) {
+  .developer-tabs:has(> :nth-child(3)) { grid-column: 1 / -1 }
 }

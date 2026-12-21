@@ -17,7 +17,7 @@
 .dir-inventory .dir-chevron { position: absolute; right: 0; top: 50%; transform: translateY(-50%); width: 15px; color: var(--faint) }
 .dir-inventory tr:hover .dir-chevron { color: var(--accent) }
 .dir-detail, .dir-event { overflow-wrap: anywhere }
-.dir-detail .dir-tabs { margin: -10px 0 16px; gap: 0 14px }
+.dir-detail .dir-tabs { margin: -10px 0 16px }
 .dir-tabs + h2 { margin-top: 0 }
 .dir-detail :is(.hint, .dir-warning) + .rows, .dir-members { margin-top: 12px }
 .dir-status, .dir-facts > div, .dir-event > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
@@ -61,8 +61,6 @@
   .dir-group:has(input) { width: 100% }
 }
 @container (max-width: 340px) {
-  .dir-detail .dir-tabs { justify-content: space-between; gap: 0 4px }
-  .dir-detail .dir-tabs a { font-size: 11.5px }
   .dir-detail form.dir-member { grid-template-columns: minmax(0, 1fr) }
   .dir-member .primary { justify-self: end }
 }

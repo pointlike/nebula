@@ -9,6 +9,7 @@ import {
 import { permissionViews, settingsViews } from "./admin/routes"
 import { href, key, type Catalog } from "./catalog"
 import { CopyButton, type Run } from "./model"
+import { projectColor } from "./ProjectIcon"
 import type { Feed } from "./history"
 import type { Me } from "./session"
 import { modifier, ownsKeyboard } from "./keyboard"
@@ -80,7 +81,7 @@ function Separator() {
   return <i aria-hidden="true">/</i>
 }
 
-function Breadcrumbs(p: Props & { find: () => void; picker: HTMLElement; mobile: boolean }) {
+function Breadcrumbs(p: Props & { find: () => void; picker: HTMLElement; phase: HTMLElement; mobile: boolean }) {
   const parent = createMemo(() => p.pages.find(item => item.group === p.page?.group))
   const resource = createMemo(() => {
     if (p.page?.path === "@pools") {
@@ -117,7 +118,12 @@ function Breadcrumbs(p: Props & { find: () => void; picker: HTMLElement; mobile:
       </Show>
       <Show when={resource()}>{r => <><Separator /><a href={r().href} title={r().name}>{r().name}</a></>}</Show>
     </>}>{pipe => <>
-      <a class="shell-parent shell-pipeline-project" href={projectHref("@pipelines", pipe().project)} title={pipe().project}><Box />{pipe().project}</a>
+      <a class="shell-parent shell-pipeline-project" href={projectHref("@pipelines", pipe().project)} title={pipe().project}>
+        <Show when={p.current} fallback={<Box />}>
+          <span class="pc-mark" aria-hidden="true" style={{ "--mark": projectColor(pipe().project) }} />
+        </Show>
+        {pipe().project}
+      </a>
       <Separator />
       <a href={href(pipe())} title={pipe().pipeline}>{pipe().pipeline}</a>
     </>}</Show>
@@ -127,6 +133,7 @@ function Breadcrumbs(p: Props & { find: () => void; picker: HTMLElement; mobile:
         <span>#{p.mobile ? compactID(run().id) : run().id}</span><ChevronDown />
       </button>
       <CopyButton what="run ID" value={run().id} />
+      {p.phase}
     </>}</Show>
   </nav>
 }
@@ -215,14 +222,14 @@ export function Navigation(p: Props) {
           </button>
         </Show>
         <span class="shell-target" tabindex={-1} ref={content}>Main content</span>
-        <Breadcrumbs {...p} picker={slots.project} mobile={mobile()} project={project()} find={() => show("runs")} />
+        <Breadcrumbs {...p} picker={slots.project} phase={slots.phase} mobile={mobile()} project={project()} find={() => show("runs")} />
         <Show when={p.feed.failed}>
           <span class="shell-connection" role="status" title="Connecting…">
             <Circle fill="currentColor" /><span>Connecting…</span>
           </span>
         </Show>
         <Show when={mobile() || settings()}>
-          <button class="icon" title={`Search (${modifier} K)`} aria-label="Search"
+          <button class="icon shell-search" title={`Search (${modifier} K)`} aria-label="Search"
             aria-keyshortcuts="Control+k Meta+k /" aria-haspopup="dialog" onClick={search}><Search /></button>
         </Show>
         {slots.actions}

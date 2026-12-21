@@ -119,7 +119,7 @@ export function Upcoming(p: View) {
       <nav class="ag-week" aria-label="Scheduled starts by day">
         <For each={days()}>{d =>
           <a href={href({ agendaDay: String(d.at) })} aria-current={d === day() ? "date" : undefined}
-            aria-label={`${date.format(d.at / 1000)}, ${d.limited ? "at least " : ""}${count(d.starts, "start")}, ${count(d.collisions, "collision")}`}>
+            aria-description={`${date.format(d.at / 1000)}, ${d.limited ? "at least " : ""}${count(d.starts, "start")}, ${count(d.collisions, "collision")}`}>
             <span>{shortDate.format(d.at / 1000)}</span>
             <strong>{d.starts}{d.limited ? "+" : ""}</strong>
             <span class="ag-day-unit">{d.starts === 1 ? "start" : "starts"}</span>

@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, createStore, For, onCleanup, onSettled, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, createStore, For, onCleanup, onSettled, Show, untrack } from "solid-js"
+import type { JSX } from "@solidjs/web"
 import {
   ArrowDown, ArrowUpRight, Check, ChevronDown, ChevronUp, Circle, CircleAlert, Clock3, Copy, Download,
   Link2, Maximize, Minimize, Search, WrapText, X,
@@ -6,7 +7,7 @@ import {
 import { anchorRow, foldWidth, highlights, includes, indexOutput, key, lineHeight, offsets, rowAt, type LogLine, type LogRange } from "./window"
 import "./logs.css"
 
-type Anchor = { line: LogLine; offset: number; left: number }
+type Anchor = { line: LogLine; row: number; offset: number; left: number }
 const inset = 8
 const linkKey = (range?: LogRange) => range ? `${range.id}:${range.from}:${range.to}` : ""
 function reading(scope?: number) {
@@ -26,6 +27,8 @@ type Reading = ReturnType<typeof reading>
 // take turns displaying the same bookmark, regardless of their pixel widths.
 type Source = {
   filename: string
+  // The run supplies the current scope, including a bounded attempt or
+  // all steps. Do not rescan the journal in each consumer.
   lines: () => LogLine[]
   steps: () => number[]
   name: (id: number) => string
@@ -54,12 +57,13 @@ export function createLogBook(source: Source) {
   return { ...source, page, reset }
 }
 export type Logs = ReturnType<typeof createLogBook>
-type ViewerProps = { logs: Logs; scope?: number; inspector?: boolean; partial?: boolean }
+type ViewerProps = { logs: Logs; scope?: number; inspector?: boolean; partial?: boolean; focusTabs?: JSX.Element }
 
 export function LogViewer(p: ViewerProps) {
   // A bounded tail has relative line numbers. Its scroll anchor and folds
   // would point at unrelated lines after opening the complete journal.
   const bookmark = createMemo(() => p.partial ? reading(p.scope) : p.logs.page(p.scope))
+  const tabs = createMemo(() => p.focusTabs)
   let root!: HTMLDivElement
   const [full, setFull] = createSignal(false)
   function fullscreen() {
@@ -67,10 +71,10 @@ export function LogViewer(p: ViewerProps) {
     else if (full() || !document.fullscreenEnabled) setFull(!full())
     else root.requestFullscreen().catch(() => setFull(true))
   }
-  return <div ref={root} class="log-viewer" data-full={full()} data-inspector={p.inspector}
+  return <div ref={root} class="log-viewer" data-full={full()} data-inspector={p.inspector && tabs() == null} data-focus-tabs={tabs() != null}
     onFullscreenChange={() => setFull(document.fullscreenElement === root)}>
     <Show when={bookmark()} keyed>{page =>
-      <Console {...p} page={page} full={full()} fullscreen={fullscreen} />
+      <Console {...p} focusTabs={tabs()} inspector={p.inspector || tabs() != null} page={page} full={full()} fullscreen={fullscreen} />
     }</Show>
   </div>
 }
@@ -78,8 +82,10 @@ export function LogViewer(p: ViewerProps) {
 function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: () => void }) {
   const page = p.page
   const { scope, state, update } = page
-  const { range, href, stamp, name, steps, number = id => id } = p.logs
-  const source = createMemo(() => scope == null ? p.logs.lines() : p.logs.lines().filter(line => line.id === scope))
+  const { href, stamp, name, steps, number = id => id } = p.logs
+  const focus = () => p.focusTabs != null
+  const range = () => p.partial ? undefined : p.logs.range()
+  const source = () => p.logs.lines()
   const options = createMemo(() => {
     const attempts = new Set<number>(), streams = new Set<string>()
     for (const line of source()) {
@@ -91,34 +97,38 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
   })
   const attempts = () => options().attempts
   const attempt = () => state.attempt ?? (scope != null ? attempts().at(-1) ?? 0 : 0)
-  const phase = () => p.logs.phase(scope, attempt())
+  const phase = createMemo(() => p.logs.phase(scope, attempt()))
   const lines = createMemo(() => {
     const n = attempt(), stream = state.stream
-    return n || stream ? source().filter(line => (!stream || line.stream === stream) && (!n || line.attempt === n)) : source()
+    if (!stream && (!n || attempts().length === 1 && attempts()[0] === n)) return source()
+    return source().filter(line => (!stream || line.stream === stream) && (!n || line.attempt === n))
   })
   const index = createMemo(() => indexOutput(lines(), state.query, page.expanded(), range()))
   const hits = () => index().hits
   const hit = () => Math.min(state.hit, hits().length - 1)
   const currentHit = createMemo(() => hits()[hit()])
-  const cause = createMemo(() => index().rows.findIndex(row => row.line.tone === "error"))
+  const cause = () => index().cause
   const [paused, pause] = createSignal(page.seen)
   const unread = () => lines().length - (paused() ?? lines().length)
   const live = () => phase() === "running"
   const [top, scroll] = createSignal(0)
   const [size, resize] = createSignal({ height: 0, columns: 1, unit: 1 })
-  const columns = () => state.wrap ? size().columns : Infinity
+  // Opening the find bar changes the viewport height, not the wrap points.
+  const columns = createMemo(() => state.wrap ? size().columns : Infinity)
   const y = createMemo(() => offsets(index().rows, columns()))
   const height = () => y().at(-1)!
   const first = createMemo(() => rowAt(y(), top()))
   const visible = createMemo(() => size().height ? index().rows.slice(Math.max(0, first() - 6), rowAt(y(), top() + size().height) + 7) : [])
   let viewport!: HTMLDivElement, measure!: HTMLDivElement, unit!: HTMLSpanElement, search!: HTMLInputElement
+  let searchToggle!: HTMLButtonElement
+  const [searching, setSearching] = createSignal(untrack(() => !!state.query))
   let jump: "default" | "match" | "link" | undefined = page.visited ? undefined : "default"
 
   function remember(tail: boolean) {
     const position = viewport.scrollTop - inset
     const row = rowAt(y(), position)
     const line = index().rows[row]?.line
-    page.anchor = tail || !line ? undefined : { line, offset: position - y()[row], left: viewport.scrollLeft }
+    page.anchor = tail || !line ? undefined : { line, row, offset: position - y()[row], left: viewport.scrollLeft }
     page.seen = tail ? undefined : page.seen ?? lines().length
     pause(page.seen)
     scroll(viewport.scrollTop)
@@ -136,20 +146,24 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
     }
     remember(viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1)
   }
-  function reveal(row: number, column = 0) {
+  function reveal(row: number, column = 0, before = size().height * .38) {
     const fold = index().rows[row].count > 1 ? foldWidth : 0
     const width = Math.max(1, columns() - fold)
-    const context = Math.floor(size().height * .38 / lineHeight)
+    const context = Math.floor(before / lineHeight)
     viewport.scrollTop = inset + y()[row] + (Math.floor(column / width) - context) * lineHeight
     viewport.scrollLeft = state.wrap ? 0 : (column + fold - size().columns / 2) * size().unit
     remember(false)
   }
   // Only data, sizing and deliberate jumps can move the viewport. Ordinary
   // scrolling updates the small visible slice, never the index or prefix sums.
-  createEffect(() => [y(), size(), hit(), range(), p.logs.loading?.()], () => {
+  createEffect(() => ({
+    offsets: y(), size: size(), hit: hit(), range: range(), loading: p.logs.loading?.(),
+    failure: focus() && phase() === "failed" && cause() >= 0,
+  }), ({ failure, loading }, previous) => untrack(() => {
     if (!size().height) return
     const { rows } = index()
-    if (!rows.length && p.logs.loading?.()) return
+    // Keep a pending link or search until the first live batch arrives.
+    if (!rows.length && (loading || focus() && !source().length)) return
     const link = linkKey(range())
     if (range() && page.link !== link) {
       jump = "link"
@@ -173,23 +187,45 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
       const match = hits()[hit()]
       return reveal(match.row, match.column)
     }
-    if (target === "default") {
-      if (phase() === "failed" && cause() >= 0) return reveal(cause())
+    // A reader can pause before the first line exists to bookmark.
+    if (focus() && page.seen === 0 && !page.anchor) return remember(false)
+    // The failed status and its diagnostic can arrive in either order. Only
+    // redirect a reader who's still following when both first become known.
+    const justFailed = failure && !previous?.failure && page.seen == null &&
+      !range() && !searching() && !state.stream && state.attempt == null
+    if (target === "default" || justFailed) {
+      if (phase() === "failed" && cause() >= 0) {
+        return reveal(cause(), 0, focus() ? Math.min(size().height * .16, 64) : undefined)
+      }
       return end()
     }
     const saved = page.anchor
     if (!saved) return end()
-    const row = anchorRow(rows, saved.line)
+    // Resizing or showing search leaves the bookmarked row in place.
+    const row = rows[saved.row]?.line === saved.line ? saved.row : anchorRow(rows, saved.line)
     if (row < 0 || (page.seen ?? 0) > lines().length) return end()
     const lastWrap = y()[row + 1] - y()[row] - lineHeight
     viewport.scrollTop = inset + y()[row] + Math.min(saved.offset, lastWrap + saved.offset % lineHeight)
     viewport.scrollLeft = saved.left
     remember(false)
-  })
+  }))
 
   function find(query: string) {
     jump = query ? "match" : undefined
     update(s => { s.query = query; s.hit = 0 })
+  }
+  function openSearch() {
+    if (focus()) setSearching(true)
+    onSettled(() => {
+      search.focus()
+      search.select()
+    })
+  }
+  function closeSearch() {
+    find("")
+    if (!focus()) return search.focus()
+    setSearching(false)
+    searchToggle.focus({ preventScroll: true })
   }
   function next(delta: number) {
     if (!hits().length) return
@@ -198,27 +234,30 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
     jump = "match"
     update(s => { s.hit = i })
   }
-  function filter(stream: string, attempt: number) {
+  function filter(stream: string, attempt: number | undefined) {
     jump = state.query ? "match" : "default"
     page.seen = undefined
     update(s => { s.stream = stream; s.attempt = attempt; s.hit = 0 })
     if (range()) location.hash = href(scope, undefined, p.inspector)
   }
   function keydown(e: KeyboardEvent) {
+    const open = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" ||
+      e.key === "/" && !(e.target instanceof HTMLInputElement)
+    if (!open && e.key !== "F3" && e.key !== "Escape" && e.key !== "Enter") return
+    if (focus() && (e.defaultPrevented || e.altKey || e.target instanceof HTMLInputElement && e.target !== search)) return
     if (e.isComposing || p.logs.modal?.() || e.target instanceof Element && e.target.closest("textarea,select,[contenteditable]")) return
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" ||
-        e.key === "/" && !(e.target instanceof HTMLInputElement)) {
+    if (open || e.key === "F3" && focus() && !searching()) {
       e.preventDefault()
       e.stopPropagation()
-      search.focus()
-      search.select()
+      openSearch()
     } else if (e.key === "F3" || e.key === "Enter" && e.target === search) {
       e.preventDefault()
       next(e.shiftKey ? -1 : 1)
-    } else if (e.key === "Escape" && (e.target === search || p.full)) {
+    } else if (e.key === "Escape" && (e.target === search || p.full || focus() && searching())) {
       e.preventDefault()
       e.stopPropagation()
-      if (e.target === search && state.query) find("")
+      if (focus()) closeSearch()
+      else if (e.target === search && state.query) find("")
       else if (p.full) p.fullscreen()
       else viewport.focus()
     }
@@ -271,9 +310,21 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
       (state.time ? stamp(line.at) + " " : "") +
       (scope == null ? `[${name(line.id)}] ` : "") + line.text).join("\n")
   }
+  const searchBox = <div class="log-search" hidden={focus() && !searching()}>
+    <Search />
+    <input ref={search} type="search" value={state.query} aria-label="Search logs" placeholder="Search logs"
+      onInput={e => find(e.currentTarget.value)} />
+    <Show when={focus() || state.query} fallback={<kbd>/</kbd>}>
+      <span role="status">{state.query && (hits().length ? `${hit() + 1} / ${hits().length}` : "No results")}</span>
+      <button class="tiny" title="Previous match (Shift+Enter)" disabled={!hits().length} onClick={() => next(-1)}><ChevronUp /></button>
+      <button class="tiny" title="Next match (Enter)" disabled={!hits().length} onClick={() => next(1)}><ChevronDown /></button>
+      <button class="tiny" title={focus() ? "Close search" : "Clear search"} onClick={closeSearch}><X /></button>
+    </Show>
+  </div>
   return <>
     <div class="log-tools">
-      <div class="log-filters">
+      {p.focusTabs}
+      <div class="log-filters" hidden={focus() && !source().length}>
         <Show when={!p.inspector}>
           <Show when={steps().length <= 200} fallback={
             <input class="log-jump" type="number" min="1" placeholder="All steps" aria-label="Log step number"
@@ -296,40 +347,41 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
           </label>
           </Show>
         </Show>
-        <label class="picker"><span>{state.stream || "All streams"}</span><ChevronDown />
-          <select aria-label="Log stream" value={state.stream} onChange={e => filter(e.currentTarget.value, attempt())}>
+        <label class="picker"><span>{state.stream || <>All<span class="log-long"> streams</span></>}</span><ChevronDown />
+          <select aria-label="Log stream" value={state.stream} onChange={e => filter(e.currentTarget.value, focus() ? state.attempt : attempt())}>
             <option value="">All streams</option>
             <For each={options().streams}>{stream => <option>{stream}</option>}</For>
           </select>
         </label>
         <Show when={attempts().length > 1} fallback={
-          <Show when={scope != null && attempts().length}><span class="log-attempt">Attempt {attempts()[0]}</span></Show>
+          <Show when={scope != null && attempts().length && (!focus() || attempts()[0] > 1)}>
+            <span class="log-attempt"><span class="log-long">Attempt </span><span class="log-short">#</span>{attempts()[0]}</span>
+          </Show>
         }>
-          <label class="picker"><span>{attempt() ? `Attempt ${attempt()}` : "All attempts"}</span><ChevronDown />
+          <label class="picker">
+            <span class="log-long">{attempt() ? `Attempt ${attempt()}` : "All attempts"}</span>
+            <span class="log-short">{attempt() ? `#${attempt()}` : "All"}</span><ChevronDown />
             <select aria-label="Log attempt" value={attempt()} onChange={e => filter(state.stream, Number(e.currentTarget.value))}>
               <option value="0">All attempts</option>
               <For each={attempts()}>{n => <option value={n}>Attempt {n}</option>}</For>
             </select>
           </label>
         </Show>
-        <Show when={p.inspector}>
+        <Show when={p.inspector && !focus()}>
           <button class="link log-expand" onClick={() => { location.hash = href(scope, range()) }}>Expand <ArrowUpRight /></button>
         </Show>
       </div>
-      <div class="log-search">
-        <Search />
-        <input ref={search} type="search" value={state.query} aria-label="Search logs" placeholder="Search logs"
-          onInput={e => find(e.currentTarget.value)} />
-        <Show when={state.query} fallback={<kbd>/</kbd>}>
-          <span role="status">{hits().length ? `${hit() + 1} / ${hits().length}` : "No results"}</span>
-          <button class="tiny" title="Previous match (Shift+Enter)" disabled={!hits().length} onClick={() => next(-1)}><ChevronUp /></button>
-          <button class="tiny" title="Next match (Enter)" disabled={!hits().length} onClick={() => next(1)}><ChevronDown /></button>
-          <button class="tiny" title="Clear search" onClick={() => { find(""); search.focus() }}><X /></button>
-        </Show>
-      </div>
+      {!focus() && searchBox}
       <div class="log-options">
+        <Show when={focus()}>
+          <button ref={searchToggle} class="tiny" title="Search logs (/)" aria-label="Search logs" aria-keyshortcuts="/"
+            aria-expanded={searching() ? "true" : "false"} onClick={() => searching() ? closeSearch() : openSearch()}><Search /></button>
+        </Show>
         <button class="tiny" title="Timestamps (UTC)" aria-pressed={state.time ? "true" : "false"} onClick={() => update(s => { s.time = !s.time })}><Clock3 /></button>
         <button class="tiny" title="Wrap lines" aria-pressed={state.wrap ? "true" : "false"} onClick={() => update(s => { s.wrap = !s.wrap })}><WrapText /></button>
+        <Show when={focus()}>
+          <button class="tiny" title="Expand logs" onClick={() => { location.hash = href(scope, range()) }}><Maximize /></button>
+        </Show>
         <Show when={!p.inspector}>
           <button class="tiny" title={p.full ? "Exit fullscreen" : "Fullscreen"} onClick={p.fullscreen}>
             <Show when={p.full} fallback={<Maximize />}><Minimize /></Show>
@@ -337,8 +389,10 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
         </Show>
       </div>
     </div>
-    <div class="log-body" data-all={scope == null} data-time={state.time} data-wrap={state.wrap}
-      style={{ "--row-height": `${lineHeight}px`, "--repeat": `${foldWidth}ch`, "--inset": `${inset}px` }}>
+    {focus() && searchBox}
+    <div class="log-body" data-all={scope == null} data-time={state.time} data-wrap={state.wrap} data-partial={p.partial}
+      style={{ "--row-height": `${lineHeight}px`, "--repeat": `${foldWidth}ch`, "--inset": `${inset}px`,
+        "--digits": `${String(lines().at(-1)?.number ?? "").length}ch` }}>
       <div class="log-scroll" ref={viewport} tabindex={0} role="region" aria-label="Log output" onKeyDown={moveFocus} onScroll={onScroll}>
         <div class="log-measure" ref={measure}><span ref={unit} /></div>
         <div class="log-surface" style={{ height: `${height()}px`, "--longest": `${index().longest}ch`, "--columns": `${size().columns}ch` }}>
@@ -347,10 +401,12 @@ function Console(p: ViewerProps & { page: Reading; full: boolean; fullscreen: ()
             const matches = createMemo(() => highlights(row, hit()))
             const single = { id: line.id, from: line.number, to: line.number }
             return <div class="log-line" data-tone={line.tone} data-stream={line.stream} data-selected={includes(range(), line)}
-              data-current={currentHit()?.row === row.index} style={{ top: `${y()[row.index]}px` }}>
-              <a class="log-number" href={href(scope, single, p.inspector)} tabindex={first() === row.index ? 0 : -1}
-                title={`${name(line.id)} · Attempt ${line.attempt} · ${line.stream} · ${stamp(line.at)} UTC\nLink to line ${line.number} · Shift-click for a range`}
-                onClick={e => select(e, line)}>{line.number}</a>
+              data-cause={row.index === cause()} data-current={currentHit()?.row === row.index} style={{ top: `${y()[row.index]}px` }}>
+              <Show when={!p.partial}>
+                <a class="log-number" href={href(scope, single, p.inspector)} tabindex={first() === row.index ? 0 : -1}
+                  title={`${name(line.id)} · Attempt ${line.attempt} · ${line.stream} · ${stamp(line.at)} UTC\nLink to line ${line.number} · Shift-click for a range`}
+                  onClick={e => select(e, line)}>{line.number}</a>
+              </Show>
               <Show when={state.time}><time>{stamp(line.at)}</time></Show>
               <Show when={scope == null}>
                 <a class="log-source" href={href(line.id, single)} title={`View ${name(line.id)} logs`} tabindex={-1}>

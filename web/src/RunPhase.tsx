@@ -1,6 +1,6 @@
 import { createMemo, Show } from "solid-js"
-import { ArrowRight, Clock3, Radio, Timer } from "@lucide/solid"
-import { dateTime, deadline, duration, elapsed, label, runPhase, Status, time, type Detail, type RunState } from "./model"
+import { ArrowRight, Clock3, Radio } from "@lucide/solid"
+import { dateTime, deadline, label, runPhase, Status, time, type RunState } from "./model"
 import type { Destination } from "./Navigation"
 
 // Only show known, run-safe explanations. Never echo scheduler diagnostics.
@@ -90,28 +90,6 @@ export function RunActivity(p: { run: RunState; pages: Destination[]; signals?: 
     <Show when={p.signals && !signal() && !gated()}><span><Radio />{pending()}</span></Show>
     <Show when={at()}>{wake =>
       <span><Clock3 />{overdue() ? "Due since" : "Next deadline"} {dateTime(wake())}</span>
-    }</Show>
-  </>
-}
-
-export function RunTiming(p: { detail: Detail; now: number }) {
-  // The anchor, counters and totals describe one detail snapshot. Parallel
-  // attempts advance wall time once, with execution taking precedence.
-  const executing = () => (p.detail.executing ?? 0) > 0
-  function total(us: number | undefined, ticking: boolean) {
-    if (us == null) return
-    const at = p.detail.timingAt
-    return duration(us + (ticking && at != null ? Math.max(0, p.now - at) : 0), ticking)
-  }
-  return <>
-    <Show when={p.detail.startedAt}>
-      <span><Timer />Elapsed <strong>{elapsed(p.detail, p.now)}</strong></span>
-    </Show>
-    <Show when={total(p.detail.queueUs, !executing() && (p.detail.queued ?? 0) > 0)}>{value =>
-      <span title="Time with attempts queued and none executing">Queue <strong>{value()}</strong></span>
-    }</Show>
-    <Show when={total(p.detail.executionUs, executing())}>{value =>
-      <span title="Time with at least one attempt executing">Execution <strong>{value()}</strong></span>
     }</Show>
   </>
 }

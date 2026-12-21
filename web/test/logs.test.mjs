@@ -47,6 +47,18 @@ test("ordinary stderr and red ANSI text alone do not mark a diagnostic", () => {
   assert.deepEqual(rows.map(l => l.tone), [undefined, "red", "error", "error", "error"])
 })
 
+test("the first error tracks its visible row as output arrives and folds open", () => {
+  const append = logBuffer()
+  const initial = append([write("ok\n".repeat(12))])
+  assert.equal(indexOutput(initial, "", new Set()).cause, -1)
+  const lines = append([write("error: disconnected\nerror: retry failed\n" + "cleaning up\n".repeat(50))])
+  for (const [query, expected] of [["", 1], ["ok", 12]]) {
+    const { rows, cause } = indexOutput(lines, query, new Set())
+    assert.equal(cause, expected)
+    assert.equal(rows[cause].line.number, 13)
+  }
+})
+
 test("a link, search or explicit expansion exposes every occurrence without merging retries", () => {
   const lines = logBuffer()([write("ok ok\n".repeat(4)), write("ok ok\n", { attempt: 2 })])
   const folded = indexOutput(lines, "", new Set())

@@ -2,7 +2,10 @@ import { createMemo, Show } from "solid-js"
 import { ChartNoAxesCombined, Clapperboard, Server, Store, Workflow } from "@lucide/solid"
 
 // Keep project marks consistent across the sidebar and catalog, even when filtered.
-const colors = ["#8971d9", "#5894d7", "#d47ba1", "#45a591", "#da9351", "#737ebd"]
+const colors = [
+  "var(--project-violet)", "var(--project-sky)", "var(--project-pink)",
+  "var(--project-teal)", "var(--project-orange)", "var(--project-blue)",
+]
 export function projectColor(project: string) {
   return colors[[...project].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % colors.length, 0)]
 }

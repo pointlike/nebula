@@ -15,13 +15,6 @@
 .work-progress progress::-webkit-progress-bar { background: var(--edge) }
 .work-progress progress::-webkit-progress-value { background: var(--blue) }
 .work-progress progress::-moz-progress-bar { background: var(--blue) }
-.run-summary:has(> .forecast-line:not(:empty)) { flex-wrap: wrap; row-gap: 12px }
-.run-summary .forecast-line { width: 100%; column-gap: 12px; border-top: 1px solid var(--edge); padding-top: 10px }
-.inspector .forecast-line { padding: 12px var(--pad); border-bottom: 1px solid var(--rule); gap: 6px 12px }
-.inspector .forecast-basis { font-size: 12px; gap: 3px 12px }
+.properties .work-progress progress { position: absolute; clip-path: inset(50%); width: 1px; height: 1px }
 .row-forecast { gap: 2px 9px; font-size: 11px; margin-top: 3px; white-space: normal; color: var(--blue) }
 .forecast-line:empty, .row-forecast:empty { display: none }
-@container summary (max-width: 640px) {
-  .run-summary .forecast-line { font-size: 12px }
-  .run-summary .work-progress progress { width: 70px }
-}

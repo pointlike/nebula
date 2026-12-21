@@ -1,7 +1,7 @@
 .perf-finding { grid-template-columns: auto minmax(140px, .7fr) minmax(250px, 1.5fr) minmax(170px, .9fr) auto }
 .perf-finding .cx-tile { display: inline-flex; width: auto; height: auto; background: none; grid-row: auto }
 .perf-finding .cx-tile svg { width: 16px; height: 16px }
-.perf-open, .perf-switch, .perf-tools, .perf-footer, .perf-footer a, .perf-mobile-sort label {
+.perf-open, .perf-tools, .perf-footer, .perf-footer a, .perf-mobile-sort label {
   display: flex; align-items: center;
 }
 .perf-open { gap: 5px; font-size: 12px; font-weight: 480; color: var(--mute) }
@@ -16,10 +16,6 @@
 .perf-tools .search { margin-left: auto; max-width: 216px; flex: 1 1 112px; height: 30px; font-size: 12px; box-shadow: none }
 .perf-tools .search svg { width: 15px }
 .perf-tools > select { font-size: 12px; height: 30px; padding: 0; border: 0; box-shadow: none; max-width: 100% }
-.perf-switch { color: var(--mute); gap: 16px; font-size: 12.5px; font-weight: 510 }
-.perf-switch a { line-height: 30px; border-bottom: 2px solid transparent }
-.perf-switch a:hover, .perf-switch [aria-current] { color: var(--text) }
-.perf-switch [aria-current] { border-color: currentColor; font-weight: 555 }
 .perf-mobile-sort, .perf-label { display: none }
 .perf-table { overflow-x: auto }
 .perf-table table {

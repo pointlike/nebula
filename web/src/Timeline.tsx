@@ -1,6 +1,6 @@
-import { createEffect, createMemo, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
-import { ArrowRight, Clock3, Search } from "@lucide/solid"
+import { ArrowRight, Clock3, Search, X } from "@lucide/solid"
 import { duration, elapsed, label, Selection, Status, Step, stepNote, stepStatus, stepTitle } from "./model"
 import { timelineState } from "./timing"
 import { StepEstimate } from "./RunEstimate"
@@ -109,20 +109,59 @@ export function Timeline(p: Rows) {
 
 export function Steps(p: Rows & {
   live: boolean; search: string; setSearch: (q: string) => void; next?: number; paged: boolean; compact: boolean; loading: boolean
+  close?: () => void
 }) {
   let view!: HTMLDivElement
+  let filter!: HTMLInputElement, toggle!: HTMLButtonElement
+  const [filtering, setFiltering] = createSignal(false)
+  const searching = () => filtering() || !!p.search
+  function toggleFilter() {
+    const open = !searching()
+    if (!open) p.setSearch("")
+    setFiltering(open)
+    onSettled(() => (open ? filter : toggle).focus({ preventScroll: true }))
+  }
+  // The chooser is modal, so page-level shortcuts are deliberately inactive.
+  // Move focus inside it; Enter or Space commits the choice.
+  function move(e: KeyboardEvent) {
+    if (!p.compact || !(e.target instanceof HTMLButtonElement) || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return
+    const key = e.key.toLowerCase()
+    let target: Element | null
+    if (key === "arrowdown" || p.close && key === "j") target = e.target.nextElementSibling
+    else if (key === "arrowup" || p.close && key === "k") target = e.target.previousElementSibling
+    else if (key === "home") target = e.target.parentElement!.firstElementChild
+    else if (key === "end") target = e.target.parentElement!.lastElementChild
+    else return
+    e.preventDefault()
+    if (target instanceof HTMLButtonElement) target.focus()
+  }
   followSelection(p, () => view)
   const count = () => p.nodes.length + (p.paged ? " on page" : p.compact ? "" : p.nodes.length === 1 ? " step" : " steps")
   return <section class="step-list" aria-label="Steps" data-compact={p.compact}>
     <div class="step-filter">
-      <Show when={p.compact}><h2>Steps <span role="status">{count()}</span></h2></Show>
-      <label class="search"><Search />
-        <input type="search" aria-label="Search steps" placeholder={p.compact ? "Filter steps" : "Step, status, agent or #"}
+      <Show when={p.compact}>
+        <div class="developer-list-title">
+          <h2>Steps <span role="status">{count()}</span></h2>
+          <button ref={toggle} class="icon" title="Filter steps" aria-label="Filter steps" aria-expanded={searching() ? "true" : "false"}
+            onClick={toggleFilter}><Search /></button>
+          <Show when={p.close}><button class="icon" aria-label="Close step chooser" onClick={p.close}><X /></button></Show>
+        </div>
+      </Show>
+      <label class="search" hidden={p.compact && !searching()}><Show when={!p.compact}><Search /></Show>
+        <input ref={filter} type="search" aria-label="Search steps" placeholder={p.compact ? "Filter steps…" : "Step, status, agent or #"}
           title="Search by step, status, agent or invocation #" value={p.search}
-          onInput={e => p.setSearch(e.currentTarget.value)}
+          onInput={e => { setFiltering(true); p.setSearch(e.currentTarget.value) }}
           onKeyDown={e => {
             if (e.isComposing) return
-            if (e.key === "Escape") p.setSearch("")
+            if (e.key === "Escape") {
+              e.preventDefault()
+              if (p.compact) toggleFilter()
+              else p.setSearch("")
+            }
+            if (p.compact && e.key === "ArrowDown") {
+              e.preventDefault()
+              view.querySelector("button")?.focus()
+            }
             if (e.key === "Enter") {
               const first = p.nodes[0]?.id || p.next
               if (first) p.select(first)
@@ -134,7 +173,7 @@ export function Steps(p: Rows & {
         <button class="link" onClick={() => p.select(n())} title="Find the next name or ID on another page">Next match #{n()}<ArrowRight /></button>
       }</Show>
     </div>
-    <div class="scroll" ref={view}>
+    <div class="scroll" ref={view} onKeyDown={move}>
       <div class={p.compact ? "developer-list" : "step-grid"}>
         <Show when={!p.compact}>
           <div class="axis">
@@ -168,5 +207,8 @@ export function Steps(p: Rows & {
         }}</For>
       </div>
     </div>
+    <Show when={p.compact && !p.close}>
+      <div class="developer-keys"><kbd>J</kbd><kbd>K</kbd> Switch step</div>
+    </Show>
   </section>
 }

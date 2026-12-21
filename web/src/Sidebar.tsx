@@ -74,10 +74,7 @@ function Menu(p: Pick<Props, "me" | "context" | "pages" | "shortcuts" | "compact
     <button class={p.account ? "sb-account" : "sb-brand"} popovertarget={id} aria-controls={id}
       aria-expanded={open() ? "true" : "false"} aria-label={p.account ? `${name()}, account menu` : "Nebula, workspace menu"}
       title={p.account && !p.compact ? `${name()} · ${p.context}` : undefined}>
-      <Show when={p.account} fallback={<>
-        <img src="/nebula.svg" alt="" />
-        <Show when={!p.compact}>Nebula<ChevronDown /></Show>
-      </>}>
+      <Show when={p.account} fallback={<Show when={!p.compact}>Nebula<ChevronDown /></Show>}>
         <span class="sb-avatar" aria-hidden="true">
           <Show when={p.me} fallback={<Database />}>
             <Show when={p.me?.managed} fallback={<ShieldHouse />}>{name().split(":").at(-1)?.[0]?.toUpperCase()}</Show>

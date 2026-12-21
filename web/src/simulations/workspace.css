@@ -1,5 +1,5 @@
 .sw-top, .sw-panel-head, .sw-source, .sw-reference, .sw-reference label, .sw-heading, .sw-result-tools,
-.sw-name, .sw-meta, .sw-meta span, .sw-tabs, .sw-revert, .sw-note, .sw-event, .sw-item,
+.sw-name, .sw-meta, .sw-meta span, .sw-revert, .sw-note, .sw-event, .sw-item,
 .sw-section h3, .sw-inspection h3, .sw-calibration summary { display: flex; align-items: center; gap: 8px; min-width: 0 }
 .sw-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; container: simulations / inline-size; background: var(--paper) }
 .sw-top { flex: none; min-height: var(--header-height); padding: 6px var(--pad); border-bottom: 1px solid var(--edge); gap: 12px }
@@ -36,11 +36,8 @@
 .sw-meta span + span::before { content: ""; height: 11px; width: 1px; margin-inline: 12px 6px; background: var(--edge) }
 .sw-result-tools { flex-wrap: wrap }
 .sw-result-tools button { padding: 0 10px }
-.sw-tabs { border-bottom: 1px solid var(--edge); gap: clamp(14px, 2cqi, 24px); overflow-x: auto }
-.sw-tabs button { font-size: 12.5px; font-weight: 510; color: var(--mute); white-space: nowrap; border-bottom: 2px solid transparent; height: var(--row-height); gap: 6px }
-.sw-tabs button svg { width: 14px; height: 14px }
-.sw-tabs button:hover, .sw-tabs button[aria-current] { color: var(--text) }
-.sw-tabs button[aria-current] { font-weight: 555; border-color: currentColor }
+.sw-tabs { border-bottom: 1px solid var(--edge); min-height: var(--row-height) }
+.sw-tabs svg { width: 14px; height: 14px }
 .sw-reference { font-size: 12.5px; color: var(--mute); flex-wrap: wrap; line-height: 19px; font-weight: 480; margin-bottom: -8px }
 .sw-reference select { height: 29px; padding-inline: 4px; border: 0; box-shadow: none; font-size: 12.5px; min-width: 0; max-width: 220px; text-overflow: ellipsis }
 .sw-reference button { font-size: 12px; gap: 4px }
@@ -132,7 +129,6 @@
   .sw-panel .run-actions button { height: 42px }
 }
 @container results (max-width: 680px) {
-  .sw-tabs { gap: 16px }
   .sw-tabs svg { display: none }
   .sw-reference select { max-width: 155px }
   .sw-grid [role=row] { font-size: 12px; gap: 6px }
@@ -150,8 +146,6 @@
   .sw-name { padding-right: 65px; gap: 3px }
   .sw-meta { font-size: 11.5px }
   .sw-meta span + span::before { margin-inline: 6px 0 }
-  .sw-tabs { gap: 10px; justify-content: space-between }
-  .sw-tabs button { font-size: 11.5px }
   .sw-reference { font-size: 11.5px; gap: 4px }
   .sw-reference button { font-size: 11px }
   .sw-reference button svg:last-child { display: none }
