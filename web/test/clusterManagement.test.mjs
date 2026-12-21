@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { policy, relatedPipelines, resourceChange } from "../src/cluster/resourceData.ts"
-import { agentChange, poolDemand, poolMembers } from "../src/cluster/poolData.ts"
+import { agentChange, poolCapacity, poolDemand, poolMembers } from "../src/cluster/poolData.ts"
 
 const state = {
   version: 18, owners: { "queues/shared": "ops.admin.ts", "pools/compute": "ops.admin.ts" },
@@ -64,6 +64,8 @@ test("moves do not inherit stale capacity, and disabled and offline seats remain
   assert.deepEqual(ci.members.map(m => m.id), ["worker", "new", "off", "shared", "busy"])
   assert.deepEqual(ci.connected.map(a => a.id), ["shared", "busy"])
   assert.equal(ci.accepting, 1)
+  groups.set("unlisted", { connected: [agent], members: [enrolled], accepting: 1 })
+  assert.deepEqual(poolCapacity(["ci", "empty"], groups), { total: 5, available: 1, agents: ci.connected })
 })
 
 test("pool work counts assignment transitions exactly once and preserves the sample boundary", () => {

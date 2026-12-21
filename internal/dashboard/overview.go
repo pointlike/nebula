@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"time"
 
@@ -73,6 +74,42 @@ func (o *overview) observe(r runs.Summary) {
 // OverviewRoutes requires a coordinator inbox. Both audiences can see their
 // authorized runs; only the administrator mux supplies a fleet sampler.
 func OverviewRoutes(mux *http.ServeMux, service runs.Service, db *history.Store, fleet func() scheduler.Stats) {
+	mux.HandleFunc("GET /api/runs/meta", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		if !access(ctx).valid() {
+			forbidden(w)
+			return
+		}
+		q, ok := listQuery(w, r)
+		if !ok {
+			return
+		}
+		if !q.History {
+			http.Error(w, "expected history=1", http.StatusBadRequest)
+			return
+		}
+		var meta struct {
+			Labels map[string]history.RunLabel `json:"labels,omitempty"`
+			Counts *history.RunCounts          `json:"counts,omitempty"`
+		}
+		page, err := service.Page(ctx, q)
+		if err == nil {
+			meta.Labels, err = db.RunLabels(ctx, page.Runs)
+		}
+		if err == nil && q.Before == nil && page.Next == nil && q.Status == "" && q.Phase == "" {
+			meta.Counts = history.CountsForPage(page.Runs)
+		} else if err == nil {
+			// Even an indexed aggregate may be expensive on a large history.
+			// Let the page labels through if the optional counts run over budget.
+			countCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			defer cancel()
+			meta.Counts, err = db.HistoryCounts(countCtx, q, service.ProjectLive)
+			if countCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+				meta.Counts, err = nil, nil
+			}
+		}
+		respondRun(w, r, meta, err)
+	})
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := pageQuery(w, r)
 		if !ok {

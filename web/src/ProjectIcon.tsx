@@ -1,6 +1,12 @@
 import { createMemo, Show } from "solid-js"
 import { ChartNoAxesCombined, Clapperboard, Server, Store, Workflow } from "@lucide/solid"
 
+// Keep project marks consistent across the sidebar and catalog, even when filtered.
+const colors = ["#8971d9", "#5894d7", "#d47ba1", "#45a591", "#da9351", "#737ebd"]
+export function projectColor(project: string) {
+  return colors[[...project].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % colors.length, 0)]
+}
+
 // Project names are free-form. Match whole words so "restore" isn't a store.
 function appearance(project: string) {
   const words = project.toLowerCase().replace(/[-_]/g, " ")

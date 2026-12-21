@@ -12,11 +12,11 @@ import { createManagement } from "./cluster/ResourceControls"
 import { Dialog } from "./cluster/ui"
 import {
   clusterRoute, executing, pageSize, queueHref, selectedWork, snapshot, workHref,
-  type Queue, type Response, type Snapshot, type View,
+  type Response, type Snapshot, type View,
 } from "./cluster/types"
 
 type Question = { title: string; message: string; action: string; apply: () => void }
-type Props = { hash: string; now: number; memory: Map<string, unknown>; backlog: (queues: Queue[]) => void }
+type Props = { hash: string; now: number; memory: Map<string, unknown> }
 
 export default function Cluster(p: Props) {
   const route = createMemo(() => clusterRoute(p.hash))
@@ -29,12 +29,11 @@ export default function Cluster(p: Props) {
     const { url, list, name, tab, offset, selected } = route()
     const result = snapshot(raw)
     setAnswer({ url, list, data: result, received: Date.now() * 1000 })
-    p.backlog(result.queues)
     // Pagination follows a shrinking backlog without stranding the last page.
     if (!selected && offset && offset >= result.total) {
       location.replace(queueHref(name, tab, Math.floor(Math.max(0, result.total - 1) / pageSize) * pageSize))
     }
-  }, () => p.backlog([]))
+  })
   const current = () => answer()?.url === route().url
   const queues = createManagement("queues", () => route().queues, name => {
     if (name !== route().name) location.hash = queueHref(name)
@@ -101,7 +100,6 @@ export default function Cluster(p: Props) {
       lifetime.abort()
       window.removeEventListener("keydown", escape)
       container.removeEventListener("scroll", remember, true)
-      p.backlog([])
     }
   })
   createEffect(() => data() && route().base, base => {

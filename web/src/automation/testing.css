@@ -9,7 +9,7 @@
   display: grid; grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr); gap: 18px;
   align-items: start; margin-top: 20px;
 }
-.dry-run .sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; padding: 18px }
+.dry-run .sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; padding-inline: 0 }
 .dry-run header, .dry-output .dry-line { justify-content: space-between }
 .dry-run h2 { margin: 0 }
 .dry-run .dry-editor .launch-link { position: relative; display: inline-flex; gap: 6px; height: 31px; font-size: 12px; padding: 0 9px }
@@ -47,7 +47,7 @@
   .dry-run .dry-editor textarea { height: 200px }
 }
 @container (max-width: 440px) {
-  .dry-run .sheet { padding: 14px; gap: 10px }
+  .dry-run .sheet { gap: 10px }
   .dry-run .dry-editor textarea { padding: 10px; font-size: 12px }
   .dry-editor footer { column-gap: 8px }
   .dry-editor footer .hint { order: 1; width: 100%; text-align: right }

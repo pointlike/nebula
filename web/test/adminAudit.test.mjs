@@ -34,6 +34,17 @@ test("editing a search resets the cursor without rounding microsecond bounds or 
   }
 })
 
+test("quick ranges resolve to fixed microsecond bounds while preserving text filters", () => {
+  const now = 1765432100123
+  for (const range of ["1", "24"]) {
+    const params = searchParams({ actor: "user:alice", range }, new URLSearchParams("before=500"), now)
+    assert.deepEqual(Object.fromEntries(params), {
+      actor: "user:alice", from: String((now - Number(range) * 3_600_000) * 1000), to: String(now * 1000),
+    })
+    assert.equal(auditRoute(auditHref(params)).error, "")
+  }
+})
+
 test("audit targets distinguish delegated, standalone and rejected launches", () => {
   const launch = target => auditEntities({ action: "launch", target })
   assert.deepEqual(launch("app/deploy run-1 as service:publisher"), [

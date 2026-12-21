@@ -1,5 +1,5 @@
-import { createMemo, createSignal, Show } from "solid-js"
-import { ChevronLeft, ChevronRight, Search } from "@lucide/solid"
+import { createMemo, createSignal, For, Show } from "solid-js"
+import { ChevronDown, ChevronLeft, ChevronRight, ListFilter as FilterIcon, Search } from "@lucide/solid"
 import { pageSize } from "./types"
 
 type Settings = { query: string; offset: number }
@@ -21,6 +21,16 @@ export function listSearch(memory: Map<string, unknown>, key: () => string) {
     search: (text: string) => update({ query: text, offset: 0 }),
     offset: () => settings().offset, move: (offset: number) => update({ query: query(), offset }),
   }
+}
+
+export function ListFilter<T extends string>(p: {
+  label: string; options: Record<T, string>; value: T; choose: (value: T) => void
+}) {
+  return <label class="cx-filter"><FilterIcon />{p.options[p.value]}<ChevronDown />
+    <select aria-label={p.label} value={p.value} onChange={e => p.choose(e.currentTarget.value as T)}>
+      <For each={Object.keys(p.options) as T[]}>{key => <option value={key}>{p.options[key]}</option>}</For>
+    </select>
+  </label>
 }
 
 export function SearchBox(p: { field: ReturnType<typeof listSearch>; placeholder: string; first?: string }) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { normalize, range, reportURL, route, validRange } from "../src/insights/report.ts"
+import { normalize, range, reportURL, route, selectedInterval, validRange } from "../src/insights/report.ts"
 import { rate } from "../src/insights/types.ts"
 
 const day = 86400e6
@@ -47,6 +47,46 @@ test("report requests do not change when moving through a table or inspector", (
   assert.deepEqual(fields("recent"), { ...selection, recent: "1" })
   const zoom = follow(detail.href({ from: "212", to: "223" }))
   assert.equal(zoom.query.has("inspect") || zoom.query.has("perfPage"), false)
+})
+
+test("chart filtering only requests the chosen server interval, scoped to the current pipeline", () => {
+  const report = normalize({
+    from: 1, to: 14, totals: { count: 6 },
+    series: [{ at: 1, count: 4 }, { at: 7, count: 0 }, { at: 13, count: 2 }],
+  })
+  const query = route("@pipelines/web/ci/insights?interval=2&previous=on&perfSearch=build",
+    { project: "web", pipeline: "ci" }).query
+  const pin = selectedInterval(query, report)
+  assert.equal(pin.index, 2)
+  assert.equal(pin.bucket, report.series[2])
+  assert.equal(pin.url, "/api/insights?from=13&to=14&explore=1&project=web&pipeline=ci")
+  query.set("inspect", "bucket:2")
+  query.set("perfPage", "3")
+  assert.equal(selectedInterval(query, report).url, pin.url)
+  query.set("interval", "1")
+  assert.equal(selectedInterval(query, report).url, "")
+  query.set("interval", "0")
+  assert.equal(selectedInterval(query, report).bucket.from, 1)
+  const single = normalize({ from: 1, to: 2, totals: { count: 120 }, series: [{ at: 1, count: 120 }] })
+  assert.equal(selectedInterval(query, single).url, "")
+  for (const key of ["", " ", "01", "-1", "3", "0.5", "1e0", "constructor"]) {
+    query.set("interval", key)
+    assert.equal(selectedInterval(query, report), undefined)
+  }
+  query.delete("interval")
+  assert.equal(selectedInterval(query, report), undefined)
+})
+
+test("changing interval resets both table pages; changing scope also drops the selection", () => {
+  const base = route("@insights?range=7d&start=10&perfPage=2&perfSearch=unit&inspect=bucket:3")
+  const pinned = follow(base.href({ interval: "0" }))
+  assert.deepEqual(Object.fromEntries(pinned.query), { range: "7d", perfSearch: "unit", interval: "0" })
+  const detail = follow(pinned.href({ start: "20", perfPage: "3", inspect: "bucket:0" }))
+  assert.equal(detail.query.get("interval"), "0")
+  for (const change of [{ interval: "" }, { from: "12", to: "25" }, { range: "6h" }, { pipeline: "test" }, { project: "web" }]) {
+    const next = follow(detail.href(change)).query
+    for (const name of ["interval", "start", "perfPage", "inspect"]) assert.equal(next.has(name), false)
+  }
 })
 
 test("partial final buckets, missing counters and zero-length observations remain distinguishable", () => {

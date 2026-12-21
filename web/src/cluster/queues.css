@@ -1,77 +1,78 @@
 .q-page {
-  --q-inset: clamp(13px, 1.8cqi, 21px);
   --q-gap: clamp(14px, 1.7cqi, 20px);
 }
 :is(.q-page, .q-inspector) [aria-disabled=true] { pointer-events: none; opacity: .6 }
 .q-running { color: color-mix(in srgb, var(--blue) 72%, #84b5ff) }
 .q-queued { color: color-mix(in srgb, var(--amber) 46%, #ffc353) }
 .q-page i:is(.q-running,.q-queued) { display: inline-block; width: 9px; height: 9px; border-radius: 3px; background: currentColor }
-.q-bar, .q-bar .link, .q-filter, .q-tabs a, .q-title > div, .q-list strong, .q-legend, .q-legend a, .q-tip span, .q-priority, .q-actions {
+.q-bar, .q-bar .link, .q-tabs a, .q-legend, .q-legend a, .q-tip span, .q-priority, .q-actions {
   display: flex; align-items: center; gap: 7px;
 }
 .q-bar { flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--mute) }
-.q-bar .link { font-size: 12.5px; font-weight: 550; min-height: 30px }
-.q-bar .link svg, .q-page .cx-row > svg, .q-filter svg, .q-blocker svg, .q-priority svg { width: 15px; height: 15px }
+.q-bar .link { font-size: 12px; font-weight: 490; min-height: 30px }
+.q-bar .link svg, .q-page .cx-row > svg, .q-blocker svg, .q-priority svg { width: 15px; height: 15px }
 .q-page .cx-row > svg { color: var(--faint) }
-.q-page .cx-row:is(:hover, :focus-within) > svg { color: var(--accent) }
+.q-page .cx-row:is(:hover, :focus-within) > svg { color: var(--text) }
 .q-page .q-empty { padding: 28px 14px; display: grid; justify-items: center; gap: 9px; color: var(--mute); font-size: 13px }
 .q-paged { scroll-margin-block: 16px }
 .q-pager {
   display: flex; align-items: center; justify-content: end; gap: 6px; border-top: 1px solid var(--rule);
-  font-size: 12px; color: var(--mute); padding: 8px 12px;
+  font-size: 12px; color: var(--mute); padding: 8px 0;
 }
 .q-pager span { margin-right: auto }
-.q-pager button { flex: none; border: 1px solid var(--edge) }
 .q-pager input {
   width: 7ch; height: 30px; text-align: center; border: 1px solid var(--edge);
   border-radius: 6px; background: var(--paper); color: var(--text); appearance: textfield;
 }
 .q-pager input::-webkit-inner-spin-button { appearance: none }
 .q-inspector .q-pager { padding-inline: 0 }
-.q-page :is(.cx-note,.q-list strong span:last-child,.q-step > *,.q-run,.q-run-info > *,.q-run-steps a > span:nth-child(2)) {
+.q-page :is(.cx-note,.q-step > *,.q-run,.q-run-info > *,.q-run-steps a > span:nth-child(2)) {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
 
-/* Inventory uses a common step volume scale, even while filtering. */
-.q-tools { margin-bottom: var(--q-gap) }
-.q-tools .search { max-width: 420px; margin-right: auto }
-.q-filter {
-  position: relative; height: 35px; padding: 0 11px; color: var(--secondary); font-size: 12.5px; font-weight: 530;
-  background: var(--paper); border: 1px solid var(--edge); box-shadow: var(--shadow); border-radius: var(--radius);
+/* One current snapshot beside the observed activity. Filters never alter the scale. */
+.q-activity {
+  display: grid; grid-template-columns: minmax(210px, 22%) minmax(0, 1fr); gap: var(--q-gap);
+  padding-bottom: 14px; border-bottom: 1px solid var(--edge);
 }
-.q-filter:hover { border-color: var(--line) }
-.q-filter:focus-within { outline: 2px solid var(--accent) }
-.catalog .q-filter select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+.q-stats {
+  display: grid; grid-template-columns: minmax(0,1fr); align-content: space-evenly; gap: 7px;
+  padding-right: var(--q-gap); border-right: 1px solid var(--edge);
+}
+.q-stats .cx-metric { grid-template-columns: auto minmax(0,1fr) auto; gap: 0 7px; align-items: baseline }
+.q-stats .cx-tile { align-self: center; color: var(--mute) }
+.q-stats .cx-tile[data-tone=blue] { color: var(--blue) }
+.q-stats .cx-tile[data-tone=amber] { color: var(--amber) }
+.q-stats .cx-tile svg { width: 14px; height: 14px }
+.q-stats .cx-metric strong { grid-column: 3; font-size: 16px; font-weight: 570; color: var(--text) }
+.q-stats .cx-note { grid-column: 2/-1; font-size: 11.5px; font-weight: 430 }
+.q-activity .q-plot { min-height: 100px }
+.q-activity .q-legend > span { display: flex; align-items: center; gap: 6px }
 .q-list > :is(.cx-head,.cx-row) {
-  grid-template-columns: minmax(142px, 1.5fr) minmax(80px, .87fr) minmax(69px, .76fr) minmax(70px, .74fr)
-    minmax(66px, .72fr) minmax(83px, .85fr) minmax(85px, 1.55fr) 15px;
+  grid-template-columns: minmax(0, 1.8fr) minmax(70px, .84fr) minmax(70px, .86fr) minmax(46px, .58fr)
+    minmax(69px, .76fr) minmax(64px, .72fr) minmax(72px, .88fr) minmax(74px, 1.25fr) 15px;
+  column-gap: var(--cx-gap);
 }
 .q-list :is(.cx-head, [data-label]) i { margin-right: 6px }
 .q-list [data-label] i:is(.q-running,.q-queued) { display: none }
-.q-list .cx-row { min-height: 58px }
-.q-list strong { min-width: 0; gap: 10px; font-size: 14px; letter-spacing: -.015em }
-.q-list .glyph { width: 31px; height: 31px }
-.q-list .glyph svg { width: 16px; height: 16px }
-.q-list .cx-row:is(:hover,:focus-visible) strong { color: var(--accent) }
+:is(.q-list,.mg-pools) .cx-row { border-bottom: 1px solid var(--rule); border-top: 0 }
 .q-live { display: block; font-size: 11.5px; font-weight: 450; color: var(--mute) }
-.q-volume { display: flex; height: 10px; border-radius: 4px; background: var(--rule); overflow: hidden }
+.q-volume { display: flex; height: 6px; border-radius: 2px; background: var(--rule); overflow: hidden }
 .q-list .q-volume i { border-radius: 0; height: 100% }
+.q-volume-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 20px; margin-top: 12px }
+.q-volume-note .cx-foot { margin: 0 0 0 auto }
 
 /* A queue's current policy, sampled history and backlog. */
-.q-title > div { gap: 12px; flex-wrap: wrap; max-width: 100% }
-.q-title h1 { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical }
-.q-title .glyph { width: 42px; height: 42px; border-radius: 12px }
-.q-title .glyph svg { width: 22px; height: 22px }
-.q-tabs a[aria-current] { font-weight: 610 }
-.q-tabs a[aria-current] small { background: var(--tint); color: var(--accent) }
-.q-tabs svg { width: 16px; height: 16px }
+.q-tabs small, .q-page h2 small { background: none; padding: 0; font-size: 12px; font-weight: 460; color: var(--mute) }
+.q-tabs svg { width: 14px; height: 14px }
 .q-overview { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(287px, 1fr); gap: var(--q-gap) }
-.catalog .q-page :is(.q-chart, .q-settings) { padding: var(--q-inset) }
+.catalog .q-page :is(.q-chart, .q-settings) { padding: 0 }
+.q-overview .q-steps, .catalog .mg-related { border-top: 1px solid var(--rule) }
 .catalog .q-page h2 { margin: 0; color: var(--text) }
 .q-settings dl { display: grid; grid-template-columns: 1fr; gap: 10px; padding: 15px 0 }
 .q-settings dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 6px }
 .q-settings dt { margin: 0; font-size: 12.5px; color: var(--secondary) }
-.q-settings dd { font-weight: 610 }
+.q-settings dd { font-weight: 540 }
 .q-settings > div + div { border-top: 1px solid var(--rule); padding-top: 14px }
 .q-settings p { margin: 5px 0 2px }
 .q-blockers { max-height: 155px; overflow: auto }
@@ -128,24 +129,23 @@
 .q-steps { grid-column: 1 / -1 }
 .q-steps + .q-steps { margin-top: var(--q-gap) }
 :is(.q-steps,.q-runs) .q-bar {
-  justify-content: space-between; min-height: 58px; padding: 11px var(--q-inset); border-bottom: 1px solid var(--rule);
+  justify-content: space-between; min-height: 46px; padding: 8px 0; border-bottom: 1px solid var(--rule);
 }
 :is(.q-steps,.q-runs) .search { flex-basis: 180px; max-width: 275px; font-size: 12.5px }
-.q-page .q-notice { padding: 8px var(--q-inset); font-size: 12px; color: var(--mute) }
+.q-page .q-notice { padding: 8px 0; font-size: 12px; color: var(--mute) }
 .q-steps > :is(.cx-head,.cx-row) {
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.25fr) minmax(104px, .75fr) 76px 15px;
 }
 .q-steps .cx-row { position: relative; font-size: 12.5px }
-.q-steps .cx-row:has([aria-current]) { background: color-mix(in srgb, var(--tint) 62%, var(--paper)); box-shadow: inset 3px 0 var(--accent) }
-.q-step { display: grid; min-width: 0; gap: 2px }
+.q-steps .cx-row:has([aria-current]) { background: var(--selected) }
+.q-step { display: grid; min-width: 0 }
 .q-step::after { content: ""; position: absolute; inset: 0; border-radius: inherit }
 .q-step:focus-visible { outline: none }
 .q-step:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px }
-.q-step strong { font-size: 13.5px }
+.q-step strong { font-size: 13px }
 .q-step span, .q-usage, .q-run-info span { color: var(--mute); font-size: 12px }
-.q-steps .q-step:is(:hover,:focus-visible,[aria-current]) strong { color: var(--accent) }
-.q-run, .q-agent { position: relative; width: fit-content; max-width: 100%; font-size: 12.5px; color: var(--accent) }
-.q-run:hover, .q-agent:hover { text-decoration: underline; text-underline-offset: 3px }
+.q-run, .q-agent { position: relative; width: fit-content; max-width: 100%; font-size: 12.5px; color: var(--secondary) }
+.q-run:hover, .q-agent:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px }
 .q-usage { display: block; margin-top: 3px; font-size: 11.5px }
 .q-priority { gap: 4px; font-size: 12.5px }
 .q-priority svg { color: var(--accent) }
@@ -157,29 +157,42 @@
 .q-runs .cx-head span:last-child { text-align: right }
 .q-run-info, .q-run-steps { display: grid; gap: 4px; min-width: 0 }
 .q-run-steps a { display: flex; min-width: 0; align-items: center; gap: 8px; border-radius: 5px; padding: 4px 0; font-size: 12.5px }
-.q-run-steps a[aria-current] { color: var(--accent); background: var(--tint) }
+.q-run-steps a[aria-current] { color: var(--text); background: var(--selected) }
 .q-run-steps a > svg { width: 15px; margin-left: auto; color: var(--faint) }
 .q-run-steps .cx-badge { flex: none }
 .q-actions { justify-content: end; flex-wrap: wrap; gap: 5px }
 .q-actions button, .catalog .q-runs select {
-  height: 32px; border: 1px solid var(--edge); border-radius: var(--radius); padding: 0 8px;
-  font-size: 12.5px; background: var(--paper);
+  height: 29px; border: 1px solid var(--edge); border-radius: var(--radius); padding: 0 8px;
+  font-size: 12px; background: var(--paper);
 }
 .q-actions button:last-child { color: var(--red) }
-.q-actions button:hover { color: var(--accent); background: var(--tint) }
+.q-actions button:hover { color: var(--text); background: var(--hover) }
 .q-actions button:last-child:hover { color: var(--red); background: var(--red-bg) }
 
 @container (max-width: 875px) {
   .q-runs > :is(.cx-head,.cx-row) { grid-template-columns: minmax(0, 1fr) minmax(109px,.8fr) 94px minmax(0, 1.25fr) 78px }
 }
 @container (max-width: 800px) {
-  .q-list > :is(.cx-head,.cx-row) { grid-template-columns: minmax(0, 1fr) 78px 68px 68px 62px 77px 82px 14px; gap: 9px }
-  .q-list .glyph { display: none }
+  .q-list > :is(.cx-head,.cx-row) { column-gap: 9px }
   .q-list .cx-head { font-size: 11.5px }
   .q-tabs { gap: 17px }
 }
 @container (max-width: 750px) {
+  .q-activity { grid-template-columns: minmax(0,1fr); gap: 14px }
+  .q-stats { grid-template-columns: repeat(4, minmax(0,1fr)); padding-right: 0; border-right: 0 }
+  .q-stats .cx-metric { grid-template-columns: auto 1fr; gap: 4px; align-items: center }
+  .q-stats .cx-metric strong, .q-stats .cx-note { grid-column: 1 / -1 }
+  .q-activity .q-plot { min-height: 88px }
+  .q-list .cx-head { display: none }
+  .q-list .cx-row { grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px 12px; padding-block: 12px }
+  .q-list .cx-row > svg { display: none }
+  .q-list .cx-identity { grid-column: 1 / -2 }
+  .q-list .cx-badge { justify-self: end }
+  .q-list [data-label] { display: grid; align-self: start; gap: 3px; font-weight: 555 }
+  .q-list [data-label]::before { content: attr(data-label); font-size: 11.5px; font-weight: 450; color: var(--mute) }
+  .q-volume { align-self: start; margin-top: 25px }
   .q-overview { grid-template-columns: minmax(0, 1fr) }
+  .catalog .q-overview .q-settings { padding-top: 14px; border-top: 1px solid var(--rule) }
   .q-settings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 0 32px; align-content: start }
   .q-settings dl { padding: 8px 0 }
   .q-settings > div + div { border: none; padding: 0 }
@@ -188,16 +201,10 @@
 }
 @container (max-width: 685px) {
   .q-page .cx-head { display: none }
-  .q-page .cx-head + .cx-row { border-top: 0; border-top-left-radius: inherit; border-top-right-radius: inherit }
-  .q-list .cx-row { grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px 6px; padding-block: 14px }
-  .q-list .cx-row > svg { display: none }
-  .q-list strong { grid-column: span 2 }
-  .q-list .glyph { display: grid }
-  .q-list .cx-badge { grid-column: span 2; justify-self: end }
-  .q-list [data-label] { display: grid; align-self: start; gap: 3px; font-weight: 580 }
-  .q-list [data-label]::before { content: attr(data-label); font-size: 11.5px; font-weight: 450; color: var(--mute) }
+  .q-list [data-label], .q-volume { grid-column: span 2 }
   .q-list [data-label] i:is(.q-running,.q-queued) { display: inline-block }
-  .q-volume { grid-column: 1 / -1; height: 7px }
+  .q-list .cx-identity { grid-column: span 4 }
+  .q-list .cx-badge { grid-column: span 2 }
   .q-steps .cx-row {
     grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto 15px; gap: 4px 10px;
     grid-template-areas: "step reason time arrow" "step run priority arrow";
@@ -219,9 +226,12 @@
   .q-actions { grid-area: actions }
 }
 @container (max-width: 555px) {
-  .q-title .glyph { width: 34px; height: 34px }
-  .q-title > div { gap: 9px }
-  .q-title h1 { font-size: 23px }
+  .q-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 16px }
+  .q-stats .cx-metric { grid-template-columns: minmax(0,1fr) auto; gap: 2px }
+  .q-stats .cx-metric strong { grid-column: 2; font-size: 16px }
+  .q-stats .cx-tile { display: none }
+  .q-activity .q-legend { width: 100%; gap: 12px }
+  .q-legend .cx-filter { margin-left: auto }
   .q-tabs { justify-content: space-between; gap: 10px; margin-block: 8px 15px }
   .q-tabs a { gap: 5px; font-size: 12.5px }
   .q-settings { gap: 0 16px }
@@ -231,9 +241,7 @@
   .q-legend { gap: 10px }
 }
 @container (max-width: 450px) {
-  .q-tools .search { flex: 1 1 100%; max-width: none }
-  .q-title .glyph, .q-tabs small { display: none }
-  .q-title .launch-link, .catalog .q-title .primary { padding-inline: 9px; font-size: 12px }
+  .q-tabs small { display: none }
   .q-settings { display: block }
   .q-settings dl { padding-block: 12px }
   .q-settings > div + div { padding-top: 12px; border-top: 1px solid var(--rule) }
@@ -247,11 +255,11 @@
   .q-runs .search { flex-basis: 100% }
 }
 @container (max-width: 370px) {
-  .q-list .glyph { display: none }
-  .q-list [data-label]::before { font-size: 10.5px }
+  .q-activity .q-legend { font-size: 11.5px; gap: 9px }
+  .q-legend .cx-filter { font-size: 11.5px; gap: 2px }
+  .q-stats .cx-label { font-size: 11.5px }
   .q-tabs { gap: 6px }
   .q-tabs a { font-size: 11.5px }
-  .q-title .launch-link, .catalog .q-title .primary { width: 100%; justify-content: center }
 }
 
 /* Selected step in the resizable inspector or mobile sheet. */

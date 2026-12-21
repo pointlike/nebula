@@ -1,0 +1,91 @@
+/* Developer uses the same invocation window and resizable inspector as
+   Graph and Timeline. A small screen keeps the console in the page. */
+.developer, .developer-step, .developer-main, .developer-logs { display: flex; min-height: 0; min-width: 0 }
+.developer-step, .developer-main, .developer-logs { flex: 1 }
+.developer-step, .developer-logs { flex-direction: column }
+.developer-step { container: selected-step / inline-size }
+.developer .step-list[data-compact] {
+  flex: none; width: clamp(215px, 22cqw, 296px); padding: 0 16px 10px var(--pad); border-right: 1px solid var(--edge);
+}
+.developer .step-list[data-compact] .step-filter { padding: 0 0 12px; gap: 8px }
+.developer .step-filter h2, .developer-selected { display: flex; align-items: center; gap: 10px; min-height: calc(var(--row-height) + 10px) }
+.developer .step-filter h2, .developer-selected h2 { font-size: 14px; font-weight: 590; color: var(--text); letter-spacing: -.015em }
+.developer .step-filter h2 { width: 100%; margin-bottom: -8px }
+.developer .step-filter h2 span { font-size: 12px; font-weight: 450; color: var(--mute); letter-spacing: normal }
+.developer .step-list[data-compact] .search { flex-basis: 100% }
+.developer .step-filter .search:focus-within { box-shadow: 0 0 0 2px var(--tint) }
+.developer .step-filter .link { min-height: 28px }
+.developer-list button {
+  display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: calc(var(--row-height) - 3px);
+  padding: 0 8px; border-radius: var(--radius);
+  font-size: 12.5px; font-weight: 490; text-align: left;
+}
+.developer-list button > span:not(.state) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.developer-list button time { font-size: 12px; white-space: nowrap; margin-left: auto; font-weight: 440; color: var(--mute) }
+.developer-list button:hover { background: var(--hover); color: var(--text) }
+.developer-list button[aria-pressed=true] { color: var(--text); background: var(--selected); font-weight: 550 }
+.developer-list button[aria-pressed=true] time { color: var(--secondary) }
+.developer-list .missing { padding: 14px 0; font-size: 12.5px }
+
+.developer-selected {
+  flex: none; flex-wrap: wrap; gap: 4px 11px; padding: 6px var(--pad) 6px 20px;
+  color: var(--mute); font-size: 12px;
+}
+.developer-selected h2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere }
+.developer-actions { margin-left: auto; display: flex; align-items: center; gap: 3px }
+.developer-toggle { margin-left: 6px; height: 30px; padding: 0 9px; color: var(--secondary); border-radius: var(--radius) }
+.developer-toggle svg { width: 15px; height: 15px }
+.developer-toggle:hover { background: var(--hover); color: var(--text) }
+.developer-toggle[aria-expanded=true], .developer-actions button[aria-pressed=true] { background: var(--selected); color: var(--text) }
+.developer-main > .inspector:only-child { flex: 1 }
+.developer-main > .inspector .step-rerun { padding-top: 6px }
+.developer-main > .inspector .step-facts dd { gap: 4px 10px }
+@container inspector (min-width: 600px) {
+  .developer-main :is(.step-facts, .environment, .usage-details) {
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 15px 32px;
+  }
+}
+.developer-logs { --pad: 20px }
+.workspace .developer-logs .log-viewer { --bg: var(--paper); flex: 1; min-height: 0 }
+.developer-logs .log-tools { padding-top: 0 }
+.developer-logs .log-search { height: 30px; border-radius: var(--radius) }
+.developer-excerpt {
+  display: flex; flex-wrap: wrap; gap: 5px 12px; padding: 4px var(--pad) 10px;
+  color: var(--mute); font-size: 12px;
+}
+/* Earlier lines/attempts may be missing. Don't expose unstable numbers
+   or links until the full log is loaded. */
+.developer-logs[data-partial] .log-number { display: none }
+.developer-logs[data-partial] .log-body { --gutter: 0ch; margin-left: var(--pad) }
+
+@container selected-step (max-width: 580px) {
+  .developer-selected { padding-inline: 14px; gap: 5px 8px }
+}
+@container view (max-width: 740px) {
+  .developer .step-list[data-compact] { width: 198px; padding-inline: 12px }
+}
+@container view (max-width: 625px) {
+  .developer .step-list[data-compact] {
+    width: 100%; height: auto; padding: 8px var(--pad); border: 0; border-bottom: 1px solid var(--edge);
+  }
+  .developer .step-list[data-compact] .scroll { max-height: clamp(78px, 17dvh, 156px) }
+  .developer .step-list[data-compact] .step-filter { padding-bottom: 6px; justify-content: space-between }
+  .developer .step-filter h2 { width: auto; min-height: 34px; margin: 0; gap: 7px }
+  .developer .step-list[data-compact] .search { max-width: 220px; flex: 1 1 115px }
+  .developer .step-filter input { font-size: 16px }
+  .developer .step-filter input::placeholder { font-size: 12px }
+  .developer-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 6px }
+  .developer-list button { gap: 5px; font-size: 12px; min-height: min(38px, var(--row-height)); padding: 0 5px }
+  .developer-list .missing { grid-column: 1 / -1; padding-block: 8px }
+}
+@container run (max-width: 625px) {
+  .run-body > .developer { flex-direction: column }
+  .run-body:has(> .developer) { min-height: 520px; flex-shrink: 0 }
+}
+@container view (max-width: 495px) {
+  .developer-list time { display: none }
+}
+@container logs (max-width: 360px) {
+  .developer-logs .log-filters { flex-wrap: wrap }
+  .developer-logs .log-foot { flex-wrap: wrap }
+}

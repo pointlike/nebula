@@ -5,16 +5,17 @@ import { agentRights, pipelineRights } from "./rights.ts"
 
 export type Account = AccessState["accounts"][number]
 export type Entry = {
-  name: string; account?: Account; members: string[]; direct: number; tokens: Token[]; pins: Boundary[]
+  name: string; account?: Account; members: string[]; tokens: Token[]; pins: Boundary[]
+  direct: number; inherited: number; roles: Set<string>
 }
 
-// Index only the requested directory. Inherited grants are expanded for one
-// inspector at a time, never for every member of every team in the inventory.
+// Count inherited grants and index the small role vocabulary for search.
+// Only expand the grants themselves when an inspector needs their scopes.
 export function directoryIndex(state: AccessState, page: string) {
   const rows = new Map<string, Entry>()
   const teams = page === "teams"
   function insert(name: string, account?: Account) {
-    rows.set(name, { name, account, members: [], direct: 0, tokens: [], pins: [] })
+    rows.set(name, { name, account, members: [], direct: 0, inherited: 0, roles: new Set(), tokens: [], pins: [] })
   }
   if (teams) {
     for (const team of state.teams ?? []) insert(team)
@@ -26,10 +27,26 @@ export function directoryIndex(state: AccessState, page: string) {
       for (const rule of state.boundaries ?? []) if (rule.runAs) rows.get(rule.runAs)?.pins.push(rule)
     }
   }
-  for (const { name, team } of state.members ?? []) rows.get(teams ? team : name)?.members.push(teams ? name : team)
+  const shared = new Map<string, { direct: number; roles: Set<string> }>()
   for (const grant of state.grants ?? []) {
-    const entry = rows.get(grant.subject)
-    if (entry) entry.direct++
+    let entry = rows.get(grant.subject) ?? shared.get(grant.subject)
+    if (!entry && !teams && grant.subject.startsWith("team:")) {
+      entry = { direct: 0, roles: new Set() }
+      shared.set(grant.subject, entry)
+    }
+    if (!entry) continue
+    entry.direct++
+    entry.roles.add(grant.role)
+  }
+  for (const { name, team } of state.members ?? []) {
+    const row = rows.get(teams ? team : name)
+    if (!row) continue
+    row.members.push(teams ? name : team)
+    const grants = shared.get(team)
+    if (grants) {
+      row.inherited += grants.direct
+      for (const role of grants.roles) row.roles.add(role)
+    }
   }
   return rows
 }

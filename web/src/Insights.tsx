@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, Errored, For, Match, onSettled, Show, Switch } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { ArrowRight } from "@lucide/solid"
-import type { Identity } from "./catalog"
+import { href as pipelineHref, type Identity } from "./catalog"
 import type { Run } from "./model"
 import { ownsKeyboard } from "./keyboard"
 import { Inspector } from "./cluster/Inspector"
@@ -12,7 +12,7 @@ import { Filters, intervalLabel } from "./insights/Filters"
 import { PerformanceInspector, performanceTitle } from "./insights/Performance"
 import { System, SystemAlerts } from "./insights/System"
 import { Trends } from "./insights/Trends"
-import { normalize, range, reportURL, route, type Response } from "./insights/report"
+import { normalize, range, reportURL, route, selectedInterval, type Response } from "./insights/report"
 import { createRunRequest, RequestStatus } from "./insights/runRequest"
 import type { MetricKey, View, Window } from "./insights/types"
 import "./inspector.css"
@@ -60,9 +60,23 @@ function Workspace(p: Props) {
   const overview = createRunRequest<Response>(() => page() === "trends"
     ? reportURL(query(), interval(), previous() ? "previous" : "explore") : "")
   const report = createMemo(() => overview.data && normalize(overview.data))
+  const pin = createMemo(() => {
+    const data = report()
+    return data && selectedInterval(query(), data)
+  }, { equals: (a, b) => a?.bucket === b?.bucket && a?.url === b?.url })
+  const filtered = createRunRequest<Response>(() => pin()?.url || "")
+  const breakdown = createMemo(() => pin()?.url ? filtered.data && normalize(filtered.data) : report())
   const options = createMemo(() => [...p.pipelines || [], ...report()?.pipelines || []])
+  const scopedPipeline = createMemo(() => {
+    if (p.pipe || page() !== "trends") return
+    const project = query().get("project"), pipeline = query().get("pipeline")
+    if (project && pipeline) return p.pipelines?.find(r => r.project === project && r.pipeline === pipeline)
+  })
   function refresh() {
-    if (page() === "trends" && interval().preset === "custom") overview.refresh()
+    if (page() === "trends" && interval().preset === "custom") {
+      overview.refresh()
+      if (pin()?.url) filtered.refresh()
+    }
     advance(now())
   }
   function tabHref(id: typeof tabs[number][0]) {
@@ -75,13 +89,19 @@ function Workspace(p: Props) {
   const selection = createMemo(() => {
     const [kind, id] = selected().split(":")
     if (page() === "trends") {
-      const data = report()
-      if (!data) return
-      const bucket = data.series[Number(id)]
-      if (kind === "bucket" && bucket) return {
-        title: "Run activity", body: () => <BucketDetail {...view} report={data} bucket={bucket} zoom={zoom} />,
+      const full = report()
+      if (!full) return
+      if (kind === "bucket") {
+        const bucket = full.series[Number(id)]
+        const data = pin()?.bucket === bucket ? breakdown() : full
+        if (bucket && data) return {
+          title: "Run activity", body: () => <BucketDetail {...view} report={data} bucket={bucket} zoom={zoom} />,
+        }
+        return
       }
-      if (kind === "step" || kind === "finding") return {
+      if (kind !== "step" && kind !== "finding") return
+      const data = breakdown()
+      if (data && pin()?.bucket.count !== 0) return {
         title: performanceTitle(selected()), body: () => <PerformanceInspector {...view} report={data} />,
       }
     }
@@ -110,41 +130,50 @@ function Workspace(p: Props) {
     return () => window.removeEventListener("keydown", escape)
   })
 
-  return <div class="cx-main">
+  return <div class="cx-main ix-page">
     <div class={"catalog scroll" + (p.pipe ? " pipelines" : "")} ref={scroll}
       onScroll={() => { const key = scrollKey(); if (key) positions.set(key, scroll.scrollTop) }}>
       <div class="catalog-body">
         {p.children}
-        <div class={p.pipe ? "ix-pipe-tools" : "catalog-title ix-title"}>
-          <Show when={!p.pipe}><h1>{page() === "run" ? "Run analysis" : "Insights"}</h1></Show>
-          <Show when={page() === "trends" || page() === "system"}>
-            <Filters {...view} options={options()} period={interval()} system={page() === "system"} pinned={!!p.pipe}
-              refresh={refresh} loading={overview.loading} zoom={zoom} />
-          </Show>
-          <Show when={p.pipe}><a class="link" href={view.href({ project: "", pipeline: "" })}>All insights <ArrowRight /></a></Show>
-        </div>
         <div class="ix-tools">
           <Show when={!p.pipe}>
+            <h1 class="sr-only">{page() === "run" ? "Run analysis" : "Insights"}</h1>
             <nav class="subnav" aria-label="Insights">
               <For each={tabs}>{([id,name]) =>
                 <a href={tabHref(id)} aria-current={page() === id ? "page" : undefined}>{name}</a>
               }</For>
             </nav>
           </Show>
-          <Show when={page() === "trends"}>
-            <label title={prior().from >= 0 ? intervalLabel(prior()) : "No complete preceding period"}>
-              <input type="checkbox" checked={previous()}
-                onChange={e => location.hash = view.href({ previous: e.currentTarget.checked ? "" : "off" })} />
-              Compare to previous period
-            </label>
+          <Show when={page() === "trends" || page() === "system"}>
+            <div class="ix-controls" role="group" aria-label="Report filters">
+              <Filters {...view} options={options()} period={interval()} system={page() === "system"} pinned={!!p.pipe}
+                refresh={refresh} loading={overview.loading} zoom={zoom} />
+              <Show when={page() === "trends"}>
+                <label title={prior().from >= 0 ? intervalLabel(prior()) : "No complete preceding period"}>
+                  <input type="checkbox" checked={previous()}
+                    onChange={e => location.hash = view.href({ previous: e.currentTarget.checked ? "" : "off" })} />
+                  Compare to previous period
+                </label>
+              </Show>
+              <Show when={p.pipe}>
+                <a class="link" href={tabHref("compare")}>Compare runs <ArrowRight /></a>
+                <a class="link" href={view.href({ project: "", pipeline: "" })}>All insights <ArrowRight /></a>
+              </Show>
+              <Show when={scopedPipeline()}>{pipe =>
+                <a class="link" href={pipelineHref(pipe())}>Open pipeline <ArrowRight /></a>
+              }</Show>
+            </div>
           </Show>
-          <Show when={p.pipe}><a class="link" href={tabHref("compare")}>Compare runs <ArrowRight /></a></Show>
         </div>
         <Switch>
           <Match when={page() === "trends"}>
             <Show when={p.coordinator}><SystemAlerts link={tabHref("system")} refreshKey={end()} /></Show>
             <RequestStatus request={overview} loading="Loading insights…" />
-            <Show when={report()}>{data => <Trends {...view} report={data()} metric={metric()} zoom={zoom} />}</Show>
+            <Show when={report()}>{data =>
+              <Trends {...view} report={data()} metric={metric()} zoom={zoom} pinned={pin()?.index} breakdown={breakdown()}>
+                <RequestStatus request={filtered} loading="Loading interval…" />
+              </Trends>
+            }</Show>
           </Match>
           <Match when={page() === "compare"}><Comparison {...view} /></Match>
           <Match when={page() === "system"}>

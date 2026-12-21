@@ -153,7 +153,8 @@ func testPostgresSearch(t *testing.T, path string) {
 		INSERT INTO events SELECT 'job-'||i,1,'{"kind":"started","at":1}' FROM generate_series(1,300) i;
 		INSERT INTO events VALUES ('Z_%',1,'{"kind":"started","at":1}'), ('a_%',1,'{"kind":"started","at":1}'),
 			('b_%',1,'{"kind":"started","at":1}');
-		INSERT INTO pipeline_runs SELECT run,'p','ci','rev','' FROM events WHERE run<>'b_%';
+		INSERT INTO pipeline_runs SELECT run,'p','ci',
+			CASE WHEN run IN ('a_%','Z_%') THEN 'ABcd-%_' ELSE 'rev' END,'' FROM events WHERE run<>'b_%';
 		INSERT INTO run_access SELECT run,'','catalog','' FROM events WHERE run IN ('a_%','Z_%')`); err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +162,8 @@ func testPostgresSearch(t *testing.T, path string) {
 	for _, q := range []runs.PageQuery{
 		{Limit: 1, Search: "_%", Scope: scope},
 		{Limit: 1, Search: "MANUAL", Scope: scope, Project: "p", Pipeline: "ci"},
+		{Limit: 1, History: true, Revision: "abC", Scope: scope},
+		{Limit: 1, History: true, Revision: "abcd-%_", Scope: scope},
 	} {
 		for i, id := range []string{"a_%", "Z_%"} {
 			page, err := db.Page(t.Context(), q)

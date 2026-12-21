@@ -1,39 +1,37 @@
-.ic-pair {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 364px), 1fr));
-  gap: clamp(14px, 1.65cqi, 20px);
-}
-.catalog .ic-card {
-  min-width: 0; display: flex; flex-direction: column; container-type: inline-size;
-  padding: clamp(13px, 1.65cqi, 20px);
-}
+.ic-chart { min-width: 0; display: flex; flex-direction: column; container: graph / inline-size; padding-block: 14px 6px }
+.ic-choice { position: relative; display: inline-flex; align-items: center; gap: 5px; min-height: 30px; border-radius: 4px }
+.ic-choice select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+.catalog .ic-choice svg { width: 15px; color: var(--mute) }
+.ic-choice:hover, .ic-choice:hover svg { color: var(--accent) }
+.ic-choice:focus-within { outline: 2px solid var(--accent); outline-offset: 2px }
 .ic-head, .ic-legend, .ic-tip span { display: flex; align-items: center }
-.ic-head { flex-wrap: wrap; justify-content: space-between; gap: 5px 12px }
-.catalog .ic-card h2 { margin: 0 }
+.ic-head { flex-wrap: wrap; justify-content: space-between; gap: 2px 12px }
+.catalog .ic-chart h2 { margin: 0 }
 .ic-legend { flex-wrap: wrap; gap: 0 12px }
 .ic-legend button {
-  min-height: 28px; gap: 6px; font-size: 12px; color: var(--secondary); border-radius: 5px;
-  font-weight: 500; outline-offset: 3px;
+  min-height: 28px; gap: 5px; font-size: 11.5px; color: var(--secondary); border-radius: 5px;
+  font-weight: 455; outline-offset: 3px;
 }
 .ic-legend button:hover { color: var(--accent) }
 .ic-legend button[aria-pressed=false] { color: var(--mute); text-decoration: line-through }
 :is(.ic-legend, .ic-tip, .ic-guide) i {
-  display: block; width: 9px; height: 9px; flex: none; background: currentColor; border-radius: 50%;
+  display: block; width: 8px; height: 8px; flex: none; background: currentColor; border-radius: 2px;
 }
 .ic-legend button[aria-pressed=false] i { background: transparent; border: 1.5px solid }
 .ic-graph, .ic-empty {
-  flex: 1; display: grid; min-height: clamp(194px, 44cqi, 234px); color: var(--mute);
+  flex: 1; display: grid; min-height: clamp(196px, 25vh, 268px); color: var(--mute);
 }
 .ic-empty { place-items: center; font-size: 13px }
 .ic-graph {
-  grid-template-columns: auto minmax(0, 1fr); gap: 11px; padding: 23px 4px 27px 0;
-  font-size: 11.5px; user-select: none;
+  grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 18px 4px 26px 0;
+  font-size: 11px; user-select: none;
 }
 .ic-scale, .ic-grid { display: flex; flex-direction: column; justify-content: space-between }
 .ic-scale { line-height: 0; align-items: end; white-space: nowrap }
 .ic-plot { position: relative; cursor: crosshair; touch-action: pan-y pinch-zoom; outline-offset: 6px }
 .ic-grid, .ic-plot svg, .ic-focus { position: absolute; inset: 0; pointer-events: none }
-.ic-grid i { border-top: 1px dashed var(--edge) }
-.ic-grid i:last-child { border-top-style: solid }
+.ic-grid i { border-top: 1px solid var(--rule) }
+.ic-grid i:last-child { border-color: var(--edge) }
 .ic-plot svg { width: 100%; height: 100%; overflow: visible }
 .ic-times {
   position: absolute; top: calc(100% + 11px); width: 100%; display: grid;
@@ -45,10 +43,11 @@
 .ic-graph:has([data-multiline]) { padding-bottom: 41px }
 .ic-guide, .ic-band { position: absolute; top: 0; bottom: 0 }
 .ic-guide { left: var(--x); border-left: 1px dashed var(--mute) }
-.ic-guide i { position: absolute; transform: translate(-55%, -50%); box-shadow: 0 0 0 2px var(--paper) }
+.ic-pin { position: absolute; inset-block: 0; background: color-mix(in srgb, var(--mute) 13%, transparent); pointer-events: none }
+.ic-guide i { border-radius: 50%; position: absolute; transform: translate(-55%, -50%); box-shadow: 0 0 0 2px var(--paper) }
 .ic-band { background: color-mix(in srgb, var(--accent) 12%, transparent); border-inline: 1px solid var(--accent) }
 .ic-tip {
-  --width: min(185px, 50% - 9px);
+  --width: min(202px, 100%);
   position: absolute; top: 3%; left: min(100% - var(--width), var(--x) + 13px);
   width: var(--width); display: grid; gap: 5px; padding: 8px 11px; font-size: 12px;
   border: 1px solid var(--edge); border-radius: var(--radius); color: var(--text); background: var(--paper);
@@ -58,14 +57,16 @@
 .ic-tip span { gap: 6px; color: var(--secondary) }
 .ic-tip b { margin-left: auto; color: var(--text); white-space: nowrap }
 .ic-hint { color: var(--mute); font-size: 10.5px; border-top: 1px solid var(--rule); padding-top: 6px }
-.ic-pair:has(.ic-plot:focus-visible) .ic-hint { font-size: 0 }
-.ic-pair:has(.ic-plot:focus-visible) .ic-hint::after { content: "Enter to inspect · Shift + arrows to select a range"; font-size: 11px }
-@container (max-width: 380px) {
+.ic-pair:has(.ic-plot:focus-visible) .ic-hint > :first-child,
+.ic-pair:not(:has(.ic-plot:focus-visible)) .ic-hint > :last-child { display: none }
+@container graph (max-width: 420px) {
   .ic-head { flex-direction: column; align-items: start }
-  .ic-graph { gap: 8px; padding-top: 17px; font-size: 11px }
+  .ic-graph, .ic-empty { min-height: 185px; gap: 8px }
   .ic-times { grid-template-columns: 1fr 2fr 1fr }
   .ic-times:not([data-week]) span:nth-child(even) { display: none }
   .ic-times[data-week] span:nth-child(even) { visibility: hidden }
+  .ic-times[data-week] span:first-child { justify-self: start }
+  .ic-times[data-week] span:last-child { justify-self: end }
   /* Place the reading over the legend so a finger can track the entire plot. */
   .ic-focus .ic-tip {
     inset: auto -4px calc(100% + 5px) auto; width: 100cqi; padding: 8px;

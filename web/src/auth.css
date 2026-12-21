@@ -1,54 +1,59 @@
+/* Standalone login keeps its own centered surface. */
 .catalog.auth-page {
   display: flex; padding: clamp(14px, 4vw, 40px);
   background: radial-gradient(ellipse at 50% 0, var(--tint), transparent 70%), var(--canvas);
 }
-.auth-page .auth-card {
+.auth-page form.auth-card {
   margin: auto; width: min(100%, 400px); padding: clamp(20px, 6cqw, 32px); overflow-wrap: anywhere;
+  background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius-lg);
   box-shadow: var(--shadow), 0 16px 48px #30216009;
 }
-.auth-page .auth-setup { width: min(100%, 476px) }
-.auth-coordinator, .auth-options, .auth-divider, .auth-steps, .auth-changes li {
+.auth-coordinator, .auth-options, .auth-divider, .auth-steps, .auth-steps li, .auth-changes li {
   display: flex; align-items: center; gap: 10px;
 }
-.auth-coordinator { font-size: 13px; font-weight: 500; color: var(--mute) }
+.auth-coordinator { font-size: 13px; font-weight: 500; color: var(--mute); min-width: 0 }
 .auth-coordinator img { flex: none }
 .auth-page h1 { font-size: 24px; white-space: normal; text-wrap: balance }
-.auth-intro p { margin-top: 8px; font-size: 14px }
-.auth-field { display: grid; gap: 7px; grid-template-columns: minmax(0, 1fr) }
-.auth-card code { font-size: .94em; font-weight: 550 }
-.auth-page .auth-setup form { padding: 0 }
-.catalog :is(.auth-card, .auth-password) input:not([type="checkbox"]) {
+.catalog :is(.auth-card, .auth-fields) input:not([type="checkbox"]) {
   min-height: 42px; font-size: 14px; border-color: var(--line);
 }
-.catalog :is(.auth-card, .auth-password) .error { margin: 0 }
-.auth-card :is(.primary, .launch-link), .auth-card button.link, .auth-options button, .auth-password .form-end > * {
+.catalog :is(.auth-card, .auth-fields) .error { margin: 0 }
+.auth-card :is(.primary, .launch-link), .auth-card button.link, .auth-options > * {
   justify-content: center; min-height: 38px; height: auto; white-space: normal;
 }
 .auth-page .auth-card :is(.primary, .launch-link) { width: 100%; padding: 10px; min-height: 42px; text-align: center; font-size: 14px }
 .auth-card .auth-success { color: var(--green-ink); background: var(--green-bg); padding: 10px 12px; border-radius: var(--radius) }
 .auth-divider { font-size: 12px; color: var(--mute) }
 .auth-divider::before, .auth-divider::after { content: ""; height: 1px; background: var(--edge); flex: 1 }
-.auth-steps, .auth-changes { padding: 0; list-style: none }
-.auth-steps { margin: 22px 0; font-size: 12px; font-weight: 560; color: var(--mute); align-items: stretch }
-.auth-steps li { flex: 1; padding-bottom: 9px; border-bottom: 3px solid var(--edge) }
-.auth-steps li[aria-current] { color: var(--accent); border-color: currentColor }
-.auth-options { justify-content: space-between; flex-wrap: wrap }
-.auth-options button { gap: 4px }
-.auth-changes { margin: 0; display: grid; gap: 12px; line-height: 1.55; color: var(--secondary); font-weight: 400 }
-.auth-changes li { align-items: flex-start }
-.auth-changes svg { margin-top: 2px; color: var(--accent) }
-.catalog form label.auth-opt-in:has(input) {
-  flex-wrap: nowrap; line-height: 1.5; cursor: pointer; background: var(--side); padding: 12px; border-radius: var(--radius);
-}
 
-.auth-local, .auth-password { max-width: 520px; margin-top: 18px }
-.auth-local h2 { margin-top: 0 }
-.auth-local p + p { margin-top: 8px }
-.auth-local a.primary { margin-top: 16px; min-height: 38px }
-.auth-identity { grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr)) }
-.auth-provider { margin-top: 10px }
-.auth-password .form-end { flex-wrap: wrap }
-.auth-password .form-end a { display: inline-flex; align-items: center }
+/* First administrator and password change */
+.auth-setup .catalog-title { margin-bottom: 14px }
+.auth-setup .auth-coordinator img { width: 20px; height: 20px }
+.auth-steps, .auth-changes { padding: 0; margin: 0; list-style: none }
+.auth-steps {
+  color: var(--mute); padding-bottom: 15px; border-bottom: 1px solid var(--edge);
+  font-size: 13px; font-weight: 520;
+}
+.auth-steps svg { color: var(--mute); width: 15px }
+.auth-steps [aria-current] { color: var(--text); font-weight: 570 }
+.auth-setup form, .catalog form.auth-fields { padding: 0 }
+.auth-fields, .auth-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px }
+.auth-fields { max-width: 455px; gap: 18px }
+.auth-options { justify-content: end; flex-wrap: wrap }
+.auth-options > .link { margin-right: auto }
+.auth-options .primary { max-width: 100%; white-space: normal; line-height: 1.4; padding-block: 8px }
+.auth-changes { display: grid; gap: 12px; line-height: 1.55; color: var(--secondary); font-weight: 400 }
+.auth-changes li { align-items: flex-start }
+.auth-changes svg { margin-top: 2px; color: var(--mute) }
+.catalog form label.auth-opt-in:has(input) { flex-wrap: nowrap; line-height: 1.5; cursor: pointer }
+.auth-secret { position: relative }
+.catalog form .auth-secret input:not([type="checkbox"]) { padding-right: 42px }
+.auth-secret .icon { position: absolute; top: 50%; right: 4px; transform: translateY(-50%); width: 34px; height: 34px }
+.auth-fields .auth-warning { display: flex; gap: 9px; align-items: start }
+.auth-warning svg { margin-top: 2px; color: var(--amber-ink) }
 @container (max-width: 560px) {
-  .catalog :is(.auth-card, .auth-password) input:not([type="checkbox"]) { font-size: 16px }
+  .catalog :is(.auth-card, .auth-fields) input:not([type="checkbox"]) { font-size: 16px }
+}
+@container (max-width: 430px) {
+  .auth-steps, .auth-steps li { gap: 6px; font-size: 12px }
 }

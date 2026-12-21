@@ -1,43 +1,43 @@
-.cmp-pair { display: grid; grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr); align-items: start }
-.catalog .cmp-pair .cmp-card { padding: clamp(14px, 1.65cqi, 20px); min-width: 0; container-type: inline-size }
+.cmp-pair { display: grid; grid-template-columns: minmax(0, 1fr) clamp(50px, 6cqi, 80px) minmax(0, 1fr); align-items: start }
+.catalog .cmp-pair .cmp-card { padding: 2px 0 8px; min-width: 0; container-type: inline-size }
 .cmp-swap {
-  position: relative; z-index: 1; display: grid; place-items: center; justify-self: center; margin-top: 47px;
-  width: 35px; height: 35px; border-radius: 50%; border: 1px solid var(--edge);
-  background: var(--paper); color: var(--secondary); box-shadow: var(--shadow);
+  position: relative; z-index: 1; display: grid; place-items: center; justify-self: center; margin-top: 35px;
+  width: 30px; height: 30px; border-radius: var(--radius);
+  background: var(--paper); color: var(--secondary);
 }
-.cmp-swap:hover, .cmp-picker:hover { background: var(--hover); border-color: var(--ring); color: var(--accent) }
+.cmp-swap:hover, .cmp-picker:hover { background: var(--hover); border-color: var(--line); color: var(--text) }
 .cmp-label, .cmp-label a, .cmp-card summary, .cmp-previous { display: flex; align-items: center; gap: 7px }
-.cmp-label { font-weight: 610; font-size: 13px; letter-spacing: -.01em }
+.cmp-label { font-weight: 555; font-size: 13px }
 .cmp-label span {
-  display: grid; place-items: center; width: 23px; height: 23px; color: var(--ink);
-  background: var(--wash); font-size: 12px; border-radius: 6px;
+  display: grid; place-items: center; width: 13px; height: 23px; color: var(--ink);
+  font-size: 13px;
 }
 .cmp-label a { font-size: 12px; font-weight: 530; gap: 4px; margin-left: auto }
 .cmp-label svg, .cmp-card summary svg, .cmp-previous svg { width: 15px; height: 15px }
 .cmp-picker {
-  width: 100%; padding: 8px 11px; margin: 11px 0; gap: 10px; border: 1px solid var(--edge);
-  border-radius: var(--radius); box-shadow: var(--shadow); text-align: left;
+  width: 100%; padding: 6px 9px; margin: 7px 0; gap: 9px; border: 1px solid var(--edge);
+  border-radius: var(--radius); text-align: left; min-height: 36px;
 }
-.cmp-picker strong { font-size: 15px; letter-spacing: -.02em; min-width: 0 }
+.cmp-picker strong { font-size: 13.5px; letter-spacing: -.015em; min-width: 0; font-weight: 550 }
 .cmp-picker span:not(.state) { margin-left: auto; font-size: 12.5px; font-weight: 530; color: var(--secondary); white-space: nowrap }
 .cmp-picker > svg { color: var(--mute) }
-.cmp-card details, .cmp-card > .hint { margin-top: 13px; border-top: 1px solid var(--rule) }
-.cmp-card summary, .cmp-card > .hint { padding-top: 12px; color: var(--secondary); font-size: 12px; font-weight: 480 }
+.cmp-card details, .cmp-card > .hint { margin-top: 9px; border-top: 1px solid var(--rule) }
+.cmp-card summary, .cmp-card > .hint { padding-top: 9px; color: var(--secondary); font-size: 12px; font-weight: 480 }
 .cmp-card summary::-webkit-details-marker { display: none }
-.cmp-card summary:hover, .cmp-card summary svg:first-child { color: var(--accent) }
+.cmp-card summary:hover { color: var(--text) }
+.cmp-card summary svg:first-child { color: var(--mute) }
 .cmp-card summary b { margin-left: auto }
 .cmp-card details[open] summary svg:last-child { transform: rotate(180deg) }
 .cmp-previous { font-size: 12.5px; font-weight: 530 }
 span.cmp-previous { color: var(--green-ink) }
 .cmp-compare .ia-totals + p { margin-top: 8px }
-.cmp-finder .finder-head h2 { margin: 0; font-size: 17px }
+.cmp-finder .finder-head h2 { margin: 0; font-size: 15px }
 .cmp-finder .history-pager { font-size: 12px }
 .cmp-finder .finder-time { line-height: 1.4 }
 .cmp-finder .finder-list a > div > span, .cmp-finder .finder-list strong { white-space: normal; overflow-wrap: anywhere }
 .cmp-finder .finder-time time { font-size: 11.5px; color: var(--mute) }
 
 .cmp-diff table { table-layout: fixed }
-.cmp-diff th, .cmp-diff td { padding-block: 11px }
 .cmp-diff th:first-child { width: 23% }
 .cmp-diff th:nth-child(2), .cmp-diff th:nth-child(3) { width: 14% }
 .cmp-diff th:last-child { width: 17% }
@@ -52,12 +52,12 @@ span.cmp-previous { color: var(--green-ink) }
 .cmp-axis div::before, .cmp-axis div::after, .cmp-axis i { content: ""; position: absolute }
 .cmp-axis div::before { width: 100%; height: 1px; background: var(--rule) }
 .cmp-axis div::after { left: 50%; height: 100%; width: 1px; background: var(--line); transform: translateX(-.5px) }
-.cmp-axis i { left: 50%; height: 9px; border-radius: 0 3px 3px 0; background: color-mix(in srgb, var(--ink) 74%, var(--wash)) }
+.cmp-axis i { left: 50%; height: 8px; border-radius: 0 3px 3px 0; background: color-mix(in srgb, var(--ink) 65%, var(--paper)) }
 .cmp-axis i[data-tone=green] { left: auto; right: 50%; border-radius: 3px 0 0 3px }
 .cmp-change { color: var(--ink, var(--mute)); font-size: 12px }
 .cmp-change b { font-size: 13px }
 .cmp-change span { max-width: 100%; display: inline-block; font-size: 11.5px; margin-left: 3px }
-.cmp-change small { color: var(--ink); background: var(--wash); padding: 4px 7px }
+.cmp-change small { color: var(--ink); background: none; padding: 0 }
 
 .cmp-enter, .cmp-workspace { display: flex; gap: 5px; align-items: center; width: fit-content; font-size: 12px; font-weight: 530 }
 .cmp-enter { max-width: 100%; padding: 6px 0 12px; white-space: nowrap }
@@ -77,16 +77,6 @@ span.cmp-previous { color: var(--green-ink) }
 .cmp-diff tr th a small { flex: none }
 .cmp-diff .cmp-change { overflow-wrap: anywhere }
 
-@media (max-height: 820px) {
-  .catalog .cmp-pair .cmp-card { padding-block: 12px }
-  .cmp-picker { margin-block: 8px; padding-block: 6px }
-  .cmp-card details { margin-top: 9px }
-  .cmp-card summary { padding-top: 9px }
-  .cmp-compare .ia-tools { margin-block: 16px 7px }
-  .cmp-compare .ia-measures > div { padding-block: 10px }
-  .cmp-compare .ia-counts { padding-block: 8px }
-  .cmp-diff th, .cmp-diff td { padding-block: 8px }
-}
 @container (max-width: 960px) {
   .cmp-diff th:first-child { width: 24% }
   .cmp-diff th:nth-child(2), .cmp-diff th:nth-child(3) { width: 16% }
@@ -98,7 +88,7 @@ span.cmp-previous { color: var(--green-ink) }
   .cmp-diff thead { display: none }
   .cmp-diff tr {
     display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px 12px;
-    text-align: left; align-items: center; padding: 12px 14px;
+    text-align: left; align-items: center; padding: 10px 0;
   }
   .cmp-diff tr th:first-child { grid-column: 1; width: auto }
   .cmp-diff th a { flex-wrap: wrap }
@@ -114,7 +104,7 @@ span.cmp-previous { color: var(--green-ink) }
   .cmp-picker { gap: 7px; padding-inline: 8px }
 }
 @container (max-width: 660px) {
-  .cmp-pair { grid-template-columns: minmax(0,1fr); grid-template-rows: auto 17px auto }
+  .cmp-pair { grid-template-columns: minmax(0,1fr); grid-template-rows: auto 28px auto }
   .cmp-swap { align-self: center; margin-top: 0; transform: rotate(90deg) }
 }
 @container (max-width: 385px) {
@@ -124,7 +114,7 @@ span.cmp-previous { color: var(--green-ink) }
   .cmp-picker .state.badge { padding-inline: 4px; font-size: 11px }
   .cmp-picker span:not(.state) { font-size: 11.5px }
   .cmp-picker > svg { width: 14px }
-  .cmp-diff tr { gap: 6px; padding-inline: 10px }
+  .cmp-diff tr { gap: 6px }
   .cmp-change span { display: block }
   .cmp-diff td[data-label]::before { width: 100% }
   .cmp-diff td:nth-child(3) { text-align: right }

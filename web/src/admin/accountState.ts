@@ -45,3 +45,16 @@ export function canToggle(a: VisibleAgent) {
 export function agentStatus(a: VisibleAgent) {
   return a.disabled ? "Disabled" : a.online ? "Online" : "Offline"
 }
+
+export type AgentAccess = "" | "use" | "manage"
+
+export function scopedAgents(rows: VisibleAgent[], access: AgentAccess, pool: string, status: string) {
+  if (!access && !pool && !status) return rows
+  return rows.filter(a => {
+    if (pool && a.pool !== pool) return false
+    if (status === "Draining" ? !a.draining : status && status !== agentStatus(a)) return false
+    if (access === "use") return a.canUse
+    if (access === "manage") return a.canManage
+    return true
+  })
+}

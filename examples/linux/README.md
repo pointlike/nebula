@@ -37,6 +37,7 @@ requests are not filesystem quotas.
 
 ## Prepare once
 
+To build the CLI, install [Go, Node.js and npm](../../README.md#build-from-source).
 Use a private scratch directory on the chosen filesystem (`mktemp` honors
 `TMPDIR`). If you already have the archive, use its directory as `src` and
 skip the download. The pin comes from the official
@@ -49,7 +50,7 @@ mkdir "$src"
 curl -fL --proto '=https' https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.tar.xz \
   -o "$src/linux-6.18.tar.xz"
 (cd "$src" && echo '9106a4605da9e31ff17659d958782b815f9591ab308d03b0ee21aad6c7dced4b  linux-6.18.tar.xz' | sha256sum -c -)
-go build -o "$root/nebula" ./cmd/nebula
+npm run build:cli -- -o "$root/nebula"
 ```
 
 ## Native control and standalone run

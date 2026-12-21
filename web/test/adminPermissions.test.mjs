@@ -13,6 +13,10 @@ test("delegation keeps source visibility separate from publishing, and disabled 
   assert.equal(actionStatus(projected, "operate", true), "Disabled")
   assert.equal(actionStatus(["publish"], "publish"), "Granted")
   assert.equal(actionStatus([], "run"), "Not granted")
+  assert.equal(actionStatus(projected, "maintain", false, true), "Admin only")
+  assert.equal(actionStatus(projected, "publish", false, true), "Source only")
+  assert.equal(actionStatus(projected, "maintain", true, true), "Disabled")
+  assert.equal(actionStatus(["publish"], "publish", false, true), "Granted")
 })
 
 test("grant review catches cross-domain scopes and reserved automation grants", () => {

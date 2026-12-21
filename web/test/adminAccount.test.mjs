@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { canToggle, credentialCounts, credentials, expiry, noFilters } from "../src/admin/accountState.ts"
+import { canToggle, credentialCounts, credentials, expiry, noFilters, scopedAgents } from "../src/admin/accountState.ts"
+import { personal } from "../src/navRoutes.ts"
 
 const now = 1765000000000000
 const day = 86_400_000_000
@@ -35,4 +36,27 @@ test("use alone can't change admission; independent management requires a live e
   assert.ok(!canToggle({ ...agent, canManage: false, canUse: true }))
   assert.ok(!canToggle({ ...agent, disabled: true }))
   assert.ok(!canToggle({ ...agent, online: false }))
+})
+
+test("personal account controls stay hidden for trusted local and system principals", () => {
+  assert.equal(personal({ managed: false, name: "user:owner" }), false)
+  assert.equal(personal({ managed: true, name: "system:automation" }), false)
+  assert.equal(personal({ managed: true, name: "user:owner" }), true)
+})
+
+test("scoped agent filters intersect pool, live status and independent grants without changing admission", () => {
+  const drain = { pool: "build", online: true, draining: true, canUse: false, canManage: true }
+  const offline = { ...drain, pool: "build2", online: false, draining: false }
+  const disabled = { ...drain, disabled: true }
+  const active = { ...drain, canManage: false, draining: false, canUse: true }
+  const rows = [drain, offline, disabled, active]
+  assert.equal(scopedAgents(rows, "", "", ""), rows)
+  assert.deepEqual(scopedAgents(rows, "", "", "Online"), [drain, active])
+  assert.deepEqual(scopedAgents(rows, "manage", "build", "Online"), [drain])
+  assert.deepEqual(scopedAgents(rows, "use", "build", "Draining"), [])
+  assert.deepEqual(scopedAgents(rows, "manage", "build", "Offline"), [])
+  assert.deepEqual(scopedAgents(rows, "manage", "", "Offline"), [offline])
+  assert.deepEqual(scopedAgents(rows, "", "", "Disabled"), [disabled])
+  assert.deepEqual(scopedAgents(rows, "", "", "Draining"), [drain, disabled])
+  assert.ok(!canToggle(offline) && !canToggle(disabled) && canToggle(drain))
 })

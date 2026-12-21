@@ -46,7 +46,7 @@ export function localTime(us: string | null) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace(/:00$/, "")
 }
 
-export function searchParams(fields: Record<string, string>, previous: URLSearchParams) {
+export function searchParams(fields: Record<string, string>, previous: URLSearchParams, now = Date.now()) {
   const params = new URLSearchParams()
   for (const field of filters) {
     let value = fields[field]?.trim()
@@ -56,6 +56,11 @@ export function searchParams(fields: Record<string, string>, previous: URLSearch
       value = original && value === localTime(original) ? original : String(new Date(value).getTime() * 1000)
     }
     params.set(field, value)
+  }
+  // Resolve presets once so paging and shared links refer to the same window.
+  if (fields.range === "1" || fields.range === "24") {
+    params.set("from", String((now - Number(fields.range) * 3_600_000) * 1000))
+    params.set("to", String(now * 1000))
   }
   return params
 }

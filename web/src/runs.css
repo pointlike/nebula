@@ -1,0 +1,58 @@
+.runs { overflow-anchor: none }
+.runs .link { font-size: 12.5px; font-weight: 540; min-height: 30px }
+.runs .link:hover { text-decoration: underline; text-underline-offset: 3px }
+.runs-message { display: flex; align-items: center; gap: 10px; color: var(--mute); margin: 36px 0; flex-wrap: wrap }
+.runs-first { flex-direction: column; align-items: start }
+.runs-first div { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 8px 12px; background: var(--canvas); border-radius: var(--radius) }
+.runs-first code { font-size: 12px; overflow-wrap: anywhere; line-height: 1.7; color: var(--text) }
+
+.runs-toggle {
+  height: 30px; padding: 0 9px; font-size: 12px; color: var(--secondary);
+  border-radius: var(--radius); gap: 6px; white-space: nowrap;
+}
+.runs-toggle:hover { color: var(--text); background: var(--hover) }
+.runs-toggle[aria-expanded=true] { color: var(--accent); background: var(--tint) }
+.runs-menu { position: relative }
+.runs-filters {
+  position: absolute; z-index: 6; top: calc(100% + 6px); right: 0; width: min(292px, 100cqw);
+  max-height: 65dvh; overflow: auto; display: grid; gap: 12px; padding: 16px 16px 10px;
+  background: var(--paper); border: 1px solid var(--edge); border-radius: 10px; box-shadow: 0 8px 32px #10142a1f;
+}
+.runs-filters label { display: grid; min-width: 0; gap: 4px; color: var(--secondary); font-size: 12px; font-weight: 520 }
+.runs-filters :is(input, select) {
+  min-width: 0; width: 100%; padding-inline: 8px; height: 34px; border: 1px solid var(--edge);
+  border-radius: 6px; color: var(--text); font-size: 13px; font-weight: 440; text-overflow: ellipsis; box-shadow: none;
+}
+.runs-filters footer { display: flex; justify-content: space-between }
+.runs-applied { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; padding: 8px 0; border-bottom: 1px solid var(--edge) }
+.runs-applied span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.runs-applied .link { margin-left: auto }
+.runs-applied button:not(.link) {
+  max-width: 100%; padding: 4px 7px 4px 9px; border-radius: 5px; color: var(--secondary);
+  font-weight: 490; font-size: 12px; background: var(--hover);
+}
+.runs-applied button:not(.link):hover { color: var(--accent); background: var(--tint) }
+.runs-applied svg { width: 13px; height: 13px }
+
+.runs .history-pager { gap: 20px; justify-content: end; padding-inline: 0; min-height: 56px; font-size: 12.5px }
+.runs .history-pager button { min-height: 34px }
+
+/* The header slot stays the same size while incoming and pending states change. */
+.runs-notice { width: 122px; display: flex; justify-content: end; font-size: 12px; white-space: nowrap }
+.runs-updating, .runs-incoming { display: inline-flex; align-items: center; gap: 5px; height: 29px }
+.runs-updating { color: var(--mute) }
+.runs-incoming { padding: 0 8px; border-radius: var(--radius); color: var(--accent); background: var(--tint) }
+.runs-incoming:hover { text-decoration: underline; text-underline-offset: 3px }
+@media (prefers-reduced-motion: no-preference) {
+  .runs-updating svg { animation: spin 1.5s linear infinite }
+}
+@media (max-width: 620px) {
+  .runs-notice { width: 30px }
+  .runs-notice > * { width: 100%; padding: 0; justify-content: center }
+  .runs-notice > * > span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+}
+@container list-page (max-width: 586px) {
+  .runs-toggle { width: 30px; padding: 0 }
+  .runs-toggle span { display: none }
+  .runs-filters input { font-size: 16px }
+}

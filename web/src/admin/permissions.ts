@@ -46,10 +46,11 @@ export const capabilities = [
 ]
 export type Capability = typeof capabilities[number]
 
-export function actionStatus(actions: string[], action: string, disabled = false) {
+export function actionStatus(actions: string[], action: string, disabled = false, delegated = false) {
   if (disabled) return "Disabled"
   if (actions.includes(action)) return "Granted"
   if (action === "publish" && actions.includes("sources")) return "Source only"
+  if (delegated && (action === "publish" || action === "maintain")) return "Admin only"
   return "Not granted"
 }
 

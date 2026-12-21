@@ -3,22 +3,85 @@
   margin: 0 0 14px; padding: 6px 10px 6px 14px; font-size: 13px; border-radius: var(--radius);
 }
 .admin-notice .icon { color: inherit; text-decoration: none }
-.access .admin-tools { gap: 10px 14px; margin: 16px 0 12px }
-.admin-tools .search { flex: 1 1 210px; max-width: 430px }
-.admin-pager { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--mute) }
-.admin-pager span { margin-right: 4px }
-.admin-pager button {
-  width: 34px; height: 34px; border: 1px solid var(--edge); border-radius: var(--radius); color: var(--secondary);
-}
-.admin-pager button:hover:enabled { color: var(--accent); background: var(--tint) }
-.access .access-check input { border: 1px solid var(--edge); border-radius: var(--radius); padding: 9px 10px; min-width: 0 }
+.ad-inspector .ad-editor-error { position: sticky; top: 0; z-index: 2; overflow: auto; max-height: 32dvh }
 
-@container (max-width: 700px) {
-  .access .admin-tools .search { max-width: none }
+/* Directory, audit and resource filters share the same controls. */
+.admin-tools {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px clamp(12px, 1.5cqi, 24px);
+  min-height: calc(var(--row-height) + 9px); padding-block: 5px; border-bottom: 1px solid var(--edge); font-size: 12.5px;
 }
-@container (max-width: 560px) {
-  .access .admin-tools .search { flex-basis: 100% }
+.admin-tools .search {
+  flex: 1 1 210px; max-width: 320px; height: 30px; gap: 7px; padding-inline: 8px;
+  font-size: 12.5px; border-color: transparent;
+}
+.admin-tools .search input { text-overflow: ellipsis }
+.admin-tools .search:is(:hover, :focus-within) { border-color: var(--edge) }
+.admin-tools .search:focus-within { outline: 1.5px solid var(--accent); outline-offset: 0 }
+.admin-tools svg { width: 14px; height: 14px }
+.admin-tools .link { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; font-size: 12px }
+.catalog .admin-tools select {
+  min-width: 0; max-width: min(100%, 190px); width: auto; field-sizing: content; text-overflow: ellipsis;
+  height: 30px; padding-inline: 0; background: none; border: 0; font-size: 12.5px; color: var(--secondary);
+}
+.admin-tools select:hover { color: var(--text) }
+.admin-pager { display: flex; align-items: center; flex-wrap: wrap; margin-left: auto; gap: 2px; font-size: 12px; color: var(--mute) }
+.admin-pager span { margin-right: 4px }
+.admin-pager button { flex: none; width: 32px; height: 32px; border-radius: 6px; color: var(--secondary) }
+.admin-pager button:hover:enabled { color: var(--accent); background: var(--hover) }
+.access .access-check input { border: 1px solid var(--edge); border-radius: var(--radius); padding: 9px 10px; min-width: 0 }
+.ad-status { display: inline-flex; gap: 6px; align-items: center; color: var(--secondary); font-size: 12px; font-weight: 490 }
+.ad-status svg { width: 15px; height: 15px; stroke-width: 2 }
+.ad-status[data-tone=neutral] { color: var(--mute) }
+.ad-status[data-tone=green] svg { color: var(--green) }
+.ad-status[data-tone=red] { color: var(--red) }
+.ad-status[data-tone=amber] svg { color: var(--amber) }
+
+/* Keep the primary row link and related shortcuts independently focusable. */
+.ad-list tbody tr:has(.ad-open) { position: relative; isolation: isolate }
+.ad-list .rows :is(th,td):first-child { position: static; box-shadow: none }
+.ad-open { display: flex; align-items: center; gap: 8px; color: var(--text); font-weight: 555; min-width: 0; text-align: left }
+.ad-open::after { content: ""; position: absolute; inset: 0; z-index: 1 }
+.ad-open:focus-visible { outline: none }
+.ad-open:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px }
+.ad-list tr:has(.ad-open) :is(a,button):not(.ad-open) { position: relative; z-index: 2 }
+.ad-open svg { color: var(--mute); width: 15px }
+.ad-open:is(:hover, [aria-current]) { color: var(--accent) }
+.ad-list .rows tbody tr:is(:hover,:focus-within) { background: var(--hover) }
+.ad-list .rows tbody tr:has(.ad-open:is([aria-current],[aria-expanded=true])) { background: var(--selected) }
+.ad-list .rows table tbody tr td { background: inherit }
+.ad-list .rows a:not(:hover, [aria-current]) { color: inherit }
+.ad-list .rows .ad-open:not(:hover,[aria-current]) { color: var(--text) }
+.ad-list .rows a:hover { text-decoration: underline }
+.ad-list .rows :is(th,td) { text-align: left; font-size: 12.5px; color: var(--secondary); font-weight: 445 }
+.ad-list .rows th { font-size: 12px; background: none; color: var(--mute); font-weight: 470 }
+.ad-list .rows tbody td { border-color: var(--rule) }
+.ad-list .rows tbody tr:first-child td { border-color: var(--edge) }
+.ad-list .rows tbody tr:last-child td { border-bottom: 1px solid var(--rule) }
+.ad-list .rows code { font-size: 11.8px; letter-spacing: -.025em }
+.ad-list .rows .ad-open { font-size: 13px }
+.ad-list .rows .ad-actions-cell { text-align: right }
+.ad-list .rows .ad-note, .ad-totals { color: var(--mute); font-size: 12px }
+.ad-totals { margin-top: 12px }
+
+@container (min-width: 701px) {
+  .ad-list .rows :is(th,td) { padding: 3px clamp(5px, .7cqi, 12px) }
+  .ad-list .rows :is(th,td):first-child { padding-left: 0 }
+  .ad-list .rows :is(th,td):last-child { padding-right: 0 }
+  .ad-list .rows th { height: 35px }
+  .ad-list .rows td { height: var(--row-height) }
+  [data-density=compact] .ad-list .rows td { padding-block: 1px }
+}
+@container (max-width: 700px) {
+  .admin-tools .search { max-width: none }
+  .ad-list .rows tbody { border-bottom: 1px solid var(--edge) }
+  [data-density=compact] .ad-list .rows tbody tr { padding-block: 7px; row-gap: 3px }
+  .ad-list .rows tbody tr:last-child td { border: 0 }
+  .ad-list .rows .ad-actions-cell { text-align: left }
+}
+@container (max-width: 620px) {
+  .admin-tools .search { flex-basis: 100% }
+  .admin-tools .search input { font-size: 16px }
+  .admin-tools .search input::placeholder { font-size: 13px }
   .access .form-end { flex-wrap: wrap; gap: 8px 14px }
-  .admin-pager { margin-right: auto }
   .admin-pager button { width: 36px; height: 36px }
 }

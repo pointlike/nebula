@@ -11,19 +11,22 @@ node scripts/release.mjs ../nebula-release
 The directory gets the native `nebula` executable, `nebula-sdk-<version>.tgz`,
 `VERSION` (from `package.json`) and `SHA256SUMS`. Nothing is published.
 For a repeatable comparison use the same source, target and Go, Node and npm
-versions. The build uses the checked-in dashboard assets.
+versions. Both builds generate the dashboard from source using
+`web/package-lock.json` before Go embeds it in the CLI.
 
 The script stages current sources, including new non-ignored files in the
-build and test directories. It rejects symlinks and excludes `.git` and
-`node_modules`. A direct build warms the Go and npm caches. With warm caches,
-set `GOPROXY=off npm_config_offline=true` to require offline dependency
+build and test directories. It rejects symlinks and excludes `.git`,
+`node_modules` and generated dashboard and preview bundles. A direct build
+warms the Go and npm caches. With warm caches, set
+`GOPROXY=off npm_config_offline=true` to require offline dependency
 resolution. Use a writable, executable `TMPDIR` for the temporary projects
 and artifact store.
 
 The bootstrap CLI runs [the self-build](examples/self.ts) with `--allow-exec`
-and only the staged source as `--source`. A private workspace builds the CLI,
-runs `go test ./...` and `npm test`, and packs the SDK. The script exports
-the results, checks both against the direct build by SHA-256, then exercises
+and only the staged source as `--source`. A private workspace builds and tests
+the dashboard offline, builds the CLI, runs `go test ./...` and `npm test`,
+and packs the SDK. The script exports the results, checks both against
+the direct build by SHA-256, then exercises
 `init`, `describe`, `check`, `dev --json` and `run` with just the exported
 CLI on `PATH`. Finally it installs the local tarball in the starter, using
 the repository lockfile for the TypeScript tools, and runs the starter's
@@ -61,7 +64,7 @@ with access to the same external effects.
 `nebula version --json` describes the build, supported agent protocols
 and storage/history epochs. The release script checks the build label
 against `package.json`. For distinct experimental builds use, for example,
-`go build -ldflags '-X nebula/internal/release.version=0.1.1-rc.1' ./cmd/nebula`.
+`npm run build:cli -- -ldflags '-X nebula/internal/release.version=0.1.1-rc.1'`.
 Use an explicit output path with `-o` to keep multiple builds.
 
 Nebula negotiates **protocol v6** with **v5** fallback. Compatible
@@ -110,10 +113,10 @@ and restore procedure for storage changes. Release notes should state which
 versions can resume in-flight runs. Until that is established, finish or
 cancel outstanding work before replacing the coordinator.
 
-For release validation, use a clean checkout, rebuild the
-[dashboard](README.md#develop-the-dashboard) and check for generated
-changes. Run `go vet ./...`, `go test -race ./...`, `go mod tidy -diff`
-and `npm run test:pack` in addition to the self-build. The
+For release validation, run `npm run build:dashboard` in a clean checkout
+before `go vet ./...`, `go test -race ./...` and `go mod tidy -diff`.
+The self-build uses separate temporary directories. Run `npm ci` and
+`npm run test:pack` to check the packed SDK as well. The
 [bounded workload](benchmarks/stability.md) and [real kernel build](examples/linux/README.md)
 are separate opt-in checks.
 

@@ -1,105 +1,135 @@
-.st-heading, .st-legend, .st-legend span, .st-note, .st-links, .st-links a {
-  display: flex; align-items: center; gap: 8px;
+.st-heading, .st-legend, .st-legend span, .st-meta, .st-note, .st-actions, .st-links, .st-links a,
+.st-totals, .st-totals a, .st-row a, .st-facts { display: flex; align-items: center; gap: 8px }
+.st-heading, .st-legend, .st-meta, .st-links, .st-totals, .st-actions, .st-facts { flex-wrap: wrap }
+.st-heading, .st-meta { justify-content: space-between }
+.st-physical, .st-cleanup { padding-top: 16px }
+.catalog .st-heading h2, .catalog .st-cleanup h2 { margin: 0 }
+.catalog :is(.st-heading,.st-cleanup) h2 svg { color: var(--mute) }
+.st-heading strong { font-size: 16px; letter-spacing: -.025em }
+.st-bar { display: flex; height: 12px; background: var(--rule); border-radius: 3px; overflow: hidden; margin: 12px 0 }
+.st-physical i { background: color-mix(in srgb, var(--fill) 78%, var(--paper)) }
+.st-bar i + i { box-shadow: inset 2px 0 var(--paper) }
+.st-legend { gap: 7px clamp(15px, 1.8cqw, 32px); font-size: 12px; color: var(--mute) }
+.st-legend span { gap: 6px }
+.st-legend strong { color: var(--secondary); font-size: 12.5px; font-weight: 565 }
+.st-legend i { width: 9px; height: 9px; border-radius: 2px }
+.st-meta, .catalog .st-meta :is(p,time), .catalog .st-foot, .catalog .st-note, .catalog .st-cleanup p {
+  color: var(--mute); font-size: 12.5px; line-height: 1.6;
 }
-.st-heading, .st-legend, .st-links { flex-wrap: wrap }
-.st-heading { justify-content: space-between }
-.catalog .st-heading h2, .catalog .st-grid > * > h2:first-child, .catalog .st-result > h2 { margin: 0 }
-.catalog .st-grid > * > h2:first-child { margin-bottom: 12px }
-.st-heading strong { font-size: 21px; letter-spacing: -.035em; font-weight: 640 }
-.catalog .st-physical { padding: 16px 20px }
-.st-bar { display: flex; height: 14px; background: var(--edge); border-radius: 6px; overflow: hidden; margin: 14px 0 }
-.st-bar i + i { box-shadow: inset 1px 0 var(--paper) }
-.st-legend { gap: 8px 26px; font-size: 13px; color: var(--secondary) }
-.st-legend strong { color: var(--text) }
-.st-legend i { width: 9px; height: 9px; border-radius: 3px }
-.st-physical .hint, .st-grid .hint:not(span) { margin-top: 10px }
-.st-note {
-  align-items: start; padding: 10px 12px; margin-bottom: 12px; background: var(--side);
-  border: 1px solid var(--edge); border-radius: var(--radius);
+.st-meta { margin-top: 10px; gap: 4px 14px }
+.st-meta span { font-size: 12px }
+.st-meta a:hover { text-decoration: underline }
+.st-note { align-items: start; margin-top: 8px }
+.st-note svg { margin-top: 2px; width: 15px }
+.st-tabs + .st-totals, .st-pins > .hint { margin-top: 10px }
+.st-foot { margin-top: 12px }
+.st-foot a { display: inline-flex; gap: 5px; align-items: center; vertical-align: middle }
+
+.st-share { display: grid; grid-template-columns: minmax(0, 1fr) 11ch; gap: 10px; align-items: center; text-align: right }
+.st-ranking .st-share { grid-template-columns: minmax(0, 1fr) 11ch 16px; column-gap: clamp(8px, 1.6cqw, 30px) }
+.st-ranking .cx-meter { height: 6px }
+.st-ranking .cx-meter i { background: var(--bar) }
+.st-ranking .st-share svg, .st-pins .ad-open svg:last-child, .st-links a svg, .st-foot svg {
+  color: var(--mute); width: 15px; height: 15px;
 }
-.st-note svg { color: var(--accent); margin-top: 1px }
-.st-metrics .cx-metric { align-items: center }
-.st-metrics .cx-metric strong { font-size: clamp(18px, 2.2cqi, 24px) }
-.st-grid {
-  display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(284px, 1fr);
-  gap: 22px; align-items: start; min-width: 0;
+.st-pins .ad-open svg:last-child { margin-left: auto }
+.st-pins .rows tr :is(td,th):only-child { max-width: none; text-align: left }
+.st-ranking table tr:hover .st-share svg { color: var(--accent) }
+
+.st-totals { gap: 6px 24px; font-size: 12.5px; color: var(--secondary) }
+.st-totals a { flex-wrap: wrap; gap: 4px 6px; min-height: 28px }
+.st-totals span { color: var(--mute) }
+.st-totals svg, .st-row svg { color: var(--mute); width: 15px; height: 15px }
+.st-totals a[aria-current], .st-row a[aria-current] { color: var(--accent) }
+.st-groups { container: st-groups / inline-size }
+.st-head, .st-row {
+  display: grid; grid-template-columns: minmax(145px,1.3fr) minmax(80px,.7fr) minmax(80px,.6fr) minmax(130px,1.5fr);
+  gap: 14px; align-items: center; line-height: 1.5;
 }
-.st-grid > * { min-width: 0 }
-.st-grid h2 .cx-badge { margin-left: auto }
+.st-head { min-height: 35px; border-bottom: 1px solid var(--edge); color: var(--mute); font-size: 12px; font-weight: 470 }
+.st-head > :last-child { text-align: right }
+.st-row {
+  position: relative; min-height: var(--row-height); padding-block: 5px; border-bottom: 1px solid var(--rule);
+  font-size: 12.5px; color: var(--secondary); font-weight: 450;
+}
+.st-row :is(strong,a) { font-weight: 535; font-size: 13px; color: var(--text) }
+.st-row a::after { content: ""; position: absolute; inset: 0 }
+.st-row:has(a) data { position: relative }
+.st-row a svg:last-child { width: 13px }
+.st-row:has(a):is(:hover,:focus-within) { background: var(--hover) }
+.st-row:has([aria-current]) { background: var(--selected) }
+.st-row a:hover { color: var(--accent) }
 .st-categories + .st-categories { margin-top: 14px }
-.st-categories :is(.cx-head, .cx-row) {
-  grid-template-columns: minmax(120px, 1fr) 10ch minmax(120px, 1.2fr) 15px; text-align: right;
-}
-.st-categories :is(.cx-head, .cx-row) > span:first-child {
-  display: flex; align-items: center; gap: 8px; text-align: left; font-weight: 550;
-}
-.st-categories .cx-row > span:first-child { color: var(--text) }
-.st-categories .cx-row svg, .st-ranking a svg, .st-links a svg { width: 15px; height: 15px }
-.st-categories .cx-row svg { color: var(--mute) }
-.st-categories .cx-row:is(:hover, [aria-current]) :is(span:first-child, svg) { color: var(--accent) }
-.st-share { display: grid; grid-template-columns: minmax(0, 1fr) 10ch; align-items: center; gap: 10px }
-.st-categories .st-share { color: var(--green-ink) }
-.st-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 0 }
+.st-policy { margin-top: 12px; max-width: 580px }
+.st-policy .st-list { padding-block: 14px }
+.st-list { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 0 }
 .st-list > div { display: flex; justify-content: space-between; gap: 12px; align-items: baseline }
-.st-list dt { margin: 0; font-size: 13px; color: var(--secondary); display: flex; align-items: center; gap: 6px }
-.st-list dt svg { width: 15px; color: var(--accent) }
+.st-list dt { margin: 0; font-size: 13px; color: var(--secondary) }
 .st-list dd { min-width: 0; justify-content: end; text-align: right; font-weight: 600 }
-.st-policy .st-list { border-bottom: 1px solid var(--rule); padding-bottom: 14px }
-.st-policy .primary { margin-top: 14px }
-.st-leaders a { padding: 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; font-size: 13px }
-.st-leaders a:hover { background: var(--hover) }
-.st-leaders span:first-child { font-weight: 550 }
-.st-leaders .cx-meter { grid-column: 1/-1 }
-.st-ranking a svg { vertical-align: middle }
-.st-ranking h2 { margin-bottom: 6px }
 .st-details, .st-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px }
-.st-details .st-list, .st-result .st-list { padding-block: 14px; border-block: 1px solid var(--rule) }
+.st-details .st-list { padding-block: 14px; border-block: 1px solid var(--rule) }
 .catalog .st-details h2 { margin: 8px 0 0 }
-.st-details > strong { font-size: 24px; letter-spacing: -.04em }
 .st-links { gap: 14px; font-size: 13px }
-.st-cleanup { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+
+.st-cleanup {
+  --gap: clamp(20px, 2cqw, 36px);
+  display: grid; grid-template-columns: minmax(315px,.8fr) minmax(0,1.3fr); gap: var(--gap); align-items: start;
+}
+.catalog .st-cleanup form { padding: 0; gap: 14px }
 .st-cleanup fieldset {
   margin: 0; padding: 0; border: 0; display: grid; min-width: 0;
-  grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
 }
 .st-cleanup input:disabled { opacity: .65 }
-.st-cleanup .st-result h3 { font-weight: 600; font-size: 14px }
-.st-cleanup .form-end { flex-wrap: wrap; gap: 10px 15px }
-.st-cleanup :is(form, .st-result) .hint:not(span), .st-cleanup form .error { margin: 0 }
-.st-result .st-note { margin: 0 }
-.st-result details .st-list { margin-top: 12px }
-.st-cli { margin-top: 16px }
-.catalog .st-cli h2 { margin-top: 0 }
+.st-cleanup form .error, .st-result .st-note { margin: 0 }
+.st-actions { gap: 6px 18px }
+.st-actions button:not(.primary) { min-height: 34px; font-size: 12.5px }
+.st-result { padding-left: var(--gap); border-left: 1px solid var(--edge); gap: 10px }
+.st-facts { gap: 10px var(--gap); border-block: 1px solid var(--rule); padding: 14px 0; scroll-margin-top: 120px }
+.st-facts dd { font-size: 17px; font-weight: 595; letter-spacing: -.025em }
+.st-cli { margin-top: 8px; padding-top: 18px; border-top: 1px solid var(--edge) }
+.catalog .st-cli h2 { margin-bottom: 10px }
 .st-cli .command { align-items: start }
 .st-cli pre, .st-cli .command code { min-width: 0; white-space: pre-wrap; line-height: 1.6; margin-block: 6px; user-select: all }
 
+@container st-groups (max-width: 515px) {
+  .st-head { display: flex }
+  .st-head span:not(:first-child), .st-row .cx-meter { display: none }
+  .st-row { grid-template-columns: 1fr .85fr 1fr; gap: 5px 8px; font-size: 12px }
+  .st-row > :first-child { grid-column: 1/-1 }
+  .st-row [data-label] { display: block }
+  .st-row [data-label]::before { display: block; content: attr(data-label); color: var(--mute); font-size: 11px }
+  .st-row a svg:last-child { margin-left: auto }
+}
+@container (max-width: 890px) {
+  .st-cleanup { grid-template-columns: minmax(0,1fr) }
+  .st-result { padding: 18px 0 0; border: 0; border-top: 1px solid var(--edge) }
+}
 @container (min-width: 701px) {
-  .st-ranking table tr td:first-child { width: 43% }
-  .st-ranking table :is(td, th):nth-child(2) { width: 15%; text-align: right }
+  .st-ranking table tr :is(th,td):first-child { width: 32% }
+  .st-ranking table :is(td,th):nth-child(2) { width: 10% }
+  .st-ranking .rows th:last-child { text-align: right; padding-right: calc(16px + clamp(8px, 1.6cqw, 30px)) }
 }
-@container (max-width: 765px) {
-  .st-grid { grid-template-columns: minmax(0, 1fr) }
-  .st-cleanup { gap: 14px }
-  .st-ranking .st-share { grid-template-columns: 10ch minmax(0, 1fr) }
-  .st-ranking .cx-meter { order: 2 }
+@container (max-width: 700px) {
+  .st-ranking .rows tbody tr { grid-template-columns: minmax(0,1fr) auto; gap: 5px; padding-block: 10px }
+  .st-ranking .rows table tr td[data-label] { padding-left: 0; position: static }
+  .st-ranking .rows td[data-label]::before { display: none }
+  .st-ranking .rows td[data-label="Runs"] { white-space: nowrap; font-size: 12px; color: var(--mute); text-align: right }
+  .st-ranking td[data-label="Runs"]::after { content: " runs" }
+  .st-ranking td:last-child { grid-column: span 2 }
+  .st-ranking .cx-meter { height: 5px }
+  .st-pins .rows tbody tr { padding-block: 10px }
 }
-@container (max-width: 560px) {
-  .catalog .st-physical, .catalog .st-grid .sheet:not(.rows), .catalog .st-cleanup form { padding: 15px }
-  .st-legend { display: grid; grid-template-columns: minmax(0, 1fr) }
-  .st-legend strong { margin-left: auto }
-  .st-heading strong { font-size: 18px }
-  .st-categories :is(.cx-head, .cx-row) {
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, .8fr) minmax(0, 1fr) 13px;
-    gap: 6px; padding-inline: 10px; font-size: 12px;
-  }
-  .st-categories .st-share { grid-template-columns: minmax(0, 1fr); gap: 4px }
-  .st-categories .cx-meter { grid-row: 2; height: 4px }
-  .st-cleanup fieldset { gap: 12px }
+@container (max-width: 535px) {
+  .st-legend { gap: 6px 14px }
+  .st-legend span { font-size: 11.5px; gap: 5px }
+  .st-legend strong { font-size: 12px }
+  .catalog .st-cleanup input:not([type="checkbox"]) { font-size: 16px }
 }
-@container (max-width: 375px) {
-  .st-categories .cx-row span:first-child svg { display: none }
-  .st-categories .cx-head { font-size: 11px }
+@container (max-width: 410px) {
+  .ad-page .subnav.st-tabs { gap: 0 6px; justify-content: space-between }
+  .ad-page .st-tabs a { font-size: 11.5px }
   .st-cleanup fieldset { grid-template-columns: minmax(0, 1fr) }
-  .st-cleanup .form-end { justify-content: space-between }
-  .st-ranking td[data-label="DB payload"] .st-share { grid-template-columns: minmax(0, 1fr); gap: 6px }
+  .st-ranking .ad-open svg { display: none }
+  .st-ranking .admin-tools .admin-pager { margin-left: 0 }
 }

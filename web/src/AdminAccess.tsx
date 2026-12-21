@@ -1,7 +1,8 @@
 import { createSignal, Match, Show, Switch } from "solid-js"
 import { X } from "@lucide/solid"
 import { Directory } from "./admin/Directory"
-import { Boundaries, Grants } from "./AdminPermissions"
+import { Boundaries } from "./admin/Boundaries"
+import { Grants } from "./AdminPermissions"
 import { post, type Catalog } from "./catalog"
 import { createAction } from "./model"
 import { checkSession, type Grant, type Me } from "./session"
@@ -37,8 +38,10 @@ export default function AdminAccess(p: Props) {
         checkSession()
       }
       if (op === "grant") setMessage("Access granted.")
+      if (op === "revoke") setMessage("Grant revoked.")
       if (op === "password") setMessage("Password set. All tokens and sessions for this account were revoked.")
       if (op === "boundary") setMessage("Execution boundary saved.")
+      if (op === "clear-boundary") setMessage("Execution boundary cleared.")
       await p.refresh()
       if (location.hash.slice(1) === hash) done?.()
     })

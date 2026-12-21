@@ -47,6 +47,19 @@ test("the plan counts repeated file estimates and limitations once, separate fro
   assert.throws(() => estimate({ report, summary: { ...summary, applied: true } }), /dry run/)
 })
 
+test("category previews keep measured zeroes distinct from excluded store files", () => {
+  const measured = files.map(row => ({ ...row, reclaimable: 0 }))
+  const scan = { ...report, categories: [...payload, ...measured] }
+  const summary = { runs: 1, logs: 2, previews: 3, revisions: 0, bundles: 0, applied: false }
+  const preview = estimate({ report: scan, summary })
+  assert.deepEqual(preview.store.rows, measured)
+  assert.equal(preview.store.reclaimable, 0)
+  assert.deepEqual(preview.payload.rows.map(row => row.name), ["Logs", "Run history", "Automation"])
+  const pg = estimate({ report: { ...scan, engine: "postgres" }, summary: { ...summary, files } })
+  assert.deepEqual(pg.store.rows, [])
+  assert.equal(pg.payload.reclaimable, preview.payload.reclaimable)
+})
+
 test("only policy fields reach the plan; unsupported and blank rules stay disabled", () => {
   const input = {
     runs: " 45d ", logs: " ", previews: "1h20m", revisions: "5d", unusedArtifacts: "7d",
@@ -72,5 +85,7 @@ test("ranking keeps local runs, breaks size ties by project and leaves the scan 
   const b = { project: "b", pipeline: "build", runs: 7, bytes: 85 }
   const rows = Object.freeze([b, local, a])
   assert.deepEqual(rank(rows, "bytes").map(pipelineName), ["a/build", "b/build", "Local runs"])
+  assert.deepEqual(rank(rows, "smallest"), [local, a, b])
+  assert.deepEqual(rank([b, a], "name"), [a, b])
   assert.deepEqual(rank(rows, "runs"), [local, b, a])
 })

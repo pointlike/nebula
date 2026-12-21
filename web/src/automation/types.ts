@@ -30,6 +30,9 @@ export type View = {
   inspect: (kind: "trigger" | "source" | "event" | "delivery" | "run" | "pipeline", id: string) => string
   test: (item: Item, load?: string) => string
   issue: (item: Item) => string
+  change: (item: Item, operation: "pause" | "resume" | "delete") => Promise<void>
+  changing: () => boolean
+  changeError: (item: Item) => string
   refresh: () => Promise<void>
   saved: (trigger: Trigger) => Promise<void>
 }

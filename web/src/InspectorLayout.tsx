@@ -1,7 +1,7 @@
-import { createSignal, onSettled } from "solid-js"
+import { createMemo, createSignal, onSettled } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { GripVertical } from "@lucide/solid"
-import { preference } from "./Navigation"
+import { preference, remember } from "./preferences"
 
 export function inspectStep(id: number, inspect: (id: number) => void) {
   inspect(id)
@@ -23,7 +23,7 @@ export function StepSheet(p: { close: () => void; children: JSX.Element; label?:
 export function createInspectorLayout(key = "nebula.inspectorWidth", initial = 342) {
   const [preferred, setPreferred] = createSignal((key && Number(preference(key))) || initial)
   const [space, setSpace] = createSignal(0)
-  const compact = () => space() < 900
+  const compact = createMemo(() => space() < 900)
   const min = 292
   const max = () => Math.min(560, space() - 540)
   const clamp = (width: number) => Math.round(Math.max(min, Math.min(max(), width)))
@@ -38,8 +38,7 @@ export function createInspectorLayout(key = "nebula.inspectorWidth", initial = 3
   })
   function save(px = initial) {
     setPreferred(clamp(px))
-    if (!key) return
-    try { localStorage.setItem(key, String(clamp(px))) } catch { /* Optional preference. */ }
+    if (key) remember(key, String(clamp(px)))
   }
   let drag: { x: number; width: number } | undefined
   const splitter = <div class="inspector-grip" role="separator" aria-label="Inspector width"

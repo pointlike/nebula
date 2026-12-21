@@ -1,36 +1,40 @@
-.ag-page .catalog-title [aria-expanded=true] svg:last-child { transform: rotate(180deg) }
-.ag-page .catalog-title { justify-content: flex-start }
-.ag-toolbar { display: flex; align-items: center; gap: 5px; margin-left: auto }
-.ag-toolbar .icon { display: grid; place-items: center }
+.ag-system { display: grid; place-items: center }
+.catalog-body:has(> .ag-page) { padding-top: 0 }
+.ag-toolbar { display: flex; align-items: center; gap: 14px; margin-left: auto; white-space: nowrap }
+.ag-toolbar button { min-height: 30px; font-size: 12px; color: var(--mute); gap: 5px; font-weight: 490 }
+.ag-toolbar button:is(:hover, [aria-expanded=true]) { color: var(--text) }
+.ag-toolbar [aria-expanded=true] svg:last-child { transform: rotate(180deg) }
 .ag-page .error[role=alert] { position: sticky; top: 0; z-index: 1 }
 .ag-page .sheet.fleet, .ag-page .sheet.ag-infra { padding: 0; overflow: clip }
 .ag-page h2:has(.fleet-pager) { flex-wrap: wrap }
 .ag-page .fleet-pager, .ag-inspector .fleet-pager { margin-left: auto; font-size: 12px }
 .ag-page .fleet-pager button, .ag-inspector .fleet-pager button {
-  min-height: 31px; border: 1px solid var(--edge); border-radius: 7px; background: var(--paper);
+  min-height: 30px; border-radius: var(--radius);
 }
 .ag-inspector .fleet-pager { justify-content: flex-end }
-.ag-page .subnav { margin-block: 10px 18px }
+.ag-page .subnav { margin-block: 0 16px; gap: clamp(14px, 1.8cqi, 24px) }
+.ag-page .subnav a, .ag-tool-picker { min-height: calc(var(--row-height) + 8px); align-items: center }
+.ag-page .subnav a { display: flex }
 .ag-tool-picker { display: none }
-.ag-page .subnav a[aria-current], .ag-inspector .subnav a[aria-current] { font-weight: 610 }
 .ag-page input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--button); margin: 0; cursor: pointer }
 .ag-page input[type=checkbox]:disabled { opacity: .6; cursor: default }
 .ag-page select { min-width: 0; max-width: 100% }
 .ag-tools, .ag-result, .ag-bulk, .ag-chips, .ag-actions, .ag-context { display: flex; align-items: center; gap: 9px; flex-wrap: wrap }
-.ag-tools { margin-bottom: 16px; flex-wrap: nowrap }
-.ag-tools .search { margin-right: auto; max-width: 435px }
-.ag-tools .search:focus-within { box-shadow: 0 0 0 2px var(--tint) }
-.ag-tools label { position: relative; min-width: 0; max-width: 25% }
-.ag-tools label svg { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--mute) }
-.ag-tools label svg:first-child { left: 11px; width: 15px }
-.ag-tools label svg:last-child { right: 9px; width: 14px }
-.ag-tools label select { appearance: none; padding: 0 30px 0 33px; text-overflow: ellipsis; font-weight: 500 }
-.ag-tools label select:hover { border-color: var(--faint) }
-.ag-tools :is(.launch-link, .search) { height: 36px }
-.ag-tools .launch-link[aria-expanded=true] { border-color: var(--ring); color: var(--accent); background: var(--tint) }
+.ag-tools label { max-width: 24% }
+.ag-tools > .search { flex-grow: 1; max-width: 370px }
+.ag-tools label svg { position: absolute; pointer-events: none }
+.ag-tools label svg:first-child { left: 0 }
+.ag-tools label svg:last-child { right: 0 }
+.ag-tools label select {
+  appearance: none; padding: 0 19px 0 21px; text-overflow: ellipsis; font-weight: inherit; color: inherit;
+  font-size: inherit; border: 0; background: none; box-shadow: none; outline: none; field-sizing: content;
+}
+.ag-tools label select:disabled { opacity: .6 }
+.ag-tools .launch-link { padding-inline: 5px; background: none; box-shadow: none; border: 0; color: var(--mute); font-weight: 500 }
+.ag-tools .launch-link:is(:hover, [aria-expanded=true]) { color: var(--text) }
 .ag-page .ag-more {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 16px; margin-bottom: 14px;
-  font-size: 12.5px; font-weight: 540; color: var(--secondary);
+  display: grid; grid-template-columns: repeat(2, minmax(0, 245px)); gap: 14px; padding-block: 14px;
+  border-bottom: 1px solid var(--rule); font-size: 12.5px; font-weight: 520; color: var(--secondary);
 }
 .ag-more > :last-child { grid-column: 1 / -1 }
 .ag-more select, .ag-more .ag-chips { width: 100%; margin-top: 8px; font-weight: 450 }
@@ -41,65 +45,86 @@
   color: var(--secondary); font-size: 12px; font-weight: 490;
 }
 .ag-chips label { cursor: pointer }
-.ag-chips label:is(:hover, :has(:checked)) { color: var(--accent); background: var(--tint) }
-.ag-result, .ag-bulk { margin: 0 0 12px; font-size: 12.5px; gap: 12px }
+.ag-chips label:is(:hover, :has(:checked)) { color: var(--text); background: var(--selected) }
+.ag-result, .ag-bulk { margin-block: 8px; font-size: 12px; gap: 12px }
 .ag-result { color: var(--mute) }
-.ag-sort { padding: 5px 7px 5px 10px; border-radius: 7px; color: var(--accent); background: var(--tint) }
+.ag-sort { padding: 5px 7px 5px 10px; border-radius: var(--radius); color: var(--text); background: var(--selected) }
 .ag-result svg { width: 13px; height: 13px }
-.ag-bulk { background: var(--tint); padding: 10px 14px; border-radius: var(--radius) }
+.ag-bulk { background: var(--side); padding: 8px 10px }
 .ag-bulk a:first-of-type { margin-left: auto }
 .ag-bulk details[open] { width: 100% }
 .ag-bulk summary { color: var(--text) }
 .ag-bulk select { height: 34px }
 .ag-bulk p { flex: 1 1 100%; font-size: 12px; max-height: 8rem; overflow: auto }
 
-/* Keep the selection checkbox independent of the full-row inspection link. */
-.ag-inventory :is(.cx-head, .cx-row) { grid-template-columns: 16px minmax(0, 1fr); column-gap: 16px }
-.ag-inventory[data-local] :is(.cx-head, .cx-row) { grid-template-columns: minmax(0, 1fr) }
-.ag-inventory .cx-row { padding-block: 0 }
-.ag-line {
-  display: grid; align-items: center; column-gap: clamp(14px, 2cqi, 25px);
-  grid-template-columns: minmax(120px, 1.4fr) minmax(115px, 1.1fr) .8fr 1fr 1.1fr .75fr 15px;
+/* One capacity scale for agent inventory and configured worker pools. */
+.cluster .ag-capacity { margin: 0; padding-bottom: 15px }
+.ag-summary {
+  --fill: var(--bar);
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr 6px;
+  align-items: start; text-align: left; min-width: 0; gap: 4px; color: var(--mute);
+  font-size: 12px; font-weight: 470;
 }
-a.ag-line { padding-block: 10px; color: inherit }
-.ag-name { display: flex; align-items: center; gap: 10px }
-.ag-name .glyph { width: 31px; height: 31px }
-.ag-name .glyph svg { width: 16px; height: 16px }
-.ag-name strong { font-size: 13.5px; letter-spacing: -.012em; line-height: 20px }
-.ag-name p, .ag-line time { font-size: 12px; color: var(--mute); line-height: 18px }
+.ag-summary[data-key=connected] { --fill: color-mix(in srgb, var(--green) 58%, #75edc1) }
+.ag-summary[data-key=memory] { --fill: var(--cx-sky) }
+.ag-label, .ag-reading { display: flex; align-items: center; gap: 7px }
+.ag-label svg { width: 14px; height: 14px }
+.ag-reading { align-items: baseline; flex-wrap: wrap; gap: 1px 5px; line-height: 1.4; font-weight: 440 }
+.ag-reading strong { color: var(--text); font-size: 19px; font-weight: 580; letter-spacing: -.03em }
+.ag-reading > span:last-child { margin-left: auto; font-size: 12px }
+
+/* Keep the selection checkbox independent of the full-row inspection link. */
+.ag-inventory :is(.cx-head, .cx-row) { grid-template-columns: 16px minmax(0, 1fr); column-gap: var(--cx-gap) }
+.ag-inventory[data-local] :is(.cx-head, .cx-row) { grid-template-columns: minmax(0, 1fr) }
+.ag-inventory .cx-row { padding-block: 0; border-top: 0; border-bottom: 1px solid var(--rule) }
+.ag-line {
+  display: grid; align-items: center; column-gap: var(--cx-gap);
+  grid-template-columns: minmax(0, 1.5fr) minmax(95px, 1fr) minmax(0, .85fr) minmax(0, 1fr)
+    minmax(0, 1.13fr) minmax(0, 1.42fr) minmax(61px, .7fr) 15px;
+}
+a.ag-line { padding-block: var(--cx-row-pad); color: inherit }
+.ag-pool { text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+.ag-line time { font-size: 12px; color: var(--mute); line-height: 18px }
 .ag-line > svg, .ag-check > svg { width: 15px; color: var(--faint) }
-.ag-line:is(:hover, :focus-visible, [aria-current]) strong,
-.ag-line:is(:hover, :focus-visible, [aria-current]) > svg, .ag-check:hover strong { color: var(--accent) }
-.ag-inventory .cx-row:has([aria-current]) { box-shadow: inset 3px 0 var(--accent) }
+.ag-line:is(:hover, :focus-visible, [aria-current]) > svg, .ag-check:hover strong { color: var(--text) }
 .ag-line:focus-visible { outline-offset: 1px; border-radius: 3px }
-.ag-allocation { display: grid; gap: 6px; min-width: 0; font-size: 12.5px; line-height: 1.25 }
-.ag-value { font-weight: 550; color: var(--text) }
+.ag-allocation { display: grid; gap: 6px; min-width: 0; font-size: 12.5px; line-height: 1.3 }
+.ag-value { font-weight: 500; color: var(--text) }
 .ag-value > span { color: var(--mute); font-weight: 440 }
-.ag-line .ag-allocation { max-width: 118px }
-.ag-line :is(.ag-reserved, .ag-dimension), .ag-line [data-dimension=slots] .cx-meter { display: none }
-.ag-line .cx-meter { height: 5px }
+.cx-row .ag-allocation { --fill: var(--bar); display: flex; align-items: center; gap: 8px; font-size: 12px }
+.cx-row .ag-allocation[data-dimension=memory] { --fill: var(--cx-sky) }
+.cx-row .ag-value { margin-left: auto; text-align: right }
+.cx-row .ag-allocation:not(:has(.ag-meter)) .ag-value { margin-left: 0; text-align: left }
+.cx-row .ag-meter { order: -1; flex: 1 0 23%; min-width: 0 }
+.cx-row [data-dimension=slots] .ag-meter {
+  max-width: 128px;
+  mask-image: repeating-linear-gradient(to right, #000 0 calc(var(--slot) - 2px), transparent 0 var(--slot));
+}
+.cx-row [data-dimension=slots] .cx-meter { height: 11px; background: var(--edge) }
+.cx-row .ag-dimension { display: none }
 .ag-breakdown { display: grid; gap: 15px }
 .ag-breakdown .ag-allocation { grid-template-columns: 1fr auto; align-items: baseline; color: var(--secondary) }
-.ag-breakdown :is(.cx-meter, .ag-reserved) { grid-column: 1 / -1 }
+.ag-breakdown :is(.ag-meter, .ag-reserved) { grid-column: 1 / -1 }
 .ag-reserved { color: var(--mute); font-size: 11.5px }
-.ag-page .ag-empty { padding: 24px; text-align: center; color: var(--mute) }
+.ag-page .ag-empty { padding-block: 24px; text-align: center; color: var(--mute) }
 .ag-empty svg { margin-right: 7px; color: var(--green); vertical-align: middle }
 
-.ag-page .ag-infra { margin-block: 16px }
-.ag-infra dl, .ag-infra .infra-records { display: grid; gap: 1px; background: var(--edge); padding: 0 }
+.ag-page .subnav:has(+ .ag-infra) { margin-bottom: 0 }
+.ag-page .ag-infra { margin-bottom: 16px; border-bottom: 1px solid var(--rule) }
+.ag-infra dl, .ag-infra .infra-records { display: grid; gap: 0 var(--cx-gap); padding: 0 }
 .ag-infra dl { grid-template-columns: repeat(2, minmax(0,1fr)) minmax(0,.85fr) minmax(0,1.35fr) }
-.ag-infra dl > div { background: var(--paper); padding: 14px 16px }
+.ag-infra dl > div { padding: 14px 0 }
 .ag-infra dl > div:only-child { grid-column: 1/-1 }
 .ag-infra dt { font-weight: 500; color: var(--secondary) }
 .ag-infra dd { gap: 4px 10px }
-.ag-infra dd strong { font-size: 17px; font-weight: 630; letter-spacing: -.3px }
+.ag-infra dd strong { font-size: 16px; font-weight: 580; letter-spacing: -.3px }
 .ag-infra dd + dd { margin-top: 5px; color: var(--secondary); font-weight: 450; font-size: 12px }
 .ag-infra .epoch { color: var(--accent); background: var(--tint) }
 .ag-infra .healthy { color: var(--green-ink); background: var(--green-bg) }
 .ag-infra small.problem { background: var(--red-bg) }
 .ag-infra .infra-records { grid-template-columns: repeat(2, minmax(0,1fr)); border-top: 1px solid var(--edge) }
 .infra-records details { background: var(--paper); font-size: 13px }
-.infra-records summary { padding: 12px 16px; font-weight: 550; color: var(--text) }
+.infra-records summary { padding: 12px 0; font-weight: 550; color: var(--text) }
 .infra-records summary:hover, .infra-records details[open] summary { color: var(--accent); background: var(--canvas) }
 .infra-records summary small { margin-left: 4px }
 .infra-records ul { margin: 0; padding: 0 16px; list-style: none }
@@ -144,86 +169,96 @@ a.ag-line { padding-block: 10px; color: inherit }
 .ag-release p { font-size: 12px; color: var(--mute); margin-top: 2px }
 .ag-facts > div, .ag-attempt > a, .ag-event { display: flex; align-items: baseline; justify-content: space-between; gap: 10px }
 .ag-inspector code { color: var(--secondary); font-size: 11.5px }
-.ag-attempt { border: 1px solid var(--edge); border-radius: var(--radius); padding: 11px 12px; margin: 10px 0 }
+.ag-attempt { border-top: 1px solid var(--rule); padding: 11px 0 }
 .ag-attempt > a { align-items: center }
 .ag-attempt p { margin-top: 5px; font-size: 12px }
 .ag-event { align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--rule) }
 .ag-event svg { color: var(--accent); width: 14px; margin-top: 1px }
 .ag-event time { margin-left: auto; color: var(--mute); white-space: nowrap; font-size: 12px }
 
-@container (max-width: 830px) {
-  .ag-name .glyph { display: none }
+@container (max-width: 1150px) {
+  .cx-row .ag-allocation { display: grid; gap: 4px }
+  .cx-row .ag-value { margin-left: 0; text-align: left }
+  .cx-row .ag-meter { order: 0; width: 100% }
+  .cx-row [data-dimension=slots] .cx-meter { height: 6px }
+}
+@container (max-width: 930px) {
+  .ag-line { column-gap: 11px; grid-template-columns: minmax(0, 1.25fr) 99px minmax(0, .76fr) minmax(0, .96fr) minmax(0, 1.35fr) 62px 14px }
+  .cx-head .ag-line > :nth-child(3) { display: none }
+  a.ag-line { grid-template-rows: auto auto; row-gap: 2px }
+  a.ag-line > :where(:not(.cx-badge,.ag-pool)) { grid-row: 1 / 3 }
+  .ag-line .cx-badge, .ag-pool { grid-column: 2 }
+  .ag-pool { grid-row: 2; font-size: 11.5px; color: var(--mute) }
+  .ag-reading strong { font-size: 17px }
 }
 @container (max-width: 760px) {
   .ag-infra dl { grid-template-columns: repeat(2, minmax(0,1fr)) }
-  .ag-infra dl > div, .infra-records summary { padding: 12px }
+  .ag-infra dl > div, .infra-records summary { padding: 12px 0 }
   .ag-inventory :is(.cx-head, .cx-row) { column-gap: 11px }
-  .ag-line { column-gap: 12px; grid-template-columns: 1.3fr 111px .7fr .86fr 1fr 15px }
-  .cx-head .ag-line > :last-child { display: none }
-  a.ag-line { grid-template-rows: auto auto; row-gap: 2px }
-  a.ag-line > :not(.cx-badge,time) { grid-row: 1 / 3 }
-  .ag-line .cx-badge, .ag-line time { grid-column: 2 }
-  .ag-line time { grid-row: 2; font-size: 11.5px }
+  .ag-line .cx-identity svg { display: none }
+  .ag-line { grid-template-columns: minmax(0, 1.2fr) 96px .68fr .8fr minmax(0, 1.15fr) 62px 14px }
+  .ag-tools .search { flex: 1 1 190px }
 }
-@container (max-width: 665px) {
-  .ag-tools { flex-wrap: wrap }
-  .ag-tools .search { flex-basis: 100%; max-width: none }
-  .ag-tools label { flex: 1; max-width: none }
-  .ag-tools label select { width: 100% }
+@container (max-width: 680px) {
+  .ag-toolbar button { width: 30px }
+  .ag-toolbar button span, .ag-toolbar button svg:last-child { display: none }
+  .ag-tools .search { flex: 1 1 100%; max-width: none }
+  .ag-tools label { flex: 0 1 auto; max-width: 31% }
   .ag-bulk select { flex: 1; flex-basis: 60% }
-}
-@container (max-width: 575px) {
-  .ag-line { grid-template-columns: .8fr 1fr 1.25fr; column-gap: 10px }
+  .ag-line { grid-template-columns: minmax(0, .8fr) minmax(0, 1fr) minmax(0, 1.3fr); column-gap: 10px }
   .cx-head .ag-line { display: block }
   .cx-head .ag-line > :not(:first-child), a.ag-line > svg { display: none }
-  a.ag-line { row-gap: 3px; padding-block: 13px }
-  .ag-line .ag-name { grid-column: 1 / 3 }
-  .ag-line .cx-badge, .ag-line time { grid-column: 3; justify-self: end }
-  a.ag-line .ag-allocation { grid-row: 3; margin-top: 8px; gap: 4px; max-width: none; font-size: 12px }
+  a.ag-line { row-gap: 2px; padding-block: 12px }
+  .ag-line .cx-identity { grid-area: 1 / 1 / 3 / 3 }
+  .ag-line .cx-identity svg { display: block }
+  .ag-line .cx-badge, .ag-pool { grid-column: 3; justify-self: end; max-width: 100% }
+  .ag-line .cx-badge { grid-row: 1 }
+  a.ag-line > .ag-allocation { grid-row: 3; margin-top: 7px; gap: 3px; align-self: start }
+  a.ag-line > time { grid-row: 4; grid-column: 1/-1; margin-top: 5px; font-size: 11px }
+  .ag-line time::before { content: "Last seen " }
   .ag-line .ag-dimension { display: block; color: var(--mute); font-size: 11px }
-  .ag-line [data-dimension=slots] .cx-meter { display: block }
   .ag-inventory .cx-row { align-items: start }
   .ag-inventory .cx-row input { margin-top: 15px }
   .ag-check, .ag-providers, .ag-providers:has(.cx-badge) { grid-template-columns: 1fr auto }
   .ag-check > svg { display: none }
   .ag-check > p, .ag-providers .ag-chips { grid-column: 1 / -1 }
 }
-@container (max-width: 465px) {
+@container (max-width: 535px) {
+  .ag-toolbar .hint { display: none }
   .ag-infra dl, .ag-infra .infra-records { grid-template-columns: minmax(0,1fr) }
   .ag-infra dl > div { display: grid; grid-template-columns: 31% minmax(0,1fr); column-gap: 12px; align-items: baseline }
   .ag-infra dt { margin: 0 }
   .ag-infra dd { grid-column: 2 }
   .ag-infra dd strong { font-size: 15px }
-  .ag-page .catalog-title .hint { display: none }
-  .ag-page .subnav { gap: 14px }
   .ag-page .subnav a:nth-child(n+3) { display: none }
   .ag-tool-picker {
-    display: flex; position: relative; align-items: center; gap: 4px; padding-block: 13px;
-    color: var(--secondary); font-weight: 540; border-bottom: 2px solid transparent;
+    display: flex; position: relative; gap: 4px;
+    color: var(--mute); font-weight: 510; border-bottom: 2px solid transparent;
   }
-  .ag-tool-picker[data-active] { color: var(--accent); border-color: var(--accent) }
+  .ag-tool-picker[data-active] { color: var(--text); border-color: currentColor }
   .ag-tool-picker svg { width: 14px; height: 14px }
   .ag-tool-picker:focus-within { outline: 2px solid var(--accent) }
   .ag-tool-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
   .ag-page .subnav :is(a, label) { font-size: 12.5px }
 }
 @container (max-width: 415px) {
-  .ag-tools { gap: 7px }
+  .cluster .ag-tools { gap: 4px 10px }
+  .ag-reading { font-size: 11.5px }
+  .ag-reading > span:last-child { font-size: 11px; margin-left: 0; width: 100% }
+  .ag-label { font-size: 12px; gap: 5px }
   .ag-tools label svg:first-child { display: none }
-  .ag-tools label select { padding-inline: 8px 24px; font-size: 12px }
-  .ag-tools .launch-link { padding-inline: 9px; font-size: 12px }
-  .ag-page .ag-more { padding: 12px; gap: 9px }
+  .ag-tools label select { padding-inline: 0 18px; font-size: 12px }
+  .ag-tools .launch-link { padding-inline: 0; font-size: 12px }
+  .ag-page .ag-more { gap: 9px }
   .ag-more select { padding-inline: 7px; font-size: 12px }
-  .ag-inventory .ag-line { grid-template-columns: .85fr 1fr minmax(95px, 1.45fr); column-gap: 5px }
+  .ag-inventory .ag-line { grid-template-columns: minmax(0,.85fr) minmax(0,1fr) minmax(95px,1.45fr); column-gap: 5px }
 }
 @container (max-width: 337px) {
-  .ag-toolbar { gap: 1px }
-  .ag-toolbar .launch-link { padding-inline: 8px; font-size: 12px }
-  .ag-toolbar .launch-link svg:first-child { display: none }
   .ag-page .subnav { gap: 11px }
   .ag-page .subnav :is(a, label) { font-size: 12px }
   .ag-inspector .subnav a { font-size: 11.5px }
   .ag-inspector .subnav { gap: 6px }
   .ag-tools .launch-link svg { display: none }
-  .ag-line .cx-badge { font-size: 11.5px; padding-inline: 6px }
+  .ag-line .cx-badge { font-size: 11.5px }
+  .ag-label svg { display: none }
 }

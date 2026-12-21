@@ -69,23 +69,65 @@ async function startFleet(t, ...flags) {
     recursive: true, filter: path => path !== join(import.meta.dirname, ".state"),
   })
   const cmd = (script, ...args) => promisify(execFile)(`./${script}.sh`, args, { cwd, timeout: 60000 })
-  child = spawn("./start.sh", ["--port", "0", "--profile", "quick", "--duration", "2m", ...flags], {
-    cwd, stdio: ["ignore", "pipe", "inherit"],
-  })
-  closed = once(child, "close")
-  let url
-  for await (const line of createInterface({ input: child.stdout })) {
-    if (line.startsWith("http://127.0.0.1:")) url = new URL(line).origin
-    if (line.includes("Automatic stop after")) break
+  async function start(env = process.env) {
+    if (child) {
+      await cmd("stop")
+      assert.equal((await closed)[0], 0)
+    }
+    child = spawn("./start.sh", ["--port", "0", "--profile", "quick", "--duration", "2m", ...flags], {
+      cwd, env, stdio: ["ignore", "pipe", "inherit"],
+    })
+    closed = once(child, "close")
+    let url
+    for await (const line of createInterface({ input: child.stdout })) {
+      if (line.startsWith("http://127.0.0.1:")) url = new URL(line).origin
+      if (line.includes("Automatic stop after")) break
+    }
+    assert.ok(url, "launcher exited before reporting its origin")
+    const { passwords } = JSON.parse(await readFile(join(state, "accounts.json"), "utf8"))
+    async function login(name) {
+      const { secret } = await client(state, url, "").api("/auth/login", { name, password: passwords[name], cli: true })
+      return client(state, url, secret).api
+    }
+    return { api: await login("admin"), login, cmd, closed, state, restart: start }
   }
-  assert.ok(url, "launcher exited before reporting its origin")
-  const { passwords } = JSON.parse(await readFile(join(state, "accounts.json"), "utf8"))
-  async function login(name) {
-    const { secret } = await client(state, url, "").api("/auth/login", { name, password: passwords[name], cli: true })
-    return client(state, url, secret).api
-  }
-  return { api: await login("admin"), login, cmd, closed, state }
+  return start()
 }
+
+test("a rebuilt SDK refreshes saved pipelines, service pins and quiet holds without reseeding", async t => {
+  const { api, cmd, state, restart } = await startFleet(t, "--quiet")
+  const catalog = async api => new Map((await api("/api/pipelines")).pipelines
+    .map(p => [`${p.project}/${p.pipeline}`, p.current]))
+  const passed = async (api, id) => (await api("/api/runs")).runs.find(r => r.id === id)?.status === "passed"
+  const before = await catalog(api)
+  const { id } = await api("/api/pipelines/analytics/ingest/run", {})
+  await until("original ingest", () => passed(api, id))
+  // Both completion rules will be recompiled, but this hold now belongs to the operator.
+  for (const action of ["resume", "pause"]) {
+    const { id, version } = (await api("/api/triggers")).find(t => t.name === "publish")
+    await api(`/api/triggers/${id}/${action}`, { version })
+  }
+
+  // Change the real embedded SDK in an isolated Go build, not the checkout.
+  const sdk = join(import.meta.dirname, "../../internal/orchestration/sdk.ts")
+  const copy = join(state, "updated-sdk.ts")
+  const overlay = join(state, "overlay.json")
+  await writeFile(copy, await readFile(sdk, "utf8") + "\nglobalThis.__playgroundUpgrade = true\n")
+  await writeFile(overlay, JSON.stringify({ Replace: { [sdk]: copy } }))
+  const { api: updated } = await restart({ ...process.env, GOFLAGS: `-overlay=${overlay}` })
+  const after = await catalog(updated)
+  assert.equal(after.size, 16)
+  for (const [scope, digest] of before) assert.notEqual(after.get(scope), digest, scope)
+  assert.deepEqual((await updated("/api/runs")).runs.map(r => r.id), [id])
+  const { boundaries } = await updated("/api/access")
+  assert.equal(boundaries.length, 4)
+  for (const b of boundaries) assert.equal(b.revision, after.get(b.scope))
+  const { id: run } = await updated("/api/pipelines/storefront/checks/run", {})
+  await until("upgraded checks", () => passed(updated, run))
+  assert.equal((await updated(`/api/run?id=${run}`)).runAs, "service:ci-bot")
+  await cmd("scenario", "resume")
+  assert.deepEqual((await updated("/api/triggers")).filter(t => t.paused).map(t => t.name), ["publish"])
+})
 
 test("quiet mode runs only what I launch and preserves independent trigger holds", async t => {
   const { api, cmd } = await startFleet(t, "--quiet")

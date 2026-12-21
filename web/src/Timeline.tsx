@@ -10,8 +10,15 @@ type Rows = Selection & { focus: number }
 function followSelection(p: Rows, view: () => HTMLElement) {
   createEffect(() => [p.selected, p.focus, p.nodes] as const, ([id]) => {
     if (!id) return
-    const row = view().querySelector<HTMLElement>('[aria-pressed="true"]')
-    row?.scrollIntoView({ block: "nearest", inline: "nearest" })
+    const list = view()
+    const row = list.querySelector<HTMLElement>('[aria-pressed="true"]')
+    if (!row) return
+    // Keep the selected row visible without moving the surrounding page on
+    // a short screen. Account for the table's sticky column headings.
+    const bounds = list.getBoundingClientRect(), item = row.getBoundingClientRect()
+    const top = bounds.top + (list.querySelector<HTMLElement>(".axis")?.offsetHeight ?? 0)
+    if (item.top < top) list.scrollTop += item.top - top
+    else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom
   })
 }
 
@@ -100,15 +107,21 @@ export function Timeline(p: Rows) {
   </div>
 }
 
-export function Steps(p: Rows & { live: boolean; search: string; setSearch: (q: string) => void; next?: number; paged: boolean }) {
+export function Steps(p: Rows & {
+  live: boolean; search: string; setSearch: (q: string) => void; next?: number; paged: boolean; compact: boolean; loading: boolean
+}) {
   let view!: HTMLDivElement
   followSelection(p, () => view)
-  return <div class="step-list">
+  const count = () => p.nodes.length + (p.paged ? " on page" : p.compact ? "" : p.nodes.length === 1 ? " step" : " steps")
+  return <section class="step-list" aria-label="Steps" data-compact={p.compact}>
     <div class="step-filter">
+      <Show when={p.compact}><h2>Steps <span role="status">{count()}</span></h2></Show>
       <label class="search"><Search />
-        <input type="search" aria-label="Search steps" placeholder="Step, status, agent or #" value={p.search}
+        <input type="search" aria-label="Search steps" placeholder={p.compact ? "Filter steps" : "Step, status, agent or #"}
+          title="Search by step, status, agent or invocation #" value={p.search}
           onInput={e => p.setSearch(e.currentTarget.value)}
           onKeyDown={e => {
+            if (e.isComposing) return
             if (e.key === "Escape") p.setSearch("")
             if (e.key === "Enter") {
               const first = p.nodes[0]?.id || p.next
@@ -116,34 +129,44 @@ export function Steps(p: Rows & { live: boolean; search: string; setSearch: (q: 
             }
           }} />
       </label>
-      <span role="status">{p.nodes.length}{p.paged ? " on page" : p.nodes.length === 1 ? " step" : " steps"}</span>
+      <Show when={!p.compact}><span role="status">{count()}</span></Show>
       <Show when={p.next}>{n =>
         <button class="link" onClick={() => p.select(n())} title="Find the next name or ID on another page">Next match #{n()}<ArrowRight /></button>
       }</Show>
     </div>
     <div class="scroll" ref={view}>
-      <div class="step-grid">
-        <div class="axis">
-          <span>#</span><span>Step</span><span>Status</span><span class="row-kind">Kind</span>
-          <span class="row-agent">Agent</span><span class="row-attempts">Attempts</span><span>Duration</span>
-        </div>
-        <For each={p.nodes} fallback={<p class="missing">{p.search.trim() ? "No matching steps on this page." : "No steps recorded."}</p>}>{node =>
-          <button class="execution-row" data-state={stepStatus(node, p.run)} aria-pressed={p.selected === node.id ? "true" : "false"}
-            onClick={() => p.select(node.id)} title={stepTitle(node, p.run)}>
-            <span>{node.id}</span>
-            <Name node={node} run={p.run}>
-              <Show when={p.live && (node.progress || p.run.forecast?.steps?.[node.id])}>
-                <StepEstimate run={p.run} node={node} now={p.now} />
-              </Show>
-            </Name>
-            <Status value={!node.reusedFrom && node.cache?.status === "hit" ? "cached" : stepStatus(node, p.run)} badge />
-            <span class="row-kind">{label(node.kind)}</span>
-            <span class="row-agent">{node.agent || "—"}</span>
-            <span class="row-attempts">{node.attempts || "—"}</span>
-            <span>{timing(node, p)}</span>
+      <div class={p.compact ? "developer-list" : "step-grid"}>
+        <Show when={!p.compact}>
+          <div class="axis">
+            <span>#</span><span>Step</span><span>Status</span><span class="row-kind">Kind</span>
+            <span class="row-agent">Agent</span><span class="row-attempts">Attempts</span><span>Duration</span>
+          </div>
+        </Show>
+        <For each={p.nodes} fallback={
+          <p class="missing">{p.loading ? "Loading steps…" : p.search.trim() ? "No matching steps on this page." : "No steps recorded."}</p>
+        }>{node => {
+          const status = () => !node.reusedFrom && node.cache?.status === "hit" ? "cached" : stepStatus(node, p.run)
+          return <button class={p.compact ? undefined : "execution-row"} data-state={stepStatus(node, p.run)}
+            aria-pressed={p.selected === node.id ? "true" : "false"} title={`#${node.id} · ${stepTitle(node, p.run)}`}
+            onClick={() => p.select(node.id)}>
+            <Show when={!p.compact} fallback={<>
+              <Status value={status()} /><span>{node.name}</span><time>{timing(node, p)}</time>
+            </>}>
+              <span>{node.id}</span>
+              <Name node={node} run={p.run}>
+                <Show when={p.live && (node.progress || p.run.forecast?.steps?.[node.id])}>
+                  <StepEstimate run={p.run} node={node} now={p.now} />
+                </Show>
+              </Name>
+              <Status value={status()} badge />
+              <span class="row-kind">{label(node.kind)}</span>
+              <span class="row-agent">{node.agent || "—"}</span>
+              <span class="row-attempts">{node.attempts || "—"}</span>
+              <span>{timing(node, p)}</span>
+            </Show>
           </button>
-        }</For>
+        }}</For>
       </div>
     </div>
-  </div>
+  </section>
 }

@@ -2,8 +2,7 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 13px;
 }
 .access h2 { flex-wrap: wrap }
-.access .subnav { flex-wrap: wrap; gap: 0 20px }
-.access .report-tools .search { max-width: 100%; min-width: 0 }
+.access .subnav { flex-wrap: wrap; gap: 0 clamp(14px, 1.8cqi, 26px) }
 .access :is(p, form, .token-secret) + .sheet, .access form + :is(p,.error) { margin-top: 14px }
 .access input::placeholder { color: var(--mute); opacity: 1 }
 .access .access-check { display: grid; gap: 14px; font-size: 13px }
@@ -20,9 +19,9 @@
 .access-actions { justify-content: flex-end }
 .access-actions button { color: var(--accent) }
 .access-actions + .access-actions { margin-top: 5px }
-.access .access-good { color: var(--green-ink); background: var(--green-bg) }
+.access .access-good { color: var(--green-ink) }
 .access .access-danger { color: var(--red) }
-.access .token-secret { background: var(--tint); border-color: var(--ring) }
+.access .token-secret { padding-inline: 14px; background: var(--tint); border-left: 2px solid var(--accent) }
 .token-secret p { margin: 5px 0 12px }
 .token-secret code { flex: 1; user-select: all; line-height: 1.6; min-width: 0 }
 .token-secret .icon { color: var(--accent); background: var(--paper); width: 36px; height: 36px }
@@ -31,9 +30,9 @@
   .access .subnav a { padding-block: 10px }
   .access :is(table,tbody) { display: block }
   .access thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
-  .access tbody tr { display: grid; gap: 7px; grid-template-columns: minmax(0,1fr); padding: 14px; background: var(--paper) }
-  .access tr + tr { border-top: 1px solid var(--edge) }
-  .access tr:hover { background: var(--side) }
+  .access tbody tr { display: grid; gap: 5px; grid-template-columns: minmax(0,1fr); padding: 10px 0; background: var(--paper) }
+  .access tr + tr { border-top: 1px solid var(--rule) }
+  .access tr:hover { background: var(--hover) }
   .access table tr td, .access table tr td:first-child, .access table tr td:last-child {
     min-width: 0; max-width: none; width: auto; position: static; text-align: left;
     border: 0; padding: 0; box-shadow: none; background: transparent;

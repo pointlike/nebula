@@ -1,16 +1,16 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js"
-import { ArrowLeft, Boxes, ChevronRight, CirclePlay, Cpu, ListOrdered, Server, ShieldCheck } from "@lucide/solid"
-import { Allocations } from "./cluster/AgentControls"
+import { ArrowRight, ChevronRight, ShieldCheck } from "@lucide/solid"
+import { Allocations, CapacityCells, CapacityStrip } from "./cluster/CapacityStrip"
 import { platform, unique } from "./cluster/agentState"
 import { PoolAgents } from "./cluster/PoolAgents"
-import { poolDemand, poolMembers, type Group, type Registration } from "./cluster/poolData"
+import { poolCapacity, poolDemand, poolMembers, type Group, type Registration } from "./cluster/poolData"
 import { createPoll } from "./cluster/poll"
-import { listSearch, localPage, Pager, SearchBox } from "./cluster/QueueList"
+import { ListFilter, listSearch, localPage, Pager, SearchBox } from "./cluster/QueueList"
 import {
-  ConfigWarning, createManagement, Related, Reload, ResourceActions, ResourceInfo, type Management,
+  ConfigWarning, createManagement, Related, Reload, ResourceActions, ResourceName, ResourceToolbar, type Management,
 } from "./cluster/ResourceControls"
-import { agentsHref, poolHref, queueHref, workHref, type Response, type Worker } from "./cluster/types"
-import { Badge, Metric } from "./cluster/ui"
+import { agentsHref, executing, poolHref, queueHref, workHref, type Response, type Worker } from "./cluster/types"
+import { Badge } from "./cluster/ui"
 import "./cluster.css"
 import "./cluster/agents.css"
 import "./cluster/queues.css"
@@ -67,84 +67,110 @@ function PoolStatus(p: { archived?: boolean }) {
   return <Badge tone={p.archived ? "neutral" : "green"}>{p.archived ? "Archived" : "Active"}</Badge>
 }
 
-type Filter = "archived" | "available" | "running" | "waiting"
+const filters = { all: "All pools", available: "Available agents", running: "Active steps", waiting: "Waiting steps", archived: "Archived" }
+type Filter = keyof typeof filters
+
 function InventoryPage(p: View & { memory: Map<string, unknown> }) {
   const field = listSearch(p.memory, poolHref)
-  const [filter, setFilter] = createSignal<Filter>()
+  const [filter, setFilter] = createSignal<Filter>(() => (p.memory.get("pool-filter") as Filter) || "all")
   const names = createMemo(() => Object.keys(p.admin.state()?.config.pools ?? {}).sort())
-  const stats = createMemo(() => {
-    let archived = 0, available = 0, running = 0, waiting = 0, connected = 0
+  const capacity = createMemo(() => poolCapacity(names(), p.live.groups()))
+  const archived = createMemo(() => names().filter(name => p.admin.policy(name)?.archived).length)
+  const steps = createMemo(() => {
+    let running = 0, waiting = 0
     for (const name of names()) {
-      if (p.admin.policy(name)?.archived) archived++
-      const group = p.live.group(name)
-      connected += group.connected.length
-      available += group.accepting
-      running += p.live.demand(name)?.running ?? 0
-      waiting += p.live.demand(name)?.waiting ?? 0
+      const demand = p.live.demand(name)
+      running += demand?.running ?? 0
+      waiting += demand?.waiting ?? 0
     }
-    return { archived, available, running, waiting, connected }
+    return { running, waiting }
   })
   const rows = createMemo(() => names().filter(name => {
     if (field.term() && !field.matches(`${name} ${p.admin.policy(name)?.description || ""} ${p.admin.owner(name) || ""}`)) return false
     const key = filter()
     if (key === "archived") return p.admin.policy(name)?.archived
     if (key === "available") return p.live.group(name).accepting
-    return !key || p.live.demand(name)?.[key]
+    return key === "all" || p.live.demand(name)?.[key]
   }))
   const page = localPage(rows, field)
-  function toggle(key?: Filter) {
-    field.search("")
-    setFilter(key === filter() ? undefined : key)
+  const waiting = createMemo(() => page.items().flatMap(name => (p.live.demand(name)?.examples ?? [])
+    .filter(w => !executing(w)).map(step => ({ name, step }))).slice(0, 10))
+  function choose(key: Filter, query = field.query()) {
+    field.search(query)
+    setFilter(key)
+    p.memory.set("pool-filter", key)
+  }
+  function toggle(key: Filter) {
+    choose(key === filter() ? "all" : key, "")
   }
   return <>
-    <div class="catalog-title">
-      <h1>Worker pools</h1>
-      <div class="cluster-actions">
-        <Reload admin={p.admin} refresh={p.live.refresh} />
-        <a class="launch-link" href={agentsHref()}><Cpu />Agents</a>
-        <ResourceActions admin={p.admin} />
-      </div>
-    </div>
-    <div class="cx-metrics">
-      <Metric icon={Boxes} label="Pools" value={names().length} note={`${names().length - stats().archived} active · ${stats().archived} archived`}
-        active={filter() === "archived"} onClick={() => toggle(stats().archived ? "archived" : undefined)} />
-      <Metric icon={Server} tone="green" label="Available agents" value={p.live.current() ? stats().available : "—"}
-        note={p.live.current() ? `${stats().connected} connected` : "Checking fleet…"} active={filter() === "available"} onClick={() => toggle("available")} />
-      <Metric icon={CirclePlay} tone="blue" label="Active steps" value={p.live.work() ? stats().running : "—"}
-        note="Running or stopping" active={filter() === "running"} onClick={() => toggle("running")} />
-      <Metric icon={ListOrdered} tone="amber" label="Waiting steps" value={p.live.work() ? `${stats().waiting}${p.live.partial() ? "+" : ""}` : "—"}
-        note={p.live.partial() ? "Sampled · pool-specific" : "Pool-specific"} active={filter() === "waiting"} onClick={() => toggle("waiting")} />
-    </div>
+    <h1 class="sr-only">Worker pools</h1>
+    <ResourceActions admin={p.admin} />
+    <CapacityStrip agents={p.live.current() ? capacity().agents : []} total={p.live.current() ? capacity().total : undefined}
+      available={p.live.current() ? capacity().available : undefined} />
     <div class="q-paged">
-      <div class="q-bar q-tools">
+      <div class="q-bar cx-tools">
         <SearchBox field={field} placeholder="Search pools" first={page.items().length ? poolHref(page.items()[0]) : undefined} />
-        <Show when={filter()}><button class="link" onClick={() => toggle()}>Show all pools</button></Show>
+        <ListFilter label="Filter pools" options={filters} value={filter()} choose={choose} />
+        <Show when={filter() !== "all"}><button class="link" onClick={() => choose("all", "")}>Show all pools</button></Show>
+        <span class="cx-count" role="status">{rows().length}{rows().length !== names().length ? ` of ${names().length}` : ""} {names().length === 1 ? "pool" : "pools"}</span>
+        <Reload admin={p.admin} refresh={p.live.refresh} />
       </div>
-      <section class="sheet cx-table mg-pools" aria-label="Worker pools">
+      <section class="cx-table mg-pools" aria-label="Worker pools">
         <div class="cx-head" aria-hidden="true">
-          <span>Pool</span><span>Status</span><span>Agents / limit</span><span>Available</span><span>Active steps</span><span>Waiting</span>
+          <span>Pool</span><span>State</span><span>Agents / limit</span><span>Available</span>
+          <span>Slots</span><span>CPU · cores</span><span>Memory</span><span>Active steps</span><span>Waiting</span>
         </div>
         <For each={page.items()} fallback={<div class="q-empty" role="status">
           {names().length ? "No matching pools." : "Create a pool to group agents."}
-          <Show when={field.term() || filter()}><button class="link" onClick={() => toggle()}>Clear filters</button></Show>
+          <Show when={field.term() || filter() !== "all"}><button class="link" onClick={() => choose("all", "")}>Clear filters</button></Show>
         </div>}>{name => {
           const group = () => p.live.group(name)
           const demand = () => p.live.demand(name)
           return <a class="cx-row" href={poolHref(name)}>
-            <div class="pipe-label"><span class="glyph"><Boxes /></span>
-              <div><strong>{name}</strong><span class="mg-owner">{p.admin.owner(name) || "Manual"}</span></div>
-            </div>
+            <ResourceName admin={p.admin} name={name} />
             <PoolStatus archived={p.admin.policy(name)?.archived} />
-            <span data-label="Agents / limit">{p.live.current() ? group().members.length : "—"} / {p.admin.policy(name)?.maxAgents || "∞"}</span>
+            <span data-label="Agents / limit" title="Registered agents / agent limit">{p.live.current() ? group().members.length : "—"} / {p.admin.policy(name)?.maxAgents || "∞"}</span>
             <span data-label="Available">{p.live.current() ? group().accepting : "—"}</span>
+            <CapacityCells agents={p.live.current() ? group().connected : []} />
             <span data-label="Active steps">{p.live.work() ? demand()?.running ?? 0 : "—"}</span>
-            <span data-label="Waiting">{p.live.work() ? `${demand()?.waiting ?? 0}${p.live.partial() ? "+" : ""}` : "—"}</span>
+            <span data-label="Waiting" class={demand()?.waiting ? "cx-waiting" : ""}>
+              {p.live.work() ? `${demand()?.waiting ?? 0}${p.live.partial() ? "+" : ""}` : "—"}
+            </span>
             <ChevronRight />
           </a>
         }}</For>
         <Pager subject="pools" start={page.start()} total={rows().length} move={page.move} />
       </section>
+      <div class="mg-stats" role="group" aria-label="Pool totals and filters">
+        <button aria-pressed={filter() === "archived" ? "true" : "false"} onClick={() => toggle(archived() ? "archived" : "all")}>
+          {names().length - archived()} active · {archived()} archived
+        </button>
+        <button aria-pressed={filter() === "available" ? "true" : "false"} onClick={() => toggle("available")}>
+          {p.live.current() ? capacity().available : "—"} available agents
+        </button>
+        <button aria-pressed={filter() === "running" ? "true" : "false"} onClick={() => toggle("running")} title="Running or stopping">
+          {p.live.work() ? steps().running : "—"} active steps
+        </button>
+        <button aria-pressed={filter() === "waiting" ? "true" : "false"} onClick={() => toggle("waiting")}>
+          {p.live.work() ? `${steps().waiting}${p.live.partial() ? "+" : ""}` : "—"} waiting steps
+        </button>
+        <a class="link cx-foot" href={agentsHref()}>Agents <ArrowRight /></a>
+      </div>
       <WaitingNote live={p.live} />
+      <Show when={waiting().length}>
+        <section class="mg-waiting" aria-label="Waiting step examples">
+          <h2>Waiting steps <span class="hint">Examples from this page</span></h2>
+          <For each={waiting()} keyed={item => workHref(item.step)}>{item => {
+            const w = () => item().step
+            return <a class="mg-step" href={workHref(w())}>
+              <strong>{item().name}</strong>
+              <span>{w().step} · {w().run} #{w().invocation}</span>
+              <span>{w().reason || w().state} · {w().queue}</span><ChevronRight />
+            </a>
+          }}</For>
+        </section>
+      </Show>
     </div>
   </>
 }
@@ -186,16 +212,11 @@ function PoolPage(p: View & { name: string }) {
   const group = () => p.live.group(p.name)
   const work = () => p.live.demand(p.name)
   return <>
-    <a class="link mg-back" href={poolHref()}><ArrowLeft />Worker pools</a>
+    <h1 class="sr-only">{p.name}</h1>
     <Show when={pool()} fallback={<p class="missing">Pool unavailable. <button class="link" onClick={p.admin.reload}>Refresh configuration</button></p>}>
-      <div class="catalog-title q-title">
-        <div><span class="glyph"><Boxes /></span><h1>{p.name}</h1><PoolStatus archived={pool()?.archived} /></div>
-        <div class="cluster-actions">
-          <Reload admin={p.admin} refresh={p.live.refresh} />
-          <ResourceActions admin={p.admin} name={p.name} />
-        </div>
-      </div>
-      <ResourceInfo admin={p.admin} name={p.name} />
+      <ResourceToolbar admin={p.admin} name={p.name} refresh={p.live.refresh}>
+        <PoolStatus archived={pool()?.archived} />
+      </ResourceToolbar>
       <div class="mg-grid">
         <section class="sheet">
           <h2>Capacity <small>{p.live.current() ? group().members.length : "—"} / {pool()?.maxAgents || "∞"} agents</small></h2>

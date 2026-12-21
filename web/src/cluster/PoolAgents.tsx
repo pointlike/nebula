@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { ArrowRightLeft, UserPlus } from "@lucide/solid"
 import { post } from "../catalog"
 import { CopyButton, createAction, dateTime, label } from "../model"
+import { HeaderActions } from "../PageHeader"
 import { AgentStatus } from "./AgentControls"
 import { platform } from "./agentState"
 import { agentChange, enrollCommand, type AgentAction, type Member, type Registration } from "./poolData"
@@ -118,7 +119,10 @@ export function PoolAgents(p: Props) {
     <div class="q-bar">
       <h2>Agents <small>{p.members.length}</small></h2>
       <Show when={!archived()}>
-        <button class="primary" disabled={p.locked} onClick={() => select({ action: "enroll" })}><UserPlus />Enroll agent</button>
+        <HeaderActions>
+          <button class="primary header-action" disabled={p.locked} onClick={() => select({ action: "enroll" })}
+            aria-haspopup="dialog" title="Enroll agent" aria-label="Enroll agent"><UserPlus /><span>Enroll agent</span></button>
+        </HeaderActions>
       </Show>
       <Show when={p.members.length > 8 || field.query()}>
         <SearchBox field={field} placeholder="Search agents" first={page.items()[0]?.agent && agentHref(page.items()[0].id)} />

@@ -1,38 +1,40 @@
 /* Revision history */
-.pipeline-revisions > p { padding: 0 var(--pd-inset) 12px }
-.pipeline-revisions .pd-toolbar h2 { white-space: nowrap }
-.pipeline-revisions .rows { border-top: 1px solid var(--rule) }
+.pipeline-revisions > p { padding-bottom: 12px }
+.pipeline-revisions .pd-toolbar {
+  position: sticky; top: 0; z-index: 2; background: var(--paper); border-bottom: 1px solid var(--edge);
+  margin-bottom: 0; padding-block: 4px 10px;
+}
+.pipeline-revisions :is(article, button, summary, select, a) { scroll-margin-top: 56px }
+.pipeline-revisions .rows { border-bottom: 1px solid var(--rule) }
 .pipeline-revisions .revision-line {
-  display: grid; grid-template-columns: 230px minmax(0, 1fr) auto; align-items: center;
-  gap: 8px 20px; padding: 14px var(--pd-inset); font-size: 13px;
+  display: grid; grid-template-columns: max(212px, 23%) minmax(0, 1fr) auto; align-items: center;
+  gap: 4px 16px; min-height: calc(var(--row-height) - 1px); font-size: 12.5px;
 }
-.pipeline-revisions article[aria-current] {
-  background: color-mix(in srgb, var(--tint) 35%, var(--paper)); box-shadow: inset 3px 0 var(--accent);
-}
+.pipeline-revisions .revision-line:is(:hover, :focus-within) { background: var(--hover) }
 .pipeline-revisions :is(.revision-id, .current, .revision-actions, .comparison-heading, .source-heading, summary) {
   display: flex; align-items: center; gap: 8px;
 }
 .pipeline-revisions .revision-id { flex-wrap: wrap }
-.pipeline-revisions .hash { font-size: 13px; font-weight: 550; color: var(--text) }
-.pipeline-revisions article[aria-current] .hash > svg { color: var(--accent) }
-.pipeline-revisions .current { background: var(--tint); color: var(--accent); gap: 5px; font-size: 12px; font-weight: 580; padding: 4px 8px; border-radius: 6px }
-.pipeline-revisions .current svg, .pipeline-revisions .revision-actions button svg { width: 15px; height: 15px }
-.pipeline-revisions .revision-meta strong { letter-spacing: -.01em; font-weight: 560 }
-.pipeline-revisions .revision-meta p { margin-top: 3px }
+.pipeline-revisions .hash { gap: 4px; font-size: 12.5px; font-weight: 490; color: var(--text) }
+.pipeline-revisions .current { color: var(--secondary); gap: 5px; font-size: 12px; font-weight: 490 }
+.pipeline-revisions .current svg { color: var(--green) }
+.pipeline-revisions .revision-line svg { width: 14px; height: 14px }
+.pipeline-revisions .revision-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 14px; padding-block: 4px }
+.pipeline-revisions .revision-meta strong { font-weight: 485; color: var(--secondary) }
 .pipeline-revisions .revision-meta :is(p, time) { color: var(--mute); font-size: 12px }
-.pipeline-revisions .revision-actions { gap: 18px; color: var(--secondary); font-size: 12.5px }
-.pipeline-revisions .revision-actions:empty { display: none }
-.pipeline-revisions .revision-actions button { min-height: 32px }
+.pipeline-revisions .revision-actions { gap: 16px; color: var(--secondary); font-size: 12px }
+.pipeline-revisions .revision-actions :is(a, button) {
+  display: flex; align-items: center; gap: 5px; min-height: 32px; font-weight: 480; white-space: nowrap;
+}
 .pipeline-revisions .revision-actions button[aria-expanded=true] { color: var(--accent) }
-.pipeline-revisions .launch-link { height: 32px; color: var(--accent); border-color: var(--ring) }
+.pipeline-revisions .revision-actions .link svg { width: 12px; height: 12px }
 .pipeline-revisions .revision-more { display: flex; margin: 12px auto }
 .pipeline-revisions .missing { text-align: center }
-.pipeline-revisions .comparison { padding: 16px var(--pd-inset); background: var(--side); border-top: 1px solid var(--rule) }
+.pipeline-revisions .comparison { padding-block: 6px 16px }
 .pipeline-revisions .comparison-heading { color: var(--mute); font-size: 12px; flex-wrap: wrap; margin-bottom: 12px }
 .pipeline-revisions .comparison code { color: var(--text); font-weight: 560 }
-.pipeline-revisions details { background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius); overflow: hidden }
-.pipeline-revisions details + details { margin-top: 8px }
-.pipeline-revisions summary { padding: 10px 12px; font: 550 12px var(--mono); color: var(--text) }
+.pipeline-revisions details { border-top: 1px solid var(--rule) }
+.pipeline-revisions summary { padding-block: 10px; font: 550 12px var(--mono); color: var(--text) }
 .pipeline-revisions summary span { margin-left: auto; font: 450 12px Inter, sans-serif; color: var(--mute); flex: none }
 .pipeline-revisions summary svg { color: var(--mute); width: 15px; height: 15px }
 .pipeline-revisions details[open] summary svg { transform: rotate(90deg) }
@@ -55,46 +57,47 @@
 .pipeline-revisions .promotion .form-end { margin-top: 18px }
 :is(.pipeline-revisions, .launch-form) .error { margin: 12px 0 0 }
 
-/* Run form */
-.catalog .launch-form form { gap: 20px; padding: 22px }
+/* Settings and launch */
+.pipelines .lc-preview { margin-bottom: 0; padding-block: 0 12px; border-bottom: 1px solid var(--rule) }
+.pd-heading + .pipeline-settings { padding-top: 0 }
+.catalog .pipeline-settings h2 { margin: 0 }
+.catalog .launch-form .pipeline-path { display: flex; gap: 6px; align-items: center; margin: 0 0 4px -6px }
+.pipeline-path .icon { justify-content: center }
+.pipeline-path h1 { color: var(--text) }
+.catalog .launch-form form { margin-top: 16px; gap: 16px; border-top: 1px solid var(--edge); padding: 16px 0 }
 .catalog .launch-form h2, .catalog .launch-form summary {
-  margin: 0; color: var(--text); font-weight: 620; font-size: 14px; letter-spacing: -.015em;
+  margin: 0; color: var(--text); font-weight: 590; font-size: 14px; letter-spacing: -.02em;
 }
-.launch-form .pinned-revision > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px }
-.launch-form .pinned-revision .link { font-size: 12.5px }
+.launch-form .pinned-revision > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px }
+.launch-form .pinned-revision .link { font-size: 12px; padding-block: 6px }
 .launch-form .pinned-revision code { font-size: 12.5px; color: var(--secondary) }
 .catalog .launch-form .pinned-revision select { font-variant-numeric: tabular-nums }
 .launch-form .pinned-revision p { margin-top: 8px }
-.launch-form :is(details, .execution-summary, .run-parameters, .form-end) { border-top: 1px solid var(--edge); padding-top: 20px }
-.launch-form .launch-fields { margin-top: 14px }
+.launch-form :is(details, .execution-summary, .run-parameters, .pipeline-forecast, .form-end) { border-top: 1px solid var(--rule); padding-top: 16px }
+.launch-form .launch-fields { margin-top: 12px }
 .catalog .launch-form summary {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 5px 8px;
 }
 :is(.launch-form, .pipeline-revisions) summary::-webkit-details-marker { display: none }
-:is(.launch-form, .pipeline-revisions) summary:hover, .launch-form summary svg:first-child { color: var(--accent) }
-.launch-form summary svg:last-of-type { color: var(--mute) }
+:is(.launch-form, .pipeline-revisions) summary:hover { color: var(--accent) }
+.launch-form summary svg { color: var(--mute) }
 .launch-form summary .hint { grid-column: 2/-1; letter-spacing: 0 }
 .launch-form details[open] summary svg:last-of-type { transform: rotate(180deg) }
 .launch-form details[open] summary .hint { display: none }
 .launch-form .execution-summary p { margin: 5px 0 0 25px }
-.catalog .launch-form label.inline { flex-wrap: nowrap; font-weight: 450; cursor: pointer }
-.launch-form .form-end a { padding-block: 8px }
+.catalog :is(.launch-form, .pipeline-settings) label.inline { flex-wrap: nowrap; font-weight: 450; cursor: pointer }
+.form-shell .form-end a { padding-block: 8px }
 .launch-form form .error { margin: 0 }
 
-@container (max-width: 760px) {
-  .pipeline-revisions .revision-line { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; padding: 12px 14px }
+@container (max-width: 860px) {
+  .pipeline-revisions .revision-line { grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding-block: 4px }
   .pipeline-revisions .revision-meta { grid-column: 1 }
   .pipeline-revisions .revision-actions { grid-area: 1/2/3/3; gap: 12px }
 }
-@container (max-width: 560px) {
-  .pipeline-revisions .revision-line { padding-inline: 12px; gap: 5px 8px }
-  .pipeline-revisions .revision-id { grid-column: 1/-1 }
-  .pipeline-revisions .revision-actions { grid-area: auto; gap: 10px; flex-wrap: wrap }
-  .pipeline-revisions article:not([aria-current]) .revision-actions { grid-column: 1/-1; margin-top: 4px; justify-content: space-between }
-  .pipeline-revisions .launch-link { padding-inline: 10px; height: 35px }
-  .pipeline-revisions .comparison { padding: 12px }
+@container (max-width: 610px) {
+  .pipeline-revisions .revision-line { grid-template-columns: minmax(0, 1fr); padding-block: 6px }
+  .pipeline-revisions :is(article, button, summary, select, a) { scroll-margin-top: 90px }
+  .pipeline-revisions .revision-actions { grid-area: auto; gap: 0 16px; flex-wrap: wrap }
   .pipeline-revisions .comparison-heading { gap: 5px; font-size: 11.5px }
-  .catalog .launch-form form { padding: 16px; gap: 16px }
-  .launch-form :is(details, .execution-summary, .run-parameters, .form-end) { padding-top: 16px }
   .launch-form .form-end { flex-wrap: wrap; gap: 12px 16px }
 }

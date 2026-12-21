@@ -150,9 +150,9 @@ function Infrastructure(p: { live?: Sample }) {
   ]
   return <>
     <h2>Infrastructure</h2>
-    <div class="cx-table ix-infra">
+    <div class="ix-infra">
       <For each={links}>{link => <a class="cx-row" href={link.href}>
-        <span class="glyph"><link.icon /></span><strong>{link.text}</strong><span>{link.detail()}</span><ChevronRight />
+        <link.icon /><strong>{link.text}</strong><span>{link.detail()}</span><ChevronRight />
       </a>}</For>
     </div>
   </>
@@ -218,7 +218,7 @@ export function System(p: Props) {
           {live() ? "Live snapshot" : "Last recorded sample"} · {dateTime(row().at)}
           {p.live && " · Refreshes every 15 seconds"}
         </p>
-        <div class="cx-metrics">
+        <div class="ix-stats">
           <Metric icon={Activity} label="Running steps" tone="blue" value={number(row().running)} note={`${number(row().ready)} ready`}
             active={group() === "workload"} onClick={() => focus("workload")} />
           <Metric icon={Server} label="Online agents" tone="green" value={number(row().agents)} note={`${cores(row().cpuMilli)} cores total`}

@@ -1,121 +1,137 @@
-/* Permissions: the live check, grant projection and editor share one status vocabulary. */
-.access .ap-lookup, .access .ap-matrix-controls {
-  grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 14px;
+/* Live launch check and grant projections */
+.catalog .ap-lookup, .access .ap-matrix-controls {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 20px; margin-block: 14px;
 }
-.ap-lookup :is(select, input), .ap-matrix-controls select, .ap-editor select { text-overflow: ellipsis }
-.ap-lookup .primary { min-height: 38px }
-.ap-lookup + :is(p, .error), .access .ap-note { margin-top: 14px }
-.access .ap-result { display: grid; gap: 18px; font-size: 13px; padding-block: 17px }
+.catalog .ap-lookup label, .access .ap-matrix-controls label {
+  display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--mute); font-weight: 500;
+}
+.catalog .ap-lookup :is(input, select), .ap-matrix-controls :is(input, select) {
+  height: 35px; width: clamp(190px, 22cqw, 300px); text-overflow: ellipsis; font-size: 13px;
+}
+.ap-matrix-controls p { flex: 1 1 285px; margin: 0; font-size: 12.5px }
+.ap-result { padding-block: 15px 10px; border-block: 1px solid var(--edge); font-size: 13px }
 .ap-verdict, .ap-verdict :is(strong, a), .ap-note, .ap-name, .ap-editor h3,
 .ap-why summary, .ap-guide summary, .ap-capabilities summary { display: flex; align-items: center; gap: 8px }
-.ap-verdict { flex-wrap: wrap; gap: 10px 14px; font-weight: 520 }
-.ap-verdict strong { padding: 6px 9px; font-size: 12.5px; border-radius: 7px }
-.ap-pass { color: var(--green-ink); background: var(--green-bg) }
-.ap-block { color: var(--red); background: var(--red-bg) }
+.ap-verdict { flex-wrap: wrap; gap: 6px 14px; min-height: 32px; color: var(--secondary) }
+.ap-verdict strong { font-size: 15px; font-weight: 600 }
+.ap-verdict strong svg { width: 18px; height: 18px }
+.ap-pass { color: var(--green-ink) }
+.ap-block { color: var(--red) }
 .ap-verdict a { margin-left: auto; font-size: 12.5px }
 .ap-verdict a svg { width: 15px }
-.ap-flow { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 18px }
-.ap-node {
-  display: flex; align-items: flex-start; gap: 10px; min-width: 0; position: relative; font-size: 13px; line-height: 1.45;
-}
-.ap-connector { width: 15px; position: absolute; left: -18px; top: 8px; color: var(--faint) }
-.ap-node:first-child .ap-connector { display: none }
-.ap-node .glyph { width: 32px; height: 32px }
-.ap-node:nth-child(2) .glyph { background: var(--blue-bg); color: var(--blue) }
-.ap-node > div { min-width: 0 }
-.ap-node > div > span { display: block; font-size: 12px; color: var(--mute); font-weight: 500 }
-.ap-node strong { display: block; margin-block: 3px; font-weight: 590 }
-.ap-node strong a:not(:hover) { color: var(--text) }
-.ap-why { padding-top: 12px; border-top: 1px solid var(--rule) }
-.ap-why summary, .ap-guide summary { width: fit-content; min-height: 25px }
+.ap-check { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; padding: 15px 0 11px }
+.ap-check dt { margin-bottom: 4px }
+.ap-check dd { display: block; font-size: 13.5px; font-weight: 575 }
+.ap-check dd > span { display: block; margin-top: 3px; font-size: 12px; font-weight: 430; color: var(--mute) }
+.ap-check code { font-size: 11.8px; letter-spacing: -.025em }
+.ap-limits { grid-template-columns: repeat(2, minmax(0, 1fr)); border-block: 1px solid var(--rule) }
+.ad-inspector .ap-limits { grid-template-columns: minmax(0, 1fr); gap: 10px }
+.ad-inspector .ap-limits > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 6px }
+.ad-inspector .ap-limits dt { max-width: none }
+.ad-inspector .ap-limits dd { text-align: left }
+.ap-why summary, .ap-guide summary { width: fit-content; min-height: 32px; color: var(--secondary) }
+.ap-why summary:hover, .ap-guide summary:hover { color: var(--accent) }
 .ap-why > * + *, .ap-guide > * + *, .ap-reasons > * + * { margin-top: 10px }
 :is(.ap-why, .ap-guide, .ap-capabilities details) summary::-webkit-details-marker { display: none }
-:is(.ap-why, .ap-guide, .ap-capabilities details) summary > svg:last-child { width: 15px }
+:is(.ap-why, .ap-guide, .ap-capabilities details) summary > svg:last-child { width: 15px; color: var(--mute) }
 :is(.ap-why, .ap-guide, .ap-capabilities details)[open] summary > svg:last-child { transform: rotate(180deg) }
-.ap-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px }
-.access .ap-columns .ap-capabilities { padding: 0; overflow: clip }
-.ap-capabilities details + details { border-top: 1px solid var(--rule) }
-.ap-capabilities details summary { min-height: 49px; padding: 10px 15px; color: var(--text); font-weight: 510 }
-.ap-capabilities summary > svg { color: var(--mute) }
-.ap-capabilities summary:hover, .ap-capabilities details[open] summary { color: var(--accent); background: var(--side) }
-.ap-capabilities .ap-reasons { padding: 12px 14px 14px }
+.ap-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 clamp(30px, 5cqw, 90px) }
+.ap-columns h2 { margin-bottom: 6px }
+.ap-capabilities details { border-bottom: 1px solid var(--rule) }
+.ap-capabilities details summary { min-height: var(--row-height); color: var(--text); font-weight: 500; font-size: 12.5px }
+.ap-capabilities summary:hover, .ap-capabilities details[open] summary { background: var(--hover) }
+.ap-capabilities .ap-reasons { padding-block: 10px 14px }
+.ap-capabilities .primary { margin-bottom: 12px }
 .ap-reasons { container-type: inline-size; min-width: 0 }
 .ap-status {
-  display: inline-flex; gap: 5px; flex: none; align-items: center; justify-content: center;
-  font-size: 12px; font-weight: 550; line-height: 16px; letter-spacing: 0;
-  color: var(--mute); background: var(--side); border-radius: 6px; padding: 4px 7px; margin-left: auto;
+  display: inline-flex; gap: 6px; flex: none; align-items: center; min-width: 100px;
+  font-size: 12.5px; font-weight: 510; line-height: 16px; letter-spacing: 0;
+  color: var(--mute); margin-left: auto;
 }
-.ap-status[data-status="Granted"] { background: var(--green-bg); color: var(--green-ink) }
-.ap-status[data-status="Source only"] { background: var(--blue-bg); color: var(--blue) }
-.ap-status[data-status="Disabled"] { color: var(--mute); background: transparent }
-.catalog .ap-status svg { width: 14px; height: 14px; stroke-width: 2.25; color: inherit }
+.ap-status[data-status="Granted"] { color: var(--green-ink) }
+.ap-status:is([data-status="Source only"], [data-status="Admin only"]) { color: var(--amber-ink) }
+.catalog .ap-status svg { width: 15px; height: 15px; stroke-width: 2.25; color: inherit }
 .ap-caption { margin-top: 14px }
 
-.access .ap-matrix-controls { grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr); align-items: center; gap: 20px }
-.ap-matrix-controls :is(input, select) { width: 100%; font-size: 13px }
-.ap-matrix-controls p { margin: 0 }
-.ap-matrix .rows table { table-layout: fixed }
-.ap-matrix .rows table :is(th,td):not(:first-child) { text-align: center; padding: 6px 2px }
-.ap-matrix .rows :is(th,td):first-child { width: 23%; padding-block: 10px }
-.ap-matrix .rows th:not(:first-child) { white-space: nowrap }
-.ap-matrix .rows button { display: flex; width: 100%; border-radius: 7px; gap: 4px; min-height: 34px }
-.ap-matrix .rows button:is(:hover, [aria-pressed=true]) { background: var(--tint); box-shadow: inset 0 0 0 1px var(--ring) }
-.ap-matrix .ap-status { width: 26px; height: 26px; padding: 0; margin: 0 }
-.ap-matrix .ap-status[data-status="Not granted"] { background: transparent }
-.ap-matrix .ap-status + span { display: none }
-.ap-name { font-weight: 540 }
+/* Keep subjects and headers aligned on narrow screens. */
+.ap-name { font-weight: 540; color: var(--text); min-width: 0 }
+.ap-name > * { min-width: 0 }
 .ap-name svg { width: 16px; color: var(--mute) }
-.ap-name a:not(:hover) { color: var(--text) }
+.ap-name .ad-note { display: block; font-weight: 430 }
+.ap-note { margin-bottom: 12px }
+.ap-matrix .rows > .scroll { scroll-padding-inline-start: 160px }
+.ap-matrix .rows table { display: table; table-layout: fixed; min-width: 790px }
+.ap-matrix .rows thead { display: table-header-group; position: static; clip-path: none; width: auto; height: auto }
+.ap-matrix .rows tbody { display: table-row-group; border: 0 }
+.ap-matrix .rows table tr { display: table-row }
+.ap-matrix .rows table tr :is(th,td) {
+  padding: 0; text-align: center; height: var(--row-height); white-space: nowrap; border-bottom: 1px solid var(--rule); border-top: 0;
+}
+.ap-matrix .rows table tr th { height: 36px; border-color: var(--edge) }
+.ap-matrix .rows table tr :is(th,td):first-child {
+  text-align: left; width: 20%; white-space: normal; position: sticky; left: 0; background: var(--paper);
+  z-index: 2; border-right: 1px solid var(--rule); padding: 5px 8px 5px 0; max-width: none;
+}
+.ap-matrix .rows table tr:hover td:first-child { background: var(--hover) }
+.ap-matrix .rows td button { display: flex; width: 100%; height: 100%; min-height: calc(var(--row-height) - 1px) }
+.ap-matrix .rows td button:is(:hover, [aria-pressed=true]) { background: var(--selected) }
+.ap-matrix .ap-status { min-width: 0; margin: 0 }
+.ap-matrix .ap-status[data-status="Not granted"] { color: var(--faint) }
 .ap-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; justify-items: start }
 .ap-detail > :is(h2,.ap-reasons) { width: 100%; margin: 0 }
 .ap-detail .ap-reasons { padding-block: 12px; border-block: 1px solid var(--edge) }
+.ap-detail > .ad-metadata { width: 100%; padding-bottom: 14px; border-bottom: 1px solid var(--edge) }
 
 .ap-guide { margin: 16px 0 }
 .access .ap-guide table :is(th,td):last-child { text-align: left }
-.ap-editor h3 svg { color: var(--accent) }
+.ap-editor select { text-overflow: ellipsis }
+.ap-editor h3 svg { color: var(--mute) }
 .ap-editor fieldset {
-  margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 14px;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr);
 }
-.ap-editor fieldset p { grid-column: 1 / -1 }
 .ap-editor fieldset:disabled :is(input, select) { color: var(--secondary); background: var(--side); opacity: 1 }
-.ap-editor .form-end { padding-top: 12px }
-.ap-review, .ap-limits { padding: 14px; background: var(--side); border-radius: var(--radius) }
-.ap-review { display: grid; gap: 6px; border-left: 3px solid var(--accent) }
-.ap-sensitive { background: var(--amber-bg); color: var(--amber-ink) }
-.ap-mismatch { color: var(--red); font-size: 12px; font-weight: 560 }
-.ap-limits .ap-node:last-child .glyph { background: var(--paper); color: var(--secondary) }
+.ap-editor .form-end { padding-top: 12px; flex-wrap: wrap }
+.ap-editor .form-end .access-danger { margin-right: auto }
+.ap-review { display: grid; gap: 6px; border-top: 1px solid var(--edge); padding-top: 12px }
+.ap-grants .rows td .ad-open { min-height: 0; padding-block: 2px }
+.ap-grants .ap-sensitive, .ap-detail .ap-sensitive { font-size: 12px; color: var(--amber-ink) }
+.ap-boundaries .rows .hash { display: flex; align-items: center }
+.ap-boundaries .rows .hash button { width: 22px; height: 24px }
+.ap-boundaries .ad-status { display: flex; margin-top: 2px }
+.ap-editor .ap-allowed { gap: 7px }
+.ap-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr)); gap: 0 8px }
+.catalog form .ap-checks label { flex-wrap: nowrap; min-height: 30px; cursor: pointer; gap: 6px; font-size: 12.5px; font-weight: 460 }
 
-@container (min-width: 701px) and (max-width: 810px) {
-  .ap-matrix .rows table { min-width: 805px }
-  .ap-matrix .rows :is(th,td):first-child { z-index: 1 }
+@container (max-width: 740px) {
+  .ap-check { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .catalog .ap-lookup, .access .ap-matrix-controls { gap: 10px }
+  .ap-verdict a { margin-left: 0 }
+  .ap-columns { grid-template-columns: minmax(0, 1fr) }
 }
-@container (max-width: 830px) {
-  .ap-result > .ap-flow { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0,1fr)) }
-  .ap-result > .ap-flow .ap-node:nth-child(3) .ap-connector { display: none }
-  .ap-editor fieldset { grid-template-columns: minmax(0, 1fr) }
+@container (min-width: 701px) {
+  .ap-grants .rows td:nth-child(2) { width: 13% }
+  .ap-grants .rows td:nth-child(3) { width: 19% }
+  .ap-grants .rows td:nth-child(4) { width: 28% }
 }
 @container (max-width: 700px) {
-  .ap-columns, .access .ap-matrix-controls { grid-template-columns: minmax(0,1fr); gap: 12px }
-  .ap-columns { gap: 0 }
-  .access .ap-lookup { grid-template-columns: repeat(2, minmax(0,1fr)) }
-  .ap-lookup .primary { grid-column: 1 / -1; justify-self: end }
-  .ap-limits { grid-auto-flow: row }
-  .ap-limits .ap-connector { display: none }
-  .ap-matrix .rows tbody tr { grid-template-columns: repeat(3, minmax(0,1fr)); gap: 5px }
-  .ap-matrix .rows table tr td:first-child { grid-column: 1 / -1; width: auto; padding: 0 0 5px }
-  .ap-matrix .rows table tr td:not(:first-child) { padding: 0 }
-  .ap-matrix .rows table td button { justify-content: flex-start; border: 1px solid var(--rule); padding: 4px; min-height: 37px }
-  .ap-matrix .ap-status + span { display: inline; font-size: 12px; color: var(--secondary) }
+  .ap-grants .rows tbody tr, .ap-boundaries .rows tbody tr {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 5px 14px; padding-block: 10px;
+  }
+  .access :is(.ap-grants, .ap-boundaries) .rows tr td[data-label] { padding-left: 0 }
+  :is(.ap-grants, .ap-boundaries) .rows td[data-label]::before { position: static; margin-right: 6px; width: auto }
+  .ap-grants .rows td:first-child, .ap-boundaries .rows td:first-child { flex: 1 1 55% }
+  .ap-grants .rows td:nth-child(3), .ap-grants .rows td:nth-child(4), .ap-boundaries .rows td:first-child { flex-basis: 100% }
+  .ap-boundaries .rows td[data-label="Revision"] { display: flex; align-items: center; flex-wrap: wrap; gap: 4px }
+  .ap-grants .rows td:nth-child(2) { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+  .ap-boundaries .ad-status { display: inline-flex; margin: 0 5px }
 }
-@container (max-width: 510px) {
-  .access .ap-lookup, .ap-result > .ap-flow { grid-template-columns: minmax(0,1fr) }
-  .ap-connector { display: none }
-  .ap-flow { gap: 13px }
-  .ap-verdict a { margin-left: 0 }
-  .ap-verdict { flex-direction: column; align-items: flex-start }
-  .ap-capabilities details summary { padding-inline: 10px; gap: 5px; font-size: 12px }
-  .ap-capabilities .ap-status { font-size: 11px; gap: 3px; padding-inline: 5px }
-  .ap-matrix .rows table td button { flex-direction: column; gap: 2px }
-  .ap-matrix .ap-status + span { font-size: 11px }
+@container (max-width: 570px) {
+  .catalog .ap-lookup, .access .ap-matrix-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px }
+  .catalog .ap-lookup label, .access .ap-matrix-controls label { display: grid; grid-template-columns: 54px minmax(0,1fr) }
+  .catalog .ap-lookup :is(input, select), .ap-matrix-controls :is(input, select) { width: 100% }
+  .ap-lookup .primary { justify-self: end }
+  .ap-check { gap: 13px 10px }
+  .ap-check dd { font-size: 12.5px }
+  .ap-capabilities details summary, .ap-capabilities .ap-status { font-size: 12px; gap: 4px }
+  .ap-capabilities .ap-status { min-width: 90px }
 }

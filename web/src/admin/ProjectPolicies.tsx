@@ -1,8 +1,9 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { ArrowRight, Boxes, Folder, ListOrdered } from "@lucide/solid"
+import { ArrowRight, Boxes, ChevronRight, Folder, ListOrdered, ShieldCheck } from "@lucide/solid"
 import { AdminTable, fields, Suggestions } from "../AdminUI"
 import type { Catalog } from "../catalog"
 import { label } from "../model"
+import { AccountSection } from "./AccountSection"
 import { settingsHref } from "./routes"
 import { activeNames, projectID, projectPolicy, type AdminState } from "./settings"
 
@@ -17,8 +18,11 @@ export function Projects(p: { state: AdminState; catalog?: Catalog; project: str
   const policy = (id: string) => projectPolicy(config, id)
   const owner = (id: string) => owners?.[`projects/${id}`]
   const source = (id: string) => owner(id) ? `Managed by ${owner(id)}` : policy(id) ? "Manual" : "Inherited"
-  return <>
-    <form class="sheet op-project" onSubmit={e => {
+  return <AccountSection title="Project defaults" icon={Folder} hint={<>
+    Projects inherit <a class="link" href={settingsHref("execution")}>coordinator settings</a> unless a policy overrides them.
+    Choose a project to set limits and restrict its queues and worker pools.
+  </>}>
+    <form class="op-project" onSubmit={e => {
       const project = fields(e).project
       if (projectID.test(project)) location.hash = settingsHref("projects", project)
     }}>
@@ -28,27 +32,28 @@ export function Projects(p: { state: AdminState; catalog?: Catalog; project: str
           onInput={e => setName(e.currentTarget.value)} />
         <Suggestions id="op-projects" options={projects()} query={name()} />
       </label>
-      <button class="primary" type="submit">Open policy <ArrowRight /></button>
-      <p>Choose an existing project or enter a name to set policy before its first pipeline is published.</p>
+      <button class="launch-link" type="submit">Open policy <ArrowRight /></button>
+      <p class="hint">Enter a name to set policy even before the project’s first pipeline is published.</p>
     </form>
-    <h2><Folder />Project defaults</h2>
-    <p>Projects inherit <a class="link" href={settingsHref("execution")}>coordinator settings</a> unless a policy overrides them.
-      Select a project to see its limits and restrictions.</p>
-    <AdminTable label="Projects" rows={projects()} columns={["Project", "Queue", "Priority", "Restrictions", "Policy"]}
-      empty="No project policies or published projects." searchText={id => `${id} ${source(id)}`}>{id => {
-      const policy = projectPolicy(config, id)
-      const restricted = [policy?.allowedQueues?.length && "Queues", policy?.allowedPools?.length && "Pools",
-        policy?.limits?.maxParallelism && "Parallelism", policy?.limits?.maxTimeout && "Timeout"].filter(Boolean)
-      return <>
-        <td><a class="link" href={settingsHref("projects", id)}>{id}</a></td>
-        <td data-label="Queue">{policy?.defaultQueue || <span class="hint">{config.settings?.defaultQueue || "default"} · inherited</span>}</td>
-        <td data-label="Priority">{policy?.defaultPriority ? label(policy.defaultPriority)
-          : <span class="hint">{label(config.settings?.defaultPriority || "normal")} · inherited</span>}</td>
-        <td data-label="Restrictions">{restricted.join(", ") || "None"}</td>
-        <td data-label="Policy">{source(id)}</td>
-      </>
-    }}</AdminTable>
-  </>
+    <div class="ad-list ac-table">
+      <AdminTable label="Projects" rows={projects()} columns={["Project · policy", "Queue · priority", "Restrictions"]}
+        empty="No project policies or published projects." searchText={id => `${id} ${source(id)}`}>{id => {
+        const policy = projectPolicy(config, id)
+        const restricted = [policy?.allowedQueues?.length && "Queues", policy?.allowedPools?.length && "Pools",
+          policy?.limits?.maxParallelism && "Parallelism", policy?.limits?.maxTimeout && "Timeout"].filter(Boolean)
+        return <>
+          <td><a class="ad-open" href={settingsHref("projects", id)}>{id}<ChevronRight /></a>
+            <div class="hint">{source(id)}</div></td>
+          <td data-label="Queue · priority">
+            <div>{policy?.defaultQueue || <span class="hint">{config.settings?.defaultQueue || "default"} · inherited</span>}</div>
+            {policy?.defaultPriority ? label(policy.defaultPriority)
+              : <span class="hint">{label(config.settings?.defaultPriority || "normal")} · inherited</span>}
+          </td>
+          <td data-label="Restrictions">{restricted.join(", ") || "None"}</td>
+        </>
+      }}</AdminTable>
+    </div>
+  </AccountSection>
 }
 
 // Keep the full selection across searches, including references that are
@@ -97,11 +102,10 @@ function AllowList(p: { label: string; name: string; options: string[]; selected
 export function Restrictions(p: { state: AdminState; project: string; queue: string }) {
   const { config } = p.state
   const policy = projectPolicy(config, p.project)
-  return <>
-    <h3>Execution restrictions</h3>
-    <p>Select the only queues and pools this project may use. An empty list adds no restriction.
-      Queue rules apply at launch. Pool restrictions apply to new placements, including steps in active runs.
-      Grants and execution boundaries still apply.</p>
+  return <AccountSection title="Execution restrictions" icon={ShieldCheck} hint={<>
+    An empty list adds no restriction. Queue rules apply at launch. Pool restrictions apply to new placements, including steps in active runs.
+    Grants and execution boundaries still apply.
+  </>}>
     <div class="op-grid">
       <AllowList label="Allowed queues" name="allowedQueues" options={activeNames(config.queues)} selected={policy?.allowedQueues}
         inheritedQueue={p.queue ? undefined : config.settings?.defaultQueue || "default"} />
@@ -111,5 +115,5 @@ export function Restrictions(p: { state: AdminState; project: string; queue: str
       <a class="link" href="#@cluster/queues"><ListOrdered />Queues</a>
       <a class="link" href="#@pools"><Boxes />Worker pools</a>
     </div>
-  </>
+  </AccountSection>
 }

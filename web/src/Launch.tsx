@@ -114,6 +114,7 @@ export function LaunchForm(p: {
   const defaults = () => previous()?.revision === digest() ? previous() : undefined
   const history = () => href(p.pipe) + "/revisions"
   const back = () => p.query.get("revision") ? history() : href(p.pipe)
+  const backLabel = () => p.query.get("revision") ? "Back to revisions" : "Back to pipeline"
   const currentURL = () => `${href(p.pipe)}/run?revision=${p.pipe.current}`
   const allowed = () => canRun(p.pipe, p.admin) && (p.admin || current())
   async function submit(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
@@ -136,8 +137,10 @@ export function LaunchForm(p: {
     } catch (e) { fail((e as Error).message); setBusy(false) }
   }
   return <div class="form-shell launch-form">
-    <div class="pipeline-path"><a href={back()}><ChevronLeft />{key(p.pipe)}</a></div>
-    <h1>{from() ? "Run with changes" : "Run pipeline"}</h1>
+    <div class="pipeline-path">
+      <a class="icon" href={back()} aria-label={backLabel()} title={backLabel()}><ChevronLeft /></a>
+      <h1>{from() ? "Run with changes" : "Run pipeline"}</h1>
+    </div>
     <p>
       <Show when={from()} fallback={revision()?.metadata.description || name()}>{id =>
         <>{name()} · Copy of <a class="link" href={runHref(id())}>{id()}</a></>

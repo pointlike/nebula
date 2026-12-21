@@ -178,11 +178,15 @@ function WorkloadFields(p: Fields & { catalog: Catalog }) {
         aria-invalid={horizon() > 0 ? undefined : "true"} onInput={e => p.update({ duration: e.currentTarget.value })} />
     </label>
     <Show when={!(horizon() > 0)}><p class="se-warning">Enter a duration like 30m or 1h15m.</p></Show>
-    <div class="se-row">
-      <span>Frequency</span>
+    <div class="se-frequency">
+      <div class="se-row">
+        <span>Run volume</span>
+        <Amount label="Global frequency" times {...factor} value={p.d.frequency} change={frequency => p.update({ frequency })} />
+      </div>
       <input type="range" aria-label="Global frequency slider" title="Global frequency · 0.5× to 5×"
-        min=".5" max="5" step=".1" value={p.d.frequency} onInput={e => p.update({ frequency: e.currentTarget.valueAsNumber })} />
-      <Amount label="Global frequency" times {...factor} value={p.d.frequency} change={frequency => p.update({ frequency })} />
+        min=".5" max="5" step=".1" value={p.d.frequency}
+        aria-valuetext={`${p.d.frequency}× recorded traffic`} onInput={e => p.update({ frequency: e.currentTarget.valueAsNumber })} />
+      <div class="se-row" aria-hidden="true"><span>0.5×</span>Baseline 1×<span>5×</span></div>
     </div>
     <Unavailable kind="pipeline" names={pipelines.missing()} detail={name => `${pipelines.get(name)!.frequency}×`}
       remove={name => p.update({ workload: pipelines.rows().filter(r => r.name !== name) })} />

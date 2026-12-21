@@ -53,16 +53,16 @@ function Page(p: Props & { buffer: DraftBuffer }) {
   const active = query.get("project") || query.get("pipeline") || period().preset === "custom"
   function Heading() {
     return <>
-      <h1>Simulations</h1>
-      <button class="launch-link sw-filter" aria-label="History filters" aria-expanded={expanded() ? "true" : "false"} data-active={active ? "" : undefined}
-        onClick={() => toggle(!expanded())}><ListFilter /></button>
+      <h1 class="sr-only">Simulations</h1>
+      <button class="sw-filter" aria-expanded={expanded() ? "true" : "false"} data-active={active ? "" : undefined}
+        onClick={() => toggle(!expanded())}><ListFilter />History filters</button>
       <div class="catalog sw-filters" data-open={expanded() ? "" : undefined}>
         <Filters query={query} runs={p.runs} options={p.pipelines || []} period={period()} loading={workload.loading}
           pinned={false} system={false} href={href} narrow={({ project, pipeline }) => href({ project, pipeline })}
           zoom={({ from, to }) => location.hash = href({ from: String(from), to: String(to) })}
           refresh={() => period().preset === "custom" ? workload.refresh() : setEnd(Date.now() * 1000)} />
       </div>
-      <a class="launch-link sw-insights" title="Open this window in Insights" aria-label="Open in Insights" href={`#@insights?${scope(period())}`}><ChartSpline /><span>Insights</span></a>
+      <a class="icon sw-insights" title="Open this window in Insights" aria-label="Open in Insights" href={`#@insights?${scope(period())}`}><ChartSpline /></a>
     </>
   }
   function Header() {

@@ -1,64 +1,79 @@
 import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js"
+import type { JSX } from "@solidjs/web"
+import { ChevronDown } from "@lucide/solid"
 import { duration } from "../timing"
 import { bucketAxis, drawing, indexAt, type Axis, type Plot } from "./chartData"
-import { intervalLabel } from "./Filters"
+import { fineTime, intervalLabel } from "./Filters"
 import { rate, type Bucket, type MetricKey, type Overview, type View, type Window } from "./types"
 import "./charts.css"
 
 type Pair = {
   axis: Axis
   charts: Plot[]
+  heading?: (index: number) => JSX.Element
+  pinned?: number
   select: (index: number) => void
   zoom: (range: Window) => void
 }
 
 const count = new Intl.NumberFormat().format
 const percent = (n: number) => `${+n.toFixed(1)}%`
-const green = "color-mix(in srgb, var(--green) 48%, #2bdba2)"
-const red = "color-mix(in srgb, var(--red) 48%, #ff7685)"
-const blue = "color-mix(in srgb, var(--blue) 52%, #54aaff)"
+const green = "color-mix(in srgb, var(--green) 68%, var(--paper))"
+const red = "color-mix(in srgb, var(--red) 76%, var(--paper))"
+const blue = "color-mix(in srgb, var(--blue) 80%, var(--paper))"
 
-function plots(metric: MetricKey, rows: Bucket[]): Plot[] {
+function plots(rows: Bucket[]) {
   const line = (label: string, color: string, read: (b: Bucket) => number | undefined) =>
     ({ label, color, values: rows.map(read) })
-  if (metric === "success") return [
-    { title: "Success rate", unit: "percent", format: percent, lines: [line("Passed", green, rate)] },
-    { title: "Failures and retries", format: count, lines: [
-      line("Failed runs", red, b => b.failed), line("Retries", "var(--amber)", b => b.retries),
-    ] },
-  ]
-  if (metric === "execution") {
-    let total = 0
-    return [
-      { title: "Cumulative execution", unit: "duration", format: duration, lines: [
-        line("All steps", "var(--accent)", b => total += b.executionUs),
-      ] },
-      { title: "CPU time", unit: "duration", format: duration, lines: [line("Recorded", blue, b => b.count ? b.cpuUs : undefined)] },
-    ]
-  }
-  const runDuration: Plot = { title: "Run duration", unit: "duration", format: duration, lines: [
-    line("P50", "var(--accent)", b => b.p50Us), line("P95", blue, b => b.p95Us), line("P99", "var(--faint)", b => b.p99Us),
-  ] }
-  if (metric === "duration") return [
-    runDuration,
-    { title: "Queue time", unit: "duration", format: duration, lines: [
-      line("Average per run", blue, b => b.count ? Math.round(b.queueUs / b.count) : undefined),
-    ] },
-  ]
-  return [
-    { title: "Run outcomes", format: count, stacked: true, lines: [
-      line("Passed", green, b => b.passed), line("Failed", red, b => b.failed),
-      line("Canceled", "color-mix(in srgb, var(--faint) 64%, var(--edge))", b => b.canceled),
-    ] },
-    runDuration,
-  ]
+  const failed = line("Failed", red, b => b.failed)
+  const canceled = line("Canceled", "var(--line)", b => b.canceled)
+  const outcome = (title: string, lines: Plot["lines"]): Plot => ({ title, format: count, stacked: true, lines })
+  const time = (title: string, ...lines: Plot["lines"]): Plot => ({ title, unit: "duration", format: duration, lines })
+  let total = 0
+  return {
+    outcomes: outcome("Run outcomes", [line("Passed", green, b => b.passed), failed, canceled]),
+    unsuccessful: outcome("Unsuccessful runs", [failed, canceled]),
+    success: { title: "Success rate", unit: "percent", format: percent, lines: [line("Passed", green, rate)] },
+    retries: { title: "Failures and retries", format: count, lines: [failed, line("Retries", "var(--amber)", b => b.retries)] },
+    duration: time("Run duration", line("P50", blue, b => b.p50Us), line("P95", "var(--accent)", b => b.p95Us),
+      line("P99", "var(--faint)", b => b.p99Us)),
+    queue: time("Queue time", line("Average per run", blue, b => b.count ? Math.round(b.queueUs / b.count) : undefined)),
+    execution: time("Cumulative execution", line("All steps", "var(--accent)", b => total += b.executionUs)),
+    cpu: time("CPU time", line("Recorded", blue, b => b.count ? b.cpuUs : undefined)),
+  } satisfies Record<string, Plot>
 }
 
-export function Charts(p: View & { report: Overview; metric: MetricKey; zoom: (range: Window) => void }) {
-  const charts = createMemo(() => plots(p.metric, p.report.series))
+type ChartKey = keyof ReturnType<typeof plots>
+const defaults: Record<MetricKey, [ChartKey, ChartKey]> = {
+  runs: ["outcomes", "duration"], success: ["success", "retries"],
+  duration: ["duration", "queue"], execution: ["execution", "cpu"],
+}
+
+export function Charts(p: View & { report: Overview; metric: MetricKey; zoom: (range: Window) => void; pinned?: number }) {
+  const options = createMemo(() => plots(p.report.series))
+  const keys = Object.keys(options()) as ChartKey[]
+  // Summary metrics choose a pair; either plot can then be changed independently.
+  const fields = ["leftPlot", "rightPlot"]
+  const choices = fields.map((field, i) => createMemo(() => {
+    const value = p.query.get(field)
+    return keys.find(key => key === value) ?? defaults[p.metric][i]
+  }))
+  const charts = createMemo(() => choices.map(choice => options()[choice()]))
   const axis = createMemo(() => bucketAxis(p.report, p.report.series))
-  return <ChartPair axis={axis()} charts={charts()} zoom={p.zoom}
-    select={i => location.hash = p.href({ inspect: `bucket:${i}` })} />
+  function choose(i: number) {
+    return <label class="ic-choice">
+      {charts()[i].title}<ChevronDown />
+      <select aria-label={i ? "Second chart metric" : "First chart metric"} value={choices[i]()}
+        onChange={e => {
+          const key = e.currentTarget.value
+          location.hash = p.href({ [fields[i]]: key === defaults[p.metric][i] ? "" : key })
+        }}>
+        <For each={keys}>{key => <option value={key}>{options()[key].title}</option>}</For>
+      </select>
+    </label>
+  }
+  return <ChartPair axis={axis()} charts={charts()} zoom={p.zoom} heading={choose} pinned={p.pinned}
+    select={i => location.hash = p.href({ interval: i === p.pinned ? "" : String(i) })} />
 }
 
 const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" })
@@ -69,7 +84,7 @@ function timeLabels({ from, to }: Window) {
   const span = to - from
   const week = span === 7 * 86400e6
   const labels = Array.from({ length: week ? 7 : 5 }, (_, i) => {
-    if (span < 4e6 && i !== 0 && i !== 4) return ""
+    if (span < 4e6) return i === 0 ? fineTime(from, span) : i === 4 ? fineTime(to, span) : ""
     const t = (from + span * (week ? (i + .5) / 7 : i / 4)) / 1000
     if (span >= 4 * 86400e6) return date.format(t)
     if (span > 86400e6) return `${date.format(t)}\n${clock.format(t)}`
@@ -83,16 +98,16 @@ function Traces(p: { plot: Plot; graph: ReturnType<typeof drawing> }) {
   return <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
     <Show when={!p.plot.stacked}>
       <defs><linearGradient id={gradient} x1="0" x2="0" y1="0" y2="1">
-        <stop offset="0%" stop-color={p.graph.primary.color} stop-opacity=".2" />
-        <stop offset="100%" stop-color={p.graph.primary.color} stop-opacity=".015" />
+        <stop offset="0%" stop-color={p.graph.primary.color} stop-opacity=".045" />
+        <stop offset="100%" stop-color={p.graph.primary.color} stop-opacity="0" />
       </linearGradient></defs>
       <path fill={`url(#${gradient})`} d={p.graph.area} />
     </Show>
     <For each={p.graph.layers} keyed={l => l.line.label}>{layer => <g style={{ color: layer().line.color }}>
       <path d={layer().path} fill={p.plot.stacked ? "currentColor" : "none"} stroke={p.plot.stacked ? "none" : "currentColor"}
-        stroke-width={layer().line === p.graph.primary ? 2.35 : 1.9} stroke-dasharray={layer().line === p.plot.lines[2] ? "4 5" : undefined}
+        stroke-width={layer().line === p.graph.primary ? 1.9 : 1.55} stroke-dasharray={layer().line === p.plot.lines[2] ? "4 5" : undefined}
         stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" />
-      <Show when={layer().dots}><path d={layer().dots} stroke="currentColor" stroke-width="5"
+      <Show when={layer().dots}><path d={layer().dots} stroke="currentColor" stroke-width="4"
         stroke-linecap="round" vector-effect="non-scaling-stroke" /></Show>
     </g>}</For>
   </svg>
@@ -108,7 +123,7 @@ export function ChartPair(p: Pair) {
   const [anchor, mark] = createSignal<number>()
   const points = () => p.axis.points
   const last = () => points().length - 1
-  const index = createMemo(() => cursor() == null ? last() : indexAt(p.axis, cursor()!))
+  const index = createMemo(() => cursor() == null ? p.pinned ?? last() : indexAt(p.axis, cursor()!))
   const selection = createMemo(() => {
     const i = index()
     if (i < 0) return
@@ -164,7 +179,8 @@ export function ChartPair(p: Pair) {
       case "End": next = last(); break
       case "Enter": case " ": e.preventDefault(); activate(i, anchor()); return
       case "Escape":
-        if (cursor() == null) return
+        if (p.pinned != null) p.select(p.pinned)
+        else if (cursor() == null) return
         e.preventDefault()
         e.stopPropagation()
         clear()
@@ -182,9 +198,9 @@ export function ChartPair(p: Pair) {
     if (!next.delete(key)) next.add(key)
     hide(next)
   }
-  return <div class="ic-pair">
-    <For each={p.charts} keyed={false}>{plot => {
-      const key = (label: string) => `${plot().title}:${label}`
+  return <div class="ic-pair ix-pair">
+    <For each={p.charts} keyed={false}>{(plot, i) => {
+      const key = (label: string) => `${i}:${plot().title}:${label}`
       const visible = createMemo(() => plot().lines.filter(l => !hidden().has(key(l.label))))
       const measured = createMemo(() => visible().some(l => l.values.some(v => v != null)))
       const graph = createMemo(() => drawing(plot(), visible(), points()))
@@ -194,9 +210,9 @@ export function ChartPair(p: Pair) {
       }
       const description = () => selection()?.range ? `Zoom to ${selection()?.label}`
         : `${selection()?.label}. ${visible().map(l => `${l.label}: ${value(l, "unavailable")}`).join(", ")}`
-      return <section class="sheet ic-card">
+      return <section class="ic-chart">
         <div class="ic-head">
-          <h2>{plot().title}</h2>
+          <h2>{p.heading?.(i) ?? plot().title}</h2>
           <div class="ic-legend" role="group" aria-label={`${plot().title} series`}>
             <For each={plot().lines} keyed={l => l.label}>{line =>
               <button type="button" aria-pressed={hidden().has(key(line().label)) ? "false" : "true"} onClick={() => toggle(key(line().label))}>
@@ -213,13 +229,16 @@ export function ChartPair(p: Pair) {
               <For each={graph().ticks}>{n => <span>{plot().format(n)}</span>}</For>
             </div>
             <div class="ic-plot" role="slider" tabindex={0} aria-label={plot().title}
-              aria-description="Use the arrow keys to explore. Enter inspects the selected reading. Shift and arrows select a range, then Enter zooms. Escape clears."
+              aria-description={`Use the arrow keys to explore. Enter ${p.heading ? "filters the tables" : "inspects the selected reading"}. Shift and arrows select a range, then Enter zooms. Escape clears.`}
               aria-valuemin={0} aria-valuemax={last()} aria-valuenow={index()} aria-valuetext={description()}
               onFocus={() => inspect(points()[index()]?.at)} onBlur={() => { if (!drag) clear() }} onKeyDown={navigate}
               onPointerDown={down} onPointerMove={move} onPointerUp={up}
               onPointerLeave={() => { if (!drag) clear() }}
               onPointerCancel={clear} onLostPointerCapture={e => { if (drag?.id === e.pointerId) clear() }}>
               <div class="ic-grid" aria-hidden="true"><For each={graph().ticks}>{() => <i />}</For></div>
+              <Show when={p.pinned != null && points()[p.pinned]}>{pin =>
+                <div class="ic-pin" aria-hidden="true" style={{ left: `${pin().left}%`, right: `${100 - pin().right}%` }} />
+              }</Show>
               <Traces plot={plot()} graph={graph()} />
               <div class="ic-times" aria-hidden="true" data-week={time().week ? "" : undefined}
                 data-multiline={time().labels[0].includes("\n") ? "" : undefined}>
@@ -242,7 +261,10 @@ export function ChartPair(p: Pair) {
                       <For each={visible()}>{line =>
                         <span><i style={{ color: line.color }} />{line.label}<b>{value(line, "—")}</b></span>
                       }</For>
-                      <div class="ic-hint">Click to inspect · Drag to zoom</div>
+                      <div class="ic-hint">
+                        <div>Click to {p.heading ? "filter" : "inspect"} · Drag to zoom</div>
+                        <div>Enter to {p.heading ? "filter" : "inspect"} · Shift + arrows to zoom</div>
+                      </div>
                     </Show>
                   </div>
                 </div>

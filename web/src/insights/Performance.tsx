@@ -1,10 +1,11 @@
 import { createMemo, For, Show } from "solid-js"
 import {
   ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, ChevronLeft, ChevronRight, CircleX, Clock3,
-  GitCompareArrows, Layers3, MemoryStick, RotateCw, Search, TrendingUp, Workflow,
+  GitCompareArrows, MemoryStick, RotateCw, Search, TrendingUp, Workflow,
 } from "@lucide/solid"
 import type { Identity } from "../catalog"
 import { duration, size, Status } from "../model"
+import { RunList } from "./Details"
 import { rate, scope, type Finding, type MetricKey, type Overview, type Row, type Stats, type View } from "./types"
 import {
   findingId, performanceItem, perspectives, rank, spark, stepId, tableOrder, tablePage, type Column, type Perspective,
@@ -53,7 +54,7 @@ function Findings(p: View & { items: Finding[]; enough: boolean }) {
         </a>
       </Show>
     </h2>
-    <div class="cx-table">
+    <div>
       <For each={shown()} fallback={<p class="perf-empty">{p.enough
         ? "No changes crossed the investigation thresholds in this range."
         : "At least 10 passed or failed runs in one pipeline are needed. Try a wider time range."}</p>}>
@@ -128,7 +129,8 @@ export function Performance(p: ReportView & { metric: MetricKey }) {
     return group === "steps" || (group !== "pipelines" && !!p.query.get("pipeline"))
   })
   const view = createMemo(() => views.find(v => v === p.query.get("perfView")) ||
-    (p.metric === "success" ? "Reliability" : "Timing"))
+    (p.metric === "success" ? "Reliability" : p.metric === "runs" && !p.query.has("perfSort") ? "Summary" : "Timing"))
+  const summary = () => view() === "Summary"
   const columns = createMemo<Column[]>(() => ["count", "success", ...perspectives[view()].filter(c => steps() || c !== "blocked")])
   const label = (c: Column) => steps() && c === "name" ? "Step" : steps() && c === "count" ? "Calls" : labels[c]
   const order = createMemo(() => tableOrder(p.query.get("perfSort"), columns(), view(), p.metric))
@@ -136,7 +138,7 @@ export function Performance(p: ReportView & { metric: MetricKey }) {
   const descending = () => order().startsWith("-")
   const sortBy = (c: Column) => {
     const desc = sortedBy() === c ? !descending() : c !== "name" && c !== "success"
-    return p.href({ perfSort: (desc ? "-" : "") + c, perfPage: "" })
+    return p.href({ perfSort: (desc ? "-" : "") + c, perfView: view(), perfPage: "" })
   }
   const rows = createMemo(() => (steps() ? p.report.steps : p.report.pipelines)
     .map(r => ({ ...r, group: scope(r), success: rate(r) })))
@@ -165,90 +167,93 @@ export function Performance(p: ReportView & { metric: MetricKey }) {
     </th>
   }
   return <>
-    <Findings {...p} items={p.report.findings} enough={p.report.pipelines.some(r => r.passed + r.failed >= 10)} />
-    <section class="perf-breakdown" ref={section} tabindex={-1} aria-label="Performance breakdown">
-      <div class="perf-tools">
-        <h2><Layers3 />Performance</h2>
-        <nav class="perf-switch" aria-label="Group performance by">
-          <For each={["Pipelines", "Steps"]}>{group =>
-            <a href={p.href({ perfGroup: group.toLowerCase(), perfSearch: "", perfPage: "" })}
-              aria-current={steps() === (group === "Steps") ? "true" : undefined}>{group}</a>
-          }</For>
-        </nav>
-        <label class="search"><Search />
-          <input type="search" aria-label={`Search ${steps() ? "steps" : "pipelines"}`}
-            placeholder={steps() ? "Search steps…" : "Search pipelines…"} value={search()}
-            onInput={e => location.replace(p.href({ perfSearch: e.currentTarget.value, perfPage: "" }))} />
-        </label>
-        <nav class="perf-switch" aria-label="Performance perspective">
-          <For each={views}>{v =>
-            <a href={p.href({ perfView: v, perfSort: "", perfPage: "" })} aria-current={view() === v ? "true" : undefined}>{v}</a>
-          }</For>
-        </nav>
-        <div class="perf-mobile-sort">
-          <label>Sort by
-            <select value={sortedBy()} onChange={e => location.hash = sortBy(e.currentTarget.value as Column)}>
-              <For each={["name" as const, ...columns()]}>{c => <option value={c}>{label(c)}</option>}</For>
-            </select>
+    <div class={summary() ? "perf-reports ix-pair" : "perf-reports"}>
+      <section class="perf-breakdown" ref={section} tabindex={-1} aria-label="Performance breakdown">
+        <div class="perf-tools">
+          <nav class="perf-switch" aria-label="Group performance by">
+            <For each={["Pipelines", "Steps"]}>{group =>
+              <a href={p.href({ perfGroup: group.toLowerCase(), perfSearch: "", perfPage: "" })}
+                aria-current={steps() === (group === "Steps") ? "true" : undefined}>{group}</a>
+            }</For>
+          </nav>
+          <label class="search"><Search />
+            <input type="search" aria-label={`Search ${steps() ? "steps" : "pipelines"}`}
+              placeholder={steps() ? "Search steps…" : "Search pipelines…"} value={search()}
+              onInput={e => location.replace(p.href({ perfSearch: e.currentTarget.value, perfPage: "" }))} />
           </label>
-          <a class="launch-link" href={sortBy(sortedBy())} aria-label={`Sort ${descending() ? "ascending" : "descending"}`}>
-            <Show when={descending()} fallback={<ArrowUp />}><ArrowDown /></Show>
-          </a>
+          <select aria-label="Performance perspective" value={view()}
+            onChange={e => location.hash = p.href({ perfView: e.currentTarget.value, perfSort: "", perfPage: "" })}>
+            <For each={views}>{v => <option>{v}</option>}</For>
+          </select>
+          <div class="perf-mobile-sort">
+            <label>Sort by
+              <select value={sortedBy()} onChange={e => location.hash = sortBy(e.currentTarget.value as Column)}>
+                <For each={["name" as const, ...columns()]}>{c => <option value={c}>{label(c)}</option>}</For>
+              </select>
+            </label>
+            <a class="launch-link" href={sortBy(sortedBy())} aria-label={`Sort ${descending() ? "ascending" : "descending"}`}>
+              <Show when={descending()} fallback={<ArrowUp />}><ArrowDown /></Show>
+            </a>
+          </div>
         </div>
-      </div>
-      <Show when={total() > rows().length}>
-        <p class="hint perf-limit">Search and sort apply to the {count.format(rows().length)} {steps()
-          ? "steps with the most total work" : "busiest pipelines"} ({count.format(total())} total).</p>
-      </Show>
-      <div class="cx-table perf-table">
-        <Show when={result().visible.length} fallback={<p class="perf-empty" role="status">
-          {search() ? <>No matching {steps() ? "steps" : "pipelines"}. <a class="link"
-            href={p.href({ perfSearch: "", perfPage: "" })}>Clear search</a></> : "No results for this range."}
-        </p>}>
-          <table aria-label={`${steps() ? "Step" : "Pipeline"} performance by ${view().toLowerCase()}`}>
-            <thead><tr>{heading("name")}<th scope="col" title={note()}>Trend</th><For each={columns()}>{heading}</For></tr></thead>
-            <tbody><For each={result().visible}>{r => {
-              const inspect = r.name != null ? stepId(r, r.name) : undefined
-              return <tr data-selected={inspect && p.query.get("inspect") === inspect ? "" : undefined}>
-                <th scope="row">
-                  <a class="perf-name" href={inspect ? p.href({ inspect }) : p.narrow(r)}
-                    aria-current={inspect && p.query.get("inspect") === inspect ? "true" : undefined}>
-                    <strong>{r.name ?? r.group}</strong>
-                    <Show when={inspect}><span>{r.group}</span></Show>
-                  </a>
-                </th>
-                <td class="perf-trend"><Spark row={r} view={view()} label={note()} /></td>
-                <For each={columns()}>{c =>
-                  <td data-sorted={sortedBy() === c ? "" : undefined} class={c === "failed" && r.failed ? "perf-bad" : ""}>
-                    <span class="perf-label">{label(c)}</span>{format(r, c)}
-                  </td>
-                }</For>
-              </tr>
-            }}</For></tbody>
-          </table>
-          <footer class="perf-footer">
-            <span>{note()}</span>
-            <span role="status">{result().start + 1}–{result().start + result().visible.length} of {result().total}</span>
-            <Show when={result().pages > 1}>
-              <a aria-label="Previous page" aria-disabled={page() === 1 ? "true" : undefined}
-                onClick={e => page() > 1 && showPage(e)}
-                href={page() > 1 ? p.href({ perfPage: String(page() - 1) }) : undefined}><ChevronLeft /></a>
-              <a aria-label="Next page" aria-disabled={page() === result().pages ? "true" : undefined}
-                onClick={e => page() < result().pages && showPage(e)}
-                href={page() < result().pages ? p.href({ perfPage: String(page() + 1) }) : undefined}><ChevronRight /></a>
+        <Show when={total() > rows().length}>
+          <p class="hint perf-limit">Search and sort apply to the {count.format(rows().length)} {steps()
+            ? "steps with the most total work" : "busiest pipelines"} ({count.format(total())} total).</p>
+        </Show>
+        <div class="perf-table">
+          <Show when={result().visible.length} fallback={<p class="perf-empty" role="status">
+            {search() ? <>No matching {steps() ? "steps" : "pipelines"}. <a class="link"
+              href={p.href({ perfSearch: "", perfPage: "" })}>Clear search</a></> : "No results for this range."}
+          </p>}>
+            <table aria-label={`${steps() ? "Step" : "Pipeline"} performance by ${view().toLowerCase()}`}>
+              <thead><tr>{heading("name")}<Show when={!summary()}><th scope="col" title={note()}>Trend</th></Show><For each={columns()}>{heading}</For></tr></thead>
+              <tbody><For each={result().visible}>{r => {
+                const inspect = r.name != null ? stepId(r, r.name) : undefined
+                return <tr data-selected={inspect && p.query.get("inspect") === inspect ? "" : undefined}>
+                  <th scope="row">
+                    <a class="perf-name" href={inspect ? p.href({ inspect }) : p.narrow(r)}
+                      aria-current={inspect && p.query.get("inspect") === inspect ? "true" : undefined}>
+                      <strong>{r.name ?? r.group}</strong>
+                      <Show when={inspect}><span>{r.group}</span></Show>
+                    </a>
+                  </th>
+                  <Show when={!summary()}><td class="perf-trend"><Spark row={r} view={view()} label={note()} /></td></Show>
+                  <For each={columns()}>{c =>
+                    <td data-sorted={sortedBy() === c ? "" : undefined} class={c === "failed" && r.failed ? "perf-bad" : ""}>
+                      <span class="perf-label">{label(c)}</span>{format(r, c)}
+                    </td>
+                  }</For>
+                </tr>
+              }}</For></tbody>
+            </table>
+            <footer class="perf-footer">
+              <span>{summary() ? "" : note()}</span>
+              <span role="status">{result().start + 1}–{result().start + result().visible.length} of {result().total}</span>
+              <Show when={result().pages > 1}>
+                <a aria-label="Previous page" aria-disabled={page() === 1 ? "true" : undefined}
+                  onClick={e => page() > 1 && showPage(e)}
+                  href={page() > 1 ? p.href({ perfPage: String(page() - 1) }) : undefined}><ChevronLeft /></a>
+                <a aria-label="Next page" aria-disabled={page() === result().pages ? "true" : undefined}
+                  onClick={e => page() < result().pages && showPage(e)}
+                  href={page() < result().pages ? p.href({ perfPage: String(page() + 1) }) : undefined}><ChevronRight /></a>
+              </Show>
+            </footer>
+          </Show>
+        </div>
+        <p class="hint perf-note">
+          Success excludes {steps() ? "canceled and blocked calls" : "canceled runs"}.
+          <Show when={view() === "Timing" || summary()}>
+            {" "}Percentiles use {steps() ? "execution per timed call" : "run duration"}.
+            <Show when={!summary()}> Total work sums execution across attempts.
+              <Show when={steps()}> Trends sum calls within each run.</Show>
             </Show>
-          </footer>
-        </Show>
-      </div>
-      <p class="hint perf-note">
-        Success excludes {steps() ? "canceled and blocked calls" : "canceled runs"}.
-        <Show when={view() === "Timing"}>
-          {" "}Percentiles use {steps() ? "execution per timed call" : "run duration"}. Total work sums execution across attempts.
-          <Show when={steps()}> Trends sum calls within each run.</Show>
-        </Show>
-        <Show when={view() === "Resources"}> Peak memory is the largest reported peak. Dashes indicate missing measurements.</Show>
-      </p>
-    </section>
+          </Show>
+          <Show when={view() === "Resources"}> Peak memory is the largest reported peak. Dashes indicate missing measurements.</Show>
+        </p>
+      </section>
+      <RunList {...p} total={p.report.totals.count} rows={p.report.recent} recent />
+    </div>
+    <Findings {...p} items={p.report.findings} enough={p.report.pipelines.some(r => r.passed + r.failed >= 10)} />
   </>
 }
 

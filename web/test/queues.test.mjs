@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { blockers, queueTotals, runSteps } from "../src/cluster/queueData.ts"
+import { blockers, queueTotals, recordActivity, runSteps } from "../src/cluster/queueData.ts"
 
 test("queue metrics are independent of any loaded ready page", () => {
   const idle = { name: "idle", waiting: 0, running: 0, paused: false }
@@ -37,4 +37,19 @@ test("run links are bounded without hiding preemption on a later lease", () => {
   const groups = runSteps(active, ready)
   assert.deepEqual(groups.get("x"), { steps: active.slice(0, 3), preemptible: true, count: 1001 })
   assert.deepEqual(groups.get("other"), { steps: [ready[0]], preemptible: false, count: 1 })
+})
+
+test("queue activity uses bounded observations without inventing steps through polling gaps", () => {
+  const snapshot = { running: 2, queued: 4, peak: 100 }
+  let history = []
+  for (let i = 1; i <= 1600; i++) history = recordActivity(history, i * 1.5e6, snapshot)
+  assert.ok(history.length <= 362)
+  assert.ok(history[0].at >= (2400 - 1800) * 1e6)
+  assert.deepEqual(history.at(-1), { at: 2400e6, running: 2, queued: 4 })
+  assert.ok(history.every((sample, index) => !index || history[index - 1].at < sample.at))
+  const changed = recordActivity(history, 2400e6, { running: 3, queued: 0 })
+  assert.equal(changed.length, history.length)
+  assert.equal(changed.at(-1).queued, 0)
+  assert.deepEqual(recordActivity(history, 2420e6, snapshot), [{ at: 2420e6, running: 2, queued: 4 }])
+  assert.deepEqual(recordActivity(history, 1, snapshot), [{ at: 1, running: 2, queued: 4 }])
 })

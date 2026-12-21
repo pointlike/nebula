@@ -66,12 +66,15 @@ type PageQuery struct {
 	Project, Pipeline  string
 	ID, Search, Status string
 	Phase              string
+	History            bool // A pipeline filter still includes its children.
+	Source, Revision   string
+	Since              int64 // Inclusive Unix microseconds; zero means unset.
 }
 
 // ForPipeline distinguishes a single catalog pipeline from broader history
 // searches, including those restricted by an access grant.
 func (q PageQuery) ForPipeline() bool {
-	return q.Project != "" && q.Pipeline != ""
+	return !q.History && q.Project != "" && q.Pipeline != ""
 }
 
 // Scope restricts history to catalog runs. Both lists are sorted; pipelines
@@ -226,13 +229,21 @@ func (q PageQuery) Collect(scan func(visit func(Summary) bool) error) (Page, err
 	page := Page{Runs: make([]Summary, 0, min(q.Limit, 256))}
 	cutoff := InterruptionCutoff()
 	search := strings.ToLower(strings.TrimSpace(q.Search))
+	revision := strings.ToLower(q.Revision)
 	pipeline := q.ForPipeline()
 	err := scan(func(run Summary) bool {
+		if q.Since != 0 && run.StartedAt < q.Since {
+			return false // All remaining starts are older.
+		}
 		if c := q.Before; c != nil && (run.StartedAt > c.StartedAt || run.StartedAt == c.StartedAt && run.ID >= c.ID) {
 			return true
 		}
 		if q.ID != "" && q.ID != run.ID || q.Project != "" && q.Project != run.Project ||
 			q.Pipeline != "" && q.Pipeline != run.Pipeline || !q.Scope.allows(run.Project, run.Pipeline) {
+			return true
+		}
+		if q.Source != "" && run.Source != q.Source ||
+			revision != "" && !strings.HasPrefix(strings.ToLower(run.Revision), revision) {
 			return true
 		}
 		// Children inherit their parent's pipeline for authorization. They

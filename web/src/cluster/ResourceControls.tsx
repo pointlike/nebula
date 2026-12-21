@@ -1,8 +1,9 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
-import { Archive, ArchiveRestore, History, Pencil, Plus, RefreshCw, X } from "@lucide/solid"
+import { Archive, ArchiveRestore, Boxes, History, Layers3, Pencil, Plus, RefreshCw, X } from "@lucide/solid"
 import { href, key, post, type Catalog } from "../catalog"
 import { createAction, dateTime, label, request } from "../model"
+import { HeaderActions } from "../PageHeader"
 import { createQuery } from "../query"
 import { localPage, Pager } from "./QueueList"
 import { policy, relatedPipelines, resourceChange, type Edit, type Kind, type Policy, type State } from "./resourceData"
@@ -185,7 +186,10 @@ export function ResourceActions(p: { admin: Management; name?: string }) {
   }
   return <>
     <Show when={name()} fallback={
-      <button class="primary" disabled={disabled()} onClick={() => edit("create")}><Plus />New {p.admin.noun}</button>
+      <HeaderActions>
+        <button class="primary header-action" disabled={disabled()} onClick={() => edit("create")} aria-haspopup="dialog"
+          title={`New ${p.admin.noun}`} aria-label={`New ${p.admin.noun}`}><Plus /><span>New {p.admin.noun}</span></button>
+      </HeaderActions>
     }>
       <button class="launch-link" onClick={() => show(true)}><History />History</button>
       <Show when={p.admin.policy(name()) && !p.admin.owner(name())}>
@@ -204,15 +208,34 @@ export function ResourceActions(p: { admin: Management; name?: string }) {
   </>
 }
 
-export function ResourceInfo(p: Details) {
-  return <Show when={p.admin.policy(p.name)}>{item =>
-    <div class="mg-info">
-      <Show when={item().description}><p>{item().description}</p></Show>
-      <Show when={p.admin.owner(p.name)} fallback={<span>Manually managed</span>}>{owner =>
-        <span>Managed by <strong>{owner()}</strong>. Edit the manifest to change this {p.admin.noun}.</span>
-      }</Show>
+export function ResourceName(p: Details) {
+  const subtitle = createMemo(() => {
+    const policy = p.admin.policy(p.name)
+    if (!policy) return ""
+    return [policy.description, p.admin.owner(p.name) || "Manual"].filter(Boolean).join(" · ")
+  })
+  return <div class="cx-identity">
+    <Show when={p.admin.kind === "queues"} fallback={<Boxes aria-hidden="true" />}><Layers3 aria-hidden="true" /></Show>
+    <div><strong title={p.name}>{p.name}</strong><Show when={subtitle()}>{text => <span title={text()}>{text()}</span>}</Show></div>
+  </div>
+}
+
+export function ResourceToolbar(p: Details & { refresh: () => void; children: JSX.Element }) {
+  return <div class="mg-toolbar">
+    {p.children}
+    <Show when={p.admin.policy(p.name)}>{item =>
+      <div class="mg-info">
+        <Show when={item().description}><p>{item().description}</p></Show>
+        <Show when={p.admin.owner(p.name)} fallback={<span>Manually managed</span>}>{owner =>
+          <span>Managed by <strong>{owner()}</strong>. Edit the manifest to change this {p.admin.noun}.</span>
+        }</Show>
+      </div>
+    }</Show>
+    <div class="cluster-actions">
+      <Reload admin={p.admin} refresh={p.refresh} />
+      <ResourceActions admin={p.admin} name={p.name} />
     </div>
-  }</Show>
+  </div>
 }
 
 export function Related(p: Details) {

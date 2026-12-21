@@ -25,7 +25,7 @@ export function Templates(p: { items: Template[]; load: (s: Study) => void; disa
   return <For each={p.items}>{item => {
     const Icon = icons[item.name] || FilePlus2
     return <button class="sw-entry" disabled={p.disabled} onClick={() => p.load(item.study)}>
-      <span class="glyph"><Icon /></span><span><strong>{item.name}</strong>{item.description}</span><ArrowRight />
+      <Icon /><span><strong>{item.name}</strong>{item.description}</span><ArrowRight />
     </button>
   }}</For>
 }

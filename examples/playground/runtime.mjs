@@ -94,7 +94,7 @@ function launch({ bin, name, args, env, online, signal, onExit }) {
   }
 }
 
-function fleet({ bin, config, env, agents, source }, lifetime) {
+function fleet({ bin, config, env, agents, source, refresh }, lifetime) {
   const local = agents.find(a => a.name === "local")
   const workers = new Map()
   const previous = new Set()
@@ -182,6 +182,8 @@ function fleet({ bin, config, env, agents, source }, lifetime) {
         bin, name: "coordinator", signal: lifetime.signal, env: { ...env, GOMAXPROCS: "4" },
         args: [
           "serve", "--listen", `127.0.0.1:${port}`, "--config", config, "--db", join(state, "runs.db"),
+          // Load saved projects before overdue timers can launch stale revisions.
+          ...refresh.flatMap(dir => ["--project", dir]),
           "--artifacts", join(state, "objects"), "--source", source, "--allow-exec", "--timeout", "1h",
           "--shutdown-grace", "1s", "--record-simulation", "--metrics", "--export-app-metrics",
           ...capacity(local),

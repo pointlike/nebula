@@ -115,8 +115,8 @@ function Graph(p: { graph: ReturnType<typeof chart> }) {
         const gradient = id + layer.key
         return <g class={`sp-${layer.key}`}>
           <defs><linearGradient id={gradient} x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stop-color="currentColor" stop-opacity=".2" />
-            <stop offset="100%" stop-color="currentColor" stop-opacity=".02" />
+            <stop offset="0%" stop-color="currentColor" stop-opacity=".09" />
+            <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
           </linearGradient></defs>
           <path d={layer.area} fill={`url(#${gradient})`} />
           <path d={layer.range} fill="currentColor" opacity=".14" />

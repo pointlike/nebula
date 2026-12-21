@@ -1,15 +1,15 @@
 import type { JSX } from "@solidjs/web"
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js"
-import { Plus } from "@lucide/solid"
-import { href, key, type Catalog, type Pipeline } from "../catalog"
+import { href, key, post, type Catalog, type Pipeline } from "../catalog"
 import { Inspector } from "../cluster/Inspector"
 import { ownsKeyboard } from "../keyboard"
-import { label, runHref, type Run } from "../model"
-import { hook, type Source, type Trigger } from "../trigger"
+import { createAction, label, runHref, type Run } from "../model"
+import { HeaderActions } from "../PageHeader"
+import { editable, endpoint, hook, type Source, type Trigger } from "../trigger"
 import { Activity, DeliveryDetail, EventDetail } from "./Activity"
 import { SourceDetail, SourceEvents, TriggerDetail } from "./Details"
 import { Editor } from "./Editor"
-import { Inventory } from "./Inventory"
+import { AutomationNav, Inventory, NewTrigger } from "./Inventory"
 import { definitions } from "./live"
 import { route } from "./routes"
 import { TestEvent } from "./TestEvent"
@@ -19,8 +19,6 @@ import "../inspector.css"
 import "../cluster.css"
 import "./automation.css"
 
-const tabs = ["triggers", "sources", "upcoming", "activity"] as const
-
 export default function Automation(p: {
   catalog: Catalog; hash: string; pipe?: Pipeline; runs: Run[]; children?: JSX.Element
 }) {
@@ -29,7 +27,8 @@ export default function Automation(p: {
   const current = createMemo(() => route(p.hash, p.pipe && href(p.pipe).slice(1) + "/triggers"))
   const page = createMemo(() => current().page)
   const query = () => current().query
-  const selected = createMemo(() => query().get("inspect") || "")
+  const inventory = () => page() === "triggers" || page() === "edit" || page() === "sources"
+  const selected = createMemo(() => page() === "edit" ? "" : query().get("inspect") || "")
   const id = () => selected().split(":")[1]
   const trigger = createMemo(() => triggers.items.find(t => t.id === id() && (!p.pipe || key(t) === key(p.pipe))))
   const source = createMemo(() => sources.items.find(s => query().has("detail") ? s.id === query().get("detail")
@@ -37,6 +36,10 @@ export default function Automation(p: {
   const targets = createMemo(() => new Map(p.catalog.pipelines.map(pipe => [key(pipe), pipe.state])))
   const [now, setNow] = createSignal(Date.now() * 1000)
   const [revision, changed] = createSignal(0)
+  // The list switch and the inspector can both address the same version.
+  const action = createAction()
+  const [changingId, setChangingId] = createSignal("")
+  createEffect(page, () => { action.clearError() })
   const error = () => triggers.error() || sources.error()
   async function refresh() {
     changed(n => n + 1)
@@ -71,12 +74,28 @@ export default function Automation(p: {
       const state = targets().get(key(item))
       return state === "active" ? "" : `Target pipeline is ${state || "unavailable"}.`
     },
+    change: async (item, operation) => {
+      if (action.busy()) return
+      if (operation === "delete" && (!editable(item) || !confirm(`Delete trigger ${item.name} for ${key(item)}? This cannot be undone.`))) return
+      const path = location.hash
+      setChangingId(item.id)
+      await action.run(async () => {
+        try {
+          await post(endpoint(item, operation), { version: item.version })
+          if (operation === "delete" && location.hash === path)
+            location.replace(view.href({ inspect: "" }, page() === "edit" ? "triggers" : page()))
+        } finally { await refresh() }
+      })
+    },
+    changing: action.busy,
+    changeError: item => changingId() === item.id ? action.error() : "",
     refresh,
     saved: async item => {
       const path = location.hash
       await refresh()
       if (location.hash === path) location.replace(view.href({
-        inspect: "trigger:" + item.id, project: "", triggerSearch: "", triggerKind: "", triggerState: "", triggerOwner: "",
+        inspect: "trigger:" + item.id, project: query().get("project") === item.project ? item.project : "",
+        triggerSearch: "", triggerKind: "", triggerState: "", triggerOwner: "",
       }, "triggers"))
     },
   }
@@ -84,8 +103,11 @@ export default function Automation(p: {
   // Opening an inspector, filtering, or receiving a refresh must not reset a draft.
   const context = createMemo(() => [page(), p.pipe && key(p.pipe),
     ...["trigger", "source", "detail", "events", "load", "activityPage", "eventPage"].map(k => query().get(k))].join(":"))
+  // The dialog sits over the list. Its opener should still be in view on cancel.
+  const scrollKey = createMemo(() => page() === "triggers" || page() === "edit"
+    ? `triggers:${p.pipe && key(p.pipe)}:${query().get("triggerPage")}` : `${context()}:${query().get("sourcePage")}`)
   let scroll!: HTMLDivElement
-  createEffect(context, () => { scroll.scrollTop = 0 })
+  createEffect(scrollKey, () => { scroll.scrollTop = 0 })
   onSettled(() => {
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape" && selected() && !e.defaultPrevented && !ownsKeyboard(e)) close()
@@ -101,13 +123,16 @@ export default function Automation(p: {
     }
   })
   return <div class="cx-main automation">
-    <div class={`catalog scroll${p.pipe ? " pipelines" : ""}`} ref={scroll}><div class="catalog-body">
+    <div class={`catalog scroll${p.pipe ? " pipelines" : ""}${inventory() ? " list-page" : ""}`} ref={scroll}><div class="catalog-body">
       {p.children}
       <For each={p.catalog.diagnostics}>{message => <div class="error">{message}</div>}</For>
       <Show when={error()}><div role="alert" class="error">{error()} <button class="link" onClick={refresh}>Retry</button></div></Show>
       <Switch>
         <Match when={!triggers.data() || !sources.data()}><Show when={!error()}><p role="status">Loading automation…</p></Show></Match>
-        <Match when={page() === "edit"}><Show when={context()} keyed>{_ => <Editor {...view} />}</Show></Match>
+        <Match when={page() === "triggers" || page() === "edit"}>
+          <Inventory {...view} />
+          <Show when={page() === "edit" && context()} keyed>{_ => <Editor {...view} error={error()} />}</Show>
+        </Match>
         <Match when={page() === "test"}><Show when={context()} keyed>{_ => <TestEvent {...view} />}</Show></Match>
         <Match when={page() === "sources" && (query().has("detail") || query().has("name"))}>
           <Show when={source()} keyed fallback={<p>Source unavailable. <a class="link" href="#@sources">All sources</a></p>}>
@@ -115,27 +140,14 @@ export default function Automation(p: {
           </Show>
         </Match>
         <Match when={page() === "sources" && query().get("events") === "day"}><SourceEvents {...view} /></Match>
+        <Match when={page() === "sources"}><Inventory {...view} /></Match>
         <Match when={true}>
-          <div class="catalog-title">
-            <Show when={p.pipe} fallback={<h1>{label(page())}</h1>}><h2>Triggers</h2></Show>
-            <Show when={p.pipe}><a class="link" href="#@triggers">All triggers</a></Show>
-            <Show when={(page() === "triggers" || page() === "upcoming") && p.catalog.pipelines.length}>
-              <a class="primary" href={view.href({ trigger: "", inspect: "" }, "edit")}><Plus /> New trigger</a>
-            </Show>
-          </div>
-          <Show when={!p.pipe}>
-            <nav class="subnav au-tabs" aria-label="Automation views">
-              <For each={tabs}>{id =>
-                <a href={view.href({ inspect: "", detail: "" }, id)} aria-current={page() === id ? "page" : undefined}>{label(id)}</a>
-              }</For>
-            </nav>
+          <h1 class="sr-only">{label(page())}</h1>
+          <AutomationNav {...view} />
+          <Show when={page() === "upcoming" && p.catalog.pipelines.length}>
+            <HeaderActions><NewTrigger {...view} /></HeaderActions>
           </Show>
-          <Switch>
-            <Match when={page() === "triggers"}><Inventory {...view} /></Match>
-            <Match when={page() === "sources"}><Inventory {...view} /></Match>
-            <Match when={page() === "activity"}><Activity {...view} /></Match>
-            <Match when={page() === "upcoming"}><Upcoming {...view} /></Match>
-          </Switch>
+          <Show when={page() === "activity"} fallback={<Upcoming {...view} />}><Activity {...view} /></Show>
         </Match>
       </Switch>
     </div></div>

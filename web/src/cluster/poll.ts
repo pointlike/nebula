@@ -3,7 +3,7 @@ import { request } from "../model"
 
 // Keep the last snapshot mounted across refreshes. Neither a hidden tab nor a
 // failed read may leave placement controls or shutdown clearance enabled.
-export function createPoll<T>(url: () => string, busy: () => boolean, accept: (data: T) => void, failed?: () => void) {
+export function createPoll<T>(url: () => string, busy: () => boolean, accept: (data: T) => void) {
   const [error, fail] = createSignal("")
   const [stale, markStale] = createSignal(true)
   let pending: AbortController | undefined
@@ -27,7 +27,6 @@ export function createPoll<T>(url: () => string, busy: () => boolean, accept: (d
       if (c.signal.aborted || target !== url()) return
       markStale(true)
       fail((e as Error).message)
-      failed?.()
     } finally {
       if (pending === c) pending = undefined
     }

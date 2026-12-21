@@ -1,48 +1,49 @@
 /* Live coordinator settings and project policies */
 .access .op-project {
-  grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px 12px; padding: 0;
 }
 .op-project p { grid-column: 1 / -1 }
-.op-project .primary { min-height: 38px }
-.op-heading, .op-heading .link, .op-owner, .op-saved, .op-editor .form-end .link, .op-fields .ac-links a {
+.op-project .launch-link { min-height: 36px }
+.op-heading, .op-heading .link, .op-owner, .op-saved, .op-editor .form-end .link {
   display: flex; align-items: center; gap: 7px;
 }
-.op-heading { flex-wrap: wrap; gap: 6px 16px }
-.op-heading > a { flex-basis: 100%; width: fit-content }
+.op-heading { flex-wrap: wrap; gap: 6px 16px; justify-content: end; margin-top: 10px }
 .catalog .op-heading h2 { margin: 0 auto 0 0; font-size: 16px; min-width: 0 }
 .op-heading button, .op-editor .form-end .link { min-height: 32px }
 .op-heading svg, .op-editor .form-end .link svg, .op-saved svg, .op-owner svg { width: 15px; height: 15px }
-.op-owner, .op-preview { background: var(--side); border-radius: var(--radius); padding: 12px 14px; line-height: 1.5 }
-.op-owner { align-items: start; color: var(--secondary) }
-.op-owner svg { margin-top: 2px; color: var(--accent) }
-.op-preview { display: grid; gap: 5px; background: var(--tint) }
+.op-owner, .op-preview { padding-block: 14px; line-height: 1.5 }
+.op-owner { align-items: start; color: var(--secondary); border-bottom: 1px solid var(--rule) }
+.op-owner svg { margin-top: 2px; color: var(--mute) }
+.op-preview { display: grid; gap: 5px }
+.access form.op-editor { padding: 0; gap: 0 }
 .op-fields, .op-list { margin: 0; border: 0; padding: 0; min-width: 0 }
-.op-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px }
-.op-fields p { max-width: 90ch }
-.op-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px 20px; align-items: start }
-.op-grid > label, .op-project label { min-width: 0 }
-.op-grid > .hint { align-self: end; padding-block: 4px }
+.op-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px 21px; align-items: end }
+.op-grid > label, .op-project label { min-width: 0; color: var(--secondary) }
 .op-grid select { text-overflow: ellipsis }
 .op-fields:disabled :is(input, select) { color: var(--secondary); background: var(--side); opacity: 1; cursor: default }
-.op-list { display: grid; gap: 8px; align-content: start; background: var(--side); padding: 12px; border-radius: var(--radius) }
-.op-list legend { float: left; padding: 0; margin-bottom: 4px }
-.op-checks { display: flex; gap: 6px 12px; flex-wrap: wrap }
+.op-list { display: grid; gap: 8px; align-self: start }
+.op-list legend { padding: 0; margin-bottom: 5px; color: var(--secondary) }
+.op-checks { display: grid; grid-template-columns: minmax(0,1fr) }
 .op-grid .op-checks label:has(input) {
-  flex-wrap: nowrap; gap: 7px; padding: 6px 9px; max-width: 100%; border: 1px solid var(--edge);
-  background: var(--paper); border-radius: var(--radius); font-weight: 450; cursor: pointer;
+  flex-wrap: nowrap; gap: 8px; min-height: 32px; width: fit-content; max-width: 100%; font-weight: 450; cursor: pointer;
 }
-.op-checks label:has(input:checked) { border-color: var(--ring); color: var(--accent) }
 .op-checks label:has(input:disabled) { cursor: default }
-.op-editor .form-end { flex-wrap: wrap; gap: 8px 16px }
+.op-editor .form-end { flex-wrap: wrap; gap: 8px 16px; border: 0 }
 .op-editor .form-end .access-danger { margin-right: auto; min-height: 34px }
 .op-saved { margin-right: auto; color: var(--green-ink); font-weight: 540 }
-.op-editor .error { margin: 0 }
+.op-editor .error { margin: 14px 0 0 }
 
+@container (min-width: 1000px) {
+  .op-grid:has(> :nth-child(3):last-child) { grid-template-columns: repeat(3, minmax(0,1fr)) }
+}
 @container (max-width: 640px) {
-  .op-grid, .access .op-project { grid-template-columns: minmax(0,1fr); gap: 12px }
-  .op-project .primary { justify-self: start }
-  .op-heading { gap: 6px 12px }
+  .op-grid { gap: 14px }
+  .op-heading { gap: 6px 12px; justify-content: start }
   .op-heading h2, .op-saved { flex-basis: 100% }
-  .op-grid > .hint { padding: 0 }
   .catalog form .op-grid :is(input, select), .catalog form.op-project input { font-size: 16px }
+  .op-grid input::placeholder { font-size: 13px }
+  .op-grid .op-checks label:has(input) { min-height: 36px }
+}
+@container (max-width: 455px) {
+  .op-grid, .access .op-project { grid-template-columns: minmax(0,1fr); gap: 12px }
 }

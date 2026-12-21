@@ -1,42 +1,30 @@
-.ae-editor { container: editor / inline-size; max-width: 1030px; margin-inline: auto }
-.ae-editor > .eyebrow { display: inline-flex; align-items: center; gap: 4px }
-.ae-editor > h1 { width: fit-content; margin-bottom: 8px; outline: none }
-.ae-editor h2 { margin: 0 }
-.ae-choices, .ae-editor .ae-form { display: grid; align-items: start; gap: 18px; margin-top: 20px; padding: 0 }
-.ae-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 14px }
-.ae-choices button.sheet {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start;
-  text-align: left; gap: 14px; padding: 22px;
-}
-.ae-choices button:last-child:nth-child(odd) { grid-column: 1 / -1 }
-.ae-choices .cx-tile { display: grid; grid-row: auto }
-.ae-choices button:is(:hover, :focus-visible) { border-color: var(--ring); background: var(--hover) }
-.ae-choices button > svg { align-self: center; color: var(--mute) }
-.ae-choices button:hover > svg { color: var(--accent) }
-.ae-choices strong { font-size: 15px; letter-spacing: -.025em }
-.ae-choices small { margin-left: 9px; color: var(--accent); background: var(--tint) }
-.ae-choices span > span { display: block; font-size: 13px; font-weight: 430; margin-top: 5px; line-height: 1.55; color: var(--secondary) }
-.ae-editor .ae-guide { display: grid; gap: 14px; max-width: 700px; margin-top: 20px }
+.shell-dialog.ae-dialog { width: min(94vw, 910px); margin: auto; max-height: 92dvh; overflow-wrap: anywhere }
+.ae-dialog::backdrop { backdrop-filter: none; background: #10152a4d }
+.ae-editor { container: editor / inline-size; padding: 14px clamp(14px, 2.4vw, 24px) 20px }
+.ae-editor > header { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 14px }
+.ae-editor > header .icon { color: var(--mute); margin-right: -6px }
+.ae-editor h2 { font-size: 14px; margin: 0 }
+.ae-editor > header h2 { font-size: 18px; letter-spacing: -.03em }
+.ae-editor .ae-guide { display: grid; gap: 14px; max-width: 700px }
 .ae-guide pre { white-space: pre-wrap; background: var(--side); color: var(--secondary); padding: 16px; font: 12px/1.65 var(--mono); border-radius: var(--radius) }
 .ae-guide > div { display: flex; flex-wrap: wrap; gap: 10px }
-
-.ae-editor .ae-form { grid-template-columns: minmax(0, 1fr) minmax(314px, 35%) }
-.ae-fields, .ae-review, .ae-rule { display: grid; grid-template-columns: minmax(0, 1fr); gap: 15px; min-width: 0 }
-.ae-fields h2 button { font-size: 12.5px; margin-left: auto; font-weight: 540 }
-.ae-fields h2 button:hover { text-decoration: underline }
+.ae-editor .ae-form { align-items: start; gap: 18px 26px; padding: 0; grid-template-columns: minmax(0, 1fr) minmax(288px, 35%) }
+.ae-form:has(.ae-guide) .ae-fields { grid-column: 1/-1 }
+.ae-form:has(.ae-guide) .form-pair { grid-template-columns: minmax(0, 1fr) }
+.ae-fields, .ae-review, .ae-rule { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0 }
 .ae-fields .form-pair { align-items: start }
 .ae-fields fieldset { border: 0; padding: 0; margin: 0 }
 .ae-review .error { margin: 0 }
-.ae-editor .ae-fields :is(input:not([type="checkbox"]), select) { height: 37px; padding-block: 0 }
+.ae-editor .ae-fields :is(input:not([type="checkbox"]), select) { height: 36px; padding-block: 0 }
 .ae-editor .ae-fields input:is([name="cron"], [name="every"], [name="secretEnv"]) { font-family: var(--mono) }
 .ae-editor .ae-fields input[readonly] { background: var(--side); color: var(--secondary) }
 .ae-fields .form-pair + .hint, .ae-review label + .hint { margin-top: -8px }
 .ae-fields .hint { line-height: 1.5 }
-.ae-rule { border-top: 1px solid var(--rule); padding-top: 16px }
-.ae-modes { display: flex; width: fit-content; border: 1px solid var(--edge); padding: 3px; border-radius: 9px; background: var(--side) }
-.ae-modes button { height: 29px; padding-inline: 13px; border-radius: 6px; font-size: 12.5px; color: var(--secondary) }
-.ae-modes button:hover, .ae-modes [aria-pressed=true] { color: var(--accent) }
-.ae-modes [aria-pressed=true] { background: var(--paper); box-shadow: var(--shadow), inset 0 0 0 1px var(--edge) }
+.ae-rule { border-top: 1px solid var(--rule); padding-top: 14px }
+.ae-modes { display: flex; flex-wrap: wrap; gap: 14px }
+.ae-modes button { min-height: 30px; border-bottom: 2px solid transparent; font-size: 12.5px; color: var(--secondary) }
+.ae-modes button:hover, .ae-modes [aria-pressed=true] { color: var(--text) }
+.ae-modes [aria-pressed=true] { border-color: currentColor }
 .ae-time { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 14px }
 .ae-policy { display: flex; align-items: center; gap: 12px; margin-top: -7px }
 .ae-editor .ae-policy label { flex: 0 0 130px; font-size: 12px }
@@ -45,33 +33,31 @@
 .ae-editor .ae-rule > label:has(> input[type="checkbox"]) { cursor: pointer; flex-wrap: nowrap; line-height: 1.5 }
 .ae-editor input[type="checkbox"] { cursor: pointer }
 
-.ae-review { position: sticky; top: 16px; font-weight: 460 }
+.ae-review { font-weight: 460 }
 .ae-review dl { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 0 }
 .ae-review dl > div { display: grid; grid-template-columns: 67px minmax(0, 1fr); gap: 8px; line-height: 1.5 }
 .ae-review dt { margin: 0; font-weight: 420 }
-.ae-review code { color: var(--accent); background: var(--tint); padding: 3px 6px; border-radius: 5px }
+.ae-review code { color: var(--text) }
 .ae-review .ae-times { gap: 0 }
 .ae-times > .hint { margin: 5px 0 }
 .ae-times > .hint:last-child { margin: 8px 0 0 }
 .ae-editor .ae-times time { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 8px; padding-block: 6px; font-size: 12px }
 .ae-times time + time { border-top: 1px solid var(--rule) }
 .ae-times strong { font-weight: 550; color: var(--text) }
-.ae-review .form-end { flex-wrap: wrap; font-size: 12.5px }
-
-@container (max-width: 770px) {
-  .ae-editor .ae-form { grid-template-columns: minmax(0, 1fr); gap: 14px }
-  .ae-review { position: static }
-  .ae-choices button.sheet { gap: 10px; padding: 16px }
+.ae-form .form-end { grid-column: 1/-1; flex-wrap: wrap; font-size: 12.5px }
+.ae-form .form-end button { min-height: 34px }
+.ae-form .ae-delete { margin-right: auto; color: var(--red) }
+@container editor (max-width: 730px) {
+  .ae-editor .ae-form { grid-template-columns: minmax(0, 1fr); gap: 16px }
+  .ae-review { border-top: 1px solid var(--rule); padding-top: 14px }
 }
-@container (max-width: 650px) {
-  .ae-choices { grid-template-columns: minmax(0, 1fr); gap: 10px }
-  .ae-editor .sheet { padding: 16px }
-}
-@container (max-width: 475px) {
+@container editor (max-width: 475px) {
   .ae-time { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row }
   .ae-time > :nth-child(3) { grid-column: 1 / -1 }
-  .ae-modes { width: 100% }
-  .ae-modes button { padding-inline: 5px; flex: 1 1 auto; font-size: 12px; height: auto; min-height: 32px }
+  .ae-modes { gap: 10px }
+  .ae-modes button { font-size: 12px }
+  .ae-form .form-end { gap: 6px 12px }
+  .ae-form .ae-delete svg { display: none }
   .ae-policy { align-items: stretch; flex-direction: column }
   .ae-editor .ae-policy label { flex: auto }
   .ae-guide pre { padding: 12px; font-size: 11px }

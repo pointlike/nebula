@@ -77,18 +77,10 @@ func (s *Store) scopeSQL(scope *runs.Scope) (string, []any) {
 	return catalog + grants, []any{sql.Named("projects", string(projects)), sql.Named("pipelines", string(pipelines))}
 }
 
-// Scope both journal starts and launch failures before merging ordered keys.
-func (s *Store) pageSQL(q runs.PageQuery, deliveries bool) (string, []any) {
+// Apply identical grants and identity filters to starts and rejected launches.
+// Counts can traverse just the partial start index, without decoding events.
+func (s *Store) runScope(q runs.PageQuery, deliveries bool) (starts, failures string, args []any) {
 	filter, args := s.scopeSQL(q.Scope)
-	key, at := "run", started
-	if s.pg {
-		// Match the byte order used by Go cursors, independent of the cluster's locale.
-		key, at = `run COLLATE "C"`, postgresStarted
-	}
-	starts := `SELECT run, ` + at + ` AS started, CAST(NULL AS BIGINT) AS ended FROM events`
-	if q.Scope != nil || q.Project != "" || q.Pipeline != "" {
-		starts += ` JOIN pipeline_runs USING(run)`
-	}
 	if q.Project != "" {
 		filter += ` AND project=:project`
 		args = append(args, sql.Named("project", q.Project))
@@ -105,8 +97,64 @@ func (s *Store) pageSQL(q runs.PageQuery, deliveries bool) (string, []any) {
 		// its parent's catalog grant but isn't a launch of that pipeline.
 		filter += ` AND NOT EXISTS (SELECT 1 FROM child_runs WHERE child=pipeline_runs.run)`
 	}
+	starts = ` FROM events`
+	failures = ` FROM launch_failures JOIN pipeline_runs USING(run)`
+	if !s.pg && q.History && q.Project == "" && q.Pipeline == "" {
+		// In SQLite, drive broad scans from sparse rejections instead of
+		// probing launch_failures once for every successful launch.
+		failures = ` FROM launch_failures CROSS JOIN pipeline_runs USING(run)`
+	}
+	if q.Scope != nil || q.Project != "" || q.Pipeline != "" || q.Revision != "" {
+		starts += ` JOIN pipeline_runs USING(run)`
+	}
+	// Narrow the ordered keys before looking up journal headers or logs.
+	if q.Revision != "" && s.revisionInSQL(q.Revision) {
+		if s.pg {
+			filter += ` AND starts_with(lower(revision COLLATE "C"),:revision)`
+		} else {
+			filter += ` AND instr(nebula_lower(revision),:revision)=1`
+		}
+		args = append(args, sql.Named("revision", strings.ToLower(q.Revision)))
+	}
+	if q.Source != "" {
+		label, join := runSourceSQL(deliveries)
+		matching := ` JOIN (SELECT a.run FROM run_access a` + join + ` WHERE ` + label + `=:source) origins USING(run)`
+		starts += matching
+		failures += matching
+		args = append(args, sql.Named("source", q.Source))
+	}
 	starts += ` WHERE seq=1` + filter
-	failures := `SELECT run,accepted AS started,ended FROM launch_failures JOIN pipeline_runs USING(run) WHERE TRUE` + filter
+	failures += ` WHERE TRUE` + filter
+	if q.Since != 0 {
+		starts += ` AND ` + s.startTimeSQL() + `>=:since`
+		failures += ` AND accepted>=:since`
+		args = append(args, sql.Named("since", q.Since))
+	}
+	return starts, failures, args
+}
+
+// Catalog digests are hex. For other prefixes PostgreSQL's lower depends
+// on the locale, so let Collect handle them in bounded batches like search.
+func (s *Store) revisionInSQL(prefix string) bool {
+	return !s.pg || strings.Trim(prefix, "0123456789abcdefABCDEF") == ""
+}
+
+func (s *Store) startTimeSQL() string {
+	if s.pg {
+		return postgresStarted
+	}
+	return started
+}
+
+func (s *Store) pageSQL(q runs.PageQuery, deliveries bool) (string, []any) {
+	starts, failures, args := s.runScope(q, deliveries)
+	key, at := "run", s.startTimeSQL()
+	if s.pg {
+		// Match the byte order used by Go cursors, independent of the cluster's locale.
+		key = `run COLLATE "C"`
+	}
+	starts = `SELECT run, ` + at + ` AS started, CAST(NULL AS BIGINT) AS ended` + starts
+	failures = `SELECT run,accepted AS started,ended` + failures
 	if c := q.Before; c != nil {
 		if s.pg {
 			starts += ` AND (` + at + `,` + key + `)<(:at,:before)`
@@ -137,7 +185,9 @@ func (s *Store) pageSQL(q runs.PageQuery, deliveries bool) (string, []any) {
 		merged = `SELECT * FROM ((` + starts + order + keys + `) UNION ALL (` + failures + order + keys + `)) merged`
 	}
 	source, joins := `''`, ``
-	if q.ForPipeline() {
+	if q.Source != "" {
+		source = `:source` // Already classified and constrained in both arms.
+	} else if q.ForPipeline() {
 		source, joins = runSourceSQL(deliveries)
 		joins = ` LEFT JOIN run_access a ON a.run=first.run` + joins
 	}
@@ -231,7 +281,7 @@ func (s *Store) Page(ctx context.Context, q runs.PageQuery) (runs.Page, error) {
 
 func (s *Store) scanRuns(ctx context.Context, q runs.PageQuery, visit func(runs.Summary) bool) error {
 	var deliveries bool
-	if q.ForPipeline() {
+	if q.ForPipeline() || q.Source != "" {
 		// The coordinator owns this optional table; a standalone journal
 		// still has run_access. Check once per scan, outside any batch loop.
 		check := `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='trigger_deliveries')`
@@ -242,7 +292,7 @@ func (s *Store) scanRuns(ctx context.Context, q runs.PageQuery, visit func(runs.
 			return err
 		}
 	}
-	if s.pg && (strings.TrimSpace(q.Search) != "" || q.Status == "interrupted") {
+	if s.pg && (strings.TrimSpace(q.Search) != "" || !s.revisionInSQL(q.Revision) || q.Status == "interrupted") {
 		return s.scanFiltered(ctx, q, deliveries, visit)
 	}
 	query, args := s.pageSQL(q, deliveries)

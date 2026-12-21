@@ -1,0 +1,13 @@
+.catalog-body.appearance { padding-top: 0 }
+.appearance-themes, .appearance label, .appearance-preview a { display: flex; align-items: center; gap: 9px }
+.appearance-themes { flex-wrap: wrap }
+.appearance-themes button { width: 108px }
+.appearance-themes button[aria-pressed=true] { color: var(--text); background: var(--selected); border-color: var(--line) }
+.appearance-themes button[aria-pressed=true] svg:last-child { color: var(--accent); margin-left: auto }
+.appearance label { min-height: 34px; width: fit-content; font-size: 13px; font-weight: 530; cursor: pointer }
+.appearance input { margin: 0; width: 16px; height: 16px; accent-color: var(--button) }
+.appearance-preview { min-width: 0 }
+.appearance-preview a { border-top: 1px solid var(--rule); min-height: var(--row-height); font-size: 13px; font-weight: 525 }
+.appearance-preview a:hover { background: var(--hover) }
+.appearance-preview a > span:first-child { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.appearance .appearance-preview time { text-align: right; min-width: 76px; color: var(--mute); font-size: 12px }

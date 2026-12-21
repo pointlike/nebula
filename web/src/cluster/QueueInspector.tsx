@@ -18,9 +18,10 @@ export function QueueAction(p: { view: View; queue: Queue }) {
     p.view.confirm(`${action()} ${name}?`, message, `${action()} queue`,
       () => p.view.control(paused ? "unpause" : "pause", name))
   }
-  return <button class={p.queue.paused ? "primary" : "launch-link"} onClick={confirm}
+  return <button class={p.queue.paused ? "primary header-action" : "launch-link header-action"} onClick={confirm}
+    aria-haspopup="dialog" title={`${action()} queue`}
     aria-disabled={p.view.busy || p.view.stale ? "true" : undefined} aria-label={`${action()} queue ${p.queue.name}`}>
-    <Show when={p.queue.paused} fallback={<Pause />}><Play /></Show>{action()} queue
+    <Show when={p.queue.paused} fallback={<Pause />}><Play /></Show><span>{action()} queue</span>
   </button>
 }
 

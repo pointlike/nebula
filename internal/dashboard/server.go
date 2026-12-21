@@ -55,7 +55,7 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 		})
 	}
 	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, r *http.Request) {
-		q, ok := pageQuery(w, r)
+		q, ok := listQuery(w, r)
 		if !ok {
 			return
 		}
@@ -63,7 +63,7 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 		respondRun(w, r, page, err)
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
-		q, ok := pageQuery(w, r)
+		q, ok := listQuery(w, r)
 		if ok {
 			stream(w, r, service, database, catalogVersion, runner, revision, q)
 		}
@@ -241,6 +241,35 @@ func respond(w http.ResponseWriter, body any, err error) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(body)
 	}
+}
+
+// Only the Runs list opts into global history semantics. In particular a
+// project/pipeline pair elsewhere still means the catalog launch list.
+func listQuery(w http.ResponseWriter, r *http.Request) (runs.PageQuery, bool) {
+	q, ok := pageQuery(w, r)
+	if !ok {
+		return q, false
+	}
+	v := r.URL.Query()
+	if v.Get("history") != "1" {
+		return q, true
+	}
+	q.History, q.Source, q.Revision = true, v.Get("source"), v.Get("revision")
+	switch q.Source {
+	case "", "manual", "schedule", "pipeline", "submission", "trigger", "child":
+	default:
+		http.Error(w, "invalid run source", http.StatusBadRequest)
+		return q, false
+	}
+	if v.Has("since") {
+		var err error
+		q.Since, err = strconv.ParseInt(v.Get("since"), 10, 64)
+		if err != nil || q.Since < 0 {
+			http.Error(w, "invalid run start time", http.StatusBadRequest)
+			return q, false
+		}
+	}
+	return q, true
 }
 
 func pageQuery(w http.ResponseWriter, r *http.Request) (runs.PageQuery, bool) {

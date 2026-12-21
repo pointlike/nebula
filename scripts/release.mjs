@@ -7,7 +7,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { buildCLI, packSDK } from "../examples/self.ts"
+import { buildCLI, buildDashboard, packSDK } from "../examples/self.ts"
 import pkg from "../package.json" with { type: "json" }
 
 const root = resolve(import.meta.dirname, "..")
@@ -26,7 +26,10 @@ function stage(dir) {
   const paths = run(root, [
     "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--exclude=node_modules/", "--",
     "go.mod", "go.sum", "cmd", "internal", "benchmarks", "examples", "sdk",
-    "package.json", "package-lock.json", "tsconfig.json", "scripts/build-sdk.mjs",
+    "package.json", "package-lock.json", "tsconfig.json", "scripts/build-sdk.mjs", "scripts/build-cli.mjs",
+    "web/package.json", "web/package-lock.json", "web/index.html", "web/tsconfig.json", "web/vite.config.ts",
+    "web/src", "web/public", "web/logs", "web/fonts", "web/test",
+    ":(exclude)internal/dashboard/dist",
   ], process.env, "pipe")
   for (const path of paths.split("\0")) {
     if (!path || path.split("/").some(part => part === ".git" || part === "node_modules")) continue
@@ -88,7 +91,9 @@ function release(dir, destination) {
     ...go, GOCACHE, GOMODCACHE, GOPROXY: process.env.GOPROXY,
     npm_config_cache: npm, npm_config_offline: process.env.npm_config_offline,
   }
-  console.log("Bootstrapping the CLI and SDK")
+  console.log("Bootstrapping the dashboard, CLI and SDK")
+  // Even go list needs the embedded dashboard to exist.
+  run(bootstrap, buildDashboard, env)
   // Warm test-only modules as well as dependencies of the CLI.
   run(bootstrap, ["go", "list", "-mod=readonly", "-deps", "-test", "./..."], env, "ignore")
   run(bootstrap, buildCLI, env)

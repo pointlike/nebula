@@ -729,10 +729,14 @@ to dispatch an attempt again.
 `nebula ui` serves the [Solid.js 2 and Zag dashboard](web/src/main.tsx)
 on loopback. Go embeds the application, lazy-loaded pages, icons and
 font. `GET /api/me` returns 204 for standalone history, which opens on
-the newest run. A coordinator supplies an identity or requires sign-in.
+the Runs list. A coordinator supplies an identity or requires sign-in.
 Its overview uses the authorized history and catalog; administrators
 also see a fleet snapshot. The sidebar, account menu, command search and
 deep links use the same [permission-filtered routes](web/src/Navigation.tsx).
+The sidebar derives projects from the authorized pipeline catalog. It shows
+four at a time and renders at most 32 matches in the project picker.
+[Project and phase links](web/src/navRoutes.ts) keep the selected scope
+in the URL so bookmarks and browser history restore it.
 Personal credentials come from `GET /api/tokens`. Administration pages
 load the directory on demand with `GET /api/access` and reuse one snapshot
 as the administrator moves between directory views.
@@ -743,10 +747,34 @@ each request independently.
 The [history stream](web/src/history.tsx) starts with up to 50 summaries and
 sends deltas until the window changes. SQLite's connection-local
 `data_version` detects external commits. Reconnection starts with a
-fresh snapshot. A selected run stays subscribed outside the window;
-filtered search opens a separate stream only while needed. A policy
-change ends the subscription. Refreshing the session disposes protected
-run data even when the user's name and journal version stay the same.
+fresh snapshot. A selected run stays subscribed outside the window.
+The Runs page and search reuse the first page. Filters and older pages
+open a separate stream only while needed. A policy change ends the
+subscription. Refreshing the session disposes protected run data even
+when the user's name and journal version stay the same.
+
+The [Runs list](web/src/Runs.tsx) opts into global history with
+`history=1` on filtered and older pages. A pipeline filter there includes
+child runs. Pipeline details keep their launch-only semantics. `source`
+uses the same coarse labels as Overview, `revision` matches a literal
+case-insensitive prefix and `since` is an inclusive start in Unix
+microseconds. The coordinator's `GET /api/runs/meta` repeats the authorized
+page query for display labels. Quick-filter totals ignore status and cursor.
+They use complete pages or indexed projections with at most 256 additional
+run summaries. Expensive totals are omitted. Rows render independently of
+this request, and the dashboard coalesces updates from the existing stream.
+
+When only the status changes, Runs keeps the previous results visible until
+the new history stream supplies its first snapshot. The server still selects
+the rows. Totals can stay visible while the metadata request is pending
+because the other filters are unchanged. Changing projects or search criteria
+discards the previous results.
+
+The [pipeline catalog](web/src/pipelineHistory.ts) ranks recent launches
+from the shared feed. For large catalogs it can read one additional history
+window per catalog page before switching to batched per-pipeline lookups.
+Duration and latest-status filters cover all matching definitions. The
+recent-runs endpoint accepts up to 50 authorized keys per request.
 
 Run summaries keep the journal's `status` for lifecycle operations.
 The [execution projection](internal/runs/execution.go) adds a display
@@ -785,7 +813,7 @@ time to read 100 summaries from 1,000 SQLite runs went from 1.22 to
 the benchmark fixtures, not a latency guarantee.
 
 The [run workspace](web/src/RunView.tsx) shares one invocation ID across
-the graph, timeline, step list and inspector. The URL pins an explicit
+Developer, Graph, Timeline, Steps and the inspector. The URL pins an explicit
 selection. Otherwise the server's [run-wide summary](internal/dashboard/detail.go)
 identifies an issue even outside the current 200-invocation window.
 Name searches can fetch an index without loading every preview.
@@ -793,10 +821,14 @@ The [graph](web/src/Graph.tsx) lays out nodes in topological order,
 batching edges by type and highlighting the selected node's edges.
 
 While a read is in flight, newer revisions queue one follow-up read.
-Changing windows or losing access invalidates the old read. The browser
-appends log batches by cursor. [Log views](web/src/Logs.tsx) mount up to
-200 records each; search and export use all fetched records. This bounds
-DOM rows, not bytes retained in memory or lines per record. Standalone
+Changing windows or losing access invalidates the old read. Developer
+requests a [bounded tail](web/src/runOutput.ts) for the selected attempt
+when authorized. It caches up to six tails by invocation and attempt,
+checking the run's log cursor for freshness. Full logs and line links
+switch to the journal, which supplies a cursor for incremental reads.
+The [log viewer](web/logs/LogViewer.tsx)
+renders the visible rows with a small buffer on either side. Search and
+export use the full set of matching lines in memory. Standalone
 tree previews are JSON. Only the coordinator's authorized artifact index
 supplies archive downloads; matching previews identify producers.
 

@@ -33,6 +33,11 @@ test("step and finding links survive hash navigation, refresh and ambiguous path
 
 test("sort defaults follow the summary metric and ignore hidden or invalid URL fields", () => {
   const order = (sort, view, metric) => tableOrder(sort, ["count", "success", ...perspectives[view]], view, metric)
+  assert.equal(order(null, "Summary", "runs"), "-count")
+  assert.equal(order(null, "Summary", "duration"), "-p95Us")
+  assert.equal(order("-executionUs", "Summary", "success"), "success")
+  assert.equal(order("p95Us", "Summary", "runs"), "p95Us")
+  assert.equal(order("queueUs", "Summary", "execution"), "-count")
   assert.equal(order(null, "Timing", "execution"), "-executionUs")
   assert.equal(order("-failed", "Timing", "runs"), "-count")
   assert.equal(order("--count", "Timing", "duration"), "-p95Us")

@@ -1,115 +1,93 @@
-import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, createUniqueId, For, Match, onSettled, Show, Switch } from "solid-js"
 import {
-  ArrowRight, ChartSpline, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, GitCommitHorizontal,
-  History, LayoutDashboard, ListFilter, Play, Search, Settings, Timer, Zap, type LucideIcon,
+  ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Folder, GitCommitHorizontal, History,
+  ListFilter, Play, Search, Settings, Shield, UserCheck,
 } from "@lucide/solid"
 import { boundaryHref, permissionsHref } from "./admin/routes"
 import { api, canRun, description, href, key, short, title, type Catalog, type Pipeline } from "./catalog"
 import { createPager, watchRuns, type Feed } from "./history"
-import { dateTime, duration, elapsed, label, request, runHref, RunSource, RunStart, type Run } from "./model"
-import { ProjectIcon } from "./ProjectIcon"
+import { dateTime, duration, elapsed, label, request, runHref, runPhase, RunSource, RunStart, Status, type Run } from "./model"
+import { filterRuns, projectHref, runFilters } from "./navRoutes"
+import { HeaderActions } from "./PageHeader"
+import { durationPlot, runtime, timestamp, type DurationPoint } from "./pipelineDuration"
+import { pipelineFilters, pipelineRunsHref } from "./pipelineFilters"
 import { PipelineForecast } from "./PipelineForecast"
 import { createQuery } from "./query"
-import { RunBadge } from "./RunPhase"
+import { runActivity } from "./runActivity"
+import "./listPage.css"
 import "./pipelineDetails.css"
 
-const tabIcons: Record<string, LucideIcon> = {
-  overview: LayoutDashboard, runs: History, insights: ChartSpline, revisions: GitCommitHorizontal, triggers: Zap, settings: Settings,
-}
-const phases = ["running", "queued", "waiting", "passed", "failed", "canceled", "interrupted"]
-const timestamp = new Intl.DateTimeFormat("en-US", {
-  month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-})
-const clock = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium" })
-const precise = new Intl.DateTimeFormat("en-GB", {
-  hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
-})
-
-export function PipelineHeader(p: { pipe: Pipeline; catalog: Catalog; admin: boolean; managed?: boolean; page: string; tabs: string[] }) {
-  return <>
-    <div class="pd-heading">
-      <ProjectIcon project={p.pipe.project} />
-      <div>
-        <h1>{p.pipe.pipeline}</h1>
-        <p><a href={"#@pipelines/" + p.pipe.project}>{p.pipe.project}</a> · {description(p.pipe)}</p>
+export function PipelineHeader(p: {
+  pipe: Pipeline; catalog: Catalog; admin: boolean; managed?: boolean; page: string; maintain?: boolean
+}) {
+  const menu = createUniqueId()
+  let options!: HTMLElement
+  const path = () => href(p.pipe)
+  const permissions = () => p.catalog.permissions?.[key(p.pipe)]
+  const unavailable = () => p.pipe.state === "active" ? "Run unavailable" : label(p.pipe.state)
+  const tabs = createMemo(() => p.admin
+    ? ["overview", "runs", "insights", "triggers", "revisions"]
+    : ["overview", "runs", "revisions"])
+  return <header class="pd-heading">
+    <h1 class="sr-only" aria-describedby={`${menu}-description`}>{key(p.pipe)}</h1>
+    <HeaderActions>
+      <div class="pd-more" onFocusOut={e => {
+        const next = e.relatedTarget
+        if (next instanceof Node && !e.currentTarget.contains(next) && options.matches(":popover-open")) options.hidePopover()
+      }}>
+        <button class="icon" popovertarget={menu} aria-controls={menu} aria-label="More pipeline actions" title="More pipeline actions">
+          <Ellipsis />
+        </button>
+        <nav class="pd-menu" ref={options} id={menu} popover="auto" aria-label="Pipeline actions"
+          onClick={e => { if (e.target.closest("a")) options.hidePopover() }}>
+          <Show when={p.maintain}>
+            <a autofocus href={path() + "/settings"} aria-current={p.page === "settings" ? "page" : undefined}>
+              <Settings /><span>Settings<Show when={p.admin && permissions()}><span>Effective configuration</span></Show></span>
+            </a>
+          </Show>
+          <a autofocus={!p.maintain} href={projectHref("@pipelines", p.pipe.project)}><Folder />Project pipelines</a>
+          <Show when={permissions() && p.admin && p.managed}>
+            <a href={permissionsHref("explorer", "", key(p.pipe))}><UserCheck />Check access</a>
+            <a href={boundaryHref(key(p.pipe))}><Shield />Execution boundary</a>
+          </Show>
+          <p id={`${menu}-description`}>{description(p.pipe)}</p>
+          <Show when={permissions()}>{actions => <p><strong>Your access</strong>{actions().join(", ")}</p>}</Show>
+          <Show when={!canRun(p.pipe, p.admin)}><p class="pd-state">{unavailable()}</p></Show>
+        </nav>
       </div>
-      <Show when={canRun(p.pipe, p.admin)} fallback={
-        <small>{p.pipe.state === "active" ? "Unavailable" : label(p.pipe.state)}</small>
-      }>
-        <a class="primary" href={href(p.pipe) + "/run"} title={`Run ${title(p.pipe)} at ${short(p.pipe.current)}`}>
-          <Play />Run pipeline
+      <Show when={canRun(p.pipe, p.admin)} fallback={<span class="pd-unavailable">{unavailable()}</span>}>
+        <a class="primary header-action" href={path() + "/run"} aria-label="Run pipeline" title={`Run ${title(p.pipe)} at ${short(p.pipe.current)}`}>
+          <Play /><span>Run pipeline</span>
         </a>
       </Show>
-    </div>
-    <Show when={p.catalog.permissions?.[key(p.pipe)]}>{actions =>
-      <div class="pd-access">
-        <details><summary>Your access</summary><p>{actions().join(", ")}</p></details>
-        <Show when={p.admin && p.page !== "settings"}>
-          <a class="link" href={href(p.pipe) + "/settings"}>Effective configuration</a>
-        </Show>
-        <Show when={p.admin && p.managed}>
-          <a class="link" href={permissionsHref("explorer", "", key(p.pipe))}>Check access</a>
-          <a class="link" href={boundaryHref(key(p.pipe))}>Execution boundary</a>
-        </Show>
-      </div>
-    }</Show>
-    <nav class="subnav pd-tabs" aria-label="Pipeline">
-      <For each={p.tabs}>{tab => {
-        const Icon = tabIcons[tab]
-        return <a href={href(p.pipe) + (tab === "overview" ? "" : "/" + tab)} aria-current={p.page === tab ? "page" : undefined}>
-          <Icon />{label(tab)}
+    </HeaderActions>
+    <nav class="pd-links" aria-label="Pipeline">
+      <For each={tabs()}>{tab =>
+        <a href={path() + (tab === "overview" ? "" : "/" + tab)} aria-current={p.page === tab ? "page" : undefined}>
+          {label(tab)}
         </a>
-      }}</For>
+      }</For>
     </nav>
-  </>
+  </header>
 }
 
-type Point = { id: string; startedAt: number; endedAt: number; status: string }
-type Stats = { total: number; passed: number; decided: number; pending: number; medianUs?: number; recent?: Point[] }
-const chartLimit = 32
-const runtime = (r: Point) => r.endedAt - r.startedAt
+type Stats = { total: number; passed: number; decided: number; pending: number; medianUs?: number; recent?: DurationPoint[] }
 
-function chartRuns(recent?: Point[]) {
-  const runs = recent?.filter(r => r.endedAt >= r.startedAt)
-  return runs?.length ? runs : undefined
-}
-
-function tickSize(peak: number) {
-  const step = peak / 4
-  const unit = [3600e6, 900e6, 300e6, 60e6, 30e6, 15e6, 5e6, 1e6, 100e3, 10e3, 1e3, 100, 10]
-    .find(u => u * 3 <= step) || 1
-  return Math.max(1, Math.ceil(step / unit)) * unit
-}
-
-function DurationChart(p: { recent: Point[] }) {
+function DurationChart(p: { recent: DurationPoint[] }) {
   let bars!: HTMLDivElement
-  const [limit, setLimit] = createSignal(chartLimit)
+  const [width, measure] = createSignal(880)
   const [focus, setFocus] = createSignal<string>()
   const [preview, inspect] = createSignal<string>()
-  // Keep the newest results and a full-height, at least 24px wide link per bar.
+  const plot = createMemo(() => durationPlot(p.recent, width()))
+  const points = () => plot().points
+  const tabStop = createMemo(() => (points().find(r => r.id === focus()) ?? points().at(-1))?.id)
+  const tooltip = createMemo(() => points().find(r => r.id === preview()))
+  const height = (r: DurationPoint) => `${25 * runtime(r) / plot().step}%`
+  const center = (i: number) => `${100 * (i + .5) / points().length}%`
   onSettled(() => {
-    const observer = new ResizeObserver(([entry]) => {
-      setLimit(Math.max(1, Math.min(chartLimit, Math.floor(entry.contentRect.width / 24))))
-    })
+    const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width))
     observer.observe(bars)
     return () => observer.disconnect()
-  })
-  const points = createMemo(() => p.recent.slice(0, limit()).reverse())
-  const tabStop = createMemo(() => (points().find(r => r.id === focus()) || points()[0])?.id)
-  const tooltip = createMemo(() => points().find(r => r.id === preview()))
-  const step = createMemo(() => tickSize(Math.max(...points().map(runtime))))
-  const height = (r: Point) => `${25 * runtime(r) / step()}%`
-  const center = (i: number) => `${100 * (i + .5) / points().length}%`
-  const ticks = createMemo(() => {
-    const n = points().length, count = Math.min(n, Math.max(2, Math.floor(limit() / 5)))
-    const indices = Array.from({ length: count }, (_, i) => Math.round(i * (n - 1) / Math.max(1, count - 1)))
-    // A burst can start many runs within the same minute. Use the same
-    // precision across the axis and omit duplicate timestamps.
-    const times = indices.map(at => points()[at].startedAt / 1000)
-    const gap = Math.min(...times.slice(1).map((t, i) => t - times[i]))
-    const format = gap >= 60_000 || times.at(-1)! - times[0] >= 86_400_000 ? timestamp : gap >= 1000 ? clock : precise
-    const labels = indices.map((at, i) => ({ at, text: format.format(times[i]) }))
-    return labels.filter((tick, i) => tick.text !== labels[i - 1]?.text)
   })
   function navigate(e: KeyboardEvent) {
     const link = e.target as HTMLAnchorElement
@@ -121,19 +99,19 @@ function DurationChart(p: { recent: Point[] }) {
       next.focus()
     }
   }
-  return <section class="sheet pd-chart">
+  return <section class="pd-chart" aria-label="Run duration">
     <div class="pd-toolbar">
       <h2>Run duration</h2>
       <span>Last {points().length} completed {points().length === 1 ? "run" : "runs"}</span>
       <div class="pd-legend">
-        <For each={["passed", "failed", "canceled"]}>{status =>
+        <For each={plot().outcomes}>{status =>
           <span data-outcome={status}><i />{label(status)}</span>
         }</For>
       </div>
     </div>
     <div class="pd-graph">
       <div class="pd-scale" aria-hidden="true">
-        <For each={[4, 3, 2, 1, 0]}>{i => <span>{duration(i * step())}</span>}</For>
+        <For each={[4, 3, 2, 1, 0]}>{i => <span>{duration(i * plot().step)}</span>}</For>
       </div>
       <div class="pd-plot">
         <div class="pd-lines" aria-hidden="true"><i /><i /><i /><i /><i /></div>
@@ -157,7 +135,7 @@ function DurationChart(p: { recent: Point[] }) {
           </div>
         }</Show>
         <div class="pd-stamps" aria-hidden="true">
-          <For each={ticks()}>{tick => <span style={{ "--center": center(tick.at) }}>{tick.text}</span>}</For>
+          <For each={plot().labels}>{tick => <span style={{ "--center": center(tick.at) }}>{tick.text}</span>}</For>
         </div>
       </div>
     </div>
@@ -187,118 +165,143 @@ function Overview(p: { pipe: Pipeline; feed: Feed }) {
     const timer = setInterval(() => { if (!document.hidden) void stats.refetch() }, delay)
     return () => clearInterval(timer)
   })
+  const recent = createMemo(() => stats.error ? [] : stats.data?.recent?.filter(r => r.endedAt >= r.startedAt) ?? [])
   return <Switch>
     <Match when={stats.error}>
       <div role="alert" class="error">Could not load pipeline statistics. <button onClick={stats.refetch}>Retry</button></div>
     </Match>
     <Match when={stats.data}>{s => <>
-      <dl class="sheet pd-metrics">
-        <div><dt><span><History /></span>Total runs</dt><dd>{s().total.toLocaleString()}</dd></div>
-        <div title="Passed runs out of all passed and failed runs"><dt><span><CircleCheck /></span>Success rate</dt>
-          <dd>{s().decided ? `${Math.round(100 * s().passed / s().decided)}%` : "—"}</dd></div>
-        <div title="Median duration of passed and failed runs"><dt><span><Timer /></span>Median duration</dt><dd>{duration(s().medianUs)}</dd></div>
-        <div><dt><span><GitCommitHorizontal /></span>Current revision</dt><dd>
+      <dl class="pd-metrics" aria-label="Pipeline statistics">
+        <div><dt>Total runs</dt><dd>{s().total.toLocaleString()}</dd></div>
+        <div title={`${s().passed} passed out of ${s().decided} passed or failed runs`}>
+          <dt>Success rate</dt><dd>{s().decided ? `${Math.round(100 * s().passed / s().decided)}%` : "—"}</dd>
+        </div>
+        <div title="Median duration of passed and failed runs"><dt>Median duration</dt><dd>{duration(s().medianUs)}</dd></div>
+        <div><dt>Current revision</dt><dd>
           <a title={p.pipe.current} href={href(p.pipe) + "/revisions"} aria-label={`Revision history, current ${short(p.pipe.current)}`}>
-            {short(p.pipe.current)}<ChevronRight />
+            <GitCommitHorizontal /><code>{short(p.pipe.current)}</code>
           </a>
         </dd></div>
       </dl>
+      <Show when={recent().length} fallback={
+        <Show when={s().total}><p>Run durations will appear when completed runs have timing data.</p></Show>
+      }><DurationChart recent={recent()} /></Show>
       <PipelineForecast pipe={p.pipe} revision={p.pipe.current} passed={s().passed} />
-      <Show when={chartRuns(s().recent)}>{runs => <DurationChart recent={runs()} />}</Show>
     </>}</Match>
     <Match when={p.feed.ready}><p role="status">Loading pipeline statistics…</p></Match>
   </Switch>
 }
 
-function RunRow(p: { run: Run; recent: boolean; now: number }) {
-  return <a class="pd-row" href={runHref(p.run.id)}>
-    <code title={p.run.id}>{p.run.id}</code>
-    <RunBadge run={p.run} />
-    <span class="hash" title={p.run.revision}><GitCommitHorizontal />{p.run.revision ? short(p.run.revision) : "—"}</span>
-    <span class="pd-trigger"><RunSource source={p.run.source} /></span>
-    <Show when={p.recent} fallback={
-      <Show when={p.run.startedAt} fallback={<time>—</time>}>{at =>
-        <time datetime={new Date(at() / 1000).toISOString()} title={dateTime(at())}>{timestamp.format(at() / 1000)}</time>
+function RunRow(p: { pipe: Pipeline; run: Run; recent: boolean; now: number }) {
+  const activity = createMemo(() => runActivity(p.run))
+  const started = createMemo(() => p.run.startedAt && dateTime(p.run.startedAt))
+  const detail = () => [p.run.id, label(runPhase(p.run)), activity(), started()].filter(Boolean).join(" · ")
+  return <tr data-phase={runPhase(p.run)}>
+    <td>
+      <a class="runs-row pd-run" href={runHref(p.run.id)} aria-label={`Open run ${p.run.id}`} title={detail()}>
+        <code>{p.run.id}</code>
+      </a>
+    </td>
+    <td class="pd-status"><Status value={runPhase(p.run)} badge /></td>
+    <td class="pd-activity">{activity()}</td>
+    <td class="pd-trigger"><span class="runs-source"><RunSource source={p.run.source} /></span></td>
+    <td class="pd-revision">
+      <Show when={p.run.revision} fallback="—">{revision =>
+        <a class="hash" href={pipelineRunsHref(href(p.pipe), revision())} title={`Filter runs by revision ${revision()}`}
+          aria-label={`Filter runs by revision ${short(revision())}`}>
+          <code>{short(revision())}</code>
+        </a>
       }</Show>
-    }><RunStart at={p.run.startedAt} now={p.now} /></Show>
-    <span class="pd-duration">{elapsed(p.run, p.run.endedAt ?? p.now)}</span>
-    <ChevronRight />
-  </a>
+    </td>
+    <td class="pd-start">
+      <Show when={p.recent} fallback={
+        <Show when={p.run.startedAt} fallback="—">{at =>
+          <time datetime={new Date(at() / 1000).toISOString()} title={started() || undefined}>{timestamp.format(at() / 1000)}</time>
+        }</Show>
+      }><RunStart at={p.run.startedAt} now={p.now} /></Show>
+    </td>
+    <td class="pd-duration">{elapsed(p.run, p.run.endedAt ?? p.now)}</td>
+  </tr>
 }
 
-export function PipelineHistory(p: { pipe: Pipeline; overview: boolean; now: number }) {
+export function PipelineHistory(p: { pipe: Pipeline; overview: boolean; now: number; hash?: string }) {
   let heading!: HTMLHeadingElement
   let input!: HTMLInputElement
-  const pager = createPager()
-  const [query, search] = createSignal("")
-  const [term, setTerm] = createSignal("")
-  const [phase, setPhase] = createSignal("")
-  function filter(value: string, q = query().trim()) {
-    pager.reset()
-    setTerm(q)
-    setPhase(value)
-  }
-  createEffect(() => [query().trim(), term()] as const, ([q, active]) => {
-    if (q === active) return
-    const timer = setTimeout(() => { pager.reset(); setTerm(q) }, 200)
+  const filters = createMemo(() => pipelineFilters(p.hash ?? ""))
+  const [query, search] = createSignal(() => filters().q)
+  const pending = () => query().trim() !== filters().q.trim()
+  const path = () => href(p.pipe)
+  const pager = createPager(filters, () => {
+    const saved = window.history.state?.pipelineRuns
+    if (p.hash && saved?.hash === p.hash) return saved.stack
+  })
+  // Keep the search in the URL for revision links and Back from a run.
+  // Never apply a draft after navigation, or open a stream per keystroke.
+  createEffect(() => pending() && pipelineRunsHref(path(), query(), filters().phase), target => {
+    if (!target) return
+    const timer = setTimeout(() => {
+      if (location.hash.slice(1) === p.hash) location.replace(target)
+    }, 200)
     return () => clearTimeout(timer)
   })
-  // Compare the actual URL so catalog refreshes don't reopen the stream.
   const params = createMemo(() => {
     const q = pager.params()
-    q.set("project", p.pipe.project)
+    filterRuns(q, p.pipe.project, filters().phase)
     q.set("pipeline", p.pipe.pipeline)
     q.set("limit", p.overview ? "6" : "20")
-    if (term()) q.set("q", term())
-    if (phase()) q.set("phase", phase())
+    if (filters().q.trim()) q.set("q", filters().q.trim())
     return q.toString()
   })
-  const [attempt, retry] = createSignal(0)
   const [received, setReceived] = createSignal<string>()
   const [slow, setSlow] = createSignal(false)
-  const feed = watchRuns(() => { attempt(); return new URLSearchParams(params()) })
+  const feed = watchRuns(() => new URLSearchParams(params()))
   // watchRuns retains the previous snapshot until the new first event arrives.
   // EventSource retries network failures itself, but a failed handshake can close it.
-  createEffect(() => [params(), feed.connected, attempt()] as const, ([url, connected]) => {
+  createEffect(() => [params(), feed.connected, feed.failed] as const, ([url, connected]) => {
     if (connected) { setReceived(url); return }
     const timer = setTimeout(() => setSlow(true), 5000)
     return () => { clearTimeout(timer); setSlow(false) }
   })
-  const ready = () => query().trim() === term() && feed.connected
+  const ready = () => !pending() && feed.connected
   function page(older: boolean) {
     if (older && feed.next) pager.more(feed.next)
     if (!older) pager.previous()
+    onSettled(() => {
+      if (location.hash.slice(1) !== p.hash) return
+      const pipelineRuns = { hash: p.hash, stack: pager.stack() }
+      window.history.replaceState({ ...window.history.state, pipelineRuns }, "")
+    })
     heading.focus({ preventScroll: true })
     heading.scrollIntoView({ block: "start" })
   }
   return <div class={p.overview ? "pd-overview" : undefined}>
     <Show when={p.overview}><Overview pipe={p.pipe} feed={feed} /></Show>
-    <section class="sheet pd-history">
-      <div class="pd-toolbar">
+    <section class="pd-history list-page">
+      <div class="pd-toolbar list-tools">
         <h2 ref={heading} tabindex="-1">{p.overview ? "Recent runs" : "Run history"}
           <Show when={!p.overview && ready() && pager.atStart()}><small aria-live="polite">
             {feed.runs.length}{feed.next && "+"}
           </small></Show>
         </h2>
         <Show when={!p.overview} fallback={
-          <Show when={ready() && feed.runs.length}><a class="link" href={href(p.pipe) + "/runs"}>View all <ArrowRight /></a></Show>
+          <Show when={ready() && feed.runs.length}><a class="link" href={pipelineRunsHref(path())}>View all runs <ArrowRight /></a></Show>
         }>
           <label class="search"><Search />
             <input ref={input} type="search" aria-label="Search by run ID, revision or trigger" placeholder="Run ID, revision or trigger…"
-              value={query()} onInput={e => search(e.currentTarget.value)} />
+              autocomplete="off" spellcheck={false} value={query()} onInput={e => search(e.currentTarget.value)} />
           </label>
-          <label class="pd-filter"><ListFilter />{phase() ? label(phase()) : "All statuses"}<ChevronDown />
-            <select aria-label="Filter by status" value={phase()} onChange={e => filter(e.currentTarget.value)}>
+          <label class="filter"><ListFilter />{filters().phase ? label(filters().phase) : "All statuses"}<ChevronDown />
+            <select aria-label="Filter by status" value={filters().phase} onChange={e => location.hash = pipelineRunsHref(path(), query(), e.currentTarget.value)}>
               <option value="">All statuses</option>
-              <For each={phases}>{v => <option value={v}>{label(v)}</option>}</For>
+              <For each={runFilters}>{v => <option value={v}>{label(v)}</option>}</For>
             </select>
           </label>
         </Show>
       </div>
       <Switch>
-        <Match when={slow() && !feed.connected}>
+        <Match when={feed.failed || slow() && !feed.connected}>
           <div class="pd-empty" role="alert">Could not connect to run history.
-            <button class="link" onClick={() => retry(n => n + 1)}>Retry</button>
+            <button class="link" onClick={feed.retry}>Retry</button>
           </div>
         </Match>
         <Match when={!ready()}>
@@ -306,26 +309,36 @@ export function PipelineHistory(p: { pipe: Pipeline; overview: boolean; now: num
         </Match>
         <Match when={!feed.runs.length}>
           <div class="pd-empty" role="status">
-            <Show when={term() || phase() || !pager.atStart()} fallback={<><History />No runs yet.</>}>
+            <Show when={filters().q || filters().phase || !pager.atStart()} fallback={<><History />No runs yet.</>}>
               No matching runs.
-              <Show when={term() || phase()}>
-                <button class="link" onClick={() => { search(""); filter("", ""); input.focus() }}>Clear filters</button>
+              <Show when={filters().q || filters().phase}>
+                <button class="link" onClick={() => { search(""); location.hash = pipelineRunsHref(path()); input.focus() }}>Clear filters</button>
               </Show>
             </Show>
           </div>
         </Match>
         <Match when={feed.runs.length}>
-          <div class="pd-row pd-columns">
-            <span>Run ID</span><span>Status</span><span>Revision</span><span>Trigger</span><span>Started</span><span>Duration</span>
-          </div>
-          <For each={feed.runs}>{run => <RunRow run={run} recent={p.overview} now={p.now} />}</For>
+          <table class="run-table pd-table" aria-label={p.overview ? "Recent runs" : "Run history"}>
+            <thead><tr>
+              <th>Run ID</th><th class="pd-status">Status</th><th>Activity</th><th class="pd-trigger">Trigger</th>
+              <th class="pd-revision">Revision</th><th class="pd-start">Started</th><th class="pd-duration">Duration</th>
+            </tr></thead>
+            <tbody>
+              <For each={feed.runs} keyed={run => run.id}>{run =>
+                <RunRow pipe={p.pipe} run={run()} recent={p.overview} now={p.now} />
+              }</For>
+            </tbody>
+          </table>
         </Match>
       </Switch>
-      <Show when={!p.overview && (ready() && feed.next || !pager.atStart())}>
-        <div class="history-pager">
-          <button disabled={pager.atStart()} onClick={() => page(false)}><ChevronLeft />Previous</button>
-          <button disabled={!ready() || !feed.next} onClick={() => page(true)}>Next<ChevronRight /></button>
-        </div>
+      <Show when={!p.overview}>
+        <footer class="history-pager">
+          <a class="link" href={path()}>Recent runs</a>
+          <Show when={ready() && feed.next || !pager.atStart()}>
+            <button disabled={pager.atStart()} onClick={() => page(false)}><ChevronLeft />Previous</button>
+            <button disabled={!ready() || !feed.next} onClick={() => page(true)}>Next<ChevronRight /></button>
+          </Show>
+        </footer>
       </Show>
     </section>
   </div>

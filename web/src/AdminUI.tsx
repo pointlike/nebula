@@ -1,6 +1,8 @@
 import type { JSX } from "@solidjs/web"
 import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js"
-import { ChevronLeft, ChevronRight, Search } from "@lucide/solid"
+import {
+  Bot, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleOff, CircleX, Search, UserRound, Users, Workflow, X,
+} from "@lucide/solid"
 import { DataTable } from "./InsightUI"
 import "./admin.css"
 
@@ -16,6 +18,26 @@ export function subjectHref(name: string) {
   return `#@access/${page}/${encodeURIComponent(name)}`
 }
 
+export function IdentityIcon(p: { name: string }) {
+  const Icon = p.name.startsWith("team:") ? Users : p.name.startsWith("service:") ? Bot
+    : p.name.startsWith("system:") ? Workflow : UserRound
+  return <Icon aria-hidden="true" />
+}
+
+const statusIcons = { green: CircleCheck, red: CircleX, amber: CircleAlert, neutral: CircleOff }
+export function AdminStatus(p: { tone: keyof typeof statusIcons; children: JSX.Element }) {
+  return <span class="ad-status" data-tone={p.tone}>
+    <Show when={statusIcons[p.tone]} keyed>{Icon => <Icon aria-hidden="true" />}</Show>{p.children}
+  </span>
+}
+
+// Keep failures visible inside the modal inspector on smaller screens.
+export function EditorError(p: { error?: string; dismiss: () => void }) {
+  return <Show when={p.error}><div role="alert" class="admin-notice error ad-editor-error">
+    {p.error}<button class="icon" aria-label="Dismiss error" onClick={p.dismiss}><X /></button>
+  </div></Show>
+}
+
 export function tableFilter() {
   const [query, search] = createSignal("")
   const [page, move] = createSignal(0)
@@ -26,6 +48,7 @@ export function AdminTable<T>(p: {
   label: string; columns: string[]; rows: T[]; empty: string; placeholder?: string
   searchText: (row: T) => string; children: (row: T) => JSX.Element
   tools?: JSX.Element; compact?: boolean; filter?: ReturnType<typeof tableFilter>
+  clear?: () => void; unit?: string
 }) {
   const filter = p.filter || tableFilter()
   const size = p.compact ? 8 : 20
@@ -38,22 +61,28 @@ export function AdminTable<T>(p: {
   const start = () => page() * size
   const rows = createMemo(() => matches().slice(start(), start() + size))
   const label = () => p.label.toLowerCase()
+  const unit = () => total() === 1 ? p.unit || "result" : p.unit ? label() : "results"
   return <>
     <Show when={!p.compact || p.rows.length > size || filter.query()}>
-      <div class="report-tools admin-tools">
+      <div class="admin-tools">
         <label class="search"><Search aria-hidden="true" />
-          <input type="search" aria-label={`Search ${label()}`} placeholder={p.placeholder || `Search ${label()}…`}
+          <input type="search" autocomplete="off" aria-label={`Search ${label()}`} placeholder={p.placeholder || `Search ${label()}…`}
             value={filter.query()} onInput={e => filter.search(e.currentTarget.value)} />
         </label>
+        {p.tools}
+        <Show when={p.clear || filter.query()}>
+          <button type="button" class="link" onClick={() => { filter.search(""); p.clear?.() }}>
+            <X aria-hidden="true" />Clear
+          </button>
+        </Show>
         <div class="admin-pager">
-          <span role="status">{total() > size ? `${start() + 1}–${start() + rows().length} of ${total()}`
-            : `${total()} ${total() === 1 ? "result" : "results"}`}</span>
+          <span role="status">{total() > size ? `${start() + 1}–${start() + rows().length} of ` : ""}
+            {total()} {unit()}</span>
           <Show when={total() > size}>
             <button type="button" aria-label={`Previous ${label()} page`} disabled={!page()} onClick={() => filter.move(page() - 1)}><ChevronLeft /></button>
             <button type="button" aria-label={`Next ${label()} page`} disabled={start() + size >= total()} onClick={() => filter.move(page() + 1)}><ChevronRight /></button>
           </Show>
         </div>
-        {p.tools}
       </div>
     </Show>
     <DataTable label={p.label} rows={rows()} columns={p.columns}

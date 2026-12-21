@@ -7,7 +7,7 @@ export type Registration = {
 }
 export type Member = { id: string; registration?: Registration; agent?: Worker }
 export type Group = { members: Member[]; connected: Worker[]; accepting: number }
-type Step = Pick<Work, "run" | "queue" | "invocation" | "attempt" | "state" | "step">
+type Step = Pick<Work, "run" | "queue" | "invocation" | "attempt" | "state" | "step" | "reason">
 type Demand = { running: number; waiting: number; examples: Step[] }
 
 // Registrations include agents that have never connected. Fleet records can
@@ -37,6 +37,21 @@ export function poolMembers(registrations: Registration[], fleet: Worker[]) {
   return groups
 }
 
+// Count seats and allocation only for pools visible in the configuration.
+// poolMembers has already excluded offline, disabled and stale advertisements.
+export function poolCapacity(names: string[], groups: Map<string, Group>) {
+  const agents: Worker[] = []
+  let total = 0, available = 0
+  for (const name of names) {
+    const group = groups.get(name)
+    if (!group) continue
+    total += group.members.length
+    available += group.accepting
+    for (const agent of group.connected) agents.push(agent)
+  }
+  return { agents, total, available }
+}
+
 // Active leases belong to their actual agent, even without a placement
 // requirement. Ready steps that can use any pool must not inflate every row.
 // Keep only enough fields for the six example links, never placement maps.
@@ -52,8 +67,8 @@ export function poolDemand(data: Response) {
     }
     const key = executing(w) ? "running" : "waiting"
     if (++group[key] <= 3) {
-      const { run, queue, invocation, attempt, state } = w
-      group.examples.push({ run, queue, invocation, attempt, state, step: w.step || w.handler })
+      const { run, queue, invocation, attempt, state, reason } = w
+      group.examples.push({ run, queue, invocation, attempt, state, reason, step: w.step || w.handler })
     }
   }
   for (const w of data.waiting ?? []) add(w.options.requires?.pool, w)

@@ -1,15 +1,14 @@
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js"
 import {
-  Bot, CircleCheck, CircleOff, Cpu, History, KeyRound, Plus, ShieldCheck, ShieldOff, UserRound, Users, Workflow, X,
+  Bot, ChevronRight, Cpu, History, KeyRound, Plus, ShieldCheck, UserRound, Users, Workflow,
 } from "@lucide/solid"
 import type { Editor } from "../AdminAccess"
-import { confirmGrant, GrantFields, sensitiveGrant } from "../AdminPermissions"
-import { AdminTable, Choice, fields, subjectHref, tableFilter, type Submission } from "../AdminUI"
+import { AdminStatus, AdminTable, Choice, EditorError, fields, IdentityIcon, subjectHref, tableFilter, type Submission } from "../AdminUI"
 import { short } from "../catalog"
-import { Badge, Metric } from "../cluster/ui"
 import { dateTime, request } from "../model"
 import { createQuery } from "../query"
 import { auditHref, resultTone, type AuditEvent } from "./auditLog"
+import { confirmGrant, GrantFields, sensitiveGrant } from "./Grants"
 import { accessRows, directoryIndex, removalImpact, type Account, type Entry } from "./identityIndex"
 import { AdminInspector, AdminPage } from "./Layout"
 import { grantIndex } from "./rights"
@@ -23,20 +22,23 @@ function signIn(a: Account) {
 }
 
 function Status(p: { account: Account }) {
-  return <Badge tone={p.account.disabled ? "neutral" : "green"}>{p.account.disabled ? "Disabled" : "Enabled"}</Badge>
+  return <AdminStatus tone={p.account.disabled ? "neutral" : "green"}>{p.account.disabled ? "Disabled" : "Enabled"}</AdminStatus>
 }
 
-function Create(p: Editor & { cancel: () => void; label: string }) {
+function Create(p: Editor & { cancel: () => void; label: string; entries: Map<string, Entry> }) {
   const team = p.page === "teams", service = p.page === "services"
   const prefix = team ? "team:" : service ? "service:" : "user:"
   const [kind, setKind] = createSignal("local")
   const [role, setRole] = createSignal("")
+  const [value, setValue] = createSignal("")
+  const fullName = (name: string) => name.startsWith(prefix) ? name : prefix + name
+  const duplicate = () => p.entries.has(fullName(value()))
   let name!: HTMLInputElement
   onSettled(() => name.focus())
   function create(e: Submission) {
     const data = fields(e)
-    data.name = data.name.trim()
-    if (!data.name.startsWith(prefix)) data.name = prefix + data.name
+    data.name = fullName(data.name.trim())
+    if (p.entries.has(data.name)) return
     if (data.role) data.scope = data.scope.trim()
     // Only account creation can commit a role in the same transaction.
     // For teams, hand the proposed grant to the normal review flow.
@@ -52,8 +54,13 @@ function Create(p: Editor & { cancel: () => void; label: string }) {
   return <form method="post" onSubmit={create} onInput={p.dismiss}>
     <label>{team ? "Team name" : "Name"}
       <input ref={name} name="name" required autocomplete="off" autocapitalize="none" spellcheck={false}
+        pattern={`\\s*(${prefix})?[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,63}\\s*`} onInput={e => setValue(e.currentTarget.value.trim())}
+        title="Use 1–64 letters, digits, dots, underscores or hyphens, starting with a letter or digit."
         placeholder={team ? "team:eng" : service ? "service:ci" : "user:alice"} />
     </label>
+    <Show when={value()}><p class="hint"><code>{fullName(value())}</code>
+      <Show when={duplicate()}> <span role="alert" class="access-danger">This name is in use.</span></Show>
+    </p></Show>
     <Show when={team}><p>Add members after creation. If you choose a role, you’ll review and confirm the grant next.</p></Show>
     <Show when={service}><p>Service accounts use API tokens. Issue a token after creation if this account needs API access.</p></Show>
     <Show when={!team && !service}>
@@ -71,7 +78,7 @@ function Create(p: Editor & { cancel: () => void; label: string }) {
     <GrantFields state={p.state} catalog={p.catalog} role={role()} change={setRole} optional />
     <div class="form-end">
       <button type="button" disabled={p.busy} onClick={p.cancel}>Cancel</button>
-      <button type="submit" class="primary" disabled={p.busy}>{team && role() ? "Create & review grant" : p.label}</button>
+      <button type="submit" class="primary" disabled={p.busy || duplicate()}>{team && role() ? "Create & review grant" : p.label}</button>
     </div>
   </form>
 }
@@ -190,16 +197,16 @@ function AccountActions(p: DetailProps & { account: Account }) {
 
 function Overview(p: DetailProps) {
   const team = p.page === "teams"
-  const inherited = createMemo(() => p.grantsFor(p.row.name).length - p.row.direct)
   const current = createMemo(() => new Map(p.catalog?.pipelines.map(pipe => [`${pipe.project}/${pipe.pipeline}`, pipe.current])))
   return <>
     <Show when={p.row.account}>{account => <AccountActions {...p} account={account()} />}</Show>
     <dl class="dir-facts">
+      <div><dt>Identity</dt><dd><code>{p.row.name}</code></dd></div>
       <div><dt>{team ? "Team grants" : "Direct grants"}</dt><dd>{p.row.direct}
         <a class="link" href={permissionsHref("grants", p.row.name)}>Manage grants</a>
       </dd></div>
       <Show when={!team}>
-        <div><dt>Inherited grants</dt><dd><a class="link" href={`${subjectHref(p.row.name)}?tab=access`}>{inherited()} from teams</a></dd></div>
+        <div><dt>Inherited grants</dt><dd><a class="link" href={`${subjectHref(p.row.name)}?tab=access`}>{p.row.inherited} from teams</a></dd></div>
         <div><dt>Credentials</dt><dd><a class="link" href={`${subjectHref(p.row.name)}?tab=credentials`}>{p.row.tokens.length} active</a></dd></div>
       </Show>
     </dl>
@@ -328,7 +335,7 @@ function Activity(p: { name: string }) {
       <For each={rows().slice(0, 8)} fallback={<p>No matching activity.</p>}>{event =>
         <article class="dir-event">
           <div><a class="link" href={auditHref(params, { event: String(event.id) })}>{event.action}</a>
-            <Badge tone={resultTone(event.result)}>{event.result}</Badge>
+            <AdminStatus tone={resultTone(event.result)}>{event.result}</AdminStatus>
           </div>
           <p>{event.actor}{event.target && ` · ${event.target}`}</p>
           <time>{dateTime(event.at)}</time>
@@ -364,76 +371,97 @@ function Inventory(p: Editor & { title: string; selected: string; rows: Entry[] 
   const team = p.page === "teams", service = p.page === "services"
   const filter = tableFilter()
   const [group, setGroup] = createSignal("")
-  const [active, setActive] = createSignal(0)
-  const sum = (count: (r: Entry) => number) => p.rows.reduce((total, row) => total + count(row), 0)
-  const metrics = [
-    { icon: team ? Users : service ? Bot : UserRound, label: p.title, matches: () => true,
-      get note() { return `${sum(r => r.direct)} direct grants` } },
-    team ? { icon: CircleCheck, label: "With members", matches: (r: Entry) => !!r.members.length,
-      get note() { return `${sum(r => r.members.length)} memberships` } }
-      : { icon: CircleCheck, label: "Enabled", matches: (r: Entry) => !r.account?.disabled,
-        get note() { return `${sum(r => r.tokens.length)} active ${service ? "tokens" : "credentials"}` } },
-    team ? { icon: CircleOff, label: "Empty teams", note: "No accounts linked", matches: (r: Entry) => !r.members.length }
-      : { icon: CircleOff, label: "Disabled", note: "Access suspended", matches: (r: Entry) => !!r.account?.disabled },
-    team ? { icon: ShieldOff, label: "No grants", note: "No access to inherit", matches: (r: Entry) => !r.direct }
-      : service ? { icon: Workflow, label: "Pinned", matches: (r: Entry) => !!r.pins.length,
-        get note() { return `${sum(r => r.pins.length)} pipeline bindings` } }
-      : { icon: Users, label: "No team", note: "Direct grants only", matches: (r: Entry) => !r.members.length },
+  const [active, setActive] = createSignal("")
+  const filters = team ? [
+    { label: "With members", matches: (r: Entry) => !!r.members.length },
+    { label: "Empty teams", matches: (r: Entry) => !r.members.length },
+    { label: "No grants", matches: (r: Entry) => !r.direct },
+  ] : [
+    { label: "Enabled", matches: (r: Entry) => !r.account?.disabled },
+    { label: "Disabled", matches: (r: Entry) => !!r.account?.disabled },
+    service ? { label: "Pinned", matches: (r: Entry) => !!r.pins.length }
+      : { label: "No team", matches: (r: Entry) => !r.members.length },
   ]
-  function choose(index: number) {
-    if (!index) {
-      setGroup("")
-      filter.search("")
-    }
-    setActive(index === active() ? 0 : index)
-    filter.move(0)
-  }
   const visible = createMemo(() => {
-    const match = metrics[active()].matches
+    const match = filters.find(f => f.label === active())?.matches
     const name = group()
-    return active() || name ? p.rows.filter(r => match(r) && (!name || r.members.includes(name))) : p.rows
+    return match || name ? p.rows.filter(r => (!match || match(r)) && (!name || r.members.includes(name))) : p.rows
   })
-  const columns = team ? ["Team", "Members", "Accounts", "Grants"] :
-    [service ? "Service account" : "User", "Status", "Teams", "Direct grants", ...(service ? ["Bindings", "Tokens"] : ["Credentials"])]
-  return <div class="dir-inventory">
-    <div class="cx-metrics" role="group" aria-label={`Filter ${p.title.toLowerCase()}`}>
-      <For each={metrics}>{(m, i) =>
-        <Metric icon={m.icon} tone={i() === 1 ? "green" : i() === 2 ? "amber" : i() === 3 ? "blue" : "violet"}
-          label={m.label} note={m.note} active={i() === active() && (!!i() || !group() && !filter.query())}
-          value={i() ? sum(row => Number(m.matches(row))) : p.rows.length} onClick={() => choose(i())} />
-      }</For>
-    </div>
-    <AdminTable label={p.title} rows={visible()} columns={columns} filter={filter}
+  const totals = createMemo(() => {
+    let grants = 0, credentials = 0, members = 0, pins = 0
+    for (const row of p.rows) {
+      grants += row.direct
+      credentials += row.tokens.length
+      members += row.members.length
+      pins += row.pins.length
+    }
+    const summary = team ? `Memberships: ${members}` : service
+      ? `Active tokens: ${credentials} · Pipeline bindings: ${pins}` : `Active credentials: ${credentials}`
+    return `Direct grants: ${grants} · ${summary}`
+  })
+  const columns = team ? ["Team", "Members", "Accounts", "Roles", "Grants"] :
+    [service ? "Service account" : "User", "Status", "Teams", service ? "Execution pins" : "Sign-in", "Grants", service ? "Tokens" : "Credentials"]
+  return <div class="ad-list dir-inventory">
+    <AdminTable label={p.title} rows={visible()} columns={columns} filter={filter} unit={columns[0].toLowerCase()}
+      clear={active() || group() ? () => { setGroup(""); setActive("") } : undefined}
       empty={p.rows.length ? `No matching ${p.title.toLowerCase()}.` : `No ${p.title.toLowerCase()} yet.`}
-      placeholder={team ? "Search teams or members…" : "Search name, team or status…"}
+      placeholder={team ? "Search teams, members or roles…" : service ? "Search name, team, role or pipeline…" : "Search name, team, status or role…"}
       searchText={r => [r.name, r.account?.disabled ? "Disabled" : r.account ? "Enabled" : "", r.account && !service ? signIn(r.account) : "",
-        r.account?.issuer, r.account?.subject, ...r.members].join(" ")}
-      tools={<Show when={!team && p.state.teams?.length}>
-        <div class="dir-group">
-          <Choice label="Team" name="team" options={p.state.teams} optional placeholder="All teams" value={group()}
-            change={v => { setGroup(v); filter.move(0) }} />
-        </div>
-      </Show>}>{r => <>
-      <td><a class="link dir-name" href={subjectHref(r.name)} aria-current={r.name === p.selected ? "page" : undefined}>{r.name}</a>
-        {r.name === p.me.name && <small> You</small>}
-        <Show when={!service && r.account}>{a => <div class="hint">{signIn(a())}</div>}</Show>
-      </td>
-      <Show when={r.account} fallback={<td data-label="Members">{r.members.length}</td>}>{account =>
-        <td data-label="Status"><Status account={account()} /></td>
-      }</Show>
-      <td data-label={team ? "Accounts" : "Teams"}>
-        <Show when={r.members.length} fallback="None">
-          <For each={r.members.slice(0, 2)}>{(name, i) => <>{i() ? ", " : ""}<a class="link" href={subjectHref(name)}>{name}</a></>}</For>
-          {r.members.length > 2 && <small> +{r.members.length - 2}</small>}
+        r.account?.issuer, r.account?.subject, r.members.join(" "), r.pins.map(b => b.scope).join(" "), ...r.roles].join(" ")}
+      tools={<>
+        <select aria-label={team ? "Team status" : "Account status"} value={active()}
+          onChange={e => { setActive(e.currentTarget.value); filter.move(0) }}>
+          <option value="">{team ? "All teams" : "All statuses"}</option>
+          <For each={filters}>{item =>
+            <option value={item.label}>{item.label} ({p.rows.reduce((n, r) => n + Number(item.matches(r)), 0)})</option>
+          }</For>
+        </select>
+        <Show when={!team && p.state.teams?.length}>
+          <div class="dir-group">
+            <Choice label="Team" name="team" options={p.state.teams} optional placeholder="All teams" value={group()}
+              change={v => { setGroup(v); filter.move(0) }} />
+          </div>
         </Show>
-      </td>
-      <td data-label={team ? "Grants" : "Direct grants"}><a class="link" href={`${subjectHref(r.name)}?tab=access`}
-        aria-label={`Access for ${r.name}, ${r.direct} direct grants`}>{r.direct}</a></td>
-      <Show when={service}><td data-label="Bindings">{r.pins.length}</td></Show>
-      <Show when={!team}><td data-label={service ? "Tokens" : "Credentials"}>
-        <a class="link" href={`${subjectHref(r.name)}?tab=credentials`} aria-label={`${r.tokens.length} credentials for ${r.name}`}>{r.tokens.length}</a>
-      </td></Show>
-    </>}</AdminTable>
+      </>}>{r => {
+      const name = r.name.slice(r.name.indexOf(":") + 1)
+      const grants = r.direct + r.inherited
+      return <>
+        <td><a class="ad-open" href={subjectHref(r.name)} title={r.name} aria-current={r.name === p.selected ? "page" : undefined}>
+          <Show when={team || service} fallback={<span class="dir-avatar" aria-hidden="true">{name.slice(0, 2).toUpperCase()}</span>}>
+            <IdentityIcon name={r.name} />
+          </Show>
+          <span class="dir-name"><strong>{name}{r.name === p.me.name && " · You"}</strong><span>{r.name}</span></span>
+          <ChevronRight class="dir-chevron" aria-hidden="true" />
+        </a></td>
+        <Show when={r.account} fallback={<td>{r.members.length} {r.members.length === 1 ? "member" : "members"}</td>}>{account =>
+          <td><Status account={account()} /></td>
+        }</Show>
+        <td data-label={team ? "Accounts" : "Teams"}>
+          <Show when={r.members.length} fallback="None">
+            <For each={r.members.slice(0, 3)}>{(id, i) => <>{i() ? ", " : ""}
+              <a href={subjectHref(id)} title={id}>{team ? id : id.slice(5)}</a>
+            </>}</For>
+            {r.members.length > 3 && ` +${r.members.length - 3}`}
+          </Show>
+        </td>
+        <td class="ad-note" data-label={columns[3]}>
+          <Show when={service} fallback={team ? [...r.roles].join(", ") || "None" : signIn(r.account!)}>
+            <For each={r.pins.slice(0, 2)} fallback="None">{(b, i) => <>{i() ? ", " : ""}
+              <a href={boundaryHref(b.scope)}>{b.scope}</a>
+            </>}</For>
+            {r.pins.length > 2 && ` +${r.pins.length - 2}`}
+          </Show>
+        </td>
+        <td data-label="Grants"><a href={`${subjectHref(r.name)}?tab=access`}
+          aria-label={`Access for ${r.name}, ${r.direct} direct grants, ${r.inherited} inherited`}>
+          {grants}{r.inherited > 0 && <span class="ad-note"> · {r.direct} direct</span>}
+        </a></td>
+        <Show when={!team}><td data-label={service ? "Tokens" : "Credentials"}>
+          <a href={`${subjectHref(r.name)}?tab=credentials`} aria-label={`${r.tokens.length} credentials for ${r.name}`}>{r.tokens.length}</a>
+        </td></Show>
+      </>
+    }}</AdminTable>
+    <Show when={p.rows.length}><p class="hint ad-totals">All {p.title.toLowerCase()} · {totals()}</p></Show>
   </div>
 }
 
@@ -453,14 +481,12 @@ export function Directory(p: Editor) {
     p.dismiss()
     location.hash = `#@access/${p.page}`
   }
-  return <AdminPage title={title} icon={icon}
-    actions={<a class="primary" href={`#@access/${p.page}/new`}><Plus />{label}</a>}
+  return <AdminPage title={title}
+    actions={<a class="primary header-action" href={`#@access/${p.page}/new`} title={label} aria-label={label}><Plus /><span>{label}</span></a>}
     inspector={
       <AdminInspector open={selected()} title={selected() === "new" ? label : selected()} icon={icon} close={close}>
-        <Show when={p.error}><div role="alert" class="admin-notice error dir-error">
-          {p.error}<button class="icon" aria-label="Dismiss error" onClick={p.dismiss}><X /></button>
-        </div></Show>
-        <Show when={selected() !== "new"} fallback={<Create {...p} cancel={close} label={label} />}>
+        <EditorError error={p.error} dismiss={p.dismiss} />
+        <Show when={selected() !== "new"} fallback={<Create {...p} entries={index()} cancel={close} label={label} />}>
           <Show when={index().get(selected())} fallback={<p role="status">{team ? "Team" : "Account"} not found.</p>}>{row =>
             <Detail {...p} row={row()} grantsFor={grantsFor()} />
           }</Show>

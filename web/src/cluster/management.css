@@ -1,10 +1,10 @@
 /* Shared queue and pool policy controls. */
-.cluster .cluster-actions { align-items: center }
-.mg-owner {
-  display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  font-size: 11.5px; font-weight: 450; color: var(--mute); letter-spacing: normal; margin-top: 2px;
-}
-.mg-info { display: grid; gap: 5px; margin: 8px 0 16px; font-size: 12px; line-height: 1.5; color: var(--mute) }
+.mg-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px }
+.mg-toolbar .cluster-actions { margin-left: auto }
+.mg-toolbar .launch-link { border-color: transparent; padding-inline: 7px; font-size: 12px; height: 30px }
+.mg-toolbar .launch-link:not(.cluster-danger):hover:enabled { color: var(--text); background: var(--hover) }
+.mg-toolbar .launch-link svg { width: 14px; height: 14px }
+.mg-info { display: grid; flex: 1 1 160px; min-width: 0; gap: 2px; font-size: 12px; line-height: 1.5; color: var(--mute) }
 .mg-info p { white-space: pre-wrap }
 .mg-info strong { color: var(--secondary) }
 .mg-dialog .finder-head h2 { display: block; font-size: 17px }
@@ -15,13 +15,13 @@
 .mg-history article { padding: 10px 0; line-height: 1.6 }
 .mg-history article + article { border-top: 1px solid var(--rule) }
 .mg-history .hint { margin-bottom: 5px }
-.catalog .mg-related { grid-column: 1 / -1; padding: 14px var(--q-inset) }
+.catalog .mg-related { grid-column: 1 / -1; padding: 14px 0 }
 .mg-related p { margin-block: 8px }
 .mg-related a { display: flex; padding-block: 7px; align-items: baseline; gap: 10px; font-size: 13px }
 .mg-related a + a { border-top: 1px solid var(--rule) }
 @container (max-width: 555px) {
-  .cluster .catalog-title .cluster-actions { gap: 6px; justify-content: start }
+  .mg-toolbar .cluster-actions { width: 100%; justify-content: start; gap: 2px }
   .catalog .cluster .cluster-actions :is(.launch-link, .primary) {
-    font-size: 12px; width: auto; gap: 5px; padding-inline: 8px;
+    font-size: 12px; width: auto; gap: 5px; padding-inline: 6px;
   }
 }

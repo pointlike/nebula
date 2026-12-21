@@ -18,6 +18,8 @@
   "engines": { "node": ">=22.18" },
   "scripts": {
     "build": "node scripts/build-sdk.mjs",
+    "build:cli": "node scripts/build-cli.mjs",
+    "build:dashboard": "node scripts/build-cli.mjs --dashboard-only",
     "prepack": "node -e \"console.error('Use npm run pack:sdk to pack the SDK instead of the repository.'); process.exit(1)\"",
     "pack:sdk": "npm run build && npm pack ./dist",
     "test:pack": "npm run build && node --test scripts/pack.test.mjs",

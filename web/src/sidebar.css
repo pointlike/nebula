@@ -1,0 +1,165 @@
+.shell-sidebar {
+  --sb-row: 32px;
+  --sb-width: 210px;
+  --sb-gap: 17px;
+  --sb-hover: color-mix(in srgb, var(--edge) 52%, var(--side));
+  flex: none; width: var(--sb-width); border-right: 1px solid var(--edge);
+  background: var(--side); color: var(--secondary);
+  font-size: 13px; font-weight: 480; letter-spacing: -.012em; line-height: 1.5;
+}
+.shell-sidebar :is(button, a) {
+  display: flex; align-items: center; justify-content: start; gap: 10px; min-width: 0;
+  border-radius: 6px; text-align: left; letter-spacing: inherit; font: inherit;
+}
+.shell-sidebar :where(button:enabled:hover, a:hover) { background: var(--sb-hover); color: var(--text) }
+.shell-sidebar svg { color: var(--mute); width: 15px; height: 15px }
+.shell-sidebar :where(button:enabled, a):hover > svg { color: inherit }
+.sb-scroll, .sb-popup, .sb-picker [role=listbox] {
+  overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 6px;
+}
+.sb-scroll { flex: 1; min-height: 0; padding: 5px 11px 14px }
+.sb-label, .sb-account .sb-identity > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.sb-top, .sb-bottom { flex: none; display: flex; align-items: center; padding-inline: 11px }
+.sb-top { height: var(--header-height); justify-content: space-between; gap: 4px }
+.sb-top .sb-brand {
+  padding: 5px 8px 5px 6px; gap: 7px; color: var(--text);
+  font: 650 15px/1.3 Inter, sans-serif; letter-spacing: -.035em;
+}
+.sb-brand img { width: 22px; height: 22px }
+.sb-top .sb-brand svg, .sb-bottom .sb-account > svg { width: 14px; height: 14px }
+.shell-sidebar .sb-collapse { flex: none; width: 31px; height: 31px; justify-content: center }
+.sb-top .sb-collapse svg { width: 17px; height: 17px }
+.sb-top .sb-back { padding-inline: 8px; min-height: var(--sb-row); font-weight: 550; gap: 8px }
+.sb-bottom { padding-block: 8px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--edge) }
+.sb-bottom .sb-account { width: 100%; height: 39px; padding: 0 10px 0 7px }
+.sb-avatar {
+  display: grid; place-items: center; flex: none; width: 25px; height: 25px; border-radius: 50%;
+  font-size: 12px; font-weight: 620; color: var(--accent); background: var(--tint);
+}
+.sb-avatar svg { color: inherit }
+.sb-identity { display: grid; min-width: 0; line-height: 1.35; color: var(--text) }
+.sb-identity strong { font-weight: 560 }
+.sb-identity span { font-size: 11px; color: var(--mute); font-weight: 450 }
+.sb-account > svg, .shell-sidebar kbd, .sb-all span, .sb-group > svg:last-child, .sb-picker a svg { margin-left: auto }
+.shell-sidebar .sb-search {
+  flex: none; height: var(--sb-row); margin: 8px 11px 5px; padding-inline: 10px;
+  color: var(--mute); font-weight: 450;
+}
+.shell-sidebar kbd { color: var(--mute); font: 460 11px Inter, sans-serif }
+
+.sb-scroll > nav + nav { margin-top: var(--sb-gap) }
+.sb-scroll h2 {
+  display: flex; align-items: center; min-height: 28px; padding-left: 10px; margin-bottom: 2px;
+  font: 510 11.5px/1.4 Inter, sans-serif; letter-spacing: -.005em; color: var(--mute);
+}
+.sb-scroll .sb-projects { gap: 4px; min-height: 28px; padding-inline: 10px 6px; margin-left: -10px }
+.sb-item { width: 100%; min-height: var(--sb-row); padding-inline: 10px }
+.sb-pair { display: flex; align-items: center; border-radius: 6px }
+.sb-pair:hover, .sb-pair:focus-within, .shell-sidebar [popovertarget][aria-expanded=true] { background: var(--sb-hover) }
+.sb-pair .sb-item { flex: 1; padding-right: 3px }
+.sb-mark {
+  width: 10px; height: 10px; margin-inline: 2.5px; border-radius: 3px; flex: none;
+  background: color-mix(in srgb, var(--mark) 32%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--mark);
+}
+.shell-sidebar .sb-side { flex: 0 0 var(--sb-row); height: var(--sb-row); justify-content: center }
+.sb-side svg, .sb-group > svg:last-child, .sb-projects svg { width: 14px; height: 14px; color: var(--faint) }
+.sb-projects[aria-expanded=true] svg, .sb-side[aria-expanded=true] svg, .sb-group[aria-expanded=true] > svg:last-child { transform: rotate(90deg) }
+.sb-pair .sb-side:enabled:hover { background: var(--edge) }
+.sb-scroll .sb-all { color: var(--mute) }
+.sb-all span { font-size: 11.5px }
+.sb-children { margin: 1px 0 4px 17px; padding-left: 8px; border-left: 1px solid var(--dot) }
+.sb-children .sb-item { font-weight: 450 }
+.sb-pair[data-scope] .sb-item { color: var(--text); font-weight: 560 }
+.shell-sidebar .sb-scroll [aria-current], .sb-pair:has([aria-current]) {
+  color: var(--text); background: var(--selected); font-weight: 555;
+}
+.sb-scroll [aria-current] svg, .sb-pair[data-scope] svg, .sb-picker a svg { color: var(--text) }
+
+/* Native popovers stay in the drawer's focus order and escape the scroll container. */
+.sb-popup {
+  position: fixed; margin: 0; inset: var(--header-height) auto auto 11px; width: min(230px, 100vw - 22px);
+  max-height: calc(100dvh - 68px); padding: 5px; border: 1px solid var(--edge); border-radius: 10px;
+  background: var(--paper); color: var(--secondary); font: inherit; --sb-hover: var(--hover);
+  box-shadow: var(--shadow), 0 8px 28px #10152324;
+}
+.sb-bottom .sb-menu {
+  top: auto; bottom: calc(52px + env(safe-area-inset-bottom));
+  max-height: calc(100dvh - 68px - env(safe-area-inset-bottom));
+}
+.sb-menu .sb-identity { padding: 8px 10px 11px; margin-bottom: 4px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere }
+.sb-menu .sb-signout, .sb-signout svg { color: var(--red) }
+.sb-menu .error { margin: 4px 0 0; padding: 8px 10px; font-size: 12px }
+.sb-picker {
+  inset: clamp(10px, 45dvh, 100dvh - 356px) auto auto var(--sb-width);
+  width: min(248px, 100vw - 22px); max-height: min(346px, 100dvh - 20px); padding: 0;
+}
+.sb-all { anchor-name: --sb-project-picker }
+@supports (top: anchor(top)) {
+  .sb-picker { top: clamp(10px, anchor(--sb-project-picker top, 45dvh), 100dvh - 356px) }
+}
+.sb-picker:popover-open { display: flex; flex-direction: column }
+.sb-picker label { display: flex; gap: 9px; align-items: center; flex: none; padding: 0 14px; border-bottom: 1px solid var(--edge) }
+.sb-picker input { height: 42px; min-width: 0; flex: 1; color: var(--text) }
+.sb-picker input:focus-visible { outline: none }
+.sb-picker label:focus-within { border-color: var(--accent) }
+.sb-picker [role=listbox] { padding: 5px }
+.sb-picker [aria-selected=true] { background: var(--selected); color: var(--text) }
+.sb-picker p { text-align: center; padding-block: 20px; color: var(--mute); font-size: 12px }
+.sb-pager { display: flex; flex: none; align-items: center; justify-content: space-between; padding-inline: 5px; border-top: 1px solid var(--edge); font-size: 12px }
+.sb-pager button { width: var(--sb-row); height: var(--sb-row); justify-content: center }
+
+/* Keep the popovers full size, even when their triggers are icon-only. */
+.shell-sidebar[data-compact] { width: 61px; --sb-row: 38px; --sb-gap: 9px }
+[data-compact] .sb-top { flex-direction: column; height: auto; padding-top: 9px; gap: 5px }
+[data-compact] .sb-scroll { padding: 2px 8px 10px }
+[data-compact] .sb-scroll > nav { display: grid; justify-items: center; gap: 2px }
+[data-compact] .sb-scroll > nav + nav { border-top: 1px solid var(--edge); padding-top: var(--sb-gap) }
+.shell-sidebar[data-compact] :is(.sb-top > button, .sb-back, .sb-search, .sb-scroll > nav > .sb-item, .sb-account) {
+  justify-content: center; width: 38px; height: var(--sb-row); padding: 0; border-radius: 9px;
+}
+[data-compact] :is(.sb-top, .sb-scroll > nav, .sb-bottom) > :is(button, a) > svg,
+.shell-sidebar[data-compact] .sb-search svg { width: 18px; height: 18px }
+[data-compact] .sb-scroll > nav > .sb-item > .sb-mark {
+  display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px;
+  background: color-mix(in srgb, var(--mark) 19%, var(--side)); color: color-mix(in srgb, var(--mark) 27%, var(--text));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mark) 25%, transparent);
+  font-size: 10px; font-weight: 650; letter-spacing: -.025em;
+}
+[data-compact] .sb-item[aria-current] > .sb-mark { color: var(--accent); background: var(--paper) }
+[data-compact] .sb-popup { left: 67px }
+[data-compact] .sb-top .sb-menu { top: 9px }
+[data-compact] .sb-bottom .sb-menu { bottom: 8px }
+.sb-flyout {
+  top: 0; width: 198px; max-height: calc(100dvh - 16px);
+  translate: 0 clamp(8px, var(--trigger-top), 100dvh - 100% - 8px);
+}
+.sb-flyout strong { display: block; padding: 7px 10px; color: var(--text); overflow-wrap: anywhere }
+.shell-sidebar[data-compact] :is(button, a)[aria-label]:is(:hover, :focus-visible):not([aria-expanded=true])::after {
+  content: attr(aria-label); position: fixed; left: 67px; z-index: 20; pointer-events: none;
+  padding: 5px 9px; border-radius: 6px; max-width: 260px; overflow-wrap: anywhere;
+  font: 510 12px/1.45 Inter, sans-serif; letter-spacing: 0; color: var(--paper); background: var(--text);
+  box-shadow: var(--shadow);
+}
+
+@media (min-width: 761px) {
+  [data-density="compact"] .shell-sidebar:not([data-compact]) { --sb-row: 29px; --sb-gap: 12px }
+}
+@media (min-width: 761px) and (max-height: 740px) {
+  .shell-sidebar { --sb-gap: 11px }
+}
+@media (min-width: 761px) and (max-height: 710px) {
+  .shell-sidebar[data-compact] { --sb-row: 32px; --sb-gap: 6px }
+  [data-compact] .sb-scroll > nav { gap: 0 }
+  [data-compact] .sb-scroll { padding-bottom: 4px }
+}
+@media (max-width: 760px) {
+  .shell-sidebar { --sb-row: 40px; --sb-gap: 12px; font-size: 14px }
+  .sb-top .sb-brand, .shell-sidebar .sb-collapse, .sb-bottom .sb-account { min-height: var(--sb-row) }
+  .shell-sidebar .sb-collapse { width: var(--sb-row); margin-right: -4px }
+  .sb-scroll .sb-projects { min-height: 38px }
+  .sb-scroll h2 { font-size: 12.5px }
+  .sb-search kbd { display: none }
+  .sb-picker { inset: 10px auto auto 11px; max-height: min(346px, 52dvh) }
+  .sb-picker input { font-size: 16px }
+}

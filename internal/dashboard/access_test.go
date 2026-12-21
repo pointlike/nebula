@@ -37,7 +37,9 @@ func scopedDB(t *testing.T) *history.Store {
 			('hidden','b','private','r',X''), ('denied','c','ci','r',X''),
 			('top','a','test','r',X''), ('job','b','ci','r',X''),
 			('init','a','ci','r',X''), ('old','b','ci','r',X'');
-		INSERT INTO run_access VALUES ('job','private-actor','trigger:private-delivery','private-worker');
+		CREATE TABLE trigger_deliveries(id TEXT PRIMARY KEY, run TEXT, dedupe TEXT);
+		INSERT INTO run_access VALUES ('job','private-actor','trigger:private-delivery','private-worker'),
+			('old','','catalog',''),('hidden','','catalog','');
 		INSERT INTO launch_failures VALUES ('denied',70,71,'private'), ('init',50,51,'private')`); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +132,80 @@ type streamWriter struct {
 }
 
 func (w streamWriter) Flush() { w.onFlush() }
+
+func TestHistoryOptIn(t *testing.T) {
+	db := scopedDB(t)
+	service := runs.Service{Store: db}
+	h := dashboard.CoordinatorHandler(service, "private.db", func() uint64 { return 1 }, true, nil)
+	a := &dashboard.Access{Pipelines: []string{"b/ci"}}
+	// Unknown list options have no effect on a pre-existing catalog query.
+	legacy := request(t, h, a, "runs?project=b&pipeline=ci&q=trigger&source=manual&since=bad&revision=other", 200)
+	if !strings.Contains(legacy, `"source":"trigger"`) {
+		t.Fatal(legacy)
+	}
+	for _, path := range []string{"events", "runs"} {
+		for _, invalid := range []string{"source=trigger:private-delivery", "source=other", "since=-1", "since=1.2", "since=", "since=9223372036854775808"} {
+			request(t, h, a, path+"?history=1&"+invalid, 400)
+		}
+	}
+	const query = "?history=1&project=b&pipeline=ci&source=trigger&revision=R&since=50&phase=failed"
+	if got := request(t, h, a, "runs"+query+"&q=trigger", 200); strings.TrimSpace(got) != `{"runs":[]}` {
+		t.Fatal(got)
+	}
+	ctx, cancel := context.WithTimeout(dashboard.WithAccess(t.Context(), a), 2*time.Second)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/api/events"+query, nil)
+	w := streamWriter{httptest.NewRecorder(), cancel}
+	h.ServeHTTP(w, req)
+	for _, body := range []string{request(t, h, a, "runs"+query, 200), strings.TrimPrefix(w.Body.String(), "data: ")} {
+		var page runs.Page
+		if json.Unmarshal([]byte(body), &page) != nil || len(page.Runs) != 1 || page.Runs[0].ID != "job" ||
+			strings.Contains(body, "private") || strings.Contains(body, `"source"`) || strings.Contains(body, `"labels"`) {
+			t.Errorf("history page: %s", body)
+		}
+	}
+	request(t, dashboard.Handler(service, "local.db"), nil, "runs/meta?history=1", 404)
+}
+
+func TestHistoryMetadata(t *testing.T) {
+	db := scopedDB(t)
+	mux := http.NewServeMux()
+	dashboard.OverviewRoutes(mux, runs.Service{Store: db}, db, nil)
+	a := &dashboard.Access{Pipelines: []string{"b/ci"}}
+	request(t, mux, a, "runs/meta", 400)
+	request(t, mux, a, "runs/meta?history=1&limit=201", 400)
+	for _, tc := range []struct {
+		query, id, label string
+		total            int
+	}{
+		{"limit=1", "job", "trigger", 2},
+		{"limit=1&before=50&beforeID=job&phase=failed", "old", "manual", 2},
+		{"project=b&pipeline=ci&revision=R&source=trigger&since=50&q=dÉploy", "job", "trigger", 1},
+		{"status=active", "", "", 2},
+		{"pipeline=private", "", "", 0},
+		{"id=hidden", "", "", 0},
+		{"source=manual", "old", "manual", 1},
+	} {
+		body := request(t, mux, a, "runs/meta?history=1&"+tc.query, 200)
+		var meta struct {
+			Labels map[string]history.RunLabel
+			Counts *history.RunCounts
+		}
+		if json.Unmarshal([]byte(body), &meta) != nil || strings.Contains(body, "private") || strings.Contains(body, "hidden") ||
+			meta.Counts == nil || *meta.Counts != (history.RunCounts{All: tc.total, Failed: tc.total}) ||
+			(tc.id == "" && len(meta.Labels) != 0) || (tc.id != "" && (len(meta.Labels) != 1 || meta.Labels[tc.id].Source != tc.label)) {
+			t.Errorf("%s: %s", tc.query, body)
+		}
+	}
+	checks := 0
+	a.Valid = func() bool {
+		checks++
+		return checks == 1
+	}
+	if body := request(t, mux, a, "runs/meta?history=1", 403); strings.Contains(body, "job") {
+		t.Fatal("sent labels after revocation")
+	}
+}
 
 func TestPipelineRunSource(t *testing.T) {
 	db := scopedDB(t)

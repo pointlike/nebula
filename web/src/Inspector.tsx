@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { ArrowRight, ChevronDown, ChevronUp, Clock3, Download, GitFork, RotateCw, X } from "@lucide/solid"
+import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, Download, GitFork, LocateFixed, PanelRight, RotateCw, X } from "@lucide/solid"
 import { Tabs } from "./Tabs"
 import { post } from "./catalog"
 import {
@@ -157,7 +157,44 @@ export function stepName(nodes: Step[], id: number) {
 type InspectorProps = Selection & {
   node: Step; values?: Values; logs?: Logs; canReadPreviews: boolean; signalRun?: string; close: () => void
   tab: string; change: (tab: string) => void; previous?: number; next?: number
-  runID: string; canReadArtifacts: boolean; live: boolean; rerun?: () => void
+  runID: string; canReadArtifacts: boolean; live: boolean; rerun?: () => void; inline?: boolean
+}
+
+type Navigation = Pick<InspectorProps, "runID" | "node" | "previous" | "next" | "select">
+
+function StepButtons(p: Navigation & { horizontal?: boolean }) {
+  return <>
+    <CopyButton what="step link" value={new URL(runHref(p.runID, p.node.id), location.href).href} />
+    <button class="icon" title="Previous step" aria-label="Previous step" disabled={!p.previous} onClick={() => p.select(p.previous!)}>
+      {p.horizontal ? <ChevronLeft /> : <ChevronUp />}
+    </button>
+    <button class="icon" title="Next step" aria-label="Next step" disabled={!p.next} onClick={() => p.select(p.next!)}>
+      {p.horizontal ? <ChevronRight /> : <ChevronDown />}
+    </button>
+  </>
+}
+
+export function DeveloperHeader(p: Navigation & Pick<Selection, "run" | "now"> & {
+  details: boolean; expanded: boolean; toggle: () => void; follow: boolean; toggleFollow?: () => void
+}) {
+  return <header class="developer-selected">
+    <h2 aria-live="polite" title={p.node.name}>{p.node.name}</h2>
+    <span title={`Invocation ${p.node.id} of ${p.run.totals?.count}`}>#{p.node.id}</span>
+    <Status value={stepStatus(p.node, p.run)} badge />
+    <Show when={p.node.startedAt}><time>{elapsed(p.node, p.now, p.run.endedAt)}</time></Show>
+    <div class="developer-actions">
+      <Show when={p.toggleFollow}>
+        <button class="icon" aria-label="Follow active step" aria-pressed={p.follow ? "true" : "false"}
+          title={p.follow ? "Pin this step" : "Follow active step"} onClick={p.toggleFollow}><LocateFixed /></button>
+      </Show>
+      <StepButtons {...p} horizontal />
+      <Show when={p.details}>
+        <button class="developer-toggle" aria-expanded={p.expanded ? "true" : "false"} onClick={p.toggle}>
+          <PanelRight />Details
+        </button>
+      </Show>
+    </div>
+  </header>
 }
 
 function Facts(p: Selection & { node: Step }) {
@@ -168,10 +205,12 @@ function Facts(p: Selection & { node: Step }) {
     return queued ? duration(p.now - queued, true) : "—"
   }
   const dependencies = createMemo(() => [...new Set([...(p.node.data || []), ...(p.node.control || [])])])
+  const dependents = createMemo(() => p.nodes.filter(n => n.data?.includes(p.node.id) || n.control?.includes(p.node.id)))
   return <dl class="step-facts">
     <Show when={p.node.agent}><div><dt>Agent</dt><dd>{p.node.agent}</dd></div></Show>
     <Show when={!p.node.reusedFrom}>
       <div><dt>Started</dt><dd title={p.node.startedAt ? dateTime(p.node.startedAt) : undefined}>{p.node.startedAt ? time(p.node.startedAt) : "—"}</dd></div>
+      <Show when={p.node.endedAt}>{at => <div><dt>Finished</dt><dd title={dateTime(at())}>{time(at())}</dd></div>}</Show>
       <Show when={p.node.kind === "step"}>
         <div><dt>Queue time</dt><dd>{queueTime()}</dd></div>
         <Show when={p.node.options?.queueTimeoutMs}>{ms => <div><dt>Queue timeout</dt><dd>{duration(ms() * 1000)}</dd></div>}</Show>
@@ -184,6 +223,13 @@ function Facts(p: Selection & { node: Step }) {
         <button class="link" title={`Inspect step #${id}`} onClick={() => inspectStep(id, p.select)}><GitFork />{stepName(p.nodes, id)}</button>
       }</For>
     </dd></div>
+    <Show when={dependents().length}>
+      <div><dt>{p.nodes.length === p.run.totals?.count ? "Next" : "Next on page"}</dt><dd>
+        <For each={dependents()}>{node =>
+          <button class="link" title={`Inspect step #${node.id}`} onClick={() => inspectStep(node.id, p.select)}>{node.name}</button>
+        }</For>
+      </dd></div>
+    </Show>
     <Show when={p.node.failure?.exitCode != null}>
       <div><dt>Exit code</dt><dd>{p.node.failure?.exitCode}</dd></div>
     </Show>
@@ -279,17 +325,17 @@ export function Inspector(p: InspectorProps) {
   const filename = () => `${p.runID}-step-${p.node.id}`
   return <section class="inspector" aria-label="Step inspector" tabindex={-1}>
     <Tabs.Root class="inspector-body" value={tab()} onValueChange={e => p.change(e.value)}>
-      <div class="inspect-top">
-        <span>Invocation #{p.node.id} of {p.run.totals?.count}</span>
-        <CopyButton what="step link" value={new URL(runHref(p.runID, p.node.id), location.href).href} />
-        <button class="icon" title="Previous step" disabled={!p.previous} onClick={() => p.select(p.previous!)}><ChevronUp /></button>
-        <button class="icon" title="Next step" disabled={!p.next} onClick={() => p.select(p.next!)}><ChevronDown /></button>
-        <button class="icon" title="Close inspector" onClick={p.close}><X /></button>
-      </div>
-      <div class="step-title">
-        <strong aria-live="polite" title={`#${p.node.id} · ${p.node.name}`}>{p.node.name}</strong>
-        <Status value={status()} badge />
-      </div>
+      <Show when={!p.inline}>
+        <div class="inspect-top">
+          <span>Invocation #{p.node.id} of {p.run.totals?.count}</span>
+          <StepButtons {...p} />
+          <button class="icon" title="Close inspector" aria-label="Close inspector" onClick={p.close}><X /></button>
+        </div>
+        <div class="step-title">
+          <strong aria-live="polite" title={`#${p.node.id} · ${p.node.name}`}>{p.node.name}</strong>
+          <Status value={status()} badge />
+        </div>
+      </Show>
       <Show when={p.rerun || p.node.reusedFrom && p.run.rerun}>
         <div class="step-rerun">
           <Show when={!!p.node.reusedFrom && p.run.rerun}>{r =>

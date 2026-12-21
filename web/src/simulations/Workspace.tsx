@@ -7,6 +7,7 @@ import {
 import { Inspector } from "../cluster/Inspector"
 import { Badge } from "../cluster/ui"
 import { ownsKeyboard } from "../keyboard"
+import { HeaderActions } from "../PageHeader"
 import { duration } from "../timing"
 import "../inspector.css"
 import "../cluster.css"
@@ -17,7 +18,7 @@ import type { Comparison } from "./analysis"
 import { measures } from "./comparison"
 import { ComparisonTable, Highlights, Investigation, type Focus } from "./Overview"
 import { download, Library, Templates, type Modal } from "./Library"
-import { Splitter } from "./Splitter"
+import { defaultWidth, Splitter } from "./Splitter"
 import { apply, scope, summarize, type Study, type Template, type Engine, type Run, type History as Entry } from "./study"
 import { scenario, type Workload } from "../simulation"
 import { library } from "./storage"
@@ -39,20 +40,20 @@ function Start(p: { window?: string; workload: Workload; items: Template[]; load
       <p>Test capacity, traffic and failures in virtual time without running pipeline code.</p>
       <Show when={p.window}><div class="sw-window">{p.window}</div></Show>
     </div>
-    <div class="sw-stats"><For each={stats}>{([label, total, Icon]) =>
-      <div><span class="glyph"><Icon /></span><span>{label}</span><strong>{total.toLocaleString()}</strong></div>
-    }</For></div>
+    <dl class="sw-stats"><For each={stats}>{([label, total, Icon]) =>
+      <div><dt><Icon />{label}</dt><dd>{total.toLocaleString()}</dd></div>
+    }</For></dl>
     <Show when={p.mobile}>
       <div class="run-actions">
         <button class="primary" onClick={p.edit}><SlidersHorizontal />Edit scenario</button>
       </div>
     </Show>
     <Show when={p.pending || p.error}><p role="status">{p.pending ? "Running simulation…" : p.error}</p></Show>
-    <div>
-      <h3>Start with an experiment</h3>
-      <p>Load a scenario, adjust the settings, then select Run simulation.</p>
+    <div class="sw-templates">
+      <h3>Scenario presets</h3>
+      <p>Choose a preset, adjust the settings, then select Run simulation.</p>
+      <Templates items={p.items} load={p.load} disabled={p.pending} />
     </div>
-    <div class="sw-templates"><Templates items={p.items} load={p.load} disabled={p.pending} /></div>
     <Show when={w.warnings.length || w.rejected}>
       <div class="sw-section">
         <h3><Info />About this workload</h3>
@@ -88,15 +89,19 @@ export function Workspace(p: Props) {
   const [tab, view] = createSignal("Overview")
   const [modal, show] = createSignal<Modal>()
   const [focus, open] = createSignal<Focus>()
-  const [width, resize] = createSignal(336)
+  const [preferredWidth, resize] = createSignal(defaultWidth)
+  const [maxWidth, limitWidth] = createSignal(540)
+  const width = () => Math.min(preferredWidth(), maxWidth())
   const [collapsed, hide] = createSignal(false)
   const [mobile, compact] = createSignal(false)
   const [editing, toggle] = createSignal(false)
   const source = createMemo(() => study().source)
   const workload = createMemo(() => p.describe(source()))
+  const executed = createMemo(() => JSON.stringify(result()?.draft))
   const dirty = createMemo(() => {
     const run = result()
-    return !run || run.source !== study().source || JSON.stringify(study().draft) !== JSON.stringify(run.draft)
+    if (!run || run.source !== study().source) return true
+    return run.draft !== study().draft && JSON.stringify(study().draft) !== executed()
   })
   const expanded = () => mobile() ? editing() : !collapsed()
   const engine = p.engine
@@ -208,7 +213,9 @@ export function Workspace(p: Props) {
   }
   onSettled(() => {
     const resize = () => {
-      const next = root.clientWidth < 900
+      const available = root.clientWidth
+      const next = available < 820
+      if (!next) limitWidth(Math.min(540, available - 380))
       if (next !== mobile()) {
         // Hiding a modal's parent would leave the rest of the page inert.
         const dialog = !!panel.querySelector("dialog[open]")
@@ -301,16 +308,28 @@ export function Workspace(p: Props) {
   }
 
   return <div class="sw-shell" ref={root}>
-    <header class="sw-top run-actions">
+    <HeaderActions>
+      <button class="primary header-action" aria-label="New scenario" title="New scenario" aria-haspopup="dialog" disabled={pending()} onClick={() => show("new")}>
+        <Plus /><span>New scenario</span>
+      </button>
+    </HeaderActions>
+    <header class="sw-top">
       {p.heading}
-      <div class="sw-space" />
-      <button class="launch-link" aria-label="Saved scenarios" title="Saved scenarios" disabled={pending()} onClick={() => show("saved")}><BookOpen /><span>Saved scenarios</span></button>
-      <button class="launch-link" aria-label="New scenario" disabled={pending()} onClick={() => show("new")}><Plus />New</button>
+      <button class="sw-saved" aria-label="Saved scenarios" aria-haspopup="dialog" title="Saved scenarios" disabled={pending()} onClick={() => show("saved")}><BookOpen /><span>Saved scenarios</span></button>
     </header>
     <div class="cx-main" data-inspecting={focus() ? "" : undefined}>
       <aside class="sw-panel" aria-label="Scenario" hidden={!expanded()} style={{ width: `${width()}px` }}>
         <div class="sw-panel-head">
           <SlidersHorizontal /><h2>Scenario</h2>
+          <select aria-label="Load scenario preset" disabled={pending()} onChange={e => {
+            const menu = e.currentTarget
+            const preset = p.templates[Number(menu.value)]
+            menu.value = ""
+            if (preset) load(preset.study)
+          }}>
+            <option value="" selected disabled>Presets</option>
+            <For each={p.templates}>{(item, i) => <option value={i()}>{item.name}</option>}</For>
+          </select>
           <button class="icon" title="Export scenario JSON" aria-label="Export scenario JSON" onClick={exportDraft}><Download /></button>
           <button class="icon" title="Hide scenario" aria-label="Hide scenario" onClick={hideEditor}><PanelLeftClose /></button>
         </div>
@@ -343,7 +362,7 @@ export function Workspace(p: Props) {
           </div>
         </footer>
       </aside>
-      <Show when={expanded() && !mobile()}><Splitter width={width()} resize={resize} /></Show>
+      <Show when={expanded() && !mobile()}><Splitter width={width()} max={maxWidth()} resize={resize} /></Show>
       <div class="sw-work" hidden={mobile() && editing()}>
         <Show when={!expanded() && (!mobile() || result())}><button class="sw-expand" onClick={() => configure()}><PanelLeftOpen />Edit scenario</button></Show>
         <div ref={results} class="sw-results scroll">

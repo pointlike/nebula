@@ -4,6 +4,7 @@ import { createFleet, type Agent } from "../fleet"
 import { Diagnostics, FleetPanel, Maintenance } from "../FleetPanel"
 import { RolloutProgress } from "../FleetPlan"
 import { label } from "../model"
+import { HeaderActions } from "../PageHeader"
 import { agentsHref, type View } from "./types"
 import { Inspector } from "./Inspector"
 import { AgentInfrastructure } from "./AgentInfrastructure"
@@ -49,20 +50,12 @@ export function Agents(p: Props) {
   return <>
     <div class="catalog scroll"><div class="catalog-body cluster">
       <div class="ag-page">
-        <div class="catalog-title">
-          <h1>Agents</h1>
-          <Show when={local()}><span class="hint">Local executor</span></Show>
-          <div class="ag-toolbar">
-            <a class="icon" aria-label="System metrics" title="System metrics" href="#@insights/system"><Activity /></a>
-            <button class="icon" aria-label="Refresh fleet" title="Refresh fleet" disabled={api.change.busy() || p.busy}
-              onClick={refresh}><RefreshCw /></button>
-            <button class="launch-link" aria-expanded={infra() ? "true" : "false"} onClick={() => {
-              p.memory.set("agents.infrastructure", !infra())
-              toggle(!infra())
-            }}><Network />Infrastructure <ChevronDown /></button>
-          </div>
-        </div>
-        <Show when={infra()}><AgentInfrastructure data={p.data} /></Show>
+        <h1 class="sr-only">Agents</h1>
+        <HeaderActions>
+          <a class="icon ag-system" aria-label="System metrics" title="System metrics" href="#@insights/system"><Activity /></a>
+          <button class="icon" aria-label="Refresh fleet" title="Refresh fleet" disabled={api.change.busy() || p.busy}
+            onClick={refresh}><RefreshCw /></button>
+        </HeaderActions>
         <nav class="subnav" aria-label="Agent tools">
           <For each={pages}>{item =>
             <a href={agentsHref(item)} aria-current={tab() === item ? "page" : undefined}
@@ -78,7 +71,15 @@ export function Agents(p: Props) {
               <For each={tools}>{t => <option value={t}>{label(t)}</option>}</For>
             </select>
           </label>
+          <div class="ag-toolbar">
+            <Show when={local()}><span class="hint">Local executor</span></Show>
+            <button aria-label="Infrastructure" title="Infrastructure" aria-expanded={infra() ? "true" : "false"} onClick={() => {
+              p.memory.set("agents.infrastructure", !infra())
+              toggle(!infra())
+            }}><Network /><span>Infrastructure</span><ChevronDown /></button>
+          </div>
         </nav>
+        <Show when={infra()}><AgentInfrastructure data={p.data} /></Show>
         <Warnings />
         <Show when={api.view()?.rollout}>
           <div class="fleet"><RolloutProgress api={api} /></div>

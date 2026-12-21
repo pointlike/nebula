@@ -188,7 +188,7 @@ export function RunAnalysis(p: View & { refreshDetail: () => void }) {
       <div>
         <div class="ia-identity">
           <Show when={run()}><Status value={phase()} badge /></Show>
-          <strong>{id() || "Choose a run to analyze"}</strong>
+          <h2>{id() || "Choose a run to analyze"}</h2>
           <Show when={id()}>
             <button class="icon" aria-label="Choose run" aria-haspopup="dialog" title="Choose run" onClick={() => choose(true)}><Search /></button>
           </Show>

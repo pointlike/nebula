@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, lazy, Match, Show, Switch, untrack } from "solid-js"
 import { api, canRun, href, key, post, type Catalog, type Pipeline, type Revision } from "./catalog"
+import { pipelineKey } from "./navRoutes"
 import { label, request, type Run } from "./model"
 import { ExecutionDefaults, LaunchForm } from "./Launch"
 import { PipelineConfiguration } from "./LaunchConfiguration"
@@ -13,7 +14,7 @@ import "./pipelineForms.css"
 const Automation = lazy(() => import("./automation/Automation"))
 
 type Props = {
-  catalog: Catalog; runs: Run[]; hasMore: boolean; admin: boolean; managed?: boolean; hash: string; now: number; refresh: () => void
+  catalog: Catalog; projects: string[]; runs: Run[]; hasMore: boolean; admin: boolean; managed?: boolean; hash: string; now: number; refresh: () => void
 }
 type Selected = Props & { pipe: Pipeline }
 
@@ -37,8 +38,8 @@ function Settings(p: Selected) {
       location.hash = href(p.pipe)
     } catch (e) { setMessage((e as Error).message); setBusy(false) }
   }
-  return <form class="sheet form-shell" onSubmit={save}>
-    <h3>Execution defaults</h3>
+  return <form class="sheet form-shell pipeline-settings" onSubmit={save}>
+    <h2>Execution defaults</h2>
     <ExecutionDefaults entry={original} queues={p.catalog.queues} priority={original.priority} queue={original.queue} />
     <label>Pipeline state
       <select name="state">
@@ -47,24 +48,24 @@ function Settings(p: Selected) {
     </label>
     <p>Disabling stops new launches. Archiving also hides this pipeline from the default list. Existing runs continue.</p>
     <Show when={p.admin}>
-      <label class="inline"><input type="checkbox" name="allowRun" defaultChecked={original.allowRun} /> Allow runner credentials to launch the current revision</label>
+      <label class="inline"><input type="checkbox" name="allowRun" defaultChecked={original.allowRun} />
+        <span>Allow runner credentials to launch the current revision</span>
+      </label>
     </Show>
     <Show when={message()}><div role="alert" class="error">{message()}</div></Show>
     <div class="form-end"><a href={href(p.pipe)}>Cancel</a><button type="submit" class="primary" disabled={busy()}>Save settings</button></div>
   </form>
 }
 
+const canMaintain = (p: Selected) => p.admin || p.catalog.permissions?.[key(p.pipe)]?.includes("maintain")
+
 function Header(p: Selected & { page: string }) {
-  const maintain = () => p.admin || p.catalog.permissions?.[key(p.pipe)]?.includes("maintain")
-  const tabs = createMemo(() => ["overview", "runs", ...(p.admin ? ["insights"] : []), "revisions",
-    ...(p.admin ? ["triggers"] : []), ...(maintain() ? ["settings"] : [])])
-  return <PipelineHeader {...p} tabs={tabs()} />
+  return <PipelineHeader {...p} maintain={canMaintain(p)} />
 }
 
 function Details(p: Selected) {
   const page = createMemo(() => p.hash.split("?")[0].split("/")[3] || "overview")
   const revisionClock = createMemo(() => Math.floor(p.now / 1e6) * 1e6)
-  const maintain = () => p.admin || p.catalog.permissions?.[key(p.pipe)]?.includes("maintain")
   // Only the revision list follows publications. A launch stays pinned to
   // the revision and schema that the user started editing.
   const source = createMemo(() => {
@@ -79,11 +80,11 @@ function Details(p: Selected) {
       <Header {...p} page={page()} />
     </Show>
     <Switch fallback={<PipelineHistory pipe={p.pipe} overview now={p.now} />}>
-      <Match when={page() === "runs"}><PipelineHistory pipe={p.pipe} overview={false} now={p.now} /></Match>
+      <Match when={page() === "runs"}><PipelineHistory pipe={p.pipe} overview={false} now={p.now} hash={p.hash} /></Match>
       <Match when={page() === "insights"}>
         <p>Insights require administrator access.</p>
       </Match>
-      <Match when={page() === "settings" && maintain()}>
+      <Match when={page() === "settings" && canMaintain(p)}>
         <Show when={p.admin}><PipelineConfiguration pipe={p.pipe} /></Show>
         <Settings {...p} />
       </Match>
@@ -112,17 +113,19 @@ function Details(p: Selected) {
 
 export default function Pipelines(p: Props) {
   const route = createMemo(() => p.hash.split("?")[0])
-  const selection = createMemo(() => {
-    const [,project,pipe] = route().split("/")
-    return route().startsWith("@pipelines/") && pipe ? `${project}/${pipe}` : ""
+  const selection = createMemo(() => pipelineKey(route()))
+  const pipe = createMemo(() => {
+    const path = selection()
+    if (path) return p.catalog.pipelines.find(item => key(item) === path)
   })
-  const pipe = createMemo(() => p.catalog.pipelines.find(item => key(item) === selection()))
   let scroll!: HTMLDivElement
   createEffect(route, () => { if (scroll) scroll.scrollTop = 0 })
   const automation = createMemo(() => p.admin && (["@triggers", "@sources"].includes(route().split("/")[0]) ||
     route().split("/")[3] === "triggers" && !!pipe()))
   return <Switch fallback={
-    <div ref={scroll} class={route().startsWith("@pipelines") ? "catalog scroll pipelines" : "catalog scroll"}>
+    <div ref={scroll} class={route().startsWith("@pipelines")
+      ? selection() ? "catalog scroll pipelines" : "catalog scroll pipelines list-page"
+      : "catalog scroll"}>
       <div class="catalog-body">
         <For each={p.catalog.diagnostics}>{message => <div class="error">{message}</div>}</For>
         <Switch fallback={<PipelineCatalog {...p} />}>

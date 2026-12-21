@@ -12,7 +12,7 @@ import type { History, Run } from "./study"
 export type Focus = { kind: "agent" | "step"; name: string } | { kind: "metric"; name: Measure }
 type Props = { run: Run; previous?: History; focus?: Focus; open: (target: Focus) => void }
 
-const cards = [
+const highlights = [
   ["p95Us", Timer, "violet"], ["maxBacklog", Layers3, "amber"],
   ["completed", CheckCheck, "green"], ["throughput", Gauge, "blue"],
 ] as const
@@ -34,8 +34,8 @@ export function Highlights(p: Props) {
   const c = p.run.report.candidate
   const ref = comparison(p)
   return <>
-    <div class="cx-metrics">
-      <For each={cards}>{([name, icon, tone]) => {
+    <div class="ix-stats">
+      <For each={highlights}>{([name, icon, tone]) => {
         const change = createMemo(() => ref.change(name))
         return <Metric icon={icon} label={measures[name]} value={value(name, c)}
           active={p.focus?.kind === "metric" && p.focus.name === name}
@@ -65,7 +65,7 @@ export function ComparisonTable(p: Props & { workload: Workload }) {
   const keys = Object.keys(measures) as Measure[]
   return <>
     <section class="sw-section">
-      <h3><ChartColumn />Compare results</h3>
+      <h3><ChartColumn />Full window comparison</h3>
       <p>{p.previous ? `Comparing with #${p.previous.id} · ${p.previous.draft.name || "Untitled scenario"}, ${duration(p.previous.durationUs)} · seed ${p.previous.draft.seed}.` :
         "Baseline replays the same time window without changes. Candidate includes the simulated changes."}</p>
       <Show when={candidate.growingQueue || candidate.backlog}>
@@ -74,9 +74,9 @@ export function ComparisonTable(p: Props & { workload: Workload }) {
       <div class="sw-grid" role="table" aria-label="Compare results">
         <div role="row"><span role="columnheader">Metric</span><span role="columnheader">{p.previous ? `#${p.previous.id}` : "Baseline"}</span>
           <span role="columnheader">Candidate</span><span role="columnheader">Change</span></div>
-        <For each={more() ? keys : keys.slice(0, 7)}>{name => {
+        <For each={more() ? keys : keys.slice(0, 8)}>{name => {
           const change = createMemo(() => ref.change(name))
-          return <div role="row"><span role="cell"><button onClick={() => p.open({ kind: "metric", name })}>{measures[name]}</button></span>
+          return <div role="row"><span role="rowheader"><button onClick={() => p.open({ kind: "metric", name })}>{measures[name]}</button></span>
             <span role="cell">{value(name, ref.metrics())}</span><strong role="cell">{value(name, candidate)}</strong>
             <span role="cell" class="sw-delta" data-tone={change().tone}>{change().text}</span></div>
         }}</For>

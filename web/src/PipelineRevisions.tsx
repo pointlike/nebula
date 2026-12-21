@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, flush, For, Match, onSettled, R
 import { ArrowRight, ChevronRight, CircleCheck, GitCommitHorizontal, GitCompare, Play, Search } from "@lucide/solid"
 import { api, canRun, href, key, post, short, type Catalog, type Pipeline, type Revision } from "./catalog"
 import { CopyButton, createAction, label, request, RunStart } from "./model"
+import { pipelineRunsHref } from "./pipelineFilters"
 import { createQuery } from "./query"
 import { changedFiles, diffLines, sourcePages } from "./revisionDiff"
 
@@ -140,8 +141,8 @@ export function PipelineRevisions(p: {
     search(value)
     setLimit(batchSize)
   }
-  return <section class="sheet pd-history pipeline-revisions" aria-label="Revision history">
-    <div class="pd-toolbar">
+  return <section class="pd-history list-page pipeline-revisions" aria-label="Revision history">
+    <div class="pd-toolbar list-tools">
       <h2>Revision history <small aria-live="polite">{matches().length}{query().trim() && ` of ${p.entries.length}`}</small></h2>
       <Show when={p.entries.length}>
         <label class="search"><Search />
@@ -152,40 +153,46 @@ export function PipelineRevisions(p: {
     </div>
     <Show when={canCompare() && p.entries.length && !current()}><p role="status">The current revision is unavailable for comparison.</p></Show>
     <div class="rows" ref={list}>
-      <For each={matches().slice(0, limit())} fallback={<p class="missing">
+      <For each={matches().slice(0, limit())} keyed={r => r.digest} fallback={<p class="missing">
         <Show when={p.entries.length} fallback="No revisions available.">
           No matching revisions. <button class="link" onClick={() => { filter(""); input.focus() }}>Clear search</button>
         </Show>
       </p>}>{rev => {
-        const isCurrent = () => rev.digest === p.pipe.current
-        const expanded = () => comparing() === rev.digest
-        return <article tabindex="-1" aria-label={`Revision ${short(rev.digest)}`} aria-current={isCurrent() ? "true" : undefined}>
+        const digest = () => rev().digest
+        const id = () => short(digest())
+        const isCurrent = () => digest() === p.pipe.current
+        const expanded = () => comparing() === digest()
+        return <article tabindex="-1" aria-label={`Revision ${id()}`} aria-current={isCurrent() ? "true" : undefined}>
           <div class="revision-line">
             <div class="revision-id">
-              <span class="hash" title={rev.digest}><GitCommitHorizontal />{short(rev.digest)}<CopyButton value={rev.digest} what="digest" /></span>
+              <span class="hash" title={digest()}><GitCommitHorizontal />{id()}<CopyButton value={digest()} what={`digest for ${id()}`} /></span>
               <Show when={isCurrent()}><span class="current"><CircleCheck />Current</span></Show>
             </div>
             <div class="revision-meta">
-              <strong>{rev.entry}</strong>
-              <p>{label(rev.source)} · <RunStart now={p.now} at={rev.created} /></p>
+              <strong>{rev().entry}</strong>
+              <p>{label(rev().source)} · <RunStart now={p.now} at={rev().created} /></p>
             </div>
             <div class="revision-actions">
+              <a href={pipelineRunsHref(href(p.pipe), digest())} aria-label={`View runs for revision ${id()}`}>
+                View runs<ArrowRight />
+              </a>
               <Show when={!isCurrent()}>
                 <Show when={canCompare() && current()}>
-                  <button aria-expanded={expanded() ? "true" : "false"} title={`Compare ${short(rev.digest)} with current`}
-                    onClick={() => compare(expanded() ? "" : rev.digest)}><GitCompare />Compare</button>
+                  <button aria-expanded={expanded() ? "true" : "false"} aria-label={`Compare ${id()} with current`}
+                    onClick={() => compare(expanded() ? "" : digest())}><GitCompare />Compare</button>
                 </Show>
                 <Show when={p.admin}>
-                  <button aria-haspopup="dialog" onClick={() => setPending({ original: { ...p.pipe }, digest: rev.digest })}>Make current</button>
+                  <button aria-haspopup="dialog" aria-label={`Make current: ${id()}`}
+                    onClick={() => setPending({ original: { ...p.pipe }, digest: digest() })}>Make current</button>
                 </Show>
               </Show>
               <Show when={canRun(p.pipe, p.admin) && (p.admin || isCurrent())}>
-                <a class="launch-link" href={`${href(p.pipe)}/run?revision=${rev.digest}`} title={`Run revision ${short(rev.digest)}`}><Play /> Run</a>
+                <a class="link" href={`${href(p.pipe)}/run?revision=${digest()}`} aria-label={`Run revision ${id()}`}><Play fill="currentColor" />Run</a>
               </Show>
             </div>
           </div>
           <Show when={expanded() && !isCurrent() && canCompare() && current()} keyed>{target =>
-            <Compare from={rev.digest} current={target} url={api(p.pipe)} />
+            <Compare from={digest()} current={target} url={api(p.pipe)} />
           }</Show>
         </article>
       }}</For>

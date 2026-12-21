@@ -13,7 +13,12 @@ type Report = Estimate & {
 
 export function PipelineForecast(p: { pipe: Pipeline; revision: string; timeoutMs?: number; passed?: number }) {
   const url = () => `${api(p.pipe)}/forecast?revision=${encodeURIComponent(p.revision)}`
-  const query = createQuery(url, async key => ({ key, report: await request<Report>(key) }))
+  let controller: AbortController | undefined
+  const query = createQuery(url, async key => {
+    controller?.abort()
+    controller = new AbortController()
+    return { key, report: await request<Report>(key, { signal: controller.signal }) }
+  })
   // Coalesce completions across the profile cache lifetime. An idle overview
   // and a launch form never need a separate polling loop.
   let refresh: number | undefined
@@ -24,7 +29,7 @@ export function PipelineForecast(p: { pipe: Pipeline; revision: string; timeoutM
       void query.refetch()
     }, 16_000)
   })
-  onCleanup(() => window.clearTimeout(refresh))
+  onCleanup(() => { controller?.abort(); window.clearTimeout(refresh) })
   // Never reuse another revision's advice while loading the selected one.
   const report = createMemo(() => {
     if (query.error || query.data?.key !== url()) return
@@ -40,7 +45,7 @@ export function PipelineForecast(p: { pipe: Pipeline; revision: string; timeoutM
   }
   return <Show when={report()}>{r =>
     <aside class="pipeline-forecast" aria-label="Duration forecast">
-      <span class="pf-clock"><Timer /></span>
+      <Timer class="pf-clock" />
       <div>
         <strong>Typically {duration(r().typicalUs)}</strong>
         <span> · {label(r().confidence || "low")} confidence</span>

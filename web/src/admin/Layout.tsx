@@ -3,22 +3,21 @@ import { onSettled } from "solid-js"
 import type { Users } from "@lucide/solid"
 import { Inspector } from "../cluster/Inspector"
 import { ownsKeyboard } from "../keyboard"
+import { HeaderActions } from "../PageHeader"
 import "../insights.css"
 import "../access.css"
 import "../inspector.css"
 import "../cluster.css"
 import "./layout.css"
 
-type Heading = { title: string; icon: typeof Users; children: JSX.Element }
+type Heading = { title: string; children: JSX.Element }
 
 export function AdminPage(p: Heading & { actions?: JSX.Element; tabs?: JSX.Element; inspector?: JSX.Element }) {
   return <div class="ad-workspace cx-main">
+    <HeaderActions>{p.actions}</HeaderActions>
     <div class="catalog scroll">
       <div class="catalog-body insights access ad-page">
-        <div class="catalog-title">
-          <h1><span class="glyph" aria-hidden="true"><p.icon /></span>{p.title}</h1>
-          <div class="ad-actions">{p.actions}</div>
-        </div>
+        <h1 class="sr-only">{p.title}</h1>
         {p.tabs}
         {p.children}
       </div>
@@ -27,7 +26,7 @@ export function AdminPage(p: Heading & { actions?: JSX.Element; tabs?: JSX.Eleme
   </div>
 }
 
-export function AdminInspector(p: Heading & { open: string; close: () => void }) {
+export function AdminInspector(p: Heading & { icon: typeof Users; open: string; close: () => void }) {
   onSettled(() => {
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape" && p.open && !e.defaultPrevented && !ownsKeyboard(e)) p.close()

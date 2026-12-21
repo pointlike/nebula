@@ -5,7 +5,7 @@ From the repository root, with Go, Node.js 22.18+, npm, `sh`, `tar` and
 
 ```sh
 d=$(mktemp -d)
-go build -o "$d/nebula" ./cmd/nebula
+npm run build:cli -- -o "$d/nebula"
 export PATH="$d:$PATH"
 shop=examples/workflows/shop
 node --test examples/workflows.test.ts

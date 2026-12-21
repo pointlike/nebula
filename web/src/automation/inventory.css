@@ -1,0 +1,125 @@
+/* The cross-view links also expose Sources inside a project workspace. */
+.automation .catalog-body:has(> .au-tabs) { padding-top: 0 }
+.automation .au-tabs { margin: 0 0 14px; gap: clamp(14px, 1.8cqi, 26px) }
+.au-tabs a { display: flex; align-items: center; min-height: calc(var(--row-height) + 8px) }
+.list-page .au-tabs { margin-bottom: 0 }
+.au-setup { padding-block: 14px; border-bottom: 1px solid var(--rule) }
+.au-setup p { max-width: 80ch; margin-top: 6px }
+
+.au-tools input::-webkit-search-cancel-button { display: none }
+.au-tools .filter { max-width: 100% }
+.au-tools .filter span { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.au-quick, .au-footer, .au-footer a, .au-pager { display: flex; align-items: center }
+.au-quick { gap: 3px; flex-wrap: wrap; padding-block: 7px }
+.au-quick button { min-height: 28px; padding: 2px 9px; gap: 6px; white-space: nowrap; border-radius: var(--radius); color: var(--secondary); font-size: 12px; font-weight: 490 }
+.au-quick b { color: var(--mute); font-size: 11.5px; font-weight: 460 }
+.au-quick button:hover { color: var(--text); background: var(--hover) }
+.au-quick button[aria-pressed=true] { color: var(--text); background: var(--selected) }
+.au-footer { flex-wrap: wrap; gap: 4px 20px; font-size: 12px; color: var(--mute); margin-top: 10px }
+.au-footer a { gap: 4px; min-height: 32px }
+.au-footer svg { width: 14px }
+.au-pager { gap: 16px; margin-left: auto; color: var(--secondary) }
+.au-pager button { min-height: 34px; gap: 4px }
+
+.au-list { list-style: none; padding: 0; margin: 0 }
+.au-grid {
+  display: grid; align-items: center; grid-template-areas: "name target last extra state more";
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(126px, .7fr) minmax(111px, .6fr) minmax(92px, .45fr) 28px;
+  column-gap: clamp(12px, 1.9cqi, 42px);
+}
+.au-head {
+  color: var(--mute); font-size: 12px; font-weight: 465; height: 35px;
+  white-space: nowrap; border-bottom: 1px solid var(--edge); position: sticky; top: 0; z-index: 1; background: var(--paper);
+}
+.au-row {
+  position: relative; isolation: isolate; min-height: var(--row-height); padding-block: var(--cx-row-pad); font-size: 13px; white-space: nowrap;
+  color: var(--secondary); border-bottom: 1px solid var(--rule); font-weight: 440;
+}
+.au-row :is(a,button) { scroll-margin-top: 36px }
+.au-row:is(:hover, :focus-within) { background: var(--hover); box-shadow: 8px 0 var(--hover), -8px 0 var(--hover) }
+.au-row:has(.au-name[aria-current]) { background: var(--selected); box-shadow: none }
+.au-row > * { min-width: 0 }
+.au-row .error { grid-column: 1 / -1; margin: 6px 0 0; position: relative }
+.au-name { grid-area: name; display: flex; align-items: center; gap: 9px }
+.au-name::after { content: ""; position: absolute; inset: 0 }
+.au-name:focus-visible { outline: none }
+.au-name:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px }
+.au-row .au-stack > span, .au-row strong > span, .au-path > :is(span,b), .au-extra {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+.au-target { grid-area: target }
+.au-row a:is(.au-target, .au-last), .au-switch { position: relative; justify-self: start; max-width: 100%; min-height: 32px }
+.au-path { display: flex; align-items: center; gap: 6px; font-size: 13px }
+.au-path i { color: var(--line); font-style: normal }
+.au-path b { color: var(--text); font-weight: 540 }
+.au-target:hover b, .au-last:hover .au-stack > span:last-child { color: var(--accent) }
+.au-last { grid-area: last }
+span.au-last { color: var(--mute) }
+.au-last .au-stack > span:last-child { font-size: 11.5px }
+.au-extra { grid-area: extra }
+.au-extra[data-pending], .au-waiting { color: var(--amber-ink) }
+.au-waiting { display: none }
+.au-switch { grid-area: state; gap: 9px; font-size: 12px; font-weight: 490 }
+.au-switch i {
+  display: flex; align-items: center; justify-content: flex-end; width: 27px; height: 16px; border-radius: 99px;
+  padding-inline: 2px; background: var(--button); flex: none;
+}
+.au-switch i::after { content: ""; background: white; width: 12px; height: 12px; border-radius: 50% }
+.au-switch:hover i { box-shadow: 0 0 0 3px var(--ring) }
+.au-switch[aria-disabled=true] { cursor: progress }
+.au-switch[aria-checked=false] { color: var(--mute) }
+.au-switch[aria-checked=false] i { background: var(--faint); justify-content: flex-start }
+.au-row[data-state=Issue] .au-switch { color: var(--red) }
+.au-row[data-state=Issue] .au-switch i { background: var(--red) }
+.au-chevron, .au-edit { grid-area: more; color: var(--faint) }
+.au-chevron { width: 15px; justify-self: center }
+.au-edit { display: grid; place-items: center; position: relative; min-height: 32px }
+.au-edit svg { width: 14px }
+.au-row:is(:hover, :focus-within) :is(.au-chevron, .au-edit) { color: var(--secondary) }
+
+@container (max-width: 850px) {
+  .au-grid {
+    grid-template-areas: "name target last state more";
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 125px 83px 28px;
+  }
+  .au-name { gap: 8px }
+  .au-extra, .au-head span:nth-child(4) { display: none }
+  .au-waiting { display: inline }
+}
+@container (max-width: 668px) {
+  .au-head { display: none }
+  .au-row {
+    grid-template-areas: "name last state more" "target last state more";
+    grid-template-columns: minmax(0, 1fr) 128px 84px 28px;
+    row-gap: 4px; padding-block: 11px;
+  }
+  .au-target { margin-left: 24px }
+  .au-row .au-target { max-width: calc(100% - 24px) }
+}
+@container (max-width: 530px) {
+  .au-tools:has(.filter + .filter) { flex-wrap: wrap }
+  .au-tools:has(.filter + .filter) .search { flex-basis: 100% }
+  .au-tools .filter:has(+ .filter) { max-width: calc(100% - 118px) }
+  .au-quick { width: 100%; gap: 2px; justify-content: space-between }
+  .au-quick button { gap: 4px; padding-inline: 5px }
+  .au-row {
+    grid-template-areas: "name state more" "target last last";
+    grid-template-columns: minmax(0, 1fr) 104px 28px; gap: 7px 8px;
+  }
+  .au-row .au-switch, .au-row a.au-last { justify-self: end }
+  .au-last { text-align: right }
+  .au-last .au-stack { justify-items: end }
+  .au-last .au-received > span { display: none }
+  .au-pager { width: 100%; justify-content: space-between; gap: 4px }
+}
+@container (max-width: 415px) {
+  .automation .au-tabs { justify-content: space-between; gap: 8px }
+  .au-tabs a { font-size: 12px }
+  .au-row { grid-template-columns: minmax(0, 1fr) 89px 28px }
+  .au-target { margin-left: 0 }
+  .au-row .au-target { max-width: 100% }
+  .au-switch span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  .au-row .au-name { grid-column: 1 / 3; margin-right: 47px }
+  .au-row .au-switch { padding-inline: 8px }
+  .au-quick button { flex-direction: column; gap: 0; min-height: 38px; font-size: 11.5px }
+}

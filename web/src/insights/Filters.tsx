@@ -55,7 +55,20 @@ function CustomRange(p: { window: Window; close: () => void; zoom: Props["zoom"]
 const short = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
 const precise = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
-export const intervalLabel = (w: Window) => (w.from % 60e6 || w.to % 60e6 ? precise : short).formatRange(w.from / 1000, w.to / 1000)
+const seconds = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium" })
+const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" })
+
+// Keep short zooms distinguishable even when both ends fall in one second.
+export function fineTime(us: number, span: number) {
+  const fraction = String(us % 1e6).padStart(6, "0")
+  return seconds.format(us / 1000) + "." + (span < 1000 ? fraction : fraction.slice(0, 3))
+}
+
+export function intervalLabel({ from, to }: Window) {
+  const span = to - from
+  if (span < 4e6) return `${day.formatRange(from / 1000, to / 1000)}, ${fineTime(from, span)} – ${fineTime(to, span)}`
+  return (from % 60e6 || to % 60e6 ? precise : short).formatRange(from / 1000, to / 1000)
+}
 
 export function Filters(p: Props) {
   const [custom, open] = createSignal(false)
@@ -80,7 +93,7 @@ export function Filters(p: Props) {
   }
   return <div class="ix-filters">
     <Show when={!p.system && !p.pinned}>
-      <label>
+      <label title={project() || "All projects"}>
         <Folder /><span>{project() || "All projects"}</span><ChevronDown />
         <select aria-label="Project" value={project()}
           onChange={e => location.hash = p.href({ project: e.currentTarget.value, pipeline: "", inspect: "" })}>
@@ -88,7 +101,7 @@ export function Filters(p: Props) {
           <For each={projects()}>{project => <option value={project}>{project}</option>}</For>
         </select>
       </label>
-      <label>
+      <label title={pipeline() || "All pipelines"}>
         <Workflow /><span>{pipeline() || "All pipelines"}</span><ChevronDown />
         <select aria-label="Pipeline" value={pipeline() ? `${project()}/${pipeline()}` : ""}
           onChange={e => select(e.currentTarget.value)}>

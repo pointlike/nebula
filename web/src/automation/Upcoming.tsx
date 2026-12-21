@@ -49,7 +49,7 @@ function TimeSlot(p: { slot: Slot; view: View; showOffset: boolean }) {
         </div>
       }</For>
       <Show when={p.slot.triggers.length > groupSize}>
-        <button type="button" class="link ag-more" aria-expanded={expanded() ? "true" : "false"} onClick={() => expand(!expanded())}>
+        <button type="button" class="link ag-schedule-more" aria-expanded={expanded() ? "true" : "false"} onClick={() => expand(!expanded())}>
           {expanded() ? "Show fewer" : `Show ${p.slot.triggers.length - groupSize} more`}
         </button>
       </Show>
@@ -96,7 +96,7 @@ export function Upcoming(p: View) {
   }
 
   return <div class="ag-upcoming">
-    <div class="ag-tools">
+    <div class="ag-schedule-tools">
       <nav class="ag-ranges" aria-label="Agenda range">
         <For each={ranges}>{([key, label]) =>
           <a href={href({ agendaRange: key === "today" ? "" : key, agendaDay: "" })}
@@ -128,7 +128,7 @@ export function Upcoming(p: View) {
       </nav>
     </Show>
 
-    <div class="ag-summary">
+    <div class="ag-schedule-summary">
       <h2><CalendarDays />{date.format(day().at / 1000)}</h2>
       <span role="status">{count(day().starts, "start")} · {count(day().collisions, "collision")}</span>
       <label title="Show only times when multiple triggers fire together">
@@ -147,7 +147,7 @@ export function Upcoming(p: View) {
     </Show>
     <section class="cx-table ag-table" aria-label="Scheduled starts" ref={section} tabindex={-1}>
       <Show when={slots().length} fallback={
-        <div class="ag-empty" role="status">
+        <div class="ag-schedule-empty" role="status">
           <p>{collisions() ? "No collisions in this preview." : day().unavailable.length ? "No other starts to show." : "No active triggers scheduled for this day."}</p>
           <Show when={collisions()} fallback={
             <Show when={!p.pipe && (project() || range() !== "week")} fallback={<a href={p.href({}, "triggers")}>View triggers <ArrowRight /></a>}>

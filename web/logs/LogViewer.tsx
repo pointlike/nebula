@@ -54,9 +54,12 @@ export function createLogBook(source: Source) {
   return { ...source, page, reset }
 }
 export type Logs = ReturnType<typeof createLogBook>
-type ViewerProps = { logs: Logs; scope?: number; inspector?: boolean }
+type ViewerProps = { logs: Logs; scope?: number; inspector?: boolean; partial?: boolean }
 
 export function LogViewer(p: ViewerProps) {
+  // A bounded tail has relative line numbers. Its scroll anchor and folds
+  // would point at unrelated lines after opening the complete journal.
+  const bookmark = createMemo(() => p.partial ? reading(p.scope) : p.logs.page(p.scope))
   let root!: HTMLDivElement
   const [full, setFull] = createSignal(false)
   function fullscreen() {
@@ -66,7 +69,7 @@ export function LogViewer(p: ViewerProps) {
   }
   return <div ref={root} class="log-viewer" data-full={full()} data-inspector={p.inspector}
     onFullscreenChange={() => setFull(document.fullscreenElement === root)}>
-    <Show when={p.logs.page(p.scope)} keyed>{page =>
+    <Show when={bookmark()} keyed>{page =>
       <Console {...p} page={page} full={full()} fullscreen={fullscreen} />
     }</Show>
   </div>

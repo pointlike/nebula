@@ -1,12 +1,12 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
-import { Activity, ChevronDown, ChevronRight, Cpu, Layers3, LayoutGrid, ListFilter, MemoryStick, Monitor, Search, Server, X } from "@lucide/solid"
+import { Activity, ArrowRight, ChevronDown, ChevronRight, Layers3, ListFilter, Monitor, Search, Server, X } from "@lucide/solid"
 import { actions, type Action } from "../fleet"
 import { pageSize } from "../FleetPager"
-import { label, RunStart, size } from "../model"
-import { agentHref, agentsHref, cores, type Worker } from "./types"
-import { Metric } from "./ui"
-import { AgentStatus, Allocation, createPage, HoldButton, Pager, type AgentView } from "./AgentControls"
-import { accepting, allocation, blocker, canApply, initial, matching, metrics, platform, unique, type Filters, type MetricKey } from "./agentState"
+import { label, RunStart } from "../model"
+import { agentHref, agentsHref, poolHref, type Worker } from "./types"
+import { CapacityCells, CapacityStrip } from "./CapacityStrip"
+import { AgentStatus, createPage, HoldButton, Pager, type AgentView } from "./AgentControls"
+import { accepting, blocker, canApply, initial, matching, metrics, platform, unique, type Filters, type MetricKey } from "./agentState"
 
 type Settings = { filters: Filters; ids: Set<string>; offset: number; expanded: boolean }
 
@@ -38,33 +38,17 @@ export function createInventory(memory: Map<string, unknown>, agents: () => Work
 
 type Inventory = ReturnType<typeof createInventory>
 type Props = AgentView & { agents: Worker[]; list: Inventory }
-const percent = (v: { used: number; total: number }) => `${Math.round(v.used * 100 / v.total)}%`
 
 function Summary(p: Props) {
   const fleet = () => !!p.api.view()
   const online = createMemo(() => fleet() ? p.agents.filter(a => a.connected) : p.agents)
-  const slots = createMemo(() => allocation(online(), "slots"))
-  const cpu = createMemo(() => allocation(online(), "cpuMillis"))
-  const memory = createMemo(() => allocation(online(), "memory"))
-  const active = (key: MetricKey) => p.local ? undefined : p.list.filters().metric === key
   function choose(key: MetricKey) {
     if (p.local) location.hash = agentHref("local", key === "slots" ? "work" : "")
     else if (!fleet() && key === "connected") p.list.filter(initial)
-    else p.list.filter({ metric: active(key) ? "" : key })
+    else p.list.filter({ metric: p.list.filters().metric === key ? "" : key })
   }
-  return <div class="cx-metrics">
-    <Metric icon={Server} tone="green" label={fleet() ? "Online agents" : "Registered agents"} active={active("connected")} onClick={() => choose("connected")}
-      value={fleet() ? `${online().length} / ${p.agents.length}` : p.agents.length}
-      note={fleet() ? `${online().filter(accepting).length} accepting work` : "Connection unknown"} />
-    <Metric icon={LayoutGrid} tone="amber" label="Execution slots" active={active("slots")} onClick={() => choose("slots")}
-      value={online().length ? `${slots().used} / ${slots().total || "∞"}` : "—"}
-      note={slots().total ? `${percent(slots())} occupied` : online().length ? "Unmetered" : "No capacity"} />
-    <Metric icon={Cpu} label="CPU allocated" active={active("cpuMillis")} onClick={() => choose("cpuMillis")}
-      value={cpu().total ? percent(cpu()) : "—"} note={online().length ? `${cpu().used / 1000} of ${cores(cpu().total)}` : "No capacity"} />
-    <Metric icon={MemoryStick} tone="blue" label="Memory allocated" active={active("memory")} onClick={() => choose("memory")}
-      value={memory().total ? percent(memory()) : "—"}
-      note={memory().total ? `${size(memory().used)} of ${size(memory().total)}` : online().length ? `${size(memory().used)} · Unmetered` : "No capacity"} />
-  </div>
+  return <CapacityStrip agents={online()} total={p.agents.length} available={fleet() ? online().filter(accepting).length : undefined}
+    active={p.local ? undefined : p.list.filters().metric} choose={choose} />
 }
 
 function Labels(p: Props) {
@@ -105,9 +89,9 @@ function FilterBar(p: Props) {
     input.focus()
   }
   return <>
-    <div class="ag-tools">
+    <div class="ag-tools cx-tools">
       <div class="search"><Search />
-        <input ref={input} type="search" aria-label="Search agents" placeholder="Search agents, pools or labels…"
+        <input ref={input} type="search" aria-label="Search agents" placeholder="Search agents or labels…"
           value={filters().query} onInput={e => filter({ query: e.currentTarget.value })}
           onKeyDown={e => {
             if (e.isComposing) return
@@ -135,6 +119,7 @@ function FilterBar(p: Props) {
       <button class="launch-link" aria-expanded={expanded() ? "true" : "false"} onClick={() => expand(!expanded())}>
         <ListFilter />Filters{extra().length ? ` (${extra().length})` : ""}
       </button>
+      <span class="cx-count" role="status">{rows().length}{filtered() ? ` of ${p.agents.length}` : ""} {p.agents.length === 1 ? "agent" : "agents"}</span>
     </div>
     <Show when={expanded()}>
       <div class="sheet ag-more">
@@ -154,7 +139,6 @@ function FilterBar(p: Props) {
     </Show>
     <Show when={filtered()}>
       <div class="ag-result">
-        <span role="status">{rows().length} of {p.agents.length} agents</span>
         <Show when={!expanded() && extra().length}><span>{extra().join(" · ")}</span></Show>
         <Show when={filters().metric || undefined}>{key => <button class="ag-sort" onClick={() => filter({ metric: "" })}>{metrics[key()]} <X /></button>}</Show>
         <button class="link" onClick={reset}>Clear filters</button>
@@ -220,7 +204,9 @@ export function AgentInventory(p: Props & { selected: string; preview: () => voi
     <section class="cx-table ag-inventory" aria-label="Agent inventory" data-local={p.local ? "" : undefined}>
       <div class="cx-head">
         <Show when={!p.local}><SelectPage /></Show>
-        <div class="ag-line"><span>Agent / pool</span><span>Status</span><span>Slots</span><span>CPU</span><span>Memory</span><span>Last seen</span></div>
+        <div class="ag-line" aria-hidden="true">
+          <span>Agent</span><span>State</span><span>Pool</span><span>Slots</span><span>CPU · cores</span><span>Memory</span><span>Last seen</span>
+        </div>
       </div>
       <For each={page()} keyed={a => a.id} fallback={<p role="status" class="ag-empty">{p.agents.length
         ? "No matching agents. Try another search or clear the filters."
@@ -231,18 +217,18 @@ export function AgentInventory(p: Props & { selected: string; preview: () => voi
               checked={ids().has(a().id)} onChange={e => toggle([a()], e.currentTarget.checked)} />
           </Show>
           <a class="ag-line" href={agentHref(a().id)} aria-current={p.selected === a().id ? "true" : undefined}>
-            <div class="ag-name">
-              <span class="glyph" aria-hidden="true"><Show when={a().id === "local"} fallback={<Server />}><Monitor /></Show></span>
-              <div><strong>{a().id}</strong><p>{a().pool || "No pool"}</p></div>
+            <div class="cx-identity">
+              <Show when={a().id === "local"} fallback={<Server aria-hidden="true" />}><Monitor aria-hidden="true" /></Show>
+              <div><strong title={a().id}>{a().id}</strong><span>{platform(a())}</span></div>
             </div>
             <AgentStatus agent={a()} />
-            <Allocation dimension="slots" agents={[a()]} />
-            <Allocation dimension="cpuMillis" agents={[a()]} />
-            <Allocation dimension="memory" agents={[a()]} />
+            <span class="ag-pool" title={a().pool}>{a().pool || "No pool"}</span>
+            <CapacityCells agents={[a()]} />
             <RunStart at={a().lastSeen} now={p.now} /><ChevronRight />
           </a>
         </div>
       }</For>
     </section>
+    <a class="link cx-foot" href={poolHref()}>Worker pools <ArrowRight /></a>
   </>
 }

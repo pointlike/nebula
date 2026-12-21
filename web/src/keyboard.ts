@@ -1,3 +1,5 @@
+export const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"
+
 // Leave keyboard input to editors and to the topmost dialog or popover.
 export function ownsKeyboard(e: KeyboardEvent) {
   if (e.target instanceof Element && e.target.closest(

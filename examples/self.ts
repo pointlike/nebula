@@ -2,6 +2,7 @@ import { input, pipeline } from "@nebula/sdk"
 import { snapshot, workspace } from "@nebula/sdk/build"
 
 // scripts/release.mjs uses the same commands for the independent bootstrap.
+export const buildDashboard = ["npm", "run", "build:dashboard"] as const
 export const buildCLI = [
   "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
   "-o", "out/nebula", "./cmd/nebula",
@@ -16,6 +17,10 @@ export default pipeline("self", caches => {
     "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOWORK=off", "GOPROXY=off",
   ] as const
   return workspace(snapshot(), async ws => {
+    await ws.exec("build-dashboard", [
+      "env", `npm_config_cache=${caches.npm}`, "npm_config_offline=true", ...buildDashboard,
+    ])
+    await ws.exec("test-dashboard", ["npm", "--prefix", "web", "test"])
     await ws.exec("build-cli", [...go, ...buildCLI])
     await ws.exec("test-go", [...go, "go", "test", "-mod=readonly", "-trimpath", "-count=1", "-p", "2", "./..."])
     await ws.exec("install-sdk-tools", [

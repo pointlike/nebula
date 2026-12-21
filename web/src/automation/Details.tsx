@@ -5,39 +5,35 @@ import {
 } from "@lucide/solid"
 import { key, post } from "../catalog"
 import { Badge } from "../cluster/ui"
-import { CopyButton, createAction, dateTime, label, runPhase, size } from "../model"
+import { CopyButton, dateTime, label, runPhase, size } from "../model"
+import { HeaderActions } from "../PageHeader"
 import { createQuery } from "../query"
 import { auth, editable, endpoint, kinds, missed, scheduled, type Delivery, type Source, type Trigger } from "../trigger"
 import { Outcome } from "./Activity"
-import { ago, condition, LastDelivery, stamp, State, Tile } from "./Inventory"
+import { ago, LastDelivery, stamp, State, Tile } from "./Inventory"
+import { condition } from "./listing"
 import { pageSize } from "./history"
 import { live } from "./live"
 import { activity } from "./routes"
 import type { Item, View } from "./types"
 
 function Controls(p: View & { item: Item }) {
-  const action = createAction()
-  function change(operation: "pause" | "resume" | "delete") {
-    const t = p.item
-    const path = location.hash
-    if (operation === "delete" && (!editable(t) || !confirm(`Delete trigger ${t.name} for ${key(t)}? This cannot be undone.`))) return
-    void action.run(async () => {
-      try {
-        await post(endpoint(t, operation), { version: t.version })
-        if (operation === "delete" && location.hash === path) location.replace(p.href({ inspect: "" }))
-      } finally { await p.refresh() }
-    })
-  }
   return <div class="au-actions">
-    <a class={("pipeline" in p.item) ? "launch-link" : "primary"} href={p.test(p.item)}><FlaskConical /> Dry run</a>
-    <button class="launch-link" disabled={action.busy()} onClick={() => change(p.item.paused ? "resume" : "pause")}>
+    <Show when={"pipeline" in p.item} fallback={
+      <HeaderActions>
+        <a class="primary header-action" title="Dry run" aria-label="Dry run" href={p.test(p.item)}><FlaskConical /><span>Dry run</span></a>
+      </HeaderActions>
+    }>
+      <a class="launch-link" href={p.test(p.item)}><FlaskConical /> Dry run</a>
+    </Show>
+    <button class="launch-link" disabled={p.changing()} onClick={() => p.change(p.item, p.item.paused ? "resume" : "pause")}>
       <Show when={p.item.paused} fallback={<><Pause /> Pause</>}><Play /> Resume</Show>
     </button>
     <Show when={editable(p.item)}>
-      <a class="launch-link" href={p.href({ trigger: p.item.id, inspect: "" }, "edit")}><Pencil /> Edit</a>
-      <button class="launch-link au-remove" disabled={action.busy()} onClick={() => change("delete")}><Trash2 /> Delete</button>
+      <a class="launch-link" aria-haspopup="dialog" href={p.href({ trigger: p.item.id, inspect: "" }, "edit")}><Pencil /> Edit</a>
+      <button class="launch-link au-remove" disabled={p.changing()} onClick={() => p.change(p.item, "delete")}><Trash2 /> Delete</button>
     </Show>
-    <Show when={action.error()}><p role="alert" class="error">{action.error()}</p></Show>
+    <Show when={p.changeError(p.item)}>{error => <p role="alert" class="error">{error()}</p>}</Show>
   </div>
 }
 
@@ -225,8 +221,8 @@ export function SourceDetail(p: View & { item: Source }) {
     <nav class="subnav" aria-label="Source">
       <a href={tab("")} aria-current={!p.query.has("events") ? "page" : undefined}>Overview</a>
       <a href={tab("all")} aria-current={p.query.has("events") ? "page" : undefined}>Events</a>
-      <a href={p.test(s())}>Dry run</a>
     </nav>
+    <Show when={s().paused}><p class="au-paused">New events are paused. Subscription and signal definitions are unchanged.</p></Show>
     <Show when={p.issue(s())}><p class="error au-warning">{p.issue(s())}</p></Show>
     <Show when={!p.query.has("events")} fallback={<SourceEvents {...p} />}>
       <Routing {...p} />

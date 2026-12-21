@@ -20,12 +20,13 @@ the rest of the commands. For a short session, start instead with:
 ./start.sh --profile quick --port 0 --duration 5m
 ```
 
-Use the printed URL for port `0`. The launcher builds the current Go
-checkout, serves the embedded dashboard and starts separate authenticated
-worker processes. It needs Go 1.26+, Node.js 22.18+, `/proc`, `sh`, `grep`
+Use the printed URL for port `0`. The launcher builds the dashboard and CLI
+from the current checkout and starts separate authenticated worker processes.
+It needs Go 1.26+, Node.js 22.18+, npm, `/proc`, `sh`, `grep`
 and GNU coreutils (including `timeout`, fractional `sleep` and `sha256sum`).
-Once Go modules are cached it can run offline. No npm install, containers
-or external accounts are needed. The example grants **host execution**:
+The first build installs dashboard dependencies automatically. Once Go
+modules and npm packages are cached it can run offline. No containers or
+external accounts are needed. The example grants **host execution**:
 use a trusted checkout. All shop data and credentials are disposable.
 
 ## Follow one run at a time
@@ -244,13 +245,20 @@ reviewed revision's delegation to it.
 
 Stopping keeps the database, artifacts, passwords and dashboard edits.
 In-flight commands may be interrupted. Restarting restores the profile's
-initial worker count, rotates machine credentials and skips provisioning
-and publication. A second launcher prints the running dashboard URL.
+initial worker count and rotates machine credentials. A second launcher
+prints the running dashboard URL.
 Use `./stop.sh` before starting a replacement. After a reboot, `./start.sh`
 automatically clears an abandoned control socket. If worker processes
 survived the launcher, it lists their PIDs instead.
-Reset before switching profile or seed, loading edits to the TypeScript
-examples or changing to an incompatible Nebula build.
+
+When the Nebula build changes, `./start.sh` reloads the saved projects
+before timers start. The launcher updates the demo service accounts'
+revision pins only when the entry and all its source files still match.
+Quiet mode and past runs survive the refresh. If an older run shows
+**Pipeline initialization failed** and the coordinator log says
+`pipeline digest mismatch`, start a new run from **Pipelines** using the
+current revision. Reset only to switch profile or seed, load edits to
+the TypeScript examples or start with an empty history.
 
 The ignored `.state/` contains the CLI, staged projects, database,
 artifacts, private credentials and bounded process logs. The launcher

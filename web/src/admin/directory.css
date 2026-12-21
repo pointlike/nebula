@@ -1,13 +1,21 @@
-.dir-inventory .dir-name { font-weight: 610; color: var(--text) }
-.dir-inventory .dir-name:is(:hover, [aria-current]) { color: var(--accent) }
-.dir-inventory .rows tbody tr:has(.dir-name[aria-current]) td { background: var(--tint) }
-.dir-inventory .rows .hint { margin-top: 1px }
 .dir-group { min-width: 0; max-width: 100% }
-.dir-group label { display: flex; align-items: center; gap: 8px; color: var(--secondary) }
-.dir-group :is(select, input) { min-width: 0; width: min(185px, 42cqw); text-overflow: ellipsis }
+.dir-group label { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--secondary) }
+.dir-group label:has(select) { font-size: 0; gap: 0 }
 .dir-group input {
-  height: 36px; border: 1px solid var(--edge); background: var(--paper); border-radius: var(--radius); padding-inline: 10px;
+  width: min(185px, 42cqw); min-width: 0; flex: auto; height: 34px; border: 1px solid var(--edge);
+  background: var(--paper); border-radius: var(--radius); padding-inline: 10px;
 }
+.dir-avatar {
+  display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%;
+  font-size: 11px; font-weight: 555; color: var(--secondary); background: var(--selected);
+}
+.dir-name { display: grid; gap: 1px; min-width: 0; line-height: 1.3 }
+.dir-name > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.dir-name strong { font-weight: 555 }
+.dir-name > span { font-size: 12px; font-weight: 430; color: var(--mute) }
+[data-density=compact] .dir-name { gap: 0; line-height: 1.2 }
+.dir-inventory .dir-chevron { position: absolute; right: 0; top: 50%; transform: translateY(-50%); width: 15px; color: var(--faint) }
+.dir-inventory tr:hover .dir-chevron { color: var(--accent) }
 .dir-detail, .dir-event { overflow-wrap: anywhere }
 .dir-detail .dir-tabs { margin: -10px 0 16px; gap: 0 14px }
 .dir-tabs + h2 { margin-top: 0 }
@@ -22,11 +30,8 @@
 .dir-facts > div { align-items: baseline; justify-content: space-between }
 .dir-facts + .dir-facts { border-top: 0 }
 .dir-facts > div dd { margin-left: auto; gap: 10px }
-.dir-detail .dir-warning, .dir-review {
-  padding: 12px; border-radius: var(--radius); background: var(--amber-bg); color: var(--amber-ink);
-}
-.dir-detail .dir-warning { margin-bottom: 12px }
-.dir-review { background: var(--canvas); color: var(--text); border: 1px solid var(--edge) }
+.dir-detail .dir-warning { color: var(--amber-ink); margin-bottom: 12px }
+.dir-review { padding-block: 12px; border-block: 1px solid var(--edge) }
 .dir-review > * + * { margin-top: 12px }
 .dir-review h3 { font-size: 14px; line-height: 1.5 }
 .dir-review .form-end { padding-top: 12px }
@@ -37,23 +42,23 @@
 .dir-event { padding-block: 13px; border-top: 1px solid var(--rule) }
 .dir-event > div { justify-content: space-between; font-weight: 560; margin-bottom: 4px }
 .dir-detail .dir-event time { color: var(--mute); font-size: 12px }
-.ad-inspector .dir-error { position: sticky; top: 0; z-index: 2; overflow: auto; max-height: 32dvh }
 
 @container (min-width: 701px) {
-  .dir-inventory .rows :is(th, td) { padding-block: 9px }
+  .dir-inventory .rows td:nth-child(3) { width: 21% }
+  .dir-inventory .rows td:nth-child(4) { width: 19% }
+  .dir-inventory .rows td:nth-child(5) { width: 11% }
+  .dir-inventory .rows :is(td,th):last-child { padding-right: 22px }
 }
 @container (max-width: 700px) {
-  .access .dir-inventory tbody tr { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 12px 14px }
-  .access .dir-inventory table tr td:first-child { flex: 1 1 50% }
+  .access .dir-inventory tbody tr { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 10px 24px 10px 0 }
+  .access .dir-inventory table tr td:first-child { flex: 1 1 45% }
   .access .dir-inventory table tr td[data-label] { padding-left: 0 }
-  .dir-inventory td[data-label]::before { position: static; width: auto; margin-right: 6px }
-  .dir-inventory td[data-label="Status"]::before { display: none }
+  .dir-inventory td[data-label]::before { position: static; width: auto; margin-right: 5px }
   .dir-inventory td:nth-child(3) { flex-basis: 100% }
-  .dir-inventory .rows tbody tr:has(.dir-name[aria-current]) { background: var(--tint) }
   .dir-members tbody tr { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-block: 4px }
 }
 @container (max-width: 420px) {
-  .dir-group, .dir-group :is(select, input) { width: 100% }
+  .dir-group:has(input) { width: 100% }
 }
 @container (max-width: 340px) {
   .dir-detail .dir-tabs { justify-content: space-between; gap: 0 4px }

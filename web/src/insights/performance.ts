@@ -14,6 +14,7 @@ export function performanceItem(report: Overview, inspect: string | null) {
 }
 
 export const perspectives = {
+  Summary: ["p95Us"],
   Timing: ["p50Us", "p95Us", "p99Us", "queueUs", "executionUs"],
   Reliability: ["passed", "failed", "canceled", "blocked", "retries", "recoveries", "preemptions"],
   Resources: ["cpuUs", "peakMemoryBytes", "throttledUs", "readBytes", "writtenBytes"],
@@ -26,6 +27,7 @@ export function tableOrder(sort: string | null, columns: Column[], view: Perspec
   const field = sort?.replace(/^-/, "")
   if (sort && (field === "name" || columns.some(c => c === field))) return sort
   if (view === "Reliability") return "success"
+  if (view === "Summary") return metric === "success" ? "success" : metric === "duration" ? "-p95Us" : "-count"
   if (view === "Resources") return "-peakMemoryBytes"
   return metric === "execution" ? "-executionUs" : metric === "runs" ? "-count" : "-p95Us"
 }

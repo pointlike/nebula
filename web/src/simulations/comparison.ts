@@ -2,9 +2,9 @@ import { duration } from "../timing.ts"
 import type { Metrics, SimulationReport } from "../simulation"
 
 export const measures = {
-  p95Us: "P95 duration", maxBacklog: "Peak backlog", completed: "Completed", throughput: "Throughput",
+  p95Us: "P95 duration", queueUs: "Total queue time", maxBacklog: "Peak backlog", completed: "Completed", throughput: "Throughput",
   failed: "Failed", indeterminate: "Indeterminate", unfinished: "Unfinished", passed: "Passed", arrivals: "Arrivals",
-  p50Us: "P50 duration", p99Us: "P99 duration", queueUs: "Total queue time", backlog: "Final backlog",
+  p50Us: "P50 duration", p99Us: "P99 duration", backlog: "Final backlog",
   blocked: "No placement", wastedUs: "Wasted time", attempts: "Attempts", retries: "Retries",
   preemptions: "Preemptions", recoveries: "Recoveries",
 }

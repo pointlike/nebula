@@ -1,20 +1,23 @@
 import { createEffect, createMemo, createSignal, Errored, lazy, Loading, Match, onSettled, Show, Switch } from "solid-js"
 import { render } from "@solidjs/web"
 import { createQuery } from "./query"
-import { CopyButton, request, type Run } from "./model"
+import { request, type Run } from "./model"
 import { RunView } from "./RunView"
 import { runRoute } from "./logOutput"
 import { watchRuns } from "./history"
 import { Insights } from "./insightRoutes"
 import { type Catalog } from "./catalog"
-import type { Queue } from "./cluster/types"
+import { currentDestination, workspaceRoute } from "./navRoutes"
 import { checkSession, createSession, type Me } from "./session"
-import { currentDestination, destinations, Navigation, preference } from "./Navigation"
+import { applyAppearance } from "./preferences"
+import { destinations, Navigation } from "./Navigation"
 import "./pipelines.css"
 import "./style.css"
 import "./shell.css"
 
+const Appearance = lazy(() => import("./Appearance"))
 const Overview = lazy(() => import("./Overview"))
+const Runs = lazy(() => import("./Runs"))
 const Pipelines = lazy(() => import("./Pipelines"))
 const Cluster = lazy(() => import("./Cluster"))
 const Pools = lazy(() => import("./Pools"))
@@ -24,17 +27,6 @@ const Storage = lazy(() => import("./Storage"))
 const Access = lazy(() => import("./Access"))
 const Login = lazy(() => import("./Login"))
 const Setup = lazy(() => import("./Setup"))
-
-function Empty(p: { db: string; coordinator?: boolean }) {
-  const command = () => p.coordinator ? `nebula run --remote --server ${location.origin} examples/scheduling.ts`
-    : `nebula run --db '${p.db.replaceAll("'", "'\\''")}' --id first --file README.md examples/manifest.ts`
-  return <div class="blank shell-welcome">
-    <img src="/nebula.svg" alt="" />
-    <h1>Watch your first run</h1>
-    <p>Run a pipeline against this database in another terminal.<br />Its graph and logs will appear here automatically.</p>
-    <div><code>{command()}</code><CopyButton what="command" value={command()} /></div>
-  </div>
-}
 
 function App(p: { me?: Me }) {
   const [hash, setHash] = createSignal(location.hash.slice(1))
@@ -49,22 +41,23 @@ function App(p: { me?: Me }) {
   const audience = createMemo(() => p.me?.admin || p.me)
   const catalog = createQuery(() => data.coordinator && [data.catalog, audience()], () => request<Catalog>("/api/pipelines"))
   const admin = () => data.coordinator && !data.runner && (p.me?.admin ?? true)
-  const [backlog, setBacklog] = createSignal<Queue[]>([])
   const clusterMemory = createMemo(() => admin() ? new Map<string, unknown>() : undefined)
   const pages = createMemo(() => destinations(data, !!admin(), p.me))
-  const section = createMemo(() => {
-    if (hash().startsWith("@")) return hash().split(/[/?]/, 1)[0]
-    return !hash() && data.coordinator ? "@overview" : "@runs"
-  })
+  const workspace = createMemo(() => workspaceRoute(hash(), !!data.coordinator))
+  const section = createMemo(() => workspace().section)
+  const project = createMemo(() => workspace().project)
+  const projects = createMemo(() => catalog.error || !catalog.data ? [] :
+    [...new Set(catalog.data.pipelines.map(pipe => pipe.project))].sort())
   const page = createMemo(() => currentDestination(pages(), hash(), section()))
   const [now, setNow] = createSignal(Date.now() * 1000)
   const current = createMemo<Run | undefined>(() => {
-    if (section() !== "@runs") return
-    if (!watch()) return data.runs[0]
-    return data.runs.find(r => encodeURIComponent(r.id) === watch()) ||
-      (data.selected && encodeURIComponent(data.selected.id) === watch() ? data.selected : undefined)
+    const id = watch()
+    if (!id) return
+    return data.runs.find(r => encodeURIComponent(r.id) === id) ||
+      (data.selected && encodeURIComponent(data.selected.id) === id ? data.selected : undefined)
   })
-  createEffect(() => current()?.id || page()?.name || "Workspace", title => { document.title = `${title} · Nebula` })
+  createEffect(() => [current()?.id || page()?.name || "Workspace", project(), "Nebula"].filter(Boolean).join(" · "),
+    title => { document.title = title })
   // Filtered history can include active runs outside the live window.
   const active = (r: Run) => r.status === "running" || r.status === "waiting"
   createEffect(() => {
@@ -84,7 +77,8 @@ function App(p: { me?: Me }) {
     return () => window.removeEventListener("hashchange", navigate)
   })
   return <Navigation feed={data} pages={pages()} page={page()} hash={hash()} me={p.me} current={current()}
-    catalog={catalog.error ? undefined : catalog.data} now={now()} backlog={admin() && section() === "@cluster" ? backlog() : undefined}>
+    catalog={catalog.error ? undefined : catalog.data} now={now()} admin={!!admin()} projects={projects()}
+    project={project() || current()?.project}>
     <Switch fallback={<div class="blank">Waiting for run history… <a class="link" href="#@runs">View runs</a></div>}>
       <Match when={!data.ready}><div class="blank">Connecting to run history…</div></Match>
       <Match when={page()?.path === "@access/setup"}>
@@ -94,6 +88,17 @@ function App(p: { me?: Me }) {
       </Match>
       <Match when={!page()}>
         <div class="blank">This page is unavailable in your workspace. <a class="link" href="#@runs">View runs</a></div>
+      </Match>
+      <Match when={section() === "@appearance"}>
+        <Loading fallback={<div class="blank">Loading appearance…</div>}>
+          <Appearance runs={data.runs} now={now()} />
+        </Loading>
+      </Match>
+      <Match when={workspace().list}>
+        <Loading fallback={<div class="blank">Loading runs…</div>}>
+          <Runs feed={data} admin={!!admin()} project={project()} phase={workspace().phase} now={now()} hash={hash()}
+            projects={projects()} pipelines={catalog.error ? [] : catalog.data?.pipelines ?? []} />
+        </Loading>
       </Match>
       <Match when={section() === "@access" && p.me}>{me =>
         <Loading fallback={<div class="blank">Loading account…</div>}>
@@ -124,10 +129,11 @@ function App(p: { me?: Me }) {
           <Show when={catalog.data} fallback={<div class="blank">Loading pipelines…</div>}>{result =>
             <Loading fallback={<div class="blank">Loading {page()?.name}…</div>}>
               <Show when={section() === "@overview" && (audience() ?? true)} keyed fallback={
-                <Pipelines catalog={result()} runs={data.runs} hasMore={!!data.next} now={now()} hash={hash()} admin={!!admin()}
+                <Pipelines catalog={result()} projects={projects()} runs={data.runs} hasMore={!!data.next} now={now()} hash={hash()} admin={!!admin()}
                   managed={p.me?.managed} refresh={() => void catalog.refetch()} />
               }>{_audience =>
-                <Overview catalog={result()} runs={data.runs} now={now()} admin={!!admin()} local={p.me?.managed === false} />
+                <Overview catalog={result()} projects={projects()} project={project() || ""} runs={data.runs} now={now()}
+                  admin={!!admin()} local={p.me?.managed === false} />
               }</Show>
             </Loading>
           }</Show>
@@ -138,14 +144,13 @@ function App(p: { me?: Me }) {
       </Match>
       <Match when={section() === "@cluster" && clusterMemory()}>{memory =>
         <Loading fallback={<div class="blank">Loading cluster…</div>}>
-          <Cluster hash={hash()} now={now()} memory={memory()} backlog={setBacklog} />
+          <Cluster hash={hash()} now={now()} memory={memory()} />
         </Loading>
       }</Match>
       <Match when={current()?.id} keyed>{id =>
         <RunView id={id} run={current()!} route={route()} now={now()} coordinator={data.coordinator} runner={data.runner} me={p.me}
           pages={pages()} catalog={catalog.error ? undefined : catalog.data} />
       }</Match>
-      <Match when={!watch()}><Empty db={data.database} coordinator={data.coordinator} /></Match>
       <Match when={data.connected}><div class="blank">No history available for this run. <a class="link" href="#@runs">View runs</a></div></Match>
     </Switch>
   </Navigation>
@@ -153,7 +158,7 @@ function App(p: { me?: Me }) {
 
 function Dashboard() {
   const session = createSession()
-  document.documentElement.dataset.theme = preference("theme") === "dark" ? "dark" : "light"
+  applyAppearance()
   return <Switch fallback={<main class="blank">Connecting to Nebula…</main>}>
     <Match when={session.error}>{error =>
       <main class="blank"><p role="alert">Could not check your session. {error().message}</p><button class="link" onClick={checkSession}>Retry</button></main>

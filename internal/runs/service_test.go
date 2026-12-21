@@ -55,6 +55,25 @@ func TestCollectPipelineScope(t *testing.T) {
 			t.Fatalf("pipeline search for %q: %+v, %v", search, got, err)
 		}
 	}
+	q = runs.PageQuery{History: true, Project: "p", Pipeline: "ci", Scope: q.Scope, Limit: 1,
+		Source: "child", Revision: "ré", Since: 2}
+	got, err := q.Collect(scan)
+	if err != nil || len(got.Runs) != 1 || got.Runs[0].ID != child || got.Runs[0].Source != "" || got.Next != nil {
+		t.Fatalf("child in history: %+v, %v", got, err)
+	}
+	for _, change := range []func(*runs.PageQuery){
+		func(q *runs.PageQuery) { q.Source = "manual" },
+		func(q *runs.PageQuery) { q.Revision = "év" },
+		func(q *runs.PageQuery) { q.Since++ },
+		func(q *runs.PageQuery) { q.Search = "rév" },
+		func(q *runs.PageQuery) { q.Scope = &runs.Scope{} },
+	} {
+		filter := q
+		change(&filter)
+		if got, err := filter.Collect(scan); err != nil || len(got.Runs) != 0 {
+			t.Errorf("%+v: %+v, %v", filter, got, err)
+		}
+	}
 }
 
 func TestBoundedCaptureAndReplay(t *testing.T) {

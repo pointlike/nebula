@@ -1,15 +1,15 @@
 import type { Item, Page } from "./types"
 
-// The four tabs share two permissioned sidebar destinations. Keep scoped
+// The four views share two permissioned sidebar destinations. Keep scoped
 // trigger links under their pipeline and honor old bookmarked detail URLs.
 export function route(hash: string, scoped = "") {
   const [path, search] = hash.split("?")
   const query = new URLSearchParams(search)
   const sources = path.startsWith("@sources")
   const old = query.get("id")
-  const page: Page = path.endsWith("/test") ? "test"
+  const page: Page = path.endsWith("/test") ? "test" : sources ? "sources"
     : path.endsWith("/edit") || query.has("new") || query.has("edit") ? "edit"
-    : sources ? "sources" : path.endsWith("/activity") ? "activity"
+    : path.endsWith("/activity") ? "activity"
     : path.endsWith("/upcoming") ? "upcoming" : "triggers"
   if (old) {
     if (sources) query.set("detail", old)
@@ -21,13 +21,14 @@ export function route(hash: string, scoped = "") {
   function href(change: Record<string, string>, target = page) {
     const next = new URLSearchParams(query)
     if (target !== page) next.delete("inspect")
+    if (target !== "edit") next.delete("from")
     if (target !== "test") for (const k of ["source", "load"]) next.delete(k)
     if (target !== "test" && target !== "edit") next.delete("trigger")
     if (target !== "sources" || "detail" in change) {
       for (const k of ["detail", "events", "eventPage", "name"]) next.delete(k)
     }
     if ("project" in change) {
-      for (const k of ["activitySource", "activityTrigger", "activityPipeline", "activityPage", "agendaDay", "agendaPage"]) next.delete(k)
+      for (const k of ["triggerPage", "sourcePage", "activitySource", "activityTrigger", "activityPipeline", "activityPage", "agendaDay", "agendaPage"]) next.delete(k)
     }
     for (const [k, v] of Object.entries(change)) {
       if (v) next.set(k, v)

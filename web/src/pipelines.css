@@ -1,23 +1,25 @@
 /* Shared catalog surfaces and controls */
-.catalog { flex: 1; background: var(--paper); padding: 24px var(--pad) 48px; container-type: inline-size }
-.catalog-body { margin: auto; max-width: 1180px; overflow-wrap: anywhere }
+.catalog { flex: 1; background: var(--paper); min-width: 0; padding: 0 var(--pad) 48px; container-type: inline-size }
+/* Top spacing scrolls away so sticky headers meet the edge of the scroll area. */
+.catalog-body { padding-top: 16px; overflow-wrap: anywhere }
+.catalog-body h1:not(.sr-only) { font-size: 17px; white-space: normal }
 .catalog-title, .catalog h2, .catalog-tools, .subnav, .form-end, .command {
   display: flex; align-items: center; gap: 12px;
 }
 .catalog-title, .catalog-tools, .command { justify-content: space-between }
 .catalog-title { position: relative; flex-wrap: wrap; margin-bottom: 8px }
-.catalog h2 { font-size: 15px; font-weight: 630; margin: 24px 0 12px; letter-spacing: -.025em; gap: 8px }
+.catalog h2 { font-size: 14px; font-weight: 590; margin: 20px 0 10px; letter-spacing: -.025em; gap: 8px }
 .catalog h2 > a:last-child { margin-left: auto; font-size: 13px; font-weight: 500; display: flex; gap: 6px }
-.catalog h2 svg, .eyebrow, .subnav a[aria-current], .catalog summary, .catalog h2 > a:last-child { color: var(--accent) }
+.catalog h2 svg, .eyebrow, .catalog summary, .catalog h2 > a:last-child { color: var(--secondary) }
 .catalog p, .catalog time, .catalog .hint { line-height: 1.55; color: var(--secondary); font-size: 13px; font-weight: 400 }
 .catalog .hint { font-size: 12px; color: var(--mute) }
 .catalog summary { cursor: pointer; font-size: 13px; font-weight: 550 }
 .eyebrow { font-size: 13px; margin-bottom: 10px; font-weight: 550 }
-.catalog .sheet { background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius-lg); padding: 20px; box-shadow: var(--shadow) }
+.catalog .sheet { padding-block: 16px }
 .command { margin: 14px 0; font-size: 12px; padding: 6px 6px 6px 12px; border-radius: var(--radius); background: var(--side) }
 .catalog-tools { margin-top: 20px }
 .catalog-tools .search { max-width: 440px; font-size: 13px }
-.catalog select, .catalog-tools .search { height: 36px; padding: 0 10px }
+.catalog select, .catalog-tools .search { height: 32px; padding: 0 10px }
 .catalog .rows { padding: 0; overflow: hidden }
 .rows > * + * { border-top: 1px solid var(--rule) }
 .rows .state { width: fit-content }
@@ -29,29 +31,28 @@
 .glyph svg { width: 18px; height: 18px }
 .hash { color: var(--secondary); font: 12px var(--mono); gap: 6px }
 .hash > svg { color: var(--mute) }
-.catalog .primary, .run-actions .primary, .launch-link {
-  width: fit-content; color: var(--secondary); background: var(--paper); border: 1px solid var(--edge); box-shadow: var(--shadow);
-  padding: 0 12px; border-radius: var(--radius); height: 34px; font-size: 12.5px; font-weight: 560; white-space: nowrap;
+:is(.catalog, .shell-actions, .run-actions) .primary, .launch-link {
+  width: fit-content; color: var(--secondary); background: var(--paper); border: 1px solid var(--edge);
+  padding: 0 12px; border-radius: var(--radius); height: 32px; font-size: 12.5px; font-weight: 530; white-space: nowrap;
 }
+.launch-link.icon { padding: 0; width: 34px; justify-content: center }
 .launch-link:hover { color: var(--accent); background: var(--tint); border-color: var(--ring) }
-.catalog .primary, .run-actions .primary {
-  color: white; background: linear-gradient(#7956ec, #6941da); border-color: #673fd6;
-  box-shadow: 0 1px 2px #35196820, inset 0 1px 0 #ffffff31;
+:is(.catalog, .shell-actions, .run-actions) .primary {
+  color: white; background: var(--button); border-color: var(--button);
 }
-:is(.catalog, .run-actions) .primary:hover:not(:disabled) { filter: brightness(1.09) }
-:is(.catalog, .run-actions) .primary:focus-visible { outline-color: white; outline-offset: -4px }
+:is(.catalog, .shell-actions, .run-actions) .primary:hover:not(:disabled) { filter: brightness(1.09) }
+:is(.catalog, .shell-actions, .run-actions) .primary:focus-visible { outline-color: white; outline-offset: -4px }
 .primary svg, .launch-link svg { width: 16px; height: 16px }
 .primary .lucide-play, .launch-link .lucide-play { fill: currentColor; width: 13px; height: 13px }
-.subnav { margin: 12px 0 22px; border-bottom: 1px solid var(--edge); gap: 24px; overflow-x: auto }
-.subnav a { font-size: 13px; color: var(--secondary); font-weight: 540; padding-block: 13px; border-bottom: 2px solid transparent; white-space: nowrap }
-.subnav a:hover { color: var(--accent) }
-.subnav a[aria-current] { border-color: var(--accent) }
+.subnav { margin: 6px 0 16px; border-bottom: 1px solid var(--edge); gap: 24px; overflow-x: auto }
+.subnav a { font-size: 12.5px; color: var(--mute); font-weight: 510; padding-block: 11px; border-bottom: 2px solid transparent; white-space: nowrap }
+.subnav a:hover, .subnav a[aria-current] { color: var(--text) }
+.subnav a[aria-current] { border-color: currentColor; font-weight: 555 }
 
 /* Projects and pipelines */
 .catalog.pipelines {
-  background: var(--canvas);
-  --passed-bar: color-mix(in srgb, var(--green) 72%, #76ffcb);
-  --failed-bar: color-mix(in srgb, var(--red) 56%, #ff98a4);
+  --passed-bar: color-mix(in srgb, var(--green) 60%, var(--paper));
+  --failed-bar: color-mix(in srgb, var(--red) 72%, var(--paper));
 }
 .publish-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg) }
 .howto { font-size: 13px; margin-top: 16px }
@@ -93,37 +94,21 @@
 .launch-fields input[type="checkbox"] { order: -1 }
 
 /* Run actions use the recorded revision unless the user chooses latest. */
-.run-actions .error { margin: 0; font-weight: 400 }
 .run-options .stop-run, .run-options .stop-run svg { color: var(--red) }
-.run-options {
-  position: fixed; width: min(306px, 94vw); max-height: 85dvh; padding: 5px;
-  color: var(--text); background: var(--paper); border: 1px solid var(--edge); border-radius: var(--radius-lg);
-  box-shadow: var(--shadow), 0 10px 30px #10152318; font-size: 13px; white-space: normal;
-}
-@supports (top: anchor(bottom)) {
-  .run-toggle, .rerun-toggle { anchor-name: --run-toggle }
-  .run-options {
-    position-anchor: --run-toggle; margin: 0; position-try-fallbacks: flip-block;
-    inset: calc(anchor(bottom) + 6px) clamp(8px, anchor(right), 100vw - 314px) auto auto;
-  }
-}
 .run-options :is(a,button) {
   display: flex; width: 100%; align-items: flex-start; justify-content: flex-start; gap: 10px;
-  border-radius: var(--radius); padding: 10px; text-align: left; font-weight: 580;
+  border-radius: var(--radius); padding: 10px; text-align: left; font-weight: 535;
 }
-.run-options :is(a,button:enabled):hover { background: var(--side); color: var(--accent) }
+.run-options :is(a,button:enabled):hover { background: var(--hover); color: var(--text) }
 .run-options hr { margin: 4px 8px; border: 0; border-top: 1px solid var(--edge) }
-.run-options svg { margin-top: 1px; color: var(--accent) }
+.run-options svg { margin-top: 1px; color: var(--mute) }
 .run-options span > span { display: block; margin-top: 3px; font-size: 12px; font-weight: 420; line-height: 1.5; color: var(--mute) }
 .run-options code { color: var(--secondary) }
 
-@container summary (max-width: 350px) {
-  .run-actions .primary:first-child { padding-inline: 8px }
-}
+
 @container (max-width: 560px) {
   .subnav { gap: 15px }
   .form-pair, .launch-fields { grid-template-columns: minmax(0, 1fr) }
   .catalog-tools { flex-direction: column; align-items: stretch }
   .catalog-tools .search { flex: auto; max-width: initial }
-  .catalog form { padding: 16px }
 }

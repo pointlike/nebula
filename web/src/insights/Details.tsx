@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { ArrowRight, ChevronRight, SquareTerminal } from "@lucide/solid"
+import { ArrowRight, SquareTerminal } from "@lucide/solid"
 import { dateTime, duration, label, runHref, size, Status, UsageDetails, type Detail, type Log, type Step, type Values } from "../model"
 import { short } from "../catalog"
 import { logBuffer, logHref } from "../logOutput"
@@ -17,12 +17,14 @@ export function RunList(p: View & { rows: Recent[]; total: number; recent?: bool
   const failed = createMemo(() => p.recent ? p.query.get("failed") === "1" : failedOnly())
   const rows = createMemo(() => {
     const list = failed() ? p.rows.filter(r => r.status === "failed") : p.rows
+    if (sort() === "queue") return [...list].sort((a,b) => b.queueUs - a.queueUs)
     return sort() === "slow" ? [...list].sort((a,b) => b.durationUs - a.durationUs) : list
   })
   const start = () => {
     const n = p.recent ? Number(p.query.get("start")) : offset()
     return n >= 0 && n < rows().length && n % pageSize === 0 ? n : 0
   }
+  const page = createMemo(() => rows().slice(start(), start() + pageSize))
   function change(order: string, start: number, only = failed()) {
     if (p.recent) location.hash = p.href({ order, start: start ? String(start) : "", failed: only ? "1" : "" })
     else { setOrder(order); setOffset(start); setFailedOnly(only) }
@@ -34,25 +36,44 @@ export function RunList(p: View & { rows: Recent[]; total: number; recent?: bool
       <select aria-label="Order runs" value={sort()} onChange={e => change(e.currentTarget.value, 0)}>
         <option value="new">Newest first</option>
         <option value="slow">Longest first</option>
+        <Show when={p.recent}><option value="queue">Longest queue</option></Show>
       </select>
     </div>
     <Show when={p.total > p.rows.length}><p class="hint">Showing the latest {p.rows.length} of {p.total.toLocaleString()} runs. Filters and sorting apply to these runs.</p></Show>
-    <div class="cx-table">
-      <For each={rows().slice(start(), start() + pageSize)} fallback={<p class="missing">No matching runs in this interval.</p>}>{run =>
-        <a class="cx-row" href={p.analyze(run.id)} title={`Analyze ${run.id}`}>
-          <Status value={run.status} />
-          <span><strong>{scope(run)}</strong><span><code>{run.id}</code> · {dateTime(run.startedAt)}</span></span>
-          <Show when={p.recent}>
-            <span class="ix-row-work">{duration(run.queueUs)} queued · {duration(run.executionUs)} execution</span>
-            <code title={run.revision}>{short(run.revision)}</code>
-          </Show>
-          <strong>{duration(run.durationUs)}</strong><ChevronRight />
-        </a>
-      }</For>
+    <Show when={rows().length} fallback={<p class="missing">No matching runs in this interval.</p>}>
+      <Show when={p.recent} fallback={
+        <For each={page()}>{run =>
+          <a class="cx-row" href={p.analyze(run.id)} title={`Analyze ${run.id}`}>
+            <Status value={run.status} />
+            <span><strong>{scope(run)}</strong><span><code>{run.id}</code> · {dateTime(run.startedAt)}</span></span>
+            <strong>{duration(run.durationUs)}</strong>
+          </a>
+        }</For>
+      }>
+        <table class="ix-recent" aria-label="Recent runs" data-queue={sort() === "queue" ? "" : undefined}>
+          <thead><tr>
+            <th>Run</th><th>Status</th><th class="ix-revision">Revision</th>
+            <th class="ix-execution">Execution</th><th class="ix-queue">Queue</th><th>Elapsed</th>
+          </tr></thead>
+          <tbody><For each={page()}>{run => <tr>
+            <td>
+              <a href={p.analyze(run.id)} title={`Analyze ${run.id} · ${scope(run)} · ${dateTime(run.startedAt)} · ${duration(run.executionUs)} execution · ${duration(run.queueUs)} queued · ${run.revision}`}>
+                <strong>{scope(run)}</strong>
+                <span><code>{run.id}</code><time>{dateTime(run.startedAt)}</time></span>
+              </a>
+            </td>
+            <td><Status value={run.status} badge /></td>
+            <td class="ix-revision"><code title={run.revision}>{short(run.revision) || "—"}</code></td>
+            <td class="ix-execution">{duration(run.executionUs)}</td>
+            <td class="ix-queue">{duration(run.queueUs)}</td>
+            <td>{duration(run.durationUs)}</td>
+          </tr>}</For></tbody>
+        </table>
+      </Show>
       <Show when={rows().length > pageSize}>
         <FleetPager count={rows().length} start={start()} move={i => change(sort(), i)} subject="runs" />
       </Show>
-    </div>
+    </Show>
   </section>
 }
 

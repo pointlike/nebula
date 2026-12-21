@@ -1,46 +1,22 @@
-import { createMemo, createSignal, createStore, For, Match, onSettled, Show, snapshot, Switch, untrack } from "solid-js"
-import {
-  CalendarClock, ChevronLeft, ChevronRight, Clock3, CodeXml, GitBranch, ListChecks, Radio, Rss,
-  SlidersHorizontal, Webhook, Workflow,
-} from "@lucide/solid"
+import { createMemo, createSignal, createStore, For, Match, Show, snapshot, Switch, untrack } from "solid-js"
+import { Clock3, CodeXml, ListChecks, Radio, SlidersHorizontal, Trash2, X } from "@lucide/solid"
+import { Dialog } from "../cluster/ui"
 import { api, key, post, short, type Identity, type Pipeline, type Revision } from "../catalog"
 import { Parameters } from "../Parameters"
 import { parseInput } from "../pipelineInput"
 import { createAction, dateTime, label, request } from "../model"
 import { createQuery } from "../query"
 import { auth, editable, events, missed, type Trigger } from "../trigger"
-import { category, definition, draft, expression, nameError, previewTiming, simple, sources, type Choice, type Draft, type Editable } from "./form"
+import { category, definition, draft, expression, nameError, previewTiming, simple, sources, type Choice, type Draft } from "./form"
 import { occurrences, zone } from "./schedule"
 import type { View } from "./types"
 import "./editor.css"
 
-const cards = {
-  schedule: { title: "Schedule", icon: CalendarClock, tone: "violet", text: "Run at a local time, on a cron schedule or at a fixed interval." },
-  git: { title: "Git event", icon: GitBranch, tone: "green", text: "Respond to pushes, tags and pull or merge requests on GitHub or GitLab." },
-  webhook: { title: "Webhook", icon: Webhook, tone: "amber", text: "Receive a signed or token-authenticated JSON request from another service." },
-  completion: { title: "Pipeline completion", icon: Workflow, tone: "violet", text: "Start a new run when another pipeline succeeds or finishes." },
-  subscription: { title: "Subscription", icon: Rss, tone: "blue", text: "Share an event source across pipelines. See how to subscribe in nebula.ts." },
+const types = {
+  schedule: "Schedule", git: "Git event", webhook: "Webhook",
+  completion: "Pipeline completion", subscription: "Subscription · Code only",
 }
 type Fields = { d: Draft; update: (patch: Partial<Draft>) => void }
-
-function Choices(p: { editing: boolean; choose: (type: Choice) => void }) {
-  const options = (Object.keys(cards) as Choice[]).filter(key => !p.editing || key !== "subscription")
-  return <>
-    <p>What should start a pipeline run?</p>
-    <div class="ae-choices">
-      <For each={options}>{key => {
-        const card = cards[key]
-        return <button type="button" class="sheet" onClick={() => p.choose(key)}>
-          <span class="cx-tile" data-tone={card.tone}><card.icon /></span>
-          <span><strong>{card.title}</strong><Show when={key === "subscription"}><small>Code only</small></Show>
-            <span>{card.text}</span>
-          </span>
-          <ChevronRight />
-        </button>
-      }}</For>
-    </div>
-  </>
-}
 
 const subscription = `// nebula.ts · inside project({ ... })
 pipelines: { build },
@@ -52,9 +28,9 @@ triggers: {
   }),
 },`
 
-function Guide(p: { original?: Trigger; choose: () => void; sources: string }) {
+function Guide(p: { original?: Trigger; sources: string }) {
   const sub = () => !p.original || p.original.kind === "subscription"
-  return <section class="sheet ae-guide">
+  return <section class="ae-guide">
     <h2><CodeXml />{sub() ? "Subscriptions" : "Code-owned triggers"} are defined in nebula.ts</h2>
     <Show when={p.original}>{t =>
       <p>Edit <strong>{t().project}/{t().name}</strong> in the project’s <code>triggers</code> declaration.
@@ -67,7 +43,6 @@ function Guide(p: { original?: Trigger; choose: () => void; sources: string }) {
     </Show>
     <p>Run <code>nebula publish DIR</code> from your terminal, then use Dry run to check an example event.</p>
     <div>
-      <Show when={!p.original}><button class="launch-link" onClick={p.choose}><ChevronLeft />Choose another type</button></Show>
       <Show when={sub()}><a class="launch-link" href={p.sources}><Radio />Browse sources</a></Show>
     </div>
   </section>
@@ -236,7 +211,7 @@ function preview(d: Draft, now: number, original?: Trigger) {
   }
 }
 
-function summary(type: Editable, d: Draft) {
+function summary(type: Choice, d: Draft) {
   if (type === "completion") return d.source ? `${d.source} · ${events[d.completion]}` : "Choose a source pipeline"
   if (type === "webhook") return `${auth[d.authentication]} · ${d.override ? "Static input" : "Use JSON body"}`
   if (type === "git") {
@@ -253,8 +228,13 @@ function summary(type: Editable, d: Draft) {
 
 type Target = Pick<Pipeline, "project" | "pipeline" | "state" | "current">
 
-function Configure(p: { view: View; original?: Trigger; pipelines: Target[]; type: Editable; change: () => void; back: string }) {
+type EditorProps = { view: View; original?: Trigger; action: ReturnType<typeof createAction>; close: () => void; back: string }
+
+function Configure(p: EditorProps & { pipelines: Target[] }) {
   const { original, pipelines, project } = untrack(() => ({ original: p.original, pipelines: p.pipelines, project: p.view.query.get("project") }))
+  const [type, select] = createSignal<Choice>(original ? category(original) : "schedule")
+  const guide = () => type() === "subscription"
+  const choices = (Object.keys(types) as Choice[]).filter(key => !original || key !== "subscription")
   const initial = original || pipelines.find(t => t.project === project && t.state === "active")
     || pipelines.find(t => t.project === project) || pipelines.find(t => t.state === "active") || pipelines[0]
   const [d, write] = createStore(draft(key(initial), zone, original))
@@ -267,33 +247,35 @@ function Configure(p: { view: View; original?: Trigger; pipelines: Target[]; typ
     entries.data?.find(r => r.digest === (d.revision || target()?.current)))
   const options = createMemo(() => {
     const pipe = target()
-    return p.type === "completion" && pipe ? sources(p.view.catalog.pipelines, p.view.triggers, pipe, original?.id) : []
+    return type() === "completion" && pipe ? sources(p.view.catalog.pipelines, p.view.triggers, pipe, original?.id) : []
   })
   const invalid = createMemo(() => {
     const pipe = target()
     return d.name && pipe && nameError(d.name, pipe.project, p.view.triggers, original?.id)
   })
-  const schedule = createMemo(() => p.type === "schedule" ? preview(d, p.view.now, original) : undefined)
+  const schedule = createMemo(() => type() === "schedule" ? preview(d, p.view.now, original) : undefined)
   const stale = createMemo(() => {
     if (!original) return false
     const live = p.view.triggers.find(t => t.id === original.id)
     return !live || !editable(live) || live.version !== original.version
   })
-  const useInput = () => p.type !== "webhook" || d.override
-  const action = createAction()
-  const blocked = () => action.busy() || stale() || !liveTarget() || !revision() || !!invalid() || !!schedule()?.error ||
-    p.type === "completion" && !options().some(t => t.pipeline === d.source)
+  const useInput = () => type() !== "webhook" || d.override
+  const action = p.action
+  const busy = () => action.busy() || p.view.changing()
+  const blocked = () => busy() || stale() || !liveTarget() || !revision() || !!invalid() || !!schedule()?.error ||
+    type() === "completion" && !options().some(t => t.pipeline === d.source)
 
   function submit(e: SubmitEvent & { currentTarget: HTMLFormElement }) {
     e.preventDefault()
     const rev = revision()
-    if (blocked() || !rev) return
+    const kind = type()
+    if (blocked() || !rev || kind === "subscription") return
     const form = e.currentTarget
     void action.run(async () => {
       const input = useInput() ? parseInput(new FormData(form), rev.metadata.inputs, form) : undefined
       const path = location.hash
       try {
-        const result = await post<Trigger>("/api/triggers", definition(p.type, d, input, original))
+        const result = await post<Trigger>("/api/triggers", definition(kind, d, input, original))
         if (location.hash === path) await p.view.saved(result)
         else await p.view.refresh()
       } catch (error) {
@@ -306,72 +288,82 @@ function Configure(p: { view: View; original?: Trigger; pipelines: Target[]; typ
   }
 
   return <form class="ae-form" onSubmit={submit} onInput={action.clearError}>
-    <div class="sheet ae-fields">
-      <h2><Show when={cards[p.type].icon} keyed>{Icon => <Icon />}</Show>{cards[p.type].title}
-        <button type="button" class="link" onClick={p.change}>Change type</button>
-      </h2>
-      <label>Trigger name
-        <input required name="name" maxlength={100} spellcheck={false} value={d.name} placeholder={
-          { schedule: "weekday-build", git: "on-push", webhook: "publish-release", completion: "after-build" }[p.type]
-        } aria-invalid={invalid() ? "true" : undefined} onInput={e => update({ name: e.currentTarget.value })} />
-        <Show when={invalid()}><span class="ae-error" role="alert">{invalid()}</span></Show>
-      </label>
+    <div class="ae-fields">
       <div class="form-pair">
-        <label>Target pipeline
-          <select name="target" required disabled={!!p.view.pipe} value={d.target}
-            onChange={e => update({ target: e.currentTarget.value, revision: "", source: "" })}>
-            <For each={pipelines}>{item =>
-              <option value={key(item)}>{key(item)}{item.state !== "active" ? ` · ${label(item.state)}` : ""}</option>
-            }</For>
-          </select>
-          <Show when={!liveTarget()}><span class="ae-error" role="alert">Target unavailable. Choose another pipeline.</span></Show>
+        <label hidden={guide()}>Trigger name
+          <input required autofocus disabled={guide()} name="name" maxlength={100} spellcheck={false} value={d.name} placeholder={
+            { schedule: "weekday-build", git: "on-push", webhook: "publish-release", completion: "after-build", subscription: "" }[type()]
+          } aria-invalid={invalid() ? "true" : undefined} onInput={e => update({ name: e.currentTarget.value })} />
+          <Show when={invalid()}><span class="ae-error" role="alert">{invalid()}</span></Show>
         </label>
-        <Switch>
-          <Match when={entries.error}>
-            <div class="error" role="alert">{entries.error?.message} <button type="button" class="link" onClick={entries.refetch}>Retry</button></div>
-          </Match>
-          <Match when={entries.loading}><p role="status">Loading revisions…</p></Match>
-          <Match when={entries.data}>{list =>
-            <label>Pipeline revision
-              <select name="revision" value={d.revision} onChange={e => update({ revision: e.currentTarget.value })}>
-                <option value="">Follow current · {short(target()!.current)}</option>
-                <For each={list()}>{rev => <option value={rev.digest}>Pin {short(rev.digest)} · {dateTime(rev.created)}</option>}</For>
-              </select>
-              <Show when={!revision()}><span class="ae-error" role="alert">Revision unavailable. Choose another revision.</span></Show>
-              <Show when={republished()}>
-                <span role="alert">A new revision was published. Saving will validate these inputs against the new current revision.</span>
-              </Show>
-            </label>
-          }</Match>
-        </Switch>
+        <label>Type
+          <select name="type" value={type()} onChange={e => select(e.currentTarget.value as Choice)}>
+            <For each={choices}>{id => <option value={id}>{types[id]}</option>}</For>
+          </select>
+        </label>
       </div>
-      <div class="ae-rule">
-        <Switch>
-          <Match when={p.type === "schedule"}><ScheduleFields d={d} update={update} /></Match>
-          <Match when={p.type === "completion"}><CompletionFields d={d} update={update} sources={options()} /></Match>
-          <Match when={p.type === "git" || p.type === "webhook"}><HookFields d={d} update={update} git={p.type === "git"} /></Match>
-        </Switch>
-        <Show when={schedule()?.error}><span class="ae-error" role="alert">{schedule()?.error}</span></Show>
-      </div>
-      <div class="ae-rule">
-        <h2><SlidersHorizontal />Pipeline input</h2>
-        <Show when={p.type === "webhook"}>
-          <label><input name="override" type="checkbox" checked={d.override} onChange={e => update({ override: e.currentTarget.checked })} />
-            Use static input instead of the webhook body</label>
-        </Show>
-        <Show when={!useInput()}><p class="hint">The JSON request body becomes the pipeline input.</p></Show>
-        <Show when={revision()} keyed>{rev =>
-          <fieldset class="launch-fields" hidden={!useInput()} disabled={!useInput()}>
-            <Parameters fields={rev.metadata.inputs} input={original && d.target === key(original) ? original.input : undefined} />
-          </fieldset>
-        }</Show>
-      </div>
+      <Show when={guide()}><Guide sources={p.view.href({ inspect: "" }, "sources")} /></Show>
+      <fieldset class="ae-fields" disabled={guide()} hidden={guide()}>
+        <div class="form-pair">
+          <label>Target pipeline
+            <select name="target" required disabled={!!p.view.pipe} value={d.target}
+              onChange={e => update({ target: e.currentTarget.value, revision: "", source: "" })}>
+              <For each={pipelines}>{item =>
+                <option value={key(item)}>{key(item)}{item.state !== "active" ? ` · ${label(item.state)}` : ""}</option>
+              }</For>
+            </select>
+            <Show when={liveTarget() && liveTarget()!.state !== "active"}>
+              <span role="alert" class="ae-error">This pipeline is {liveTarget()?.state}. Runs cannot start until it’s active.</span>
+            </Show>
+            <Show when={!liveTarget()}><span class="ae-error" role="alert">Target unavailable. Choose another pipeline.</span></Show>
+          </label>
+          <Switch>
+            <Match when={entries.error}>
+              <div class="error" role="alert">{entries.error?.message} <button type="button" class="link" onClick={entries.refetch}>Retry</button></div>
+            </Match>
+            <Match when={entries.loading}><p role="status">Loading revisions…</p></Match>
+            <Match when={entries.data}>{list =>
+              <label>Pipeline revision
+                <select name="revision" value={d.revision} onChange={e => update({ revision: e.currentTarget.value })}>
+                  <option value="">Follow current · {short(target()!.current)}</option>
+                  <For each={list()}>{rev => <option value={rev.digest}>Pin {short(rev.digest)} · {dateTime(rev.created)}</option>}</For>
+                </select>
+                <Show when={!revision()}><span class="ae-error" role="alert">Revision unavailable. Choose another revision.</span></Show>
+                <Show when={republished()}>
+                  <span role="alert">A new revision was published. Saving will validate these inputs against the new current revision.</span>
+                </Show>
+              </label>
+            }</Match>
+          </Switch>
+        </div>
+        <div class="ae-rule">
+          <Switch>
+            <Match when={type() === "schedule"}><ScheduleFields d={d} update={update} /></Match>
+            <Match when={type() === "completion"}><CompletionFields d={d} update={update} sources={options()} /></Match>
+            <Match when={type() === "git" || type() === "webhook"}><HookFields d={d} update={update} git={type() === "git"} /></Match>
+          </Switch>
+          <Show when={schedule()?.error}><span class="ae-error" role="alert">{schedule()?.error}</span></Show>
+        </div>
+        <div class="ae-rule">
+          <h2><SlidersHorizontal />Pipeline input</h2>
+          <Show when={type() === "webhook"}>
+            <label><input name="override" type="checkbox" checked={d.override} onChange={e => update({ override: e.currentTarget.checked })} />
+              Use static input instead of the webhook body</label>
+          </Show>
+          <Show when={!useInput()}><p class="hint">The JSON request body becomes the pipeline input.</p></Show>
+          <Show when={revision()} keyed>{rev =>
+            <fieldset class="launch-fields" hidden={!useInput()} disabled={!useInput()}>
+              <Parameters fields={rev.metadata.inputs} input={original && d.target === key(original) ? original.input : undefined} />
+            </fieldset>
+          }</Show>
+        </div>
+      </fieldset>
     </div>
-    <section class="sheet ae-review">
+    <section class="ae-review" hidden={guide()}>
       <h2><ListChecks />Summary</h2>
       <dl>
-        <div><dt>When</dt><dd>{schedule()?.error ? "Check schedule" : summary(p.type, d)}</dd></div>
-        <Show when={p.type === "schedule" && d.mode === "simple" && d.time}>
+        <div><dt>When</dt><dd>{schedule()?.error ? "Check schedule" : summary(type(), d)}</dd></div>
+        <Show when={type() === "schedule" && d.mode === "simple" && d.time}>
           <div><dt>Cron</dt><dd><code>{expression(d)}</code></dd></div>
         </Show>
         <div><dt>Run</dt><dd>{d.target}</dd></div>
@@ -395,7 +387,7 @@ function Configure(p: { view: View; original?: Trigger; pipelines: Target[]; typ
         </div>
       }</Show>
       <div class="ae-rule">
-        <Show when={p.type !== "schedule"}>
+        <Show when={type() !== "schedule"}>
           <label><input type="checkbox" name="keepPayload" checked={d.keepPayload} onChange={e => update({ keepPayload: e.currentTarget.checked })} />
             Store event payloads for replay</label>
           <p class="hint">Retained events may include sensitive data. This only affects future deliveries.</p>
@@ -405,53 +397,41 @@ function Configure(p: { view: View; original?: Trigger; pipelines: Target[]; typ
         <Show when={d.paused}><p class="hint">No automatic launches until you resume. Paused time is never caught up.</p></Show>
       </div>
       <Show when={stale()}><p role="alert" class="ae-error">This trigger changed. <a class="link" href={p.back}>View the latest version</a></p></Show>
+      <Show when={original && p.view.changeError(original)}>{error => <p role="alert" class="error">{error()}</p>}</Show>
       <Show when={action.error()}><p class="error" role="alert">{action.error()}</p></Show>
-      <div class="form-end">
-        <a href={p.back}>Cancel</a>
+    </section>
+    <div class="form-end">
+      <Show when={original}>{item =>
+        <button type="button" class="ae-delete" disabled={busy() || stale()} onClick={() => p.view.change(item(), "delete")}>
+          <Trash2 />Delete
+        </button>
+      }</Show>
+      <button type="button" disabled={busy()} onClick={p.close}>Cancel</button>
+      <Show when={!guide()}>
         <button class="primary" type="submit" disabled={blocked()}>
           {action.busy() ? "Saving…" : original ? "Save changes" : "Create trigger"}
         </button>
-      </div>
-    </section>
+      </Show>
+    </div>
   </form>
 }
 
-function EditorBody(p: { view: View; original?: Trigger }) {
+function EditorBody(p: EditorProps) {
   // Snapshot the targets, not the live store proxies. A catalog publication
   // should signal a change without swapping out the schema under a draft.
   const original = untrack(() => p.original)
   const pipelines = untrack(() => p.view.catalog.pipelines
     .filter(pipe => (!original || pipe.project === original.project) && (!p.view.pipe || key(pipe) === key(p.view.pipe)))
     .map(({ project, pipeline, current, state }) => ({ project, pipeline, current, state })))
-  const back = () => p.view.href({ inspect: original ? "trigger:" + original.id : "" }, "triggers")
-  const initial = original && editable(original) ? category(original) : undefined
-  const [type, select] = createSignal<Editable | undefined>(initial === "subscription" ? undefined : initial)
-  const [screen, show] = createSignal(!original ? "choices" : initial ? "form" : "guide")
-  let heading!: HTMLHeadingElement
-  function change(next?: Choice) {
-    if (next && next !== "subscription") select(next)
-    show(!next ? "choices" : next === "subscription" ? "guide" : "form")
-    onSettled(() => { heading.focus() })
-  }
-
-  return <div class="ae-editor">
-    <a class="eyebrow" href={back()}><ChevronLeft />{original?.name || "Triggers"}</a>
-    <h1 tabindex={-1} ref={heading}>{original ? "Edit trigger" : "New trigger"}</h1>
-    <Show when={screen() === "choices"}><Choices editing={!!original} choose={change} /></Show>
-    <Show when={screen() === "guide"}>
-      <Guide original={original} choose={() => change()} sources={p.view.href({ inspect: "" }, "sources")} />
+  return <Show when={!original || editable(original)}
+    fallback={<Guide original={original} sources={p.view.href({ inspect: "" }, "sources")} />}>
+    <Show when={pipelines.length} fallback={<p>No target pipelines are available. <a class="link" href="#@pipelines">View pipelines</a></p>}>
+      <Configure {...p} pipelines={pipelines} />
     </Show>
-    <div hidden={screen() !== "form"}>
-      <Show when={pipelines.length} fallback={<p>No target pipelines are available. <a class="link" href="#@pipelines">View pipelines</a></p>}>
-        <Show when={type()}>{choice =>
-          <Configure view={p.view} original={original} pipelines={pipelines} type={choice()} back={back()} change={() => change()} />
-        }</Show>
-      </Show>
-    </div>
-  </div>
+  </Show>
 }
 
-export function Editor(p: View) {
+export function Editor(p: View & { error: string }) {
   // The shell keys by trigger ID. Capture the first loaded version once,
   // even when a later poll reconciles or removes the live definition.
   const id = untrack(() => p.query.get("trigger"))
@@ -460,9 +440,25 @@ export function Editor(p: View) {
     const t = p.triggers.find(t => t.id === id && (!p.pipe || key(t) === key(p.pipe)))
     return t && structuredClone(snapshot(t))
   })
-  return <Show when={!id || original()} fallback={
-    <p role="alert">This trigger is no longer available. <a class="link" href={p.href({}, "triggers")}>View triggers</a></p>
-  }>
-    <EditorBody view={p} original={original()} />
-  </Show>
+  const title = createMemo(() => {
+    const item = original()
+    return !id ? "New trigger" : item && editable(item) ? "Edit trigger" : "Trigger details"
+  })
+  const action = createAction()
+  const back = () => p.href({ inspect: original() ? "trigger:" + id : "" }, "triggers")
+  const close = () => location.replace(p.query.get("from") === "list" ? p.href({ inspect: "" }, "triggers") : back())
+  const busy = () => p.changing() || action.busy()
+  return <Dialog class="ae-dialog" label={title()} close={close} busy={busy()}>
+    <div class="ae-editor">
+      <header><h2>{title()}</h2>
+        <button class="icon" aria-label="Close dialog" disabled={busy()} onClick={close}><X /></button>
+      </header>
+      <Show when={p.error}><p role="alert" class="error">{p.error} <button class="link" onClick={p.refresh}>Retry</button></p></Show>
+      <Show when={!id || original()} fallback={
+        <p role="alert">This trigger is no longer available. <a class="link" href={back()}>View triggers</a></p>
+      }>
+        <EditorBody view={p} original={original()} action={action} close={close} back={back()} />
+      </Show>
+    </div>
+  </Dialog>
 }

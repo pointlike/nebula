@@ -1,7 +1,7 @@
-import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch } from "solid-js"
 import {
   Activity, Archive, ArrowRight, ArrowUpRight, Boxes, ChevronRight, Clock3, Database, Eye, FileClock,
-  FlaskConical, GitBranch, HardDrive, History, Info, Layers3, LayoutDashboard, Pin, RotateCcw, ScrollText,
+  FlaskConical, GitBranch, HardDrive, History, Info, Layers3, Pin, RotateCcw, ScrollText,
   ShieldCheck, Terminal, Workflow, Zap,
 } from "@lucide/solid"
 import { AdminTable, tableFilter } from "./AdminUI"
@@ -11,13 +11,15 @@ import {
   type Category, type Pipeline, type Plan, type Settings, type StorageReport,
 } from "./admin/storage"
 import { href, post } from "./catalog"
-import { Badge, Meter, Metric } from "./cluster/ui"
+import { Meter } from "./cluster/ui"
 import { createRunRequest, Refresh, RequestStatus } from "./insights/runRequest"
 import { CopyButton, runHref, size } from "./model"
 import "./storage.css"
 
 type Scan = ReturnType<typeof usage> & { report: StorageReport; scanned: Date }
 const cleanup = "#@storage?view=cleanup"
+const categories = "#@storage?view=categories"
+const pins = "#@storage?view=pins"
 const pipelines = "#@storage?view=pipelines"
 const inspect = (name: string) => `#@storage?${new URLSearchParams({ inspect: name })}`
 const protection = "A pin protects the entire run tree, including logs and previews. Active, waiting, recoverable and indeterminate runs are also protected."
@@ -34,22 +36,27 @@ function Notes(p: { notes?: string[] }) {
 
 function Physical(p: { scan: Scan }) {
   const s = p.scan
-  return <section class="sheet st-physical">
+  return <section class="st-physical">
     <div class="st-heading">
       <h2><HardDrive />Physical storage</h2>
       <strong><Bytes value={s.physical} /></strong>
     </div>
     <div class="st-bar" aria-hidden="true">
-      <For each={s.segments}>{item => <i style={{ background: item.color, flex: item.bytes }} />}</For>
+      <For each={s.segments}>{item => <i style={{ "--fill": item.color, flex: item.bytes }} />}</For>
     </div>
     <div class="st-legend">
-      <For each={s.segments}>{item => <span>
-        <i style={{ background: item.color }} />{item.name}<strong><Bytes value={item.bytes} /></strong>
+      <For each={s.segments}>{item => <span title={item.name === "WAL file" ? "Write-ahead log" : undefined}>
+        <i style={{ "--fill": item.color }} />{item.name}<strong><Bytes value={item.bytes} /></strong>
       </span>}</For>
     </div>
-    <Show when={!s.postgres}>
-      <p class="hint"><Bytes value={s.report.freeBytes} /> reusable inside SQLite. WAL is the write-ahead log.</p>
-    </Show>
+    <div class="st-meta">
+      <p>
+        <a href={pipelines}>{s.runs.toLocaleString()} recorded {s.runs === 1 ? "run" : "runs"}</a>
+        <Show when={!s.postgres}> · <Bytes value={s.report.freeBytes} /> reusable inside SQLite</Show>
+        <Show when={s.store.rows.length}> · <a href={inspect("Artifact store")}><Bytes value={s.store.reclaimable} /> in reclaimable files</a></Show>
+      </p>
+      <span role="status">Last scan <time datetime={s.scanned.toISOString()}>{s.scanned.toLocaleString()}</time></span>
+    </div>
   </section>
 }
 
@@ -104,23 +111,36 @@ const descriptions: Record<string, { icon: typeof Database; detail: string; rule
   },
 }
 
-function CategoryRows(p: { label: string; rows: Category[]; selected: string }) {
+function CategoryRows(p: { label: string; rows: Category[]; policy: Settings; selected?: string }) {
   return <Show when={p.rows.length}>
-    <div class="cx-table st-categories">
-      <div class="cx-head"><span>{p.label}</span><span>Size</span><span>Reclaimable</span></div>
+    <div class="st-categories">
+      <div class="st-head"><span>{p.label}</span><span>Retention</span><span>Size</span><span>Reclaimable</span></div>
       <For each={p.rows}>{row => {
-        const Icon = descriptions[row.name].icon
-        return <a class="cx-row" href={inspect(row.name)} aria-current={p.selected === row.name ? "true" : undefined}
-          aria-label={`${row.name}: ${size(row.bytes)}, ${size(row.reclaimable)} reclaimable`}>
-          <span><Icon />{row.name}</span>
-          <Bytes value={row.bytes} />
-          <span class="st-share"><Meter used={row.reclaimable} total={row.bytes} tone="green" />
+        const { icon: Icon, rules } = descriptions[row.name]
+        const withRun = rules.length > 1 && p.policy.runs
+        const age = rules.length ? p.policy[rules[0]] || (withRun ? "With run" : "Off") : "—"
+        return <div class="st-row">
+          <Show when={p.selected !== undefined} fallback={<strong>{row.name}</strong>}>
+            <a href={inspect(row.name)} aria-current={p.selected === row.name ? "true" : undefined}
+              aria-label={`${row.name}: retention ${age}, ${size(row.bytes)}, ${size(row.reclaimable)} reclaimable`}>
+              <Icon />{row.name}<ChevronRight />
+            </a>
+          </Show>
+          <span data-label="Retention">{age}</span>
+          <span data-label="Size"><Bytes value={row.bytes} /></span>
+          <span class="st-share" data-label="Reclaimable"><Meter used={row.reclaimable} total={row.bytes} tone="green" />
             <Bytes value={row.reclaimable} /></span>
-          <ChevronRight />
-        </a>
+        </div>
       }}</For>
     </div>
   </Show>
+}
+
+function Categories(p: { data: Pick<Scan, "payload" | "store">; policy: Settings; selected?: string }) {
+  return <div class="st-groups">
+    <CategoryRows label="Database payload" rows={p.data.payload.rows} policy={p.policy} selected={p.selected} />
+    <CategoryRows label="Store files" rows={p.data.store.rows} policy={p.policy} selected={p.selected} />
+  </div>
 }
 
 function RuleList(p: { policy: Settings; keys?: (keyof Settings)[] }) {
@@ -140,53 +160,45 @@ function pipelineLink(row: Pipeline, coordinator: boolean) {
   return `#@insights?${new URLSearchParams({ project: row.project, pipeline: row.pipeline })}`
 }
 
-function Overview(p: { scan: Scan; selected: string; coordinator: boolean }) {
-  const s = p.scan
-  const { retention, pins } = s.report
+function ByCategory(p: { scan: Scan; selected: string }) {
+  const { payload, store, report: { retention } } = p.scan
   const enabled = rules.some(([key]) => retention[key])
-  const leaders = rank(s.report.pipelines, "bytes").slice(0, 3)
   return <>
-    <Physical scan={s} />
-    <div class="cx-metrics st-metrics">
-      <Metric icon={Database} label="DB payload" value={<Bytes value={s.payload.bytes} />}
-        note={`${size(s.payload.reclaimable)} reclaimable`} active={p.selected === "Database payload"}
-        onClick={() => location.hash = inspect("Database payload")} />
-      <Metric icon={Archive} label="Artifact store" tone="blue" value={s.store.rows.length ? size(s.store.bytes) : "—"}
-        note={s.store.rows.length ? `${size(s.store.reclaimable)} reclaimable` : "Not measured"}
-        active={p.selected === "Artifact store"} onClick={() => location.hash = inspect("Artifact store")} />
-      <Metric icon={History} label="Recorded runs" tone="green" value={s.runs.toLocaleString()}
-        note="View by pipeline" onClick={() => location.hash = pipelines} />
-      <Metric icon={Pin} label="Pinned runs" tone="amber" value={pins.toLocaleString()}
-        note="Full trees protected" active={p.selected === "Pinned runs"} onClick={() => location.hash = inspect("Pinned runs")} />
+    <div class="st-totals">
+      <For each={[{ name: "Database payload", group: payload }, { name: "Artifact store", group: store }]}>{item =>
+        <a href={inspect(item.name)} aria-current={p.selected === item.name ? "true" : undefined}>
+          {item.name}
+          <Show when={item.group.rows.length} fallback="Not measured">
+            <strong><Bytes value={item.group.bytes} /></strong>
+            <span>(<Bytes value={item.group.reclaimable} /> reclaimable)</span>
+          </Show>
+          <ChevronRight />
+        </a>
+      }</For>
     </div>
-    <div class="st-grid">
-      <section>
-        <h2><Layers3 />Usage by category</h2>
-        <CategoryRows label="DB payload" rows={s.payload.rows} selected={p.selected} />
-        <CategoryRows label="Store files" rows={s.store.rows} selected={p.selected} />
-        <Show when={!s.report.categories.length}><p>No storage categories reported.</p></Show>
-        <p class="hint">Bars show the share reclaimable under the current policy. {reuse}</p>
-      </section>
-      <div>
-        <h2><Clock3 />Retention policy<Badge tone={enabled ? "violet" : "neutral"}>{enabled ? "Configured" : "Off"}</Badge></h2>
-        <section class="sheet st-policy">
-          <RuleList policy={retention} />
-          <p class="hint">Keep last preserves recent completed runs per pipeline. Their logs and previews can still expire.</p>
-          <a class="primary" href={cleanup}><FlaskConical />Simulate cleanup</a>
-        </section>
-        <h2><Workflow />Largest pipelines<a href={pipelines}>View ranking <ArrowRight /></a></h2>
-        <div class="sheet rows st-leaders">
-          <For each={leaders} fallback={<p class="missing">No runs recorded.</p>}>{row =>
-            <a href={pipelineLink(row, p.coordinator)}>
-              <span>{pipelineName(row)}</span><Bytes value={row.bytes} />
-              <Meter used={row.bytes} total={leaders[0].bytes} />
-            </a>
-          }</For>
-        </div>
-        <p class="hint">Run payload in the database, excluding artifact files.</p>
-      </div>
-    </div>
+    <Categories data={p.scan} policy={retention} selected={p.selected} />
+    <Show when={!payload.rows.length && !store.rows.length}><p>No storage categories reported.</p></Show>
+    <p class="st-foot">Bars show each category’s reclaimable share. {reuse}</p>
+    <details class="st-policy">
+      <summary>Retention policy · {enabled ? "Configured" : "Off"} · Keep last {(retention.keepLast || 0).toLocaleString()} per pipeline</summary>
+      <RuleList policy={retention} />
+      <p class="hint">Keep last protects recent completed runs. Logs and previews can still expire separately, or with a retiring run.</p>
+    </details>
   </>
+}
+
+function PinList(p: { report: StorageReport; compact?: boolean }) {
+  const ids = p.report.pinnedRuns || []
+  return <div class="ad-list st-pins">
+    <Show when={p.report.pins > ids.length}>
+      <p class="hint">{ids.length ? `Showing the first ${ids.length} pinned run IDs in this scan.` : "This scan did not include pinned run IDs."}</p>
+    </Show>
+    <Show when={ids.length || !p.report.pins}>
+      <AdminTable compact={p.compact} label="Pinned runs" unit="pinned run" columns={["Run ID"]} rows={ids} searchText={id => id} empty="No pinned runs.">
+        {id => <td><a class="ad-open" href={runHref(id)}><Pin /><code>{id}</code><ArrowUpRight /></a></td>}
+      </AdminTable>
+    </Show>
+  </div>
 }
 
 function Ranking(p: { report: StorageReport; coordinator: boolean }) {
@@ -195,11 +207,8 @@ function Ranking(p: { report: StorageReport; coordinator: boolean }) {
   const rows = p.report.pipelines
   const ranked = createMemo(() => rank(rows, sort()))
   const max = rows.reduce((n, r) => Math.max(n, r.bytes), 0)
-  return <section class="st-ranking">
-    <h2><Workflow />Usage by pipeline</h2>
-    <p>{rows.length === 100 && "Top 100 groups by database payload. "}
-      Bars compare each group to the largest. Artifact files and shared database records are excluded.</p>
-    <AdminTable label="Pipelines" rows={ranked()} columns={["Pipeline", "Runs", "DB payload"]}
+  return <section class="ad-list st-ranking">
+    <AdminTable label="Pipelines" unit="pipeline" rows={ranked()} columns={["Pipeline", "Runs", "DB payload"]}
       filter={filter} searchText={pipelineName} empty="No runs recorded." placeholder="Search projects or pipelines…"
       tools={<select aria-label="Sort pipelines" value={sort()} onChange={e => { change(e.currentTarget.value); filter.move(0) }}>
         <option value="bytes">Largest payload</option>
@@ -207,16 +216,18 @@ function Ranking(p: { report: StorageReport; coordinator: boolean }) {
         <option value="runs">Most runs</option>
         <option value="name">Name A–Z</option>
       </select>}>{row => <>
-        <td><a class="link" href={pipelineLink(row, p.coordinator)}>{pipelineName(row)} <ArrowUpRight /></a></td>
+        <td><a class="ad-open" title={`${row.bytes.toLocaleString()} bytes`} href={pipelineLink(row, p.coordinator)}><Workflow />{pipelineName(row)}</a></td>
         <td data-label="Runs">{row.runs.toLocaleString()}</td>
         <td data-label="DB payload"><div class="st-share">
-          <Meter used={row.bytes} total={max} /><Bytes value={row.bytes} />
+          <Meter used={row.bytes} total={max} /><Bytes value={row.bytes} /><ArrowUpRight />
         </div></td>
       </>}</AdminTable>
+    <p class="st-foot">{rows.length === 100 && "Top 100 groups by database payload. "}
+      Bars compare run payload with the largest pipeline. Shared database records and artifact files are excluded.</p>
   </section>
 }
 
-function Details(p: { scan: Scan; name: string; coordinator: boolean }) {
+function Details(p: { scan: Scan; name: string; coordinator: boolean; simulator: string }) {
   const { report, payload, store } = p.scan
   const name = p.name
   const category = name === "Database payload" ? payload : name === "Artifact store" ? store
@@ -230,13 +241,10 @@ function Details(p: { scan: Scan; name: string; coordinator: boolean }) {
       <p>Keep last applies to the newest completed root runs per pipeline. Local runs form one group. Only a pin also protects logs and previews from their own age limits.</p>
       <Show when={report.pinnedRuns?.length}>
         <h2><Pin />Pinned run IDs</h2>
-        <Show when={report.pins > report.pinnedRuns!.length}><p class="hint">Showing the first {report.pinnedRuns!.length} IDs in this scan.</p></Show>
-        <AdminTable compact label="Pinned runs" columns={["Run ID"]} rows={report.pinnedRuns!} searchText={id => id} empty="No pins.">
-          {id => <td><a class="link" href={runHref(id)}>{id} <ArrowUpRight /></a></td>}
-        </AdminTable>
+        <PinList report={report} compact />
       </Show>
     </>}>
-      <Badge tone={file ? "blue" : "violet"}>{file ? "Store files" : "Logical payload"}</Badge>
+      <strong>{file ? "Store files" : "Logical payload"}</strong>
       <p>{info.detail}</p>
       <Show when={(!file || store.rows.length > 0) && category} fallback={<p>Artifact files were excluded from this scan.</p>}>
         {c => <>
@@ -256,7 +264,7 @@ function Details(p: { scan: Scan; name: string; coordinator: boolean }) {
       <Show when={info.rules.includes("runs")}><p>{protection}</p></Show>
     </Show>
     <div class="st-links">
-      <a class="launch-link" href={cleanup}>Simulate cleanup <ArrowRight /></a>
+      <a class="launch-link" href={p.simulator}>Simulate cleanup <ArrowRight /></a>
       <Switch fallback={<a class="link" href="#@runs">View runs <ArrowUpRight /></a>}>
         <Match when={name === "Database payload"}><a class="link" href={pipelines}>Usage by pipeline <ArrowUpRight /></a></Match>
         <Match when={name === "Telemetry"}><a class="link" href="#@insights/system">System insights <ArrowUpRight /></a></Match>
@@ -269,7 +277,7 @@ function Details(p: { scan: Scan; name: string; coordinator: boolean }) {
 
 function Command(p: { policy: Settings; postgres: boolean }) {
   const { config, command } = dryRun(p.policy, p.postgres)
-  return <section class="sheet st-cli">
+  return <section class="st-cli">
     <h2><Terminal />Repeat this dry run</h2>
     <p>Save the configuration as <code>policy.json</code>. {p.postgres
       ? "Stop all coordinators and set NEBULA_POSTGRES_URL for offline PostgreSQL maintenance."
@@ -282,35 +290,23 @@ function Command(p: { policy: Settings; postgres: boolean }) {
 
 function Result(p: { plan: ReturnType<typeof estimate>; policy: Settings }) {
   const { payload, store, postgres, summary, pins, notes } = p.plan
-  const candidates = [
-    ["Runs", summary.runs], ["Log batches", summary.logs], ["Previews", summary.previews],
-    ["Revisions", summary.revisions], ["Bundles", summary.bundles],
-  ] as const
+  let summaryRow!: HTMLDListElement
+  onSettled(() => summaryRow.scrollIntoView({ block: "nearest" }))
   return <>
-    <section class="sheet st-result">
-      <div class="st-heading"><h2><Eye />Cleanup preview</h2><Badge tone="green">Dry run</Badge></div>
-      <p role="status">Preview complete. No data or settings changed.</p>
-      <dl class="st-list">
-        <For each={candidates}>{([name, count]) => <div><dt>{name}</dt><dd>{count.toLocaleString()}</dd></div>}</For>
-        <div><dt><Pin />Pinned runs protected</dt><dd>{pins.toLocaleString()}</dd></div>
-      </dl>
-      <h3>Estimated reclaimable bytes</h3>
-      <dl class="st-list">
-        <div><dt>Database payload</dt><dd><Bytes value={payload.reclaimable} /></dd></div>
-        <div><dt>Store files</dt><dd>{store.rows.length ? <Bytes value={store.reclaimable} /> : "Not measured"}</dd></div>
-      </dl>
-      <details>
-        <summary>Reclaimable by category</summary>
-        <dl class="st-list">
-          <For each={[...payload.rows, ...store.rows]}>{row =>
-            <div><dt>{row.name}</dt><dd><Bytes value={row.reclaimable} /></dd></div>
-          }</For>
-        </dl>
-      </details>
-      <p class="hint">{reuse} Log and preview counts include those removed with runs.
-        Files and revisions released by this pass can only be collected on a later pass.</p>
-      <Notes notes={notes} />
-    </section>
+    <p role="status">Dry run complete. Nothing changed. Pinned runs protected: {pins.toLocaleString()}.</p>
+    <dl class="st-facts" ref={summaryRow}>
+      <div><dt>Runs to retire</dt><dd>{summary.runs.toLocaleString()}</dd></div>
+      <div><dt>Reclaimable DB payload</dt><dd><Bytes value={payload.reclaimable} /></dd></div>
+      <div><dt>Reclaimable files</dt><dd>{store.rows.length ? <Bytes value={store.reclaimable} /> : "Not measured"}</dd></div>
+    </dl>
+    <p>Eligible for removal: {summary.logs.toLocaleString()} log {summary.logs === 1 ? "batch" : "batches"},{" "}
+      {summary.previews.toLocaleString()} {summary.previews === 1 ? "preview" : "previews"},{" "}
+      {summary.revisions.toLocaleString()} {summary.revisions === 1 ? "revision" : "revisions"} and{" "}
+      {summary.bundles.toLocaleString()} {summary.bundles === 1 ? "bundle" : "bundles"}.</p>
+    <Notes notes={notes} />
+    <Categories data={p.plan} policy={p.policy} />
+    <p class="hint">{reuse} Log and preview counts include those removed with runs.
+      Files and revisions released by this pass can only be collected on a later pass.</p>
     <Command postgres={postgres} policy={p.policy} />
   </>
 }
@@ -347,9 +343,9 @@ function Cleanup(p: { scan: Scan }) {
       if (!controller.signal.aborted) setBusy(false)
     }
   }
-  return <div class="st-grid st-cleanup">
-    <form class="sheet" onSubmit={simulate}>
-      <div class="st-heading"><h2><Clock3 />Retention rules</h2><Badge tone="violet">Read only</Badge></div>
+  return <div class="st-cleanup">
+    <form onSubmit={simulate}>
+      <h2><Clock3 />Retention rules</h2>
       <p>Start with the current policy. Enter whole days (30d) or a duration of at least 1s (36h, 15m). Leave an age blank to turn its rule off.</p>
       <fieldset disabled={busy()} aria-label="Cleanup rules">
         <For each={rules}>{([key, name]) => {
@@ -370,21 +366,21 @@ function Cleanup(p: { scan: Scan }) {
           : "Unused artifacts are unavailable without a scanned artifact store."}</p>
       </Show>
       <p class="hint">Run, log and preview ages start at completion. Keep last preserves the newest completed root runs per pipeline. Their logs and previews can still expire.</p>
-      <div class="form-end">
-        <button type="button" class="link" disabled={busy()} onClick={() => edit(initial)}><RotateCcw />Reset to current</button>
+      <div class="st-actions">
         <button class="primary" type="submit" disabled={busy()}><FlaskConical />{busy() ? "Previewing…" : "Preview cleanup"}</button>
+        <button type="button" disabled={busy()} onClick={() => edit(initial)}><RotateCcw />Reset to current</button>
       </div>
       <Show when={error()}><div role="alert" class="error">{error()}</div></Show>
     </form>
-    <div>
-      <Show when={result()} keyed fallback={<section class="sheet st-result">
-        <h2><ShieldCheck />Cleanup preview</h2>
-        <p role="status">{busy() ? "Checking eligible records and files…" : "Preview the counts and bytes eligible under these rules. Nothing will be deleted or saved."}</p>
-        <p><strong>{report.pins.toLocaleString()} pinned runs.</strong> {protection}</p>
+    <section class="st-result">
+      <h2><ShieldCheck />Cleanup preview</h2>
+      <Show when={result()} keyed fallback={<>
+        <p>Dry run only. Nothing will be deleted or saved. Pinned runs: {report.pins.toLocaleString()}. {protection}</p>
+        <p role="status">{busy() ? "Checking eligible records and files…" : "Preview the rules to see eligible records and files."}</p>
         <p class="hint">Retiring a run includes all of its logs, previews, checkpoints and execution statistics.</p>
         <Notes notes={report.notes} />
-      </section>}>{result => <Result {...result} />}</Show>
-    </div>
+      </>}>{result => <Result {...result} />}</Show>
+    </section>
   </div>
 }
 
@@ -397,38 +393,54 @@ export default function Storage(p: { hash: string; coordinator: boolean }) {
   const params = createMemo(() => new URLSearchParams(p.hash.split("?", 2)[1]))
   const view = createMemo(() => {
     const key = params().get("view")
-    return key === "cleanup" || key === "pipelines" ? key : "overview"
+    if (key === "cleanup" || key === "categories" || key === "pins") return key
+    // Existing inspection links predate the category and pinned run tabs.
+    const name = params().get("inspect")
+    return !name ? "pipelines" : name === "Pinned runs" ? "pins" : "categories"
   })
   const selected = createMemo(() => {
     const name = params().get("inspect"), s = scan()
-    if (!name || view() !== "overview" || !s) return ""
+    if (!name || view() === "cleanup" || !s) return ""
     if (["Pinned runs", "Database payload", "Artifact store"].includes(name)) return name
-    return [...s.payload.rows, ...s.store.rows].some(row => row.name === name) ? name : ""
+    return s.payload.rows.some(row => row.name === name) || s.store.rows.some(row => row.name === name) ? name : ""
   })
-  return <AdminPage title="Storage" icon={HardDrive} actions={
-    <Show when={view() !== "cleanup"}>
-      <Show when={scan()}>{s => <span class="hint" role="status">Last scan <time datetime={s().scanned.toISOString()}>{s().scanned.toLocaleString()}</time></span>}</Show>
+  const tabHref = (tab: string | null) => tab === "pins" ? pins : tab === "categories" ? categories : pipelines
+  const simulator = () => view() === "pipelines" ? cleanup : `${cleanup}&from=${view()}`
+  return <AdminPage title="Storage" actions={
+    <Show when={view() !== "cleanup"} fallback={
+      <a class="launch-link header-action" href={tabHref(params().get("from"))} title="Back to usage" aria-label="Back to usage">
+        <Database /><span>Back to usage</span>
+      </a>
+    }>
       <Refresh request={request} />
+      <a class="primary header-action" href={simulator()} title="Simulate cleanup" aria-label="Simulate cleanup">
+        <FlaskConical /><span>Simulate cleanup</span>
+      </a>
     </Show>
-  } tabs={
-    <nav class="subnav" aria-label="Storage">
-      <a href="#@storage" aria-current={view() === "overview" ? "page" : undefined}><LayoutDashboard />Overview</a>
-      <a href={pipelines} aria-current={view() === "pipelines" ? "page" : undefined}><Workflow />Pipelines</a>
-      <a href={cleanup} aria-current={view() === "cleanup" ? "page" : undefined}><FlaskConical />Cleanup simulator</a>
-    </nav>
   } inspector={
     <AdminInspector open={selected()} title={selected()} icon={descriptions[selected()]?.icon ?? Pin}
-      close={() => location.replace("#@storage")}>
-      <Show when={scan()} keyed>{s => <Details scan={s} name={selected()} coordinator={p.coordinator} />}</Show>
+      close={() => location.replace(tabHref(view()))}>
+      <Show when={scan()} keyed>{s => <Details scan={s} name={selected()} coordinator={p.coordinator} simulator={simulator()} />}</Show>
     </AdminInspector>
   }>
     <RequestStatus request={request} loading="Scanning storage…" />
-    <Show when={scan()} keyed>{s => <Switch fallback={<>
-      <Notes notes={s.report.notes} />
-      <Overview scan={s} selected={selected()} coordinator={p.coordinator} />
-    </>}>
-      <Match when={view() === "cleanup"}><Cleanup scan={s} /></Match>
-      <Match when={view() === "pipelines"}><Ranking report={s.report} coordinator={p.coordinator} /></Match>
-    </Switch>}</Show>
+    <Show when={scan()} keyed>{s =>
+      <Show when={view() !== "cleanup"} fallback={<Cleanup scan={s} />}>
+        <Physical scan={s} />
+        <Notes notes={s.report.notes} />
+        <nav class="subnav st-tabs" aria-label="Storage usage">
+          <a href={pipelines} aria-current={view() === "pipelines" ? "page" : undefined}>By pipeline</a>
+          <a href={categories} aria-current={view() === "categories" ? "page" : undefined}>By category</a>
+          <a href={pins} aria-current={view() === "pins" ? "page" : undefined}>Pinned runs · {s.report.pins.toLocaleString()}</a>
+        </nav>
+        <Switch fallback={<Ranking report={s.report} coordinator={p.coordinator} />}>
+          <Match when={view() === "categories"}><ByCategory scan={s} selected={selected()} /></Match>
+          <Match when={view() === "pins"}>
+            <PinList report={s.report} />
+            <p class="st-foot">{protection} <a class="link" href={inspect("Pinned runs")}>Pin details <ArrowRight /></a></p>
+          </Match>
+        </Switch>
+      </Show>
+    }</Show>
   </AdminPage>
 }

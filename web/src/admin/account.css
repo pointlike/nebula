@@ -1,79 +1,89 @@
-/* Personal account and credential forms */
-.ac-name, .ac-tags, .ac-links, .ac-owner, .ac-probes, .ac-probes [role=status] {
+/* Account details and shared list controls */
+.ac-identity, .ac-tags, .ac-role, .ac-owner, .ac-summary, .ac-copy, .ac-secret {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
 }
-.ac-identity { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px 24px }
-.ac-name { gap: 10px }
-.ac-name strong { font-size: 16px; letter-spacing: -.025em }
-.ac-identity dl { grid-template-columns: auto auto; padding: 0; gap: 16px 34px }
-.ac-identity p { grid-column: 1 / -1 }
-.ac-tags { gap: 6px }
-.ac-tags > span:not(.cx-badge) {
-  padding: 5px 9px; font-size: 12.5px; font-weight: 500; border-radius: 6px; background: var(--tint); color: var(--accent);
+.ac-identity { padding-block: 16px; border-bottom: 1px solid var(--rule); gap: 10px }
+.ac-avatar {
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  font-size: 16px; font-weight: 565; background: var(--selected); color: var(--secondary);
 }
-.catalog :is(.ac-local, .ac-password, .ac-secret, .ac-setting) h2 { margin: 0 }
-.ac-local { display: grid; gap: 10px; justify-items: start; max-width: 640px }
-.ac-warning {
-  display: flex; gap: 9px; align-items: start; border-radius: var(--radius); padding: 12px; background: var(--amber-bg);
+.catalog .ac-identity h2 { min-width: 0; margin: 0; font-size: 15px }
+.ac-role { gap: 6px; color: var(--secondary); font-size: 12.5px; font-weight: 530 }
+.ac-role svg, .ac-summary svg { width: 15px; height: 15px; color: var(--mute) }
+.ac-table .rows :is(th,td):only-child { text-align: left; width: auto; max-width: none }
+.ac-table .rows tr .ad-open { overflow-wrap: anywhere }
+.ac-summary { gap: 0 clamp(14px, 1.8cqi, 26px); border-bottom: 1px solid var(--edge) }
+.ac-summary button {
+  min-height: 44px; border-bottom: 2px solid transparent; gap: 6px;
+  font-size: 12.5px; color: var(--mute); font-weight: 480;
 }
-.ac-warning svg { margin-top: 2px; color: var(--amber-ink) }
-.ac-owner { justify-content: space-between; font-size: 13px; font-weight: 540 }
-.ac-owner a, .ac-setting a { display: inline-flex; gap: 6px; align-items: center }
-.ac-owner svg, .ac-setting a svg { width: 15px; height: 15px }
-.ac-credential { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; gap: 9px }
-.ac-credential svg { width: 16px; height: 16px; margin-top: 2px; color: var(--accent) }
-.ac-credential div > span { display: block; font-size: 12px; color: var(--mute); font-weight: 430 }
-.ac-credential small, .ac-soon { display: block; width: fit-content; margin-top: 4px }
-.ac-soon { background: var(--amber-bg); color: var(--amber-ink) }
+.ac-summary button strong { font-size: 12px; font-weight: 480 }
+.ac-summary button:hover, .ac-summary button[aria-pressed=true] { color: var(--text) }
+.ac-summary button[aria-pressed=true] { border-color: currentColor; font-weight: 540 }
+.ac-summary button[aria-pressed=true] svg { color: inherit }
 .ac-choice { max-width: 100%; min-width: 0 }
-.ac-choice label { display: flex; gap: 8px; align-items: center; color: var(--secondary); font-size: 13px }
-.ac-choice :is(input, select) { min-width: 0; width: 166px; flex: 1 }
+.ac-choice label { display: flex; gap: 8px; align-items: center; color: var(--mute); font-size: 12.5px }
+.ac-choice :is(input, select) { min-width: 0; width: 166px; flex: 1; text-overflow: ellipsis }
 .ac-choice input {
-  height: 36px; border: 1px solid var(--edge); border-radius: var(--radius); padding: 0 10px; background: var(--paper);
+  height: 34px; border: 1px solid var(--edge); border-radius: var(--radius); padding: 0 10px; background: var(--paper);
 }
-.ad-inspector form.ac-issue { padding: 0 }
-.ac-issue .form-end { flex-wrap: wrap }
-.ac-issue button { min-height: 36px }
-.ac-secret, .ac-success { margin-bottom: 16px }
-.ac-success {
-  font-size: 13px; line-height: 1.5; padding: 10px 12px; border-radius: var(--radius);
-  background: var(--green-bg); color: var(--green-ink);
-}
+.ac-success { font-size: 13px; line-height: 1.5; margin-block: 12px; color: var(--green-ink) }
+.catalog .ac-intro { color: var(--mute); font-size: 12.5px }
 
-/* Scoped agent details */
-.ac-agent { text-align: left; max-width: 100% }
-.ac-agent[aria-expanded=true] { font-weight: 650 }
-.ac-agent svg { width: 16px; height: 16px }
+/* Sessions and API tokens */
+.ac-owner { justify-content: space-between; margin-top: 12px; font-size: 13px; font-weight: 540 }
+.ac-credential { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 9px }
+.ac-credential svg { width: 16px; height: 16px; color: var(--mute) }
+.ac-credential div { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 9px }
+.ac-credential :is(strong, .ac-open) { font-weight: 550; color: var(--text); font-size: 13px }
+.ac-credential .ac-open { text-align: left; min-width: 0; overflow-wrap: anywhere }
+.ac-credential .ac-open:hover { color: var(--accent) }
+.ac-current { font-size: 12px; color: var(--green-ink); font-weight: 530 }
+.ac-soon { display: block; font-size: 12px; color: var(--amber-ink) }
+.ac-credentials .rows td code { color: var(--mute) }
+.ac-all { margin-top: 14px }
+
+/* Dialogs use the native top layer, including inside the policy editor. */
+.ac-modal { container-type: inline-size }
+.catalog .ac-modal h2 { margin: 0; flex: 1; min-width: 0; font-size: 17px }
+.ac-modal .ad-metadata { margin-bottom: 18px }
+.ac-modal .ad-metadata dd { display: block }
+.ac-modal footer button { min-height: 34px }
+.catalog .ac-modal .error { margin: 12px 0 0 }
+.catalog .ac-issue { padding: 0 }
+.ac-modal .ac-issue :is(footer, .error) { margin-top: 0 }
+.ac-secret { margin-top: 12px }
+.ac-secret code { flex: 1; min-width: 0; font-size: 12px; line-height: 1.65; user-select: all; overflow-wrap: anywhere }
+
+/* Scoped agents */
+.ac-tags { gap: 4px 10px }
+.ac-agent { max-width: 100% }
+.ac-agent[aria-expanded=true] { color: var(--accent) }
 .ac-allocation { margin-top: 16px }
 .ac-toggle { margin-block: 14px }
 
-/* Coordinator settings */
-.ac-settings { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; margin-top: 16px }
-.ac-setting {
-  display: grid; grid-template-columns: minmax(0,1fr); align-content: start; justify-items: start;
-  gap: 12px; font-size: 13px; min-width: 0;
-}
-.ac-setting h2 { width: 100% }
-.ac-setting a { font-weight: 550; min-height: 26px }
-.ac-setting code { font-size: 12px; line-height: 1.6 }
-.ac-setting .command { margin: 0; width: 100% }
-.ac-setting .command code { min-width: 0; user-select: all }
-.ac-links { gap: 6px 16px }
-.ac-probes { gap: 12px }
-.ac-diagnostics .rows { width: 100% }
-.ac-diagnostics .rows :is(th,td):only-child { text-align: left; max-width: none }
-.ac-diagnostics .admin-tools { margin: 0; width: 100% }
+/* General settings */
+.ac-copy { flex-wrap: nowrap; gap: 5px }
+.ac-copy code { min-width: 0; user-select: all; color: var(--text) }
+.ac-details { color: var(--secondary); max-width: 70ch }
+.catalog .ac-details summary { width: fit-content; color: inherit; padding: 4px 0 }
+.ac-details summary:hover { color: var(--accent) }
+.ac-details > :not(summary) { display: block; margin-top: 8px }
+.ac-details .ac-links { display: flex }
 
-@container (max-width: 760px) {
-  .ac-identity, .ac-settings { grid-template-columns: minmax(0,1fr) }
-  .ac-identity dl { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 14px }
-  .ac-choice { flex: 1 1 180px }
+@container (max-width: 700px) {
+  .ac-summary button { min-height: 38px }
+  .ac-credentials .rows tbody tr { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px }
+  .ac-credentials .rows tbody tr td { grid-column: 1 }
+  .ac-credentials .rows tbody tr td:last-child { grid-column: 2; grid-row: 1 / span 4; align-self: center; justify-self: end }
+  .ac-credentials .rows tbody tr td[data-label] { padding-left: 25px; font-size: 12px }
+  .ac-credentials .rows tbody tr td[data-label]::before { content: none }
+  .ac-credentials td time { font-size: 12px }
+  .ac-credentials td time::before { content: "Expires " }
 }
 @container (max-width: 560px) {
+  .ac-summary svg { display: none }
   .ac-choice { flex-basis: 100% }
-  .ac-settings { gap: 12px }
-  .ad-inspector .ac-issue :is(input,select) { font-size: 16px }
-}
-@container (max-width: 395px) {
-  .ad-page .ac-tabs:has(> :nth-child(4)) { display: grid; grid-template-columns: auto auto }
+  .ac-choice :is(input, select) { max-width: 100% }
+  .catalog form.ac-issue :is(input, select) { font-size: 16px }
 }

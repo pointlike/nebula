@@ -6,7 +6,9 @@ For a short mixed workload with bounded storage, see the
 [stability harness](stability.md). The [Linux 6.18 build](../examples/linux/README.md)
 is a separate, opt-in trial with a shared native and Nebula recipe.
 
-Run from the repository root. These are native Go benchmarks: regular
+Run from the repository root. On a fresh checkout, generate the embedded
+[dashboard](../README.md#build-from-source) with `npm run build:dashboard`.
+These are native Go benchmarks: regular
 `go test ./...` compiles them but does not run the workloads. There are no
 new dependencies in the Nebula binary.
 

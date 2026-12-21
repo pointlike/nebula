@@ -42,19 +42,31 @@ nebula run build.ts
 README for the local grants and tests. The binary includes the runtime
 SDK; installing npm dependencies is optional for these runs.
 
-From the repository root with Go 1.26+:
+### Build from source
+
+From the repository root with Go 1.26+, Node.js 22.18+ and npm:
 
 ```sh
-go run ./cmd/nebula run --file README.md --input '{"label":"Nebula"}' examples/manifest.ts
+npm run build:cli
+./nebula run --file README.md --input '{"label":"Nebula"}' examples/manifest.ts
 go test ./...
 ```
+
+`build:cli` installs the locked dashboard dependencies on first use, builds
+the dashboard, then compiles `./nebula` with the assets embedded. The binary
+runs without Node.js. Pass Go build flags after `--`, for example
+`npm run build:cli -- -o /tmp/nebula`.
+
+The `go run`, `go build` and `go test` examples below assume the dashboard
+has been built. On a fresh checkout or after changing the frontend, run
+`npm run build:dashboard` before using those Go commands directly.
 
 The [manifest pipeline](examples/manifest.ts) reads the granted file once, computes
 its digest and line count in parallel, then decides whether to log a summary.
 The CLI writes the JSON result to stdout and logs to stderr. For a long
 standalone build, add `--progress` to `run` or `resume` for step names,
 attempt numbers, timings, cache hits and [reported progress](#report-work-units)
-on stderr. Node.js is optional.
+on stderr.
 
 ```ts
 import { all, pipeline } from "@nebula/sdk"
@@ -86,7 +98,7 @@ TypeScript suites before packaging the CLI and SDK.
 
 ### Try the distributed playground
 
-On Linux with Go 1.26+, Node.js 22.18+ and GNU coreutils, run:
+On Linux with Go 1.26+, Node.js 22.18+, npm and GNU coreutils, run:
 
 ```sh
 ./examples/playground/start.sh
@@ -256,7 +268,8 @@ maps available stack frames back to the original `.ts` or `.js` files.
 
 ## Manage pipelines from the dashboard
 
-Start a coordinator with the [example project](examples/catalog/nebula.json):
+After [building the dashboard](#build-from-source), start a coordinator
+with the [example project](examples/catalog/nebula.json):
 
 ```sh
 go run ./cmd/nebula serve --project examples/catalog --db catalog.db
@@ -269,24 +282,36 @@ This example computes a tag and logs a plan; it needs no filesystem or
 process grants.
 
 The coordinator opens on **Overview**. Choose a project or click a phase
-count to filter recent runs. **View all** pages through matching history.
+count to filter recent runs. **View all** opens **Runs** with the same
+project and status filters.
 **Needs attention** links to recent pipeline failures, interruptions,
 pending signals and worker contention, even for runs outside the current
 page. Administrators can also see slot usage across the whole fleet.
 
 **Run activity** counts top-level catalog runs by completion time over
 the last 6 hours, 24 hours or 7 days. Canceled runs count toward the
-total but not the pass rate. Press `Ctrl+K` (`⌘K` on Mac) to jump to a
-page, pipeline or recent run. Search for **Permission matrix** or
+total but not the pass rate. Press `/` or `Ctrl+K` (`⌘K` on Mac) to jump
+to a project, page, pipeline, queue or recent run. Type `run catalog/release`
+to open the launch form. Choose **Search all runs** for older matches.
+Search for **Permission matrix** or
 **Cleanup simulator** to open those views directly.
 
-**Pipelines** groups definitions by project. Each strip shows up to 12
-launches, newest on the right, and links to the full run history.
-Open a pipeline to explore its duration chart or search **Runs** by ID,
-revision or trigger. The chart shows up to
-32 completed launches in start order. Success rate and median duration
-use all retained passes and failures. Child runs are available through
+**Pipelines** lists definitions across projects. Choose a project to narrow
+the list, filter by state or latest run status, or sort by name, activity
+or duration. Each strip shows up to 12 launches, newest on the right.
+Open a pipeline for its **Overview**. The duration chart shows up to
+32 completed launches in start order. Use the arrow keys to inspect a
+bar and press `Enter` to open its run. Select a revision in the run list
+to see launches of that revision, or search **Runs** by ID, revision or
+trigger. Success rate and median duration use all retained passes and
+failures. Child runs are available through
 their parent's **Lineage** and the workspace **Runs** page.
+
+**Runs** lists the newest starts first. Choose **Active**, **Failed** or
+**Waiting** for a quick check, or use **Filters** to narrow the history by
+pipeline, trigger, time range or revision prefix. Searches include older
+pages. Open a row for the full run. If new runs arrive while you're reading
+farther down the list, use the new runs button to return to the latest ones.
 
 **Revisions** shows the current digest and publication history. With source
 access you can compare an older revision with the current one. Administrators
@@ -309,13 +334,20 @@ For a named local run, `nebula inspect --db runs.db --id RUN` includes
 `nebula explain RUN --json` also reports the current phase and step
 counts. Use `phase` when present and fall back to `status` for display.
 
-The sidebar groups pages by purpose. **Workspace** contains pipelines,
-runs, insights and simulations. **Automation** contains triggers and sources.
-**Infrastructure** covers agents, worker pools, queues and storage. **Administration**
-contains account management, permissions, secrets and resources, the audit
-log and coordinator settings. Expand a group to see the pages available
-to you. The browser remembers collapsed groups and opens the relevant
-group when you follow a link.
+The top **Overview**, **Pipelines** and **Runs** links cover the whole
+workspace. Expand a project to see those pages for that project. If you
+have more than four projects, use **All projects** to search the catalog.
+**Automation** covers triggers and sources. **Infrastructure** covers
+agents, worker pools, queues and storage. Pages follow your permissions.
+
+Open the **Nebula** menu for workspace settings, or your profile menu
+for account settings. **Back to workspace** returns to the page you left.
+**Appearance** controls the theme and list density in this browser.
+When runs are available, you can preview the spacing on your five most
+recent runs and open a run directly from the preview.
+Press `Ctrl+B` (`⌘B` on Mac) to switch between the full sidebar and icons.
+In the compact sidebar, click a project's initials or a group icon to open
+its links. Press `?` for shortcuts.
 
 ### Register a local project
 
@@ -1807,7 +1839,7 @@ pipelines, start one coordinator for a database. It includes a local agent
 and the dashboard at [127.0.0.1:7331](http://127.0.0.1:7331):
 
 ```sh
-go build -o /tmp/nebula ./cmd/nebula
+npm run build:cli -- -o /tmp/nebula
 /tmp/nebula serve --listen 127.0.0.1:7331 --db cluster.db --cpu 4 --memory-mib 4096
 ```
 
@@ -1992,8 +2024,11 @@ attempts, pinned workspaces and unacknowledged receipts can still need that
 worker. **Maintenance** also shows active holds, removal impact and the
 upgrade planner.
 
-Open **Queues** to compare running and waiting steps. Select a queue for its
-admission settings and the last 30 minutes of activity, sampled about every
+Open **Queues** to compare running and waiting steps. The combined chart
+uses samples collected while this page is open. Choose a window of 5, 15
+or 30 minutes. A gap of more than ten seconds starts a new series.
+Select a queue for its admission settings and the last 30 minutes of
+activity, sampled about every
 five seconds since this coordinator started leading. The chart starts fresh
 after a restart or failover. Select a waiting step to see its requirements,
 priority changes and placement decision for each registered agent. Ready
@@ -2399,7 +2434,8 @@ for failure handling, shared tasks and nested pipelines.
 
 ## Watch a run
 
-Start the dashboard in one terminal:
+After [building from source](#build-from-source), start the dashboard in
+one terminal:
 
 ```sh
 go run ./cmd/nebula ui --db runs.db
@@ -2413,46 +2449,49 @@ go run ./cmd/nebula run --db runs.db --id build-01 --jobs 2 --previews \
   --allow-exec --source examples/hello --artifacts ./objects examples/build.ts
 ```
 
-The standalone dashboard follows the newest run. **Recent runs** shows
-pipeline names and relative start times. Hover over a name for the run ID
-and exact start time. Select a run to keep it open, or press `/` to search
-**All runs** by pipeline name or run ID. Filter by phase and use **Older**
-and **Newer** to browse 50 runs at a time. The selected run stays live
-even after it leaves the page. Choose **Runs** to follow the newest run again.
+The standalone dashboard opens on **Runs**. Search by pipeline name or
+run ID, filter by phase, and use **Older** and **Newer** to browse 50 runs
+at a time. Select a run to open it. It stays live as new runs arrive,
+even after it leaves the first page.
 
 The standalone dashboard reads the journal and worker heartbeats. Open
 a run for step counts and timing. For live queue filters and placement
 reasons, use the [coordinator dashboard](#manage-pipelines-from-the-dashboard).
 
-- **Graph** opens on the failing step when there is one. Solid lines show
+- **Developer** opens first. Search the step list or press `J` and `K`
+  to move between steps. Selecting a step pins it across views. Choose
+  **Follow active step** to track live work again, even across pages.
+  With log access, you see up to 16 KiB from the latest attempt. Choose
+  **Load full logs** for earlier output or attempts. Use **Details** for
+  timing, dependencies and available previews. Steps without a log viewer
+  open directly on their details.
+- **Graph** shows the selected step in context. Solid lines show
   data dependencies and dashed lines show control dependencies. Select a
   group to inspect a step, or use the layers button to expand the group
   without changing your selection. Drag to pan, scroll to zoom or use
   **Fit graph**.
-  Selecting a step pins it across views. Choose **Follow** to track live
-  work again, even when the next step is on another page.
 - **Timeline** shows queue and execution times. **Steps** lets you search
-  by name, status, agent or invocation number. Press `J` or `K` for the
-  next or previous step. **Copy step link** opens that invocation directly.
-- The inspector on the right shows timing, attempts, dependencies and
-  available previews. Drag its divider or focus it and use `←` and `→`.
+  by name, status, agent or invocation number. **Copy step link** opens
+  that invocation directly.
+- To resize the inspector, drag its divider or focus it and use `←` and `→`.
   Double-click or press `Enter` to reset the saved width. On narrow screens
-  tap the selected step at the bottom to open the inspector.
+  tap **Details** in Developer or the selected step below the graph or timeline.
 - **Inspect failure** opens the failed step's logs when available. It looks
-  for a common diagnostic and otherwise starts at the end. **Expand** keeps
-  your place in the full **Logs** view. Switch to **All steps** for combined
-  output. Scroll up to pause following; click the unread count to catch up.
+  for a common diagnostic and otherwise starts at the end. **Expand** opens
+  the full **Logs** view. Switch to **All steps** for combined output.
+  Scroll up to pause following; click the unread count to catch up.
 - Press `/` in the log viewer to search. Use `Enter` and `Shift+Enter` to
   move between matches. Filter by step, attempt or stream. Copy and download
-  include every matching line, including folded repeats. Click a line number
-  and Shift-click another in the same step to share a range with **Copy link**.
+  include matching lines from the loaded output, including folded repeats.
+  Load the full logs before sharing a range. Click a line number and
+  Shift-click another in the same step, then choose **Copy link**.
 - **Artifacts** lists recorded tree previews for standalone runs. On a
   coordinator you can download exported trees as tar archives with artifact
   access. Matching previews link back to the producing steps.
 
 Large runs show 200 invocations at a time. Use **Go to #**, a dependency
-link or a step name in **Steps** to reach another page. Edges connect
-visible nodes; the counts above the graph cover the whole run.
+link or a step name in **Developer** or **Steps** to reach another page.
+Edges connect visible nodes; the counts above the graph cover the whole run.
 
 **More run options → Cancel run** is available while waiting or after an
 active writer's first heartbeat. Cancellation is terminal; start a fresh run
@@ -2573,7 +2612,7 @@ stalls every build. The bottleneck and the single point of failure are
 different machines.
 
 In `nebula ui` or as a coordinator administrator, open **Simulations**.
-Choose the time range, project and pipeline. Start with a guided experiment
+Choose the time range, project and pipeline. Start with a scenario preset
 or edit the recorded workload directly. **Run simulation** replays history
 in virtual time without executing pipeline code or changing the live fleet.
 
@@ -2736,9 +2775,11 @@ and coordinator accept JSON scenarios only.
 Open **Insights** in the standalone dashboard or as a coordinator administrator.
 **Trends** starts with the last seven days. Pick a project, pipeline or
 custom range in local time. The comparison on each metric uses the preceding
-interval of the same length. Select a metric to change the charts, click an
-interval to inspect its runs or drag to zoom. With a chart focused, use
-arrows to explore, Shift + arrows to select and Enter to inspect or zoom.
+interval of the same length. Select a metric to change both charts or use
+either chart title to choose its metric. Click an interval to filter the
+tables below. Choose **Inspect interval** for its runs or **Clear interval**
+to restore the full range. Drag to zoom. With a chart focused, use arrows
+to explore, Shift + arrows to select and Enter to filter or zoom.
 
 Open a finding to see the runs behind it. **Compare runs** starts with
 representative runs from the two groups, or a failure and the previous
@@ -2997,7 +3038,7 @@ stays on the same worker with the same pin. Each command gets a fresh
 container; only the private `/workspace` directory persists between commands.
 
 ```sh
-go build -o /tmp/nebula ./cmd/nebula
+npm run build:cli -- -o /tmp/nebula
 /tmp/nebula env list examples/isolated.ts
 /tmp/nebula env inspect builder examples/environments.ts
 /tmp/nebula env check --container-runtime docker examples/isolated.ts
@@ -3264,9 +3305,10 @@ nebula unpin --db runs.db first
 coordinator, use administrator access. For a standalone dashboard, pass
 `--artifacts objects` and optionally `--config policy.json` to `nebula ui`.
 
-In **Storage → Cleanup simulator**, edit a copy of the retention rules
-and choose **Preview cleanup**. The report shows eligible records, reusable
-database space and removable files separately. The preview never saves
+**Storage** opens on **By pipeline**. Choose **By category** to inspect
+retention and reclaimable space. In **Simulate cleanup**, edit a copy of the
+retention rules and choose **Preview cleanup**. The report shows eligible
+records, reusable database space and removable files separately. The preview never saves
 the rules or applies a prune. Copy the generated `policy.json` and dry-run
 command to repeat the check on the host, adjusting the database and
 artifact paths to match the instance. Open **Pinned runs** to inspect
@@ -3377,19 +3419,18 @@ was taken.
 ## Develop the dashboard
 
 The [Solid.js 2 and Zag source](web/src/main.tsx) builds into
-`internal/dashboard/dist`, embedded by Go. Building requires Node.js 22.12+
-and npm. Use Node.js 22.18+ to run the tests directly against TypeScript.
+`internal/dashboard/dist`. Git ignores this directory. Commit frontend
+sources and lockfile changes. The [CLI build](#build-from-source) regenerates
+the dashboard and refreshes dependencies when the web manifests change.
 Use named imports from `@lucide/solid` for all dashboard icons. The build
 bundles the icons locally so the dashboard works offline.
 
 ```sh
-npm ci --prefix web
+npm run build:dashboard
 npm test --prefix web
-npm run build --prefix web
-go build -o /tmp/nebula ./cmd/nebula
 ```
 
-Keep the generated bundle with the source changes. For live frontend edits,
-start `nebula ui` or `nebula serve --project examples/catalog` on its
-default port and run `npm run dev --prefix web`. The development server
-proxies `/api` and `/auth` to `127.0.0.1:7331`.
+For live frontend edits, start `nebula ui` or
+`nebula serve --project examples/catalog` on its default port and run
+`npm run dev --prefix web`.
+The development server proxies `/api` and `/auth` to `127.0.0.1:7331`.

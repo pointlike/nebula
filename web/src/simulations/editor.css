@@ -1,24 +1,23 @@
 .se-editor {
   container: se / inline-size; min-width: 0; color: var(--secondary);
-  font-size: 12.5px; font-weight: 470; line-height: 1.4; overflow-wrap: anywhere;
+  font-size: 12.5px; font-weight: 450; line-height: 1.45; overflow-wrap: anywhere;
 }
 .se-editor svg, .se-dialog svg { width: 14px; height: 14px }
 .se-editor button, .se-agents summary, .se-dialog button { border-radius: 6px }
 .se-head, .se-row, .se-pipeline, .se-agents summary, .se-check, .se-dialog-head, .se-actions {
   display: flex; align-items: center; gap: 8px; min-width: 0;
 }
-.se-name, .se-section { padding-inline: clamp(12px, 4.8cqi, 20px) }
+.se-name, .se-section { margin-inline: clamp(12px, 5cqi, 18px) }
 .se-section { border-top: 1px solid var(--rule) }
 .se-head { gap: 4px; margin-inline: -4px -6px }
 .se-toggle {
-  justify-content: flex-start; flex: 1; min-height: 40px; font-size: 13px;
-  color: var(--text); font-weight: 610; letter-spacing: -.012em; gap: 6px;
+  justify-content: flex-start; flex: 1; min-height: var(--row-height); font-size: 13px;
+  color: var(--text); font-weight: 555; letter-spacing: -.012em; gap: 6px;
 }
 .se-toggle svg, .se-agents summary svg { color: var(--mute); stroke-width: 2 }
 .se-toggle[aria-expanded=true] svg, .se-agents[open] summary svg { transform: rotate(90deg) }
 .se-toggle span, .se-agents summary span {
   color: var(--mute); font-size: 11px; font-weight: 500; letter-spacing: 0; padding: 1px 5px;
-  border-radius: 5px; background: var(--hover);
 }
 .se-icon { flex: none; width: 28px; height: 28px; color: var(--mute) }
 .se-icon:disabled { opacity: .38 }
@@ -26,12 +25,13 @@
 .se-icon:hover:not(:disabled):has(.lucide-trash-2) { color: var(--red); background: var(--red-bg) }
 .se-add { font-size: 12px; color: var(--accent); height: 28px; padding: 0 6px; gap: 4px }
 .se-add svg { stroke-width: 2.2 }
-.se-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 1px 0 12px }
+.se-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 1px 0 13px }
+[data-density=compact] .se-body { gap: 6px; padding-bottom: 12px }
 .se-editor p, .se-dialog p { color: var(--mute); font-size: 12px; line-height: 1.5; font-weight: 430 }
 .se-editor .se-warning, .se-dialog .se-warning { color: var(--red) }
 
 .se-editor input:not([type=checkbox],[type=range],[type=radio]), .se-dialog select {
-  min-width: 0; height: 29px; padding: 0 8px; border: 1px solid var(--edge);
+  min-width: 0; height: 31px; padding: 0 8px; border: 1px solid var(--edge);
   color: var(--text); background: var(--paper); border-radius: 6px; font-weight: 480;
 }
 .se-editor input::placeholder { opacity: 1; color: var(--mute); font-weight: 420 }
@@ -40,15 +40,18 @@
   outline: 2px solid var(--ring); outline-offset: 0; border-color: var(--accent);
 }
 .se-editor input:not([type=checkbox],[type=range],[type=radio]):is([aria-invalid=true],:user-invalid) { border-color: var(--red) }
-.se-name { display: flex; align-items: center; padding-block: 12px; color: var(--mute) }
+.se-name { display: flex; align-items: center; padding-block: 9px 12px; color: var(--mute) }
 .se-editor .se-name input:not([type]) {
-  width: 100%; padding-inline: 10px 32px; height: 34px; font-size: 13px;
-  letter-spacing: -.01em; font-weight: 550; border-radius: var(--radius); box-shadow: var(--shadow);
+  width: 100%; padding-inline: 9px 32px; height: 32px; font-size: 13px;
+  letter-spacing: -.01em; font-weight: 510;
 }
 .se-name svg { margin-left: -24px; pointer-events: none }
 .se-name:focus-within svg { color: var(--accent) }
 .se-row { justify-content: space-between }
-.se-row input[type=range] { flex: 1; margin: 0 2px; min-width: 0; cursor: pointer; accent-color: var(--accent); height: 26px }
+.se-frequency { margin-block: 3px 6px }
+.se-frequency input[type=range] { display: block; width: 100%; cursor: pointer; accent-color: var(--accent); height: 28px; margin: 0 }
+.se-frequency .se-row:last-child { color: var(--mute); font-size: 11.5px; font-weight: 430 }
+.se-editor .se-frequency input[type=number] { font-weight: 550 }
 .se-short, .se-row > .se-amount { flex: none; width: clamp(74px, 26cqi, 108px) }
 .se-amount { position: relative; display: block; min-width: 0 }
 .se-short, .se-amount input { text-align: right }
@@ -76,7 +79,7 @@
 .se-tools .se-icon { width: 24px }
 .se-edited { padding-inline: 5px; height: 28px }
 .se-edited:hover { background: var(--hover) }
-.se-edited[aria-pressed=true] { color: var(--accent); background: var(--tint) }
+.se-edited[aria-pressed=true] { color: var(--text); background: var(--selected) }
 .se-unavailable { color: var(--secondary); font-size: 12px; border-bottom: 1px solid var(--rule); padding-bottom: 3px }
 
 /* Numeric columns align across the captured and proposed fleets. */
@@ -96,9 +99,9 @@
   border: 1px solid var(--edge); border-radius: 7px; background: var(--paper);
 }
 .se-stepper[data-changed=true] { border-color: var(--ring); background: color-mix(in srgb, var(--tint) 35%, var(--paper)) }
-.se-stepper button:hover:not(:disabled) { background: var(--tint) }
+.se-stepper button:hover:not(:disabled) { background: var(--hover) }
 .se-stepper button:disabled { opacity: .4 }
-.se-editor .se-stepper input[type=number] { height: 27px; padding: 0; border: 0; text-align: center; background: none; font-weight: 580 }
+.se-editor .se-stepper input[type=number] { height: 29px; padding: 0; border: 0; text-align: center; background: none; font-weight: 580 }
 .se-stepper[data-changed=true] input { color: var(--accent) }
 .se-agents summary { width: fit-content; color: var(--secondary); gap: 5px; font-size: 12px; min-height: 26px; font-weight: 520 }
 .se-agents summary::-webkit-details-marker { display: none }
@@ -120,7 +123,7 @@
 .se-axis { display: flex; justify-content: space-between; color: var(--mute); font: 10.5px/1.4 var(--mono) }
 .se-fault {
   display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) 28px; gap: 2px;
-  border: 1px solid var(--edge); border-radius: var(--radius); background: var(--paper); padding: 2px;
+  border-bottom: 1px solid var(--rule); padding-block: 3px;
 }
 .se-fault .se-warning { grid-column: 1 / -1; padding: 0 6px 5px }
 .se-edit { flex-wrap: wrap; justify-content: start; text-align: left; min-width: 0; gap: 3px 8px; min-height: 30px; padding: 5px 6px }
@@ -148,7 +151,7 @@
 }
 .se-option input { margin: 0; flex: none; accent-color: var(--accent) }
 .se-option:hover { background: var(--hover) }
-.se-option:has(:checked) { background: var(--tint); color: var(--accent) }
+.se-option:has(:checked) { background: var(--selected); color: var(--text) }
 .se-pair:has(.se-targets) > label { grid-column: 1 / -1 }
 .se-actions { justify-content: flex-end; padding-top: 14px; border-top: 1px solid var(--rule) }
 .se-actions button { min-height: 34px; padding: 0 12px; font-size: 12.5px; font-weight: 560 }

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { recentPage } from "../src/pipelineHistory.ts"
+import {
+  activityWindow, catalogWindow, pageStart, rankPipelines, recentBatches, recentPage,
+} from "../src/pipelineHistory.ts"
 
 const key = "shop/build", quiet = "shop/checks"
 const run = (n, fields) => ({
@@ -105,4 +107,124 @@ test("only unfinished runs outside the feed need polling; responses respect curs
   assert.deepEqual(ids(refreshed), ["run-10"])
   assert.equal(refreshed.rows.get(key)[0].phase, "waiting")
   assert.deepEqual(refreshed.pending, [])
+})
+
+const pipeline = n => `shop/p${n}`
+const names = count => new Map(Array.from({ length: count }, (_, n) => [pipeline(n), n]))
+const launch = (n, tick, fields) => run(tick, { pipeline: `p${n}`, ...fields })
+
+test("name paging skips history; activity, duration and phase consider matches beyond row 50", () => {
+  const candidates = names(77)
+  const feed = [launch(3, 10), launch(5, 9)]
+  const activity = activityWindow(feed, true, "")
+  const selection = (order, phase = "", offset = 0) => catalogWindow(candidates, order, phase, offset, activity)
+  assert.deepEqual(selection("name", "", 50).keys, [...candidates.keys()].slice(50))
+  assert.equal(pageStart(100, 50), 0)
+  assert.equal(pageStart(100, 51), 50)
+  const { keys, global } = selection("activity")
+  assert.equal(global, true)
+  assert.equal(keys.length, 77)
+  assert.deepEqual(selection("duration").keys, keys)
+  assert.deepEqual(selection("name", "failed").keys, keys)
+  const initial = recentPage(keys, feed, true)
+  const partly = recentPage(keys, feed, true, initial, batch(initial, keys.slice(0, 50).map(k => [k, []])))
+  for (const order of ["activity", "duration", "name"]) {
+    assert.equal(rankPipelines(keys, partly, order, "none", 30), undefined)
+  }
+  assert.equal(rankPipelines(keys, partly, "duration", "", 30), undefined)
+  const entries = keys.slice(50).map(k => [k, []])
+  entries.at(-1)[1] = [launch(76, 8, { status: "failed", endedAt: 27 }), launch(76, 5)]
+  entries.at(-2)[1] = [launch(75, 7, { status: "running", phase: "queued", endedAt: undefined })]
+  const complete = recentPage(keys, feed, true, partly, batch(partly, entries))
+  const rank = (order, phase = "") => rankPipelines(keys, complete, order, phase, 30)
+  assert.deepEqual(rank("activity").slice(0, 5), [3, 5, 76, 75, 0].map(pipeline))
+  assert.deepEqual(rank("duration").slice(0, 5), [75, 76, 3, 5, 0].map(pipeline))
+  assert.deepEqual(rank("name", "failed"), [pipeline(76)])
+  assert.deepEqual(rank("duration", "queued"), [pipeline(75)])
+  assert.deepEqual(rank("activity", "running"), [])
+  assert.deepEqual(rank("activity", "passed"), [pipeline(3), pipeline(5)])
+  assert.equal(rank("name", "none").length, 73)
+})
+
+test("a large catalog reads only the needed activity prefix, ignoring repeats, children and other scopes", () => {
+  const candidates = names(10_000)
+  const feed = [launch(7, 502), launch(7, 501), launch(1, 500, { project: "elsewhere" })]
+  const first = activityWindow(feed, true, "shop")
+  const select = (activity, offset = 0) => catalogWindow(candidates, "activity", "", offset, activity)
+  const plan = select(first)
+  assert.deepEqual(plan.keys, [])
+  assert.deepEqual(plan.before, { startedAt: 500, id: "run-500" })
+  const next = { startedAt: 300, id: "run-300" }
+  const continued = activityWindow(feed, true, "shop", first, {
+    before: plan.before, next, runs: [
+      launch(9, 499, { source: "child" }), launch(10, 498, { id: "child-" + "0".repeat(64) }),
+      ...Array.from({ length: 64 }, (_, n) => launch(9999 - n, 497 - n)),
+    ],
+  })
+  const page = select(continued)
+  assert.equal(page.before, undefined)
+  assert.equal(page.global, undefined)
+  assert.equal(page.keys.length, 50)
+  assert.deepEqual(page.keys.slice(0, 4), [7, 9999, 9998, 9997].map(pipeline))
+  assert.equal(select(continued, 50).before, next)
+  // Only an exhausted history permits filling the remaining rows by name.
+  const complete = activityWindow(feed, true, "shop", continued, { before: next, runs: [launch(12, 299)] })
+  const second = select(complete, 50)
+  assert.deepEqual(second.keys.slice(14, 19), [9936, 12, 0, 1, 2].map(pipeline))
+  assert.equal(new Set([...page.keys, ...second.keys]).size, 100)
+  assert.equal(select(complete, 9950).keys.length, 50)
+})
+
+test("activity switches to catalog batches when a busy pipeline hides the rest of the catalog", () => {
+  const candidates = names(120)
+  const feed = [launch(119, 300)]
+  const first = activityWindow(feed, true, "")
+  const older = { before: first.next, runs: Array.from({ length: 200 }, (_, i) => launch(119, 299 - i)), next: run(100) }
+  const page = activityWindow(feed, true, "", first, older)
+  const updated = activityWindow([launch(119, 301), ...feed], true, "", page, older)
+  const selection = catalogWindow(candidates, "activity", "", 0, updated)
+  assert.equal(selection.before, undefined)
+  assert.equal(selection.global, true)
+  assert.equal(selection.keys.length, 120)
+  assert.deepEqual(catalogWindow(candidates, "activity", "", 50, updated), selection)
+})
+
+test("a cursor survives new launches, but a burst or scope change invalidates late pages", () => {
+  const feed = [launch(2, 20), launch(3, 19)]
+  const initial = activityWindow(feed, true, "")
+  const answer = { before: initial.next, runs: [launch(4, 18)] }
+  const live = [launch(3, 21), feed[0]]
+  const current = activityWindow(live, true, "", initial, answer)
+  assert.deepEqual([...current.keys], [3, 2, 4].map(pipeline))
+  assert.equal(current.next, undefined)
+  const burst = activityWindow([launch(5, 100)], true, "", initial, answer)
+  assert.deepEqual([...burst.keys], [pipeline(5)])
+  assert.equal(burst.next.startedAt, 100)
+  const changed = activityWindow(live, true, "shop", initial, answer)
+  assert.deepEqual([...changed.keys], [3, 2].map(pipeline))
+  assert.equal(changed.next.startedAt, 20)
+  const hidden = activityWindow(live, false, "shop", changed)
+  assert.equal(activityWindow(live, true, "shop", hidden).next.startedAt, 20)
+})
+
+test("activity breaks ties with the run cursor; duration uses name order for ties and puts missing times last", () => {
+  const keys = [...names(5).keys()]
+  const feed = [
+    launch(2, 8, { id: "z" }), launch(0, 8, { id: "a" }),
+    launch(1, 6, { status: "interrupted", endedAt: undefined }), launch(4, 5, { endedAt: 5 }),
+  ]
+  const all = recentPage(keys, feed, false)
+  assert.deepEqual(rankPipelines(keys, all, "activity", "", 10), [2, 0, 1, 4, 3].map(pipeline))
+  assert.deepEqual(rankPipelines(keys, all, "duration", "", 10), [0, 2, 4, 1, 3].map(pipeline))
+  assert.deepEqual(rankPipelines(keys, all, "name", "none", 10), [pipeline(3)])
+})
+
+test("recent requests respect both the 50-key limit and long project/pipeline paths", () => {
+  const keys = [...names(103).keys()]
+  assert.deepEqual([...recentBatches(keys)].map(params => params.size), [50, 50, 3])
+  const long = keys.map((k, i) => `${"p".repeat(100)}/${String(i).padStart(100, "0")}`)
+  const requests = [...recentBatches(long)]
+  assert.deepEqual(requests.flatMap(params => params.getAll("key")), long)
+  assert.ok(requests.every(params => params.size <= 50 && params.toString().length <= 8000))
+  assert.deepEqual([...recentBatches([])], [])
 })

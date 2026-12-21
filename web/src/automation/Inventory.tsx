@@ -1,59 +1,38 @@
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js"
 import {
-  Activity, ArrowRight, CalendarClock, ChevronRight, CircleCheck, CirclePause, CodeXml, GitBranch,
-  Inbox, Radio, Rss, Search, Timer, TriangleAlert, Webhook, Workflow, X,
+  ArrowRight, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CodeXml, GitBranch, ListFilter,
+  Pencil, Plus, Radio, Rss, Search, Timer, Webhook, Workflow, X,
 } from "@lucide/solid"
-import { Badge, Metric } from "../cluster/ui"
 import { key, short } from "../catalog"
+import { Badge } from "../cluster/ui"
+import { ListHeading } from "../ListPage"
 import { age, dateTime, label, runPhase, Status } from "../model"
-import { auth, kinds, type Delivery, type Source, type Trigger } from "../trigger"
+import { editable, type Delivery, type Source, type Trigger } from "../trigger"
 import { Outcome } from "./Activity"
+import { condition, filterItems, inventoryPage, sourceRoutes, sourceTypes, state, triggerTypes } from "./listing"
 import { live } from "./live"
 import { activity } from "./routes"
 import type { Item, Summary, View } from "./types"
-
-type Props = View & { summary?: Summary; phases: Map<string, string> }
+import "./inventory.css"
 
 const local = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })
 export const stamp = (at: number) => local.format(at / 1000)
 export const ago = (at: number, now: number) => now - at < 60e6 ? "Just now" : age(now - at) + " ago"
-const status = (item: Item, issue: string) => item.paused ? "Paused" : issue ? "Issue" : "Active"
-
-export function condition(t: Trigger) {
-  switch (t.kind) {
-    case "interval": return `Every ${t.every}`
-    case "cron": {
-      const [m, h, date, month, day] = t.cron!.trim().split(/\s+/)
-      const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-      const when = day === "*" ? "Daily" : day === "1-5" ? "Weekdays" : days[+day]
-      const simple = date === "*" && month === "*" && when && /^\d+$/.test(m) && /^\d+$/.test(h)
-      const at = simple ? `${when} at ${h.padStart(2, "0")}:${m.padStart(2, "0")}` : t.cron
-      return `${at} · ${t.timezone || "UTC"}`
-    }
-    case "completion": return `${t.source} · ${t.event === "success" ? "On success" : "On completion"}`
-    case "subscription": return `${t.stream} · ${t.event}`
-    case "webhook": return `Webhook · ${auth[t.authentication || "bearer"]}`
-    default: {
-      const event = t.event === "pull_request" ? t.kind === "gitlab" ? "Merge request" : "Pull request" : t.event === "tag" ? "Tag" : "Push"
-      const patterns = t.event === "tag" ? t.tags : t.branches
-      return `${t.kind === "github" ? "GitHub" : "GitLab"} · ${event}${patterns?.length ? " → " + patterns.join(", ") : ""}`
-    }
-  }
-}
 
 const icons = {
   cron: [CalendarClock, "violet"], interval: [Timer, "violet"], webhook: [Webhook, "amber"],
-  subscription: [Rss, "blue"], completion: [Workflow, "violet"], github: [GitBranch, "green"],
+  subscription: [Rss, "blue"], completion: [Workflow, "neutral"], github: [GitBranch, "green"],
   gitlab: [GitBranch, "green"], external: [Radio, "blue"],
 } as const
 
 export function Tile(p: { item: Item }) {
-  const Icon = () => icons[p.item.kind][0]
-  return <span class="cx-tile" data-tone={icons[p.item.kind][1]}><Show when={Icon()} keyed>{Glyph => <Glyph />}</Show></span>
+  return <span class="au-glyph" data-tone={icons[p.item.kind][1]} aria-hidden="true">
+    <Show when={icons[p.item.kind][0]} keyed>{Icon => <Icon />}</Show>
+  </span>
 }
 
 export function State(p: { item: Item; issue: string }) {
-  return <Badge tone={p.item.paused ? "amber" : p.issue ? "red" : "green"}>{status(p.item, p.issue)}</Badge>
+  return <Badge tone={p.item.paused ? "amber" : p.issue ? "red" : "green"}>{state(p.item, p.issue)}</Badge>
 }
 
 export function LastDelivery(p: { entry: Delivery; phase?: string; now: number }) {
@@ -61,148 +40,276 @@ export function LastDelivery(p: { entry: Delivery; phase?: string; now: number }
     <Show when={p.entry.status === "submitted" && p.phase} fallback={<Outcome status={p.entry.status} />}>
       {phase => <Status value={phase()} badge />}
     </Show>
-    <span title={dateTime(p.entry.receivedAt)}>{p.phase && p.entry.status === "submitted" ? "Submitted · " : ""}{ago(p.entry.receivedAt, p.now)}</span>
+    <span class="au-received" title={dateTime(p.entry.receivedAt)}>
+      {ago(p.entry.receivedAt, p.now)}<Show when={p.entry.run}>{id => <span> · {id()}</span>}</Show>
+    </span>
   </span>
 }
 
-function TriggerRow(p: Props & { item: Trigger }) {
-  const t = p.item
-  const last = () => p.summary?.triggers[t.id]?.latest
-  const at = () => !t.paused && t.nextAt
-  return <a class="cx-row" href={p.inspect("trigger", t.id)}
-    aria-current={p.query.get("inspect") === "trigger:" + t.id ? "true" : undefined}>
-    <span class="au-name">
-      <Tile item={t} />
-      <span class="au-stack">
-        <strong>{t.name}<Show when={t.owner === "code"}><span title="Managed in nebula.ts"><CodeXml aria-label="Code managed" /></span></Show></strong>
-        <span>{condition(t)}</span>
-      </span>
-    </span>
-    <span class="au-stack au-target">{key(t)}<span title={t.revision}>{t.revision ? `Pinned · ${short(t.revision)}` : "Follow current"}</span></span>
-    <State item={t} issue={p.issue(t)} />
-    <span class="au-latest"><Show when={last()} fallback={p.summary ? "No deliveries" : "—"}>{d =>
-      <LastDelivery entry={d()} phase={p.phases.get(d().run || "") || d().runStatus} now={p.now} />
-    }</Show></span>
-    <span class="au-next"><Show when={at()} fallback="—">{next =>
-      <span class="au-stack">{next() <= p.now ? "Due" : `In ${age(next() - p.now)}`}<span title={dateTime(next())}>{stamp(next())}</span></span>
-    }</Show></span>
-    <ChevronRight />
-  </a>
+const tabs = ["triggers", "sources", "upcoming", "activity"] as const
+
+export function AutomationNav(p: View) {
+  const current = () => p.page === "edit" ? "triggers" : p.page
+  return <nav class="subnav au-tabs" aria-label="Automation views">
+    <For each={tabs}>{id =>
+      <a href={p.href({ inspect: "", detail: "" }, id)} aria-current={current() === id ? "page" : undefined}>{label(id)}</a>
+    }</For>
+  </nav>
 }
 
-function SourceRow(p: Props & { item: Source }) {
-  const s = p.item
-  const latest = () => p.summary?.sources[s.id]?.latest
-  const routes = createMemo(() => {
-    const n = s.subscriptions?.length || 0, m = Object.keys(s.signals || {}).length
-    return [n && `${n} trigger${n === 1 ? "" : "s"}`, m && `${m} signal${m === 1 ? "" : "s"}`].filter(Boolean).join(" · ") || "No routes"
-  })
-  return <a class="cx-row" href={p.inspect("source", s.id)}>
-    <span class="au-name"><Tile item={s} />
-      <span class="au-stack"><strong>{s.name}</strong><span>{s.project} · {s.provider || label(s.kind)}</span></span>
+export function NewTrigger(p: View) {
+  return <a class="primary header-action" aria-haspopup="dialog" title="New trigger" aria-label="New trigger"
+    href={p.href({ trigger: "", inspect: "" }, "edit")}><Plus /><span>New trigger</span></a>
+}
+
+type RowProps = {
+  view: View; summary?: Summary; phases: Map<string, string>; triggers: Map<string, Trigger>
+}
+
+function TriggerCells(p: RowProps & { item: Trigger; issue: string }) {
+  const t = p.item
+  const recent = () => p.summary?.triggers[t.id]
+  const at = () => !t.paused && !p.issue && t.nextAt
+  return <>
+    <a class="au-target au-stack" title={`${key(t)} · ${t.revision || "Follow current"}`} href={p.view.inspect("pipeline", key(t))}>
+      <span class="au-path"><span>{t.project}</span><i>/</i><b>{t.pipeline}</b></span>
+      <span>{t.revision ? `Pinned · ${short(t.revision)}` : "Follow current"}</span>
+    </a>
+    <Show when={recent()?.latest} fallback={<span class="au-last">{recent() ? "No deliveries" : "—"}</span>}>{d => {
+      const run = () => d().status === "submitted" && d().run
+      return <a class="au-last" href={p.view.inspect(run() ? "run" : "delivery", run() || d().id)}
+        title={run() ? `Open run ${d().run}` : `Inspect delivery ${d().id}`}>
+        <LastDelivery entry={d()} phase={p.phases.get(d().run || "") || d().runStatus} now={p.view.now} />
+      </a>
+    }}</Show>
+    <span class="au-extra">
+      <Show when={at()} fallback="—">{next =>
+        <span class="au-stack" title={dateTime(next())}>
+          {next() <= p.view.now ? "Due" : `In ${age(next() - p.view.now)}`}<span>{stamp(next())}</span>
+        </span>
+      }</Show>
     </span>
-    <span class="au-stack au-target">{routes()}<span>{s.events?.join(", ") || "Any event"}</span></span>
-    <State item={s} issue={p.issue(s)} />
-    <span class="au-latest"><Show when={latest()} fallback={p.summary ? "No events" : "—"}>{e =>
-      <span class="au-stack">{ago(e().receivedAt, p.now)}<span>{e().id}</span></span>
-    }</Show></span>
-    <span class="au-next">{s.pending ? <Badge tone="amber">{s.pending} pending</Badge> : "—"}</span>
-    <ChevronRight />
-  </a>
+  </>
+}
+
+function SourceCells(p: RowProps & { item: Source }) {
+  const s = p.item
+  const recent = () => p.summary?.sources[s.id]
+  const routes = createMemo(() => sourceRoutes(s, p.triggers))
+  const targets = () => routes().targets.join(", ")
+  return <>
+    <span class="au-target au-stack" title={[routes().label, targets(), s.events?.join(", ") || "Any event"].filter(Boolean).join(" · ")}>
+      <span>{routes().label}</span>
+      <span>{targets() || s.events?.join(", ") || "Any event"}</span>
+    </span>
+    <Show when={recent()?.latest} fallback={
+      <span class="au-last">{s.lastReceivedAt ? ago(s.lastReceivedAt, p.view.now) : recent() ? "No events" : "—"}</span>
+    }>{e =>
+      <a class="au-last au-stack" href={p.view.inspect("event", e().receiptId)}
+        title={`${e().id} · ${dateTime(e().receivedAt)}`}>
+        {ago(e().receivedAt, p.view.now)}<span>{e().type || e().id}</span>
+      </a>
+    }</Show>
+    <span class="au-extra" data-pending={s.pending > 0 ? "" : undefined}>{s.pending ? `${s.pending} pending` : "—"}</span>
+  </>
+}
+
+function Row(p: RowProps & { item: Item; refocus: () => void }) {
+  const item = p.item
+  const name = () => `${item.project}/${item.name}`
+  const type = "pipeline" in item ? "trigger" : "source"
+  const issue = createMemo(() => p.view.issue(item))
+  const description = createMemo(() => "pipeline" in item ? condition(item) : `${item.project} · ${item.provider || label(item.kind)}`)
+  async function toggle(button: HTMLButtonElement) {
+    await p.view.change(item, item.paused ? "resume" : "pause")
+    // An active filter can remove the focused row during reconciliation.
+    if (!button.isConnected && document.activeElement === document.body) p.refocus()
+  }
+  return <li class="au-grid au-row" data-state={state(item, issue())}>
+    <a class="au-name" href={p.view.inspect(type, item.id)} title={`${name()} · ${description()}`}
+      aria-current={p.view.query.get("inspect") === "trigger:" + item.id ? "true" : undefined}>
+      <Tile item={item} />
+      <span class="au-stack">
+        <strong><span>{item.name}</span>
+          <Show when={!editable(item)}><CodeXml aria-label="Managed in nebula.ts" /></Show>
+        </strong>
+        <span>{description()}<Show when={"pending" in item && item.pending}>{n =>
+          <span class="au-waiting"> · {n()} pending</span>
+        }</Show></span>
+      </span>
+    </a>
+    {"pipeline" in item ? <TriggerCells {...p} item={item} issue={issue()} /> : <SourceCells {...p} item={item} />}
+    <button class="au-switch" role="switch" aria-checked={item.paused ? "false" : "true"}
+      aria-label={`Enable ${type} ${name()}`} aria-description={issue() || undefined}
+      aria-disabled={p.view.changing() ? "true" : undefined} onClick={e => toggle(e.currentTarget)}
+      title={`${item.paused ? "Resume" : "Pause"} ${name()}${issue() ? " · " + issue() : ""}`}>
+      <i /><span>{state(item, issue())}</span>
+    </button>
+    <Show when={editable(item)} fallback={<ChevronRight class="au-chevron" aria-hidden="true" />}>
+      <a class="au-edit" aria-haspopup="dialog" aria-label={`Edit trigger ${name()}`} title={`Edit ${name()}`}
+        href={p.view.href({ trigger: item.id, from: "list", inspect: "" }, "edit")}><Pencil /></a>
+    </Show>
+    <Show when={p.view.changeError(item)}>{error => <p role="alert" class="error">{error()}</p>}</Show>
+  </li>
+}
+
+function SourceSetup() {
+  let panel!: HTMLDivElement
+  onSettled(() => panel.scrollIntoView({ block: "nearest" }))
+  return <div ref={panel} class="au-setup" id="source-setup">
+    <strong>Publish sources from nebula.ts</strong>
+    <p>List your event source or webhook provider under <code>sources</code> in the project definition.
+      Set its <code>secretEnv</code> variable on the coordinator. Keep the secret value out of the project.</p>
+    <p>Subscribe a pipeline by calling <code>.on(event, pipeline)</code> on the source under <code>triggers</code>.
+      Run <code>nebula publish DIR</code>, then open the source here to copy its endpoint or dry-run an event.</p>
+  </div>
 }
 
 export function Inventory(p: View) {
   const sources = p.page === "sources"
-  const summary = live<Summary>(() => "/api/automation/summary", () => p.revision)
-  const phases = createMemo(() => new Map(p.runs.map(r => [r.id, runPhase(r)])))
-  const project = createMemo(() => p.pipe?.project || p.query.get("project") || "")
   const prefix = sources ? "source" : "trigger"
-  const field = (name: string) => p.query.get(prefix + name) || ""
-  const filters = (state: string) => ({
-    [prefix + "State"]: state, [prefix + "Search"]: "", [prefix + "Kind"]: "", triggerOwner: "", inspect: "",
-  })
+  const title = sources ? "Sources" : "Triggers"
+  const [setup, showSetup] = createSignal(false)
+  const types = Object.entries(sources ? sourceTypes : triggerTypes)
+  const statuses = (["All", "Active", "Paused", "Issue", "Pending"] as const).filter(s => sources || s !== "Pending")
+  const summary = live<Summary>(() => p.page !== "edit" && "/api/automation/summary", () => p.revision)
+  const phases = createMemo(() => new Map(p.runs.map(r => [r.id, runPhase(r)])))
+  const triggers = createMemo(() => new Map(p.triggers.map(t => [t.id, t])))
+  const project = createMemo(() => p.pipe?.project || p.query.get("project") || "")
   const all = () => sources ? p.sources : p.triggers
-  const projects = createMemo(() => [...new Set(all().map(i => i.project))].sort())
+  const projects = createMemo(() => [...new Set([...p.catalog.pipelines, ...p.triggers, ...p.sources].map(i => i.project))].sort())
   const items = createMemo(() => all().filter(i => (!project() || i.project === project()) &&
     (!p.pipe || "pipeline" in i && key(i) === key(p.pipe))))
-  const count = (state: string) => items().filter(i => status(i, p.issue(i)) === state).length
+  const field = (name: string) => createMemo(() => p.query.get(prefix + name) || "")
+  const search = field("Search"), kind = field("Kind"), owner = field("Owner"), status = field("State"), requested = field("Page")
+  const result = createMemo(() => filterItems(items(), {
+    kind: kind(), owner: owner(), status: status(), search: search(),
+  }, p.issue, item => {
+    if ("pipeline" in item) {
+      const d = summary.data()?.triggers[item.id]?.latest
+      return [d?.run, d?.status, d?.run && phases().get(d.run) || d?.runStatus].join(" ")
+    }
+    const e = summary.data()?.sources[item.id]?.latest
+    const paths = sourceRoutes(item, triggers()).targets.map(name => `${item.project}/${name}`)
+    return [...paths, e?.type, e?.id].join(" ")
+  }))
+  const page = createMemo(() => inventoryPage(result().rows, Number(requested())))
   const total = createMemo(() => {
     const counts = sources ? summary.data()?.sources : summary.data()?.triggers
     return counts && items().reduce((n, item) => n + (counts[item.id]?.count || 0), 0)
   })
   const waiting = createMemo(() => items().reduce((n, s) => n + ("pending" in s ? s.pending : 0), 0))
-  const filtered = createMemo(() => {
-    const term = field("Search").trim().toLowerCase()
-    return items().filter(i => {
-      if (field("State") === "Pending" ? !("pending" in i && i.pending) : field("State") && status(i, p.issue(i)) !== field("State")) return false
-      if (field("Kind") && i.kind !== field("Kind")) return false
-      if ("pipeline" in i && field("Owner") && i.owner !== field("Owner")) return false
-      if (!term) return true
-      const extra = "pipeline" in i ? [key(i), i.repository, condition(i), kinds[i.kind], i.event] : [i.provider, i.events, Object.keys(i.signals || {})]
-      return [i.name, i.project, i.id, i.kind, ...extra].join(" ").toLowerCase().includes(term)
-    })
+  const day = () => sources ? p.href({ detail: "", events: "day", inspect: "" }) :
+    p.href({ ...activity(), project: project(), activityPipeline: p.pipe?.pipeline || "", activityScope: "deliveries" }, "activity")
+  const href = (patch: Record<string, string>) => p.href({ [prefix + "Page"]: "", inspect: "", ...patch })
+  const change = (name: string, value: string) => location.replace(href({ [prefix + name]: value }))
+  const reset = () => href({
+    project: "", [prefix + "Kind"]: "", [prefix + "Search"]: "", [prefix + "State"]: "", ...!sources && { triggerOwner: "" },
   })
-  const [limit, setLimit] = createSignal(100)
-  const choose = (state: string) => { location.hash = p.href(filters(field("State") === state ? "" : state)) }
-  const types = Object.entries(sources ? { external: "External", webhook: "Webhook" } : kinds)
-  function change(name: string, value: string) {
-    setLimit(100)
-    location.replace(p.href({ [name]: value, inspect: "" }))
+  let input!: HTMLInputElement
+  let quick!: HTMLDivElement
+  function clearSearch() {
+    change("Search", "")
+    input.focus()
   }
+  function refocus() {
+    onSettled(() => quick.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus())
+  }
+  function turn(offset: number) {
+    const next = page().page + offset
+    location.hash = href({ [prefix + "Page"]: next > 1 ? String(next) : "" })
+    input.focus()
+  }
+
   return <>
-    <div class="cx-metrics">
-      <Metric icon={CircleCheck} tone="green" label="Active" value={count("Active")} note={sources ? "Receiving events" : "Ready to run"}
-        active={field("State") === "Active"} onClick={() => choose("Active")} />
-      <Show when={!sources}><Metric icon={CirclePause} tone="amber" label="Paused" value={count("Paused")} note="Manually paused"
-        active={field("State") === "Paused"} onClick={() => choose("Paused")} /></Show>
-      <Metric icon={TriangleAlert} tone="red" label="Issues" value={count("Issue")} note="Needs attention"
-        active={field("State") === "Issue"} onClick={() => choose("Issue")} />
-      <Metric icon={Activity} label={sources ? "Events" : "Deliveries"} value={total() ?? '—'} note="Last 24 hours"
-        onClick={() => location.hash = sources ? p.href({ detail: "", events: "day", inspect: "" }) :
-          p.href({ ...activity(), project: project() || "", activityPipeline: p.pipe?.pipeline || "", activityScope: "deliveries" }, "activity")} />
-      <Show when={sources}><Metric icon={Inbox} tone="amber" label="Pending" value={waiting()} note="Awaiting capacity"
-        active={field("State") === "Pending"} onClick={() => choose("Pending")} /></Show>
-    </div>
-    <div class="catalog-tools au-search">
-      <label class="search"><Search />
-        <input aria-label={"Search " + prefix + "s"} placeholder={`Search ${prefix}s…`} value={field("Search")}
-          onInput={e => change(prefix + "Search", e.currentTarget.value)} />
-        <Show when={field("Search")}><button class="icon" aria-label="Clear search" onClick={() => change(prefix + "Search", "")}><X /></button></Show>
-      </label>
-      <Show when={!p.pipe}><select aria-label="Project" value={project()} onChange={e => change("project", e.currentTarget.value)}>
-        <option value="">All projects</option>
-        <Show when={project() && !projects().includes(project())}><option>{project()}</option></Show>
-        <For each={projects()}>{id => <option>{id}</option>}</For>
-      </select></Show>
-      <select aria-label="Type" value={field("Kind")} onChange={e => change(prefix + "Kind", e.currentTarget.value)}>
-        <option value="">All types</option>
-        <For each={types}>{([id,name]) => <option value={id}>{name}</option>}</For>
-      </select>
-      <select aria-label="Status" value={field("State")} onChange={e => change(prefix + "State", e.currentTarget.value)}>
-        <option value="">All statuses</option>
-        <option>Active</option><option>Paused</option><option>Issue</option>
-        <Show when={sources}><option>Pending</option></Show>
-      </select>
-      <Show when={!sources}>
-        <select aria-label="Owner" value={field("Owner")} onChange={e => change("triggerOwner", e.currentTarget.value)}>
-          <option value="">All owners</option><option value="dashboard">Dashboard</option><option value="code">Code</option>
-        </select>
-      </Show>
+    <Show when={p.pipe} fallback={<>
+      <ListHeading title={title} project={project()} projects={projects()} onProject={project => location.hash = href({ project })}>
+        <Show when={sources} fallback={
+          <Show when={p.catalog.pipelines.length}><NewTrigger {...p} /></Show>
+        }>
+          <button class="launch-link header-action" title="Source setup" aria-label="Source setup"
+            aria-expanded={setup() ? "true" : "false"} aria-controls={setup() ? "source-setup" : undefined}
+            onClick={() => showSetup(!setup())}><CodeXml /><span>Source setup</span></button>
+        </Show>
+      </ListHeading>
+      <AutomationNav {...p} />
+      <Show when={setup()}><SourceSetup /></Show>
+    </>}>
+      <div class="catalog-title">
+        <h2 class="sr-only">Triggers</h2><a class="link" href="#@triggers">All triggers</a>
+        <NewTrigger {...p} />
+      </div>
+    </Show>
+    <div class="list-toolbar">
+      <div class="au-quick" ref={quick} role="group" aria-label={`Filter ${prefix}s by status`}>
+        <For each={statuses}>{value =>
+          <button aria-pressed={(status() || "All") === value ? "true" : "false"}
+            onClick={() => location.hash = href({ [prefix + "State"]: value === "All" ? "" : value })}>
+            {value === "Issue" ? "Issues" : value} <b>{result().counts[value]}</b>
+          </button>
+        }</For>
+      </div>
+      <div class="list-tools au-tools">
+        <div class="search"><Search />
+          <input ref={input} type="search" aria-label={`Search ${prefix}s`} placeholder={`Search ${prefix}s…`}
+            aria-description="Press Enter to inspect the first result." value={search()}
+            onInput={e => change("Search", e.currentTarget.value)}
+            onKeyDown={e => {
+              if (e.isComposing) return
+              if (e.key === "Escape") clearSearch()
+              const first = page().rows[0]
+              if (e.key === "Enter" && first) {
+                e.preventDefault()
+                location.hash = p.inspect(prefix, first.id)
+              }
+            }} />
+          <Show when={search()}><button class="icon" aria-label="Clear search" onClick={clearSearch}><X /></button></Show>
+        </div>
+        <label class="filter"><ListFilter /><span>{types.find(([id]) => id === kind())?.[1] || "All types"}</span><ChevronDown />
+          <select aria-label="Type" value={kind()} onChange={e => change("Kind", e.currentTarget.value)}>
+            <option value="">All types</option>
+            <For each={types}>{([id,name]) => <option value={id}>{name}</option>}</For>
+          </select>
+        </label>
+        <Show when={!sources}>
+          <label class="filter">{owner() ? label(owner()) : "All owners"}<ChevronDown />
+            <select aria-label="Owner" value={owner()} onChange={e => change("Owner", e.currentTarget.value)}>
+              <option value="">All owners</option><option value="dashboard">Dashboard</option><option value="code">Code</option>
+            </select>
+          </label>
+        </Show>
+      </div>
     </div>
     <Show when={summary.error()}><p role="alert" class="error">{summary.error()} <button class="link" onClick={summary.refresh}>Retry</button></p></Show>
-    <div class="cx-table au-inventory">
-      <div class="cx-head"><span>{sources ? "Source" : "Trigger"}</span><span>{sources ? "Routes" : "Target pipeline"}</span>
-        <span>Status</span><span>{sources ? "Last event" : "Last activity"}</span><span>{sources ? "Backlog" : "Next run"}</span></div>
-      <For each={filtered().slice(0, limit())} fallback={<div class="au-empty"><Show when={all().length} fallback={sources ? "Declare a source in nebula.ts and publish your project." :
-          p.catalog.pipelines.length ? "Create a trigger here or publish one in nebula.ts." : "Publish a pipeline before creating a trigger."}>
-          No matching {prefix}s.
-          <a class="link" href={p.href({ ...filters(""), project: "" })}>Clear filters <ArrowRight /></a>
-        </Show></div>}>{item =>
-        "pipeline" in item ? <TriggerRow {...p} summary={summary.data()} phases={phases()} item={item} /> : <SourceRow {...p} summary={summary.data()} phases={phases()} item={item} />
-      }</For>
+    <div class="au-grid au-head" aria-hidden="true">
+      <span>{sources ? "Source" : "Trigger"}</span><span>{sources ? "Routes" : "Target pipeline"}</span>
+      <span>{sources ? "Last event" : "Last activity"}</span><span>{sources ? "Backlog" : "Next run"}</span><span>Status</span>
     </div>
-    <p class="hint au-count">{Math.min(limit(), filtered().length)} of {items().length} {prefix}s
-      <Show when={filtered().length > limit()}><button class="link" onClick={() => setLimit(n => n + 100)}>Show more</button></Show>
-    </p>
+    <ul class="au-list" aria-label={title}>
+      <For each={page().rows} fallback={<li class="au-empty" aria-live="polite"><Show when={search() || kind() || status() || owner() || (!p.pipe && project())} fallback={
+        sources ? "Declare a source in nebula.ts and publish your project." :
+        p.catalog.pipelines.length ? "Create a trigger here or publish one in nebula.ts." : "Publish a pipeline before creating a trigger."}>
+        No matching {prefix}s. <a class="link" href={reset()}>Clear filters <ArrowRight /></a>
+      </Show></li>}>{item =>
+        <Row view={p} summary={summary.data()} phases={phases()} triggers={triggers()} item={item} refocus={refocus} />
+      }</For>
+    </ul>
+    <footer class="au-footer">
+      <span role="status">
+        <Show when={page().pages > 1}>{page().start + 1}–{page().start + page().rows.length} of </Show>
+        {result().rows.length} {result().rows.length === 1 ? prefix : prefix + "s"}
+      </span>
+      <a href={day()} title={`Last 24 hours · ${p.pipe ? key(p.pipe) : project() || "All projects"}`}>
+        {total() ?? "—"} {sources ? "events" : "deliveries"} · 24h <ArrowRight />
+      </a>
+      <Show when={sources && waiting()}><span>{waiting()} pending</span></Show>
+      <Show when={page().pages > 1}>
+        <nav class="au-pager" aria-label={`${prefix} pages`}>
+          <button disabled={page().page === 1} onClick={() => turn(-1)}><ChevronLeft />Previous</button>
+          Page {page().page} of {page().pages}
+          <button disabled={page().page === page().pages} onClick={() => turn(1)}>Next<ChevronRight /></button>
+        </nav>
+      </Show>
+    </footer>
   </>
 }

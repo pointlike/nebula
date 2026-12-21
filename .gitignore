@@ -1,5 +1,6 @@
 /node_modules/
 /dist/
+/internal/dashboard/dist/
 /nebula-sdk-*.tgz
 
 # Local CLI builds and run data

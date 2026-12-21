@@ -94,7 +94,9 @@ func testRunPages(t *testing.T, path string) {
 			{}: "e,d,c,b,a,old,aged", {Project: "p", Pipeline: "ci"}: "d,c",
 			{Project: "other"}: "a", {Pipeline: "ci"}: "d,c,a", {ID: "c"}: "c",
 			{ID: "aged"}: "aged", {ID: "absent"}: "", {Search: " déPloY "}: "d",
-			{Search: "P/CI", Status: "failed"}: "d,c", {Status: "failed"}: "d,c,a",
+			{History: true, Since: 20}:                                   "e,d,c,b",
+			{History: true, Since: 10, Revision: "nE", Status: "failed"}: "c",
+			{Search: "P/CI", Status: "failed"}:                           "d,c", {Status: "failed"}: "d,c,a",
 			{Search: "b", Status: "waiting"}: "b",
 			{Status: "active"}:               "e,b", {Phase: "waiting"}: "b",
 			{Status: "interrupted"}: "aged", {Status: "running"}: "e",
@@ -251,6 +253,52 @@ func testPipelineRunPages(t *testing.T, path string) {
 	if err != nil || len(page.Runs) != 1 || page.Runs[0].ID != child.ID || page.Runs[0].Source != "" {
 		t.Fatalf("general history: %+v, %v", page, err)
 	}
+	// With the same pipeline constraint, global history retains children,
+	// hides origins and searches only the ID, name and catalog path.
+	for _, tc := range []struct {
+		source, revision, search, phase string
+		since                           int64
+		ids                             string
+	}{
+		{"", "réV-%_", "", "", 5, child.ID + ",job-c,job-a"},
+		{"child", "RÉV", "p/CI", "", 10, child.ID},
+		{"schedule", "rév-%", "", "", 5, "job-c,job-a"},
+		{"schedule", "", "", "waiting", 5, "job-a"},
+		{"pipeline", "Ma", "", "failed", 0, "job-b"},
+		{"trigger", "", "", "", 0, "job-d"},
+		{"manual", "", "", "", 0, "job-e"},
+		{"submission", "", "", "", 0, "job-f"},
+		{"", "", "schedule", "", 0, ""},
+		{"", "", "rév", "", 0, ""},
+		{"", "%_", "", "", 0, ""},
+		{"schedule", "", "", "", 6, ""},
+	} {
+		filter := runs.PageQuery{History: true, Scope: scope, Project: "p", Pipeline: "ci", Limit: 1,
+			Source: tc.source, Revision: tc.revision, Since: tc.since, Search: tc.search, Phase: tc.phase}
+		var ids []string
+		for {
+			got, err := s.Page(ctx, filter)
+			if err != nil || len(got.Runs) > 1 {
+				t.Fatalf("%+v: %+v, %v", filter, got, err)
+			}
+			for _, row := range got.Runs {
+				if row.Source != "" {
+					t.Fatalf("source in global history: %+v", row)
+				}
+				ids = append(ids, row.ID)
+			}
+			if got.Next == nil {
+				break
+			}
+			if len(got.Runs) == 0 || got.Next.ID != got.Runs[0].ID || len(ids) >= len(strings.Split(tc.ids, ",")) {
+				t.Fatalf("unexpected cursor for %+v: %+v", tc, got)
+			}
+			filter.Before = got.Next
+		}
+		if strings.Join(ids, ",") != tc.ids {
+			t.Errorf("%+v: got %v, want %s", tc, ids, tc.ids)
+		}
+	}
 }
 
 func TestRunPagePlan(t *testing.T) {
@@ -260,31 +308,17 @@ func TestRunPagePlan(t *testing.T) {
 	}
 	for q, want := range map[runs.PageQuery][]string{
 		{Limit: 10}: {"run_time", "launch_time"},
-		{Limit: 50, Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}: {"run_time", "launch_time"},
-		{Limit: 10, Before: &runs.Cursor{StartedAt: 42, ID: "b"}}:    {"run<?", "(accepted,run)<"},
+		{Limit: 10, History: true, Source: "schedule", Since: 12, Revision: "R%"}: {"run_time", "launch_time", "SEARCH a USING PRIMARY KEY", "SEARCH d USING INDEX"},
+		{Limit: 50, Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}:              {"run_time", "launch_time"},
+		{Limit: 10, Before: &runs.Cursor{StartedAt: 42, ID: "b"}}:                 {"run<?", "(accepted,run)<"},
 		{Limit: 1, ID: "b"}:                      {"SEARCH events USING PRIMARY KEY", "SEARCH launch_failures USING PRIMARY KEY"},
 		{Limit: 1, Project: "p", Pipeline: "ci"}: {"pipeline_scope", "SEARCH a USING PRIMARY KEY", "SEARCH d USING INDEX"},
 	} {
 		query, args := db.pageSQL(q, true)
-		if !q.ForPipeline() && (strings.Contains(query, "run_access") || strings.Contains(query, "trigger_deliveries") || strings.Contains(query, "child_runs")) {
+		if !q.ForPipeline() && q.Source == "" && (strings.Contains(query, "run_access") || strings.Contains(query, "trigger_deliveries") || strings.Contains(query, "child_runs")) {
 			t.Errorf("pipeline lookups on a general page: %+v", q)
 		}
-		rows, err := db.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var plan string
-		for rows.Next() {
-			var n int
-			var detail string
-			if err := rows.Scan(&n, &n, &n, &detail); err != nil {
-				t.Fatal(err)
-			}
-			plan += detail + "\n"
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
+		plan := historyPlan(t, db, query, args)
 		if q.Project == "" && strings.Contains(plan, "TEMP B-TREE") {
 			t.Errorf("unexpected sort for %+v:\n%s", q, plan)
 		}
@@ -294,4 +328,26 @@ func TestRunPagePlan(t *testing.T) {
 			}
 		}
 	}
+}
+
+func historyPlan(t *testing.T, db *Store, query string, args []any) string {
+	t.Helper()
+	rows, err := db.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan string
+	for rows.Next() {
+		var n int
+		var detail string
+		if err := rows.Scan(&n, &n, &n, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return plan
 }

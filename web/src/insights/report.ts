@@ -38,7 +38,9 @@ export function route(hash: string, pipe?: Identity) {
     if (target !== "compare" && (target !== "run" || !inPair)) {
       for (const id of ["first", "second", "cmpMetric", "cmpFilter"]) next.delete(id)
     }
-    if (["project", "pipeline", "range", "from", "to"].some(k => k in change)) {
+    const rescope = ["project", "pipeline", "range", "from", "to"].some(k => k in change)
+    if (rescope) next.delete("interval")
+    if (rescope || "interval" in change) {
       next.delete("start")
       next.delete("perfPage")
       next.delete("inspect")
@@ -70,6 +72,17 @@ export function reportURL(q: URLSearchParams, range: Window, mode: "recent" | "e
 }
 
 export type Response = Omit<Overview, "series"> & { series: (Stats & { at: number })[] }
+
+// The URL can only select a server bucket. Never form a second query using
+// arbitrary bounds, or rebuild the same report when all runs fit that bucket.
+export function selectedInterval(q: URLSearchParams, report: Overview) {
+  const key = q.get("interval")
+  const index = Number(key)
+  if (String(index) !== key || !Number.isInteger(index) || !report.series[index]) return
+  const bucket = report.series[index]
+  const url = bucket.count && bucket.count < report.totals.count ? reportURL(q, bucket, "explore") : ""
+  return { index, bucket, url }
+}
 
 // The projection omits zero counters. Percentile zero, in contrast, is
 // meaningful only when at least one duration was measured.
