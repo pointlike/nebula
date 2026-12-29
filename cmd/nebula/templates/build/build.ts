@@ -3,7 +3,7 @@ import { exec, snapshot } from "@nebula/sdk/build"
 
 export default pipeline("build", async () => {
   const binary = exec("compile", {
-    input: snapshot(),
+    input: snapshot("."),
     argv: ["cc", "hello.c", "-o", "hello"],
     outputs: ["hello"],
   })

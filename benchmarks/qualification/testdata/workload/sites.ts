@@ -30,7 +30,7 @@ const buildSite = pipeline("build-site", async (source: Artifact, site: string) 
 })
 
 export default pipeline("sites", async () => {
-  const source = snapshot()
+  const source = snapshot(".")
   const pages = await map(["shop", "docs"], { concurrency: 2 }, site => child(buildSite, source, site))
   return pages.flat()
 })

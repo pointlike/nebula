@@ -36,7 +36,7 @@ resolution. Use a writable, executable `TMPDIR` for the temporary projects
 and artifact store.
 
 The bootstrap CLI runs [the self-build](examples/self.ts) with `--allow-exec`
-and only the staged source as `--source`. A private workspace builds and tests
+and `--allow-read` on the staged source. A private workspace builds and tests
 the dashboard offline, builds the CLI, runs `go test ./...` and `npm test`,
 and packs the SDK. The script exports the results, checks both against
 the direct build by SHA-256, then exercises

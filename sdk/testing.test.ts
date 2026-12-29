@@ -161,7 +161,7 @@ test("the same pipeline invocation decodes a fresh JSON input on every run", asy
 
 test("missing and duplicate handlers fail explicitly; no handler is implicit", async () => {
   const recover = pipeline("recover", async () => {
-    try { return await snapshot() } catch { return null }
+    try { return await snapshot(".") } catch { return null }
   })
   const missing = await simulate(recover())
   assert.equal(missing.status, "failed")

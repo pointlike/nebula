@@ -3,7 +3,7 @@ import { snapshot, workspace } from "@nebula/sdk/build"
 import { builder } from "./environments.ts"
 
 export default pipeline("isolated-build", () => {
-  const tree = snapshot()
+  const tree = snapshot(".")
   const build = (mode: "debug" | "release") =>
     workspace(tree, async ws => {
       await ws.exec(`build-${mode}`, ["make", `MODE=${mode}`])

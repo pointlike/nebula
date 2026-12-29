@@ -95,8 +95,12 @@ declaration in a separate run and maps an `undefined` result to `null`.
 ## Call a handler
 
 Use `await log(message)` from `@nebula/sdk/steps` to write one message
-to the run log. Keep ordinary calculations in TypeScript. For files and
-commands, see [Builds](../guides/builds.md).
+to the run log. Keep ordinary calculations in TypeScript.
+
+`snapshot(path: string)` from `@nebula/sdk/build` returns a `Task<Artifact>`.
+Pass a directory relative to the runner's `--allow-read` root, or `.` for
+the whole root. The `snapshot` step takes the path as a JSON string.
+See [Builds](../guides/builds.md#choose-a-source-directory) for examples.
 
 `step(name, options?)` references a registered handler. For example, declare
 the signature of a two-argument handler installed by an operator:

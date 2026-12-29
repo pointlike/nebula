@@ -110,7 +110,7 @@ const read = extension("fixture.read", {
   input: v => v, output: v => v, secretFiles: { SAMPLE: secret("sample") }
 })
 export default pipeline("report", async () => {
-  await snapshot()
+  await snapshot(".")
   await step("log")("report-log")
   return read("report")
 })`)
@@ -235,7 +235,7 @@ echo '"report-preview"'
 		}
 	}
 	cmd := exec.CommandContext(ctx, binary, "serve", "--listen", "127.0.0.1:0", "--db", "runs.db", "--shutdown-grace", "0",
-		"--artifacts", "objects", "--source", source, "--extension", bundle, "--bindings", "bindings.json")
+		"--artifacts", "objects", "--allow-read", source, "--extension", bundle, "--bindings", "bindings.json")
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "NEBULA_TOKEN=" + root, "FIXTURE_SAMPLE=" + canary}
 	value := startPeer(t, ctx, cmd, "Nebula coordinator: http://127.0.0.1:", check)

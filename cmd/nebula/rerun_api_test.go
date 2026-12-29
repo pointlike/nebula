@@ -205,10 +205,11 @@ func waitForQueuedDiagnostic(t *testing.T, q func(string, string, string, int) s
 func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 	dir := t.TempDir()
 	path, source, config := filepath.Join(dir, "runs.db"), filepath.Join(dir, "input"), filepath.Join(dir, "config.json")
+	selected := filepath.Join(source, "selected")
 	if err := os.WriteFile(config, []byte(`{"queues":{"build":{"weight":1}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(source, 0700); err != nil {
+	if err := os.MkdirAll(selected, 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEBULA_TOKEN", "root")
@@ -217,7 +218,7 @@ func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 	log := notices{make(chan string, 32)}
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, []string{"--listen", "127.0.0.1:0", "--db", path, "--source", source, "--artifacts", filepath.Join(dir, "objects"), "--config", config}, log)
+		done <- serve(ctx, []string{"--listen", "127.0.0.1:0", "--db", path, "--allow-read", source, "--artifacts", filepath.Join(dir, "objects"), "--config", config}, log)
 	}()
 	defer func() {
 		stop()
@@ -236,11 +237,11 @@ func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 		import { run } from "@nebula/sdk/events"
 		const capture = step("snapshot", {retry:{attempts:2,delay:"1s"}})
 		const blocked = step("log", {requires:{labels:["offline"]}})
-		export default pipeline("job", p => run.id === "source" ? capture() : blocked(p.group), {
+		export default pipeline("job", p => run.id === "source" ? capture(p.path) : blocked(p.group), {
 			queue:"build", priority:"high", queueTimeout:"10s",
 			concurrency:{group: p => p.group, policy:"cancel-previous"}
 		})
-	`}, Input: `{"group":"shared"}`, Timeout: time.Minute}
+	`}, Input: `{"group":"shared","path":"selected"}`, Timeout: time.Minute}
 	if _, err := s.Pin(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +255,7 @@ func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 	}
 	submit("source")
 	waitForRun(t, store, "source", "passed")
-	if err := os.Remove(source); err != nil {
+	if err := os.Remove(selected); err != nil {
 		t.Fatal(err)
 	}
 	q("root", "/api/control", `{"action":"pause","id":"build"}`, 200)
@@ -265,7 +266,7 @@ func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 	// A continuation must wait rather than superseding a newer group owner.
 	submit("hold")
 	waitForRun(t, store, "hold", "running")
-	if err := os.Mkdir(source, 0700); err != nil {
+	if err := os.Mkdir(selected, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if r := waitForQueuedDiagnostic(t, q); r.Queue != "build" || r.Priority != "high" {
@@ -303,6 +304,7 @@ func TestCoordinatorRawRerun(t *testing.T) {
 	}
 	t.Run("submit", func(t *testing.T) {
 		q := coordinatorQuery(t, ctx, managedCoordinator(t, path))
+		q("root", "/api/submit", strings.Replace(string(b), `"program":{`, `"program":{"allowRead":".",`, 1), 400)
 		q("root", "/api/submit", strings.Replace(string(b), `"program":{`, `"program":{"rerun":{"source":"forged"},`, 1), 400)
 		q("root", "/api/submit", string(b), 202)
 		waitForRun(t, store, "broken", "failed")

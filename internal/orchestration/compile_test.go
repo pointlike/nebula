@@ -25,7 +25,7 @@ func TestCompileFSIdentity(t *testing.T) {
 		"lib/tree.ts": {Data: []byte(`
 			import { snapshot, type Artifact } from "@nebula/sdk/build"
 			import { pipeline } from "@nebula/sdk"
-			export const tree = snapshot()
+			export const tree = snapshot("lib/fixture")
 			export const inspect = pipeline("inspect", (tree: Artifact) => tree.digest)
 		`)},
 	}
@@ -34,11 +34,11 @@ func TestCompileFSIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := p.Run(t.Context(), json.RawMessage("null"), engine.Registry{
-		"snapshot": engine.Step(func(context.Context, any) (map[string]string, error) {
-			return map[string]string{"digest": "fixture"}, nil
+		"snapshot": engine.Step(func(_ context.Context, path string) (map[string]string, error) {
+			return map[string]string{"digest": path}, nil
 		}),
 	})
-	if err != nil || string(out) != `["fixture","fixture"]` {
+	if err != nil || string(out) != `["lib/fixture","lib/fixture"]` {
 		t.Fatalf("unexpected result: %s, %v", out, err)
 	}
 	q, err := CompileFS(files, "entry/../entry/main.ts")

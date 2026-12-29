@@ -35,7 +35,7 @@ export const checkPackage = pipeline("check-package", async (tree: Artifact, nam
 
 export default pipeline("ci", async ({ changed, packages }) => {
   const waves = plan(packages, changed)
-  const tree = snapshot()
+  const tree = snapshot(".")
   const tested: string[] = []
   for (const wave of waves) {
     tested.push(...await map(wave, { concurrency: 2 }, name => child(checkPackage, tree, name)))

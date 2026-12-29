@@ -2,7 +2,7 @@ import { pipeline } from "@nebula/sdk"
 import { snapshot, workspace } from "@nebula/sdk/build"
 
 export default pipeline("kernel", async (pageShifts: number[]) => {
-  const tree = snapshot()
+  const tree = snapshot(".")
   const builds = []
   // Give each configuration the full make job budget, as in the native control.
   for (const shift of pageShifts) {

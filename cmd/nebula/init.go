@@ -40,7 +40,7 @@ func initProject(args []string, out, logs io.Writer) error {
 	switch *kind {
 	case "minimal", "automation":
 	case "build":
-		buildFlags = " --source src --artifacts .nebula/objects --allow-exec"
+		buildFlags = " --allow-read src --artifacts .nebula/objects --allow-exec"
 	default:
 		return fmt.Errorf("unknown template %q: expected minimal, build or automation", *kind)
 	}
@@ -133,7 +133,7 @@ func writeStarter(dir, name, kind string) (err error) {
 		kind + "/README.md", kind + "/build.ts", kind + "/build.test.ts", kind + "/fixtures.json",
 	}
 	if kind == "build" {
-		// Never include pre-existing files in the tree granted to snapshot().
+		// Keep pre-existing files out of the directory granted by --allow-read src.
 		if err := root.Mkdir("src", 0755); err != nil {
 			return err
 		}

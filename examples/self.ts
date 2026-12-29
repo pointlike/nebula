@@ -16,7 +16,7 @@ export default pipeline("self", caches => {
     "env", `GOCACHE=${caches.go}`, `GOMODCACHE=${caches.modules}`,
     "CGO_ENABLED=0", "GOTOOLCHAIN=local", "GOWORK=off", "GOPROXY=off",
   ] as const
-  return workspace(snapshot(), async ws => {
+  return workspace(snapshot("."), async ws => {
     await ws.exec("build-dashboard", [
       "env", `npm_config_cache=${caches.npm}`, "npm_config_offline=true", ...buildDashboard,
     ])

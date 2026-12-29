@@ -165,8 +165,8 @@ func (k kernelTree) nebula(b *testing.B) {
 		run := engine.Run{
 			ID: strconv.Itoa(i), History: db, Private: true,
 			Steps: engine.Registry{
-				"snapshot": engine.Step(func(ctx context.Context, _ any) (artifact.Ref, error) {
-					return store.Snapshot(ctx, k.src, []string{"."})
+				"snapshot": engine.Step(func(ctx context.Context, path string) (artifact.Ref, error) {
+					return store.SnapshotDir(ctx, k.src, path)
 				}),
 			},
 			Scopes: map[string]func() *engine.Scope{"workspace": runner.Workspace},

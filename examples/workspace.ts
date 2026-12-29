@@ -12,7 +12,7 @@ function build(tree: Task<Artifact>, mode: "debug" | "release") {
 }
 
 export default pipeline("build", async () => {
-  const tree = snapshot()
+  const tree = snapshot(".")
   const [debug, release] = await all([build(tree, "debug"), build(tree, "release")])
   return { debug, release }
 })

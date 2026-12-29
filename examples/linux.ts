@@ -8,7 +8,7 @@ export default pipeline("linux", async ({ jobs }) => {
   const stages = recipe(jobs)
   // Only the pinned archive crosses the input boundary. Keep the unpacked
   // tree (including kernel symlinks) and both Kbuild runs on one worker.
-  const images = await workspace(snapshot(), async ws => {
+  const images = await workspace(snapshot("."), async ws => {
     for (const [name, argv] of stages) await ws.exec(name, argv)
     return ws.snapshot(["images"])
   }, { requires, resources: { cpu: jobs, memory: "2GiB", disk: "3GiB" } })

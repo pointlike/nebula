@@ -72,6 +72,111 @@ func (s *Store) Snapshot(ctx context.Context, dir string, paths []string) (Ref, 
 	if err := Validate(paths); err != nil {
 		return Ref{}, err
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Ref{}, err
+	}
+	defer root.Close()
+	return s.snapshot(ctx, root, paths)
+}
+
+// ValidSnapshotPath checks the directory argument without opening the grant.
+// Keep Windows separators and volume names out of paths even on Unix.
+func ValidSnapshotPath(name string) bool {
+	_, err := filepath.Localize(name)
+	return err == nil && !strings.ContainsAny(name, `\:`)
+}
+
+var ErrInvalidSnapshotPath = errors.New("invalid snapshot path")
+
+// SnapshotDir captures the contents of name relative to the trusted rootDir.
+// The slash-separated name must be a clean directory path without symlinks.
+// Use "." to capture the entire root.
+func (s *Store) SnapshotDir(ctx context.Context, rootDir, name string) (Ref, error) {
+	if !ValidSnapshotPath(name) {
+		return Ref{}, fmt.Errorf("%w %q: expected a relative directory or \".\"", ErrInvalidSnapshotPath, name)
+	}
+	if rootDir == "" {
+		return Ref{}, errors.New("missing snapshot read root")
+	}
+	root, err := openSnapshotDir(nil, filepath.Clean(rootDir))
+	if err != nil {
+		return Ref{}, err
+	}
+	if err := s.checkSnapshotRoot(rootDir); err != nil {
+		root.Close()
+		return Ref{}, err
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if part == "." {
+			break
+		}
+		child, err := openSnapshotDir(root, part)
+		root.Close()
+		if err != nil {
+			return Ref{}, fmt.Errorf("snapshot %q: %w", name, err)
+		}
+		root = child
+	}
+	defer root.Close()
+	return s.snapshot(ctx, root, []string{"."})
+}
+
+// Check the physical store location on capture, when both directories exist.
+// A symlink in the store path can put it inside the grant even if this
+// particular selection would never visit it.
+func (s *Store) checkSnapshotRoot(rootDir string) error {
+	resolve := func(dir string) (string, error) {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(abs)
+	}
+	root, err := resolve(rootDir)
+	if err != nil {
+		return err
+	}
+	store, err := resolve(s.dir)
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(root, store); err == nil && filepath.IsLocal(rel) {
+		return errors.New("place the artifact store outside the snapshot read root")
+	}
+	return nil
+}
+
+// Pin the grant itself, then descend one component at a time. OpenRoot can
+// follow links, so check that it opened the directory we inspected.
+func openSnapshotDir(parent *os.Root, name string) (*os.Root, error) {
+	lstat, open := os.Lstat, os.OpenRoot
+	if parent != nil {
+		lstat, open = parent.Lstat, parent.OpenRoot
+	}
+	info, err := lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("expected a directory, got a file or symlink at %q", name)
+	}
+	child, err := open(name)
+	if err != nil {
+		return nil, err
+	}
+	actual, err := child.Stat(".")
+	if err == nil && !os.SameFile(info, actual) {
+		err = fmt.Errorf("directory %q changed while opening", name)
+	}
+	if err != nil {
+		child.Close()
+		return nil, err
+	}
+	return child, nil
+}
+
+func (s *Store) snapshot(ctx context.Context, root *os.Root, paths []string) (Ref, error) {
 	tmp, err := os.CreateTemp(s.dir, ".snapshot-")
 	if err != nil {
 		return Ref{}, err
@@ -80,7 +185,7 @@ func (s *Store) Snapshot(ctx context.Context, dir string, paths []string) (Ref, 
 	defer tmp.Close()
 	hash := sha256.New()
 	buf := bufio.NewWriterSize(io.MultiWriter(tmp, hash), 128<<10)
-	if err := s.writeTree(ctx, buf, dir, paths); err != nil {
+	if err := s.writeTree(ctx, buf, root, paths); err != nil {
 		return Ref{}, err
 	}
 	if err := buf.Flush(); err != nil {
@@ -178,12 +283,7 @@ func (s *Store) publishLocal(ctx context.Context, tmp *os.File, ref Ref) (Ref, e
 	return ref, nil
 }
 
-func (s *Store) writeTree(ctx context.Context, dst io.Writer, dir string, paths []string) error {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
+func (s *Store) writeTree(ctx context.Context, dst io.Writer, root *os.Root, paths []string) error {
 	store, err := os.Stat(s.dir)
 	if err != nil {
 		return err

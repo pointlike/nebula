@@ -106,7 +106,7 @@ import { snapshot } from "@nebula/sdk/build"
 import { buildAndCheck } from "./compile.ts"
 
 export default pipeline("build", async () => {
-  const tree = snapshot()
+  const tree = snapshot(".")
   const [debug, release] = await all([
     buildAndCheck(tree, "debug"),
     buildAndCheck(tree, "release"),
@@ -120,7 +120,7 @@ the current run's history and limits. See [Builds](../guides/builds.md) for setu
 
 Use static relative imports with explicit `.ts` or `.js` extensions.
 `--module-root .` makes helpers under the current directory available;
-`--source` separately grants a directory to `snapshot()`. To share code
+`--allow-read DIR` separately sets the root for `snapshot(path)`. To share code
 across projects, [package a helper](../reference/sdk.md#distribute-a-pipeline-helper).
 
 ## When to use child runs
@@ -136,7 +136,7 @@ With Clang and `readelf` installed, run the trusted example with a fresh ID:
 
 ```sh
 nebula run --db matrix.db --id release-42 --allow-exec \
-  --artifacts matrix-objects --source examples/matrix examples/matrix.ts
+  --artifacts matrix-objects --allow-read examples/matrix examples/matrix.ts
 nebula inspect --tree --db matrix.db --id release-42
 ```
 

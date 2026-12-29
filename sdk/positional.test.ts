@@ -11,18 +11,19 @@ const compile = step<(source: Artifact, mode: Mode) => Artifact>("compile")
 const build = pipeline("build", (tree: Artifact, mode: Mode) => compile(tree, mode))
 
 test("each position accepts a task; shared handles and positional mocks are isolated by run", async () => {
-  const tree = snapshot()
+  const tree = snapshot("apps/api")
   const mode = choose()
   const task = all([build(tree, mode), compile(tree, mode)])
   async function run(tag: Mode) {
     let started = 0
     const result = await simulate(task, {
       overrides: [
-        mock(snapshot, async ({ name }) => {
+        mock(snapshot, async (path, { name }) => {
           started++
           await setImmediate()
           assert.equal(started, 2)
           assert.equal(name, "snapshot")
+          assert.equal(path, "apps/api")
           return { kind: "tree", digest: tag, size: 10 }
         }),
         mock(choose, () => {
@@ -37,8 +38,8 @@ test("each position accepts a task; shared handles and positional mocks are isol
     assert.equal(result.status, "passed")
     assert.equal(result.calls(snapshot).length, 1)
     assert.equal(result.calls(choose).length, 1)
-    assert.deepEqual(result.calls(snapshot)[0].args, [])
-    assert.equal(result.calls(snapshot)[0].input, null)
+    assert.deepEqual(result.calls(snapshot)[0].args, ["apps/api"])
+    assert.equal(result.calls(snapshot)[0].input, "apps/api")
     assert.equal(result.calls(compile).length, 2)
     for (const call of result.calls(compile)) {
       const args: [Artifact, Mode] = call.args
@@ -53,6 +54,16 @@ test("each position accepts a task; shared handles and positional mocks are isol
     assert.deepEqual(result.trace.find(row => row.handler === "compile" && !row.parent)?.data, deps)
   }
   await Promise.all([run("debug"), run("release")])
+})
+
+test("snapshot requires one clean relative directory path before a task is created", () => {
+  for (const args of [[], [undefined], [null], [1], [{ path: "." }], [["src"]], [choose()], [".", "src"]]) {
+    assert.throws(() => Reflect.apply(snapshot, undefined, args), /snapshot.*path.*string/)
+  }
+  for (const path of ["", "/", "/src", "src/", "./src", "src/.", "a//b", "..", "../a", "a/../b",
+    "a\\b", "a\0b", "C:/src", "d:src", "pkg/name:stream", "\ud800"]) {
+    assert.throws(() => snapshot(path), /snapshot path.*relative directory/)
+  }
 })
 
 test("explicit array and tuple pipeline inputs each occupy one argument", async () => {
@@ -111,7 +122,7 @@ test("thenable input is read asynchronously and shared through native promise re
 
 test("failure of a later argument blocks both step and pipeline consumers", async () => {
   const mode = choose()
-  const tree = snapshot()
+  const tree = snapshot(".")
   const result = await simulate(all([compile(tree, mode), build(tree, mode)]), {
     overrides: [
       mock(snapshot, { kind: "tree", digest: "fixture", size: 1 }),
@@ -169,9 +180,11 @@ async function verifyTypes() {
   pipeline<[string, number], string>("bad", (s: string, n: number) => s.repeat(n))
   // @ts-expect-error no argument inferred for an empty parameter list
   zeroArgs(1)
-  const tree: Task<Artifact> = compile(snapshot(), choose())
+  const tree: Task<Artifact> = compile(snapshot("."), choose())
   const binary: Task<Artifact> = build(tree, "debug")
   const result = await simulate(binary)
+  const path: string = result.calls(snapshot)[0].input
+  const args: [string] = result.calls(snapshot)[0].args
   const mode: Mode = result.calls(compile)[0].args[1]
   const zero: Task<void> = step("zero")()
   const asyncStep = step<(input: string) => Promise<number>>("async")
@@ -181,8 +194,12 @@ async function verifyTypes() {
   step<(source: Artifact, mode?: Mode) => Artifact>("optional")
   // @ts-expect-error use a single array parameter for variable-length data
   step<(...files: string[]) => Artifact>("variadic")
-  // @ts-expect-error a snapshot cannot select a path
-  snapshot("../")
+  // @ts-expect-error a snapshot needs a directory
+  snapshot()
+  // @ts-expect-error the path must be a plain string, even when a task resolves to a string
+  snapshot(choose())
+  // @ts-expect-error the path precedes the mock's metadata
+  mock(snapshot, ({ name }) => ({ kind: "tree", digest: name, size: 0 }))
   // @ts-expect-error a zero-argument step has no inputs
   choose("debug")
   // @ts-expect-error missing mode

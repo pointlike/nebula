@@ -43,12 +43,12 @@ type grants struct {
 func (g *grants) flags(flags *flag.FlagSet) {
 	g.extensions.flag(flags)
 	flags.StringVar(&g.artifacts, "artifacts", "", "directory for immutable build snapshots and workspaces")
-	flags.StringVar(&g.source, "source", "", "grant snapshot() access to a directory tree")
+	flags.Func("allow-read", "grant read-only access under `DIR` for snapshot(path); requires --artifacts outside DIR", fleetValue(&g.allowRead))
 	g.environmentFlags(flags)
 }
 
 func (g grants) requested() bool {
-	return g.allowExec || g.source != "" || g.artifacts != "" || g.noCache ||
+	return g.allowExec || g.allowRead != "" || g.artifacts != "" || g.noCache ||
 		g.containerRuntime != "" || g.network || len(g.hostOverrides) != 0 || len(g.extensions.dirs) != 0 || g.extensions.path != ""
 }
 

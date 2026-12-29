@@ -35,7 +35,7 @@ export const summary = pipeline("summary", async () => {
   const files: Task<number> = count(changes())
   const label = await format(run.id, files)
   await counter("summaries").inc()
-  return { label, digest: (await snapshot()).digest }
+  return { label, digest: (await capture("src")).digest }
 })
 export const hourly = interval("1h", summary)
 // Emitting the consumer declaration must use only public SDK type names.
@@ -63,8 +63,12 @@ function invalidCalls() {
   exec("x", { argv: ["x"], secretFiles: { CONFIG: registry } })
   // @ts-expect-error secrets cannot supply resources
   step("ci.tag", { resourceFiles: { REGISTRY: npm } })
+  // @ts-expect-error snapshot requires a directory path
+  capture()
+  // @ts-expect-error snapshot takes a string, not an options object
+  snapshot({ path: "src" })
   // @ts-expect-error workspaces do not support file bindings
-  workspace(snapshot(), () => {}, { secretFiles: { CONFIG: npm } })
+  workspace(snapshot("."), () => {}, { secretFiles: { CONFIG: npm } })
   // @ts-expect-error scenario times are strings, never bare milliseconds
   scenario({ duration: 123 })
   // @ts-expect-error the CLI rejects misspelled options

@@ -154,8 +154,8 @@ Restore verifies the staged data and publishes the database last. An
 interruption can leave an unused artifact directory. The new paths above
 are for inspection. Before resuming, stop the old instance, arrange fresh
 targets at the original paths and restore with the same build and original
-grants, including absolute source and artifact paths. Reconcile any external
-effects since the snapshot before resuming work.
+grants, including the absolute `--allow-read` and `--artifacts` paths.
+Reconcile any external effects since the snapshot before resuming work.
 
 ## PostgreSQL and shared objects
 

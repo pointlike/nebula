@@ -16,12 +16,14 @@ fixture and type `quit` to exit.
 
 ## Compile and run
 
-Put `cc` on your `PATH`. Use trusted code and sources: `--allow-exec`
-lets the pipeline run commands with your host permissions.
+Put `cc` on your `PATH`. `--allow-read src` lets `snapshot(".")` capture
+the contents of `src`, so the compiler sees `hello.c` at the root of its
+working directory. Keep `--artifacts` outside `src`. Use trusted code and
+sources: `--allow-exec` lets the pipeline run commands with your host permissions.
 
 ```sh
-nebula check --source src --artifacts .nebula/objects --allow-exec
-nebula run --source src --artifacts .nebula/objects --allow-exec build.ts
+nebula check --allow-read src --artifacts .nebula/objects --allow-exec
+nebula run --allow-read src --artifacts .nebula/objects --allow-exec build.ts
 ```
 
 The greeting goes to stderr. Stdout contains a tree reference. Replace
@@ -36,7 +38,7 @@ To launch builds from http://127.0.0.1:7331, start a local coordinator
 with the same grants. Stop it with Ctrl+C.
 
 ```sh
-nebula serve --project . --source src --artifacts .nebula/objects --allow-exec
+nebula serve --project . --allow-read src --artifacts .nebula/objects --allow-exec
 ```
 
 ## Optional: type-check and test

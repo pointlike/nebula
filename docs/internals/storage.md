@@ -20,7 +20,7 @@ project from a shared source snapshot:
 ```ts
 import { exec, snapshot } from "@nebula/sdk/build"
 
-const tree = snapshot()
+const tree = snapshot(".")
 const compile = (mode: string) => exec(`build-${mode}`, {
   input: tree,
   argv: ["make", `MODE=${mode}`],
@@ -31,8 +31,9 @@ await all([compile("debug"), compile("release")])
 ```
 
 The [build helpers](../../internal/orchestration/build.ts) share the core task
-resolver. `snapshot()` captures only the directory granted by `--source`.
-Registries and mocks identify this step as `snapshot`.
+resolver. The `snapshot` handler receives a JSON string: a directory
+relative to the `--allow-read` root, here `"."`. The directory's contents
+become the root of the tree.
 Both named invocations target the same `exec` handler. These commands have
 no environment and require the host grant `--allow-exec`.
 Invocation names and handler identities are both checked during replay.
@@ -153,7 +154,7 @@ Once the callback settles, downstream work can resume from its result.
 invocation already finished. A cache lookup asks whether a *different*
 invocation produced a reusable result. For local builds, `cache` declares an
 output-producing `exec` to be a reusable transformation. Other commands run
-normally. `snapshot()` still reads the checkout on each new run; changes
+normally. `snapshot(path)` reads the selected directory on each new run; changes
 invalidate consumers at **whole input tree** granularity.
 
 The [local cache](../../internal/local/cache.go) belongs to the executor. The engine

@@ -6,7 +6,7 @@ import {
   artifact, assertChildRuns, fixtureMocks, mock, mockBuild, mockChild, mockWorkspace, simulate, simulateTrigger,
   type BindingRequest, type Fixture,
 } from "@nebula/sdk/testing"
-import { changes, count, format, hourly, npm, peak, publish, registry, report, summary } from "./pipeline.js"
+import { capture, changes, count, format, hourly, npm, peak, publish, registry, report, summary } from "./pipeline.js"
 
 export const ci = queue("ci", { weight: 3 })
 export const builders = pool("builders", { description: "CI workers" })
@@ -22,7 +22,8 @@ if (admin.queues[defaultQueue].weight !== 3 || admin.projects.shop.allowedPools[
 if (peak.workload?.summary.priority !== "high") throw new Error("Scenario failed")
 if (simulateTrigger(hourly).status !== "matched") throw new Error("Trigger failed")
 const size: Fixture<typeof count> = files => files.length
-export const commands = mockBuild({ snapshot: artifact("source", 3), exec: { test: undefined } })
+const tree: Fixture<typeof capture> = path => artifact("source", path.length)
+export const commands = mockBuild({ snapshot: tree, exec: { test: undefined } })
 export const workspaceFixtures = mockWorkspace({ exec: { build: ({ argv }) => { void argv[0] } } })
 const result = await simulate(summary(), {
   runId: "packed",
@@ -34,6 +35,8 @@ const result = await simulate(summary(), {
   ],
 })
 if (result.status === "failed") throw result.error
+const path: string = result.calls(capture)[0].input
+if (path !== "src" || result.calls(capture)[0].output?.size !== 3) throw new Error("Snapshot failed")
 if (result.output.label !== "packed:2" || result.measurements[0].value !== 1) throw new Error("Simulation failed")
 
 const source = changes()

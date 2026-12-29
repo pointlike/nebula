@@ -204,9 +204,10 @@ an administrator because it can configure automation and reference
 coordinator credentials. Only administrators can publish to a pipeline
 bound to a service account.
 
-A revision captures the entry and its imported workflow code. `snapshot()`
-still reads the coordinator's `--source` grant. Pin application inputs
-separately with an immutable source reference for [reproducible builds](builds.md).
+A revision captures the entry and its imported workflow code. `snapshot(path)`
+reads live files under the coordinator's `--allow-read` root. For
+[reproducible builds](builds.md), pin application inputs separately with
+an immutable source reference.
 
 ### Choose a revision or repeat a run
 

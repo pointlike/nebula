@@ -17,7 +17,7 @@ export default pipeline("checks", async ({ revision, failShard }) => {
   const matrix = revision === "main" ? cases : cases.slice(0, Math.max(3, failShard))
   // Validate the catalog while another worker builds the checkout package.
   const catalog = exec("lint-catalog", {
-    input: snapshot(),
+    input: snapshot("."),
     requires: { pool: "build" },
     argv: ["sh", "-ec", `grep -q Headlamp shop.json; grep -q 'Camp stove' shop.json; cksum shop.json`],
   })

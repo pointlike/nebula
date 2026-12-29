@@ -184,7 +184,7 @@ function fleet({ bin, config, env, agents, source, refresh }, lifetime) {
           "serve", "--listen", `127.0.0.1:${port}`, "--config", config, "--db", join(state, "runs.db"),
           // Load saved projects before overdue timers can launch stale revisions.
           ...refresh.flatMap(dir => ["--project", dir]),
-          "--artifacts", join(state, "objects"), "--source", source, "--allow-exec", "--timeout", "1h",
+          "--artifacts", join(state, "objects"), "--allow-read", source, "--allow-exec", "--timeout", "1h",
           "--shutdown-grace", "1s", "--record-simulation", "--metrics", "--export-app-metrics",
           ...capacity(local),
         ],

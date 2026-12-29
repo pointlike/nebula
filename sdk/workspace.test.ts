@@ -45,7 +45,7 @@ test("sibling builds share the source and keep each stage in its own scope", asy
 
 test("demand is lazy, shared within a simulation and fresh across simulations", async () => {
   const root = pipeline("plan", async () => {
-    workspace(snapshot(), ws => ws.exec("unused", ["make"]))
+    workspace(snapshot("."), ws => ws.exec("unused", ["make"]))
     return workspace(tree, async ws => {
       ws.exec("unused", ["make"])
       const task = ws.exec("once", ["make"])
@@ -136,7 +136,7 @@ test("a catch branch cannot dispatch a detached workspace write", async () => {
         await Promise.resolve()
       })
     } catch {
-      return snapshot()
+      return snapshot(".")
     }
   })()
   const result = await simulate(task, { overrides: [mock(workspace.exec, undefined), mock(snapshot, tree)] })
@@ -147,7 +147,7 @@ test("a catch branch cannot dispatch a detached workspace write", async () => {
 })
 
 function verifyTypes() {
-  const fromTask: Task<Artifact> = workspace(snapshot(), ws => ws.snapshot(["out"]))
+  const fromTask: Task<Artifact> = workspace(snapshot("."), ws => ws.snapshot(["out"]))
   const direct: Task<void> = workspace(tree, ws => ws.exec("compile", ["make"]))
   const value: Task<number> = workspace(tree, async () => 42)
   // @ts-expect-error a snapshot requires a nonempty selection

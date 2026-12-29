@@ -36,7 +36,7 @@ type buildOptions struct {
 	journal          *history.Store
 	remote           *artifact.S3Config
 	objects          *artifact.Store
-	source           string
+	allowRead        string
 	artifacts        string
 	allowExec        bool
 	noCache          bool
@@ -45,40 +45,57 @@ type buildOptions struct {
 	hostOverrides    []string
 }
 
+// Check the same paths for check and run without opening either directory.
+// Replay can use a verified artifact after the original directory is gone.
+func (b *buildOptions) resolveBuildPaths() error {
+	if b.artifacts == "" {
+		return nil
+	}
+	var err error
+	b.artifacts, err = filepath.Abs(b.artifacts)
+	if err != nil || b.allowRead == "" {
+		return err
+	}
+	b.allowRead, err = filepath.Abs(b.allowRead)
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(b.allowRead, b.artifacts); err == nil && filepath.IsLocal(rel) {
+		return errors.New("place --artifacts outside --allow-read")
+	}
+	return nil
+}
+
 func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string) error {
 	if err := b.validateGrants(); err != nil {
 		return err
 	}
 	containers := b.containerRuntime != ""
-	if !b.allowExec && !containers && b.source == "" {
+	if !b.allowExec && !containers && b.allowRead == "" {
 		return nil
 	}
 	if b.artifacts == "" {
-		return errors.New("--source, --allow-exec and --container-runtime require --artifacts DIR")
+		return errors.New("--allow-read, --allow-exec and --container-runtime require --artifacts DIR")
 	}
-	dir, err := filepath.Abs(b.artifacts)
-	if err != nil {
+	if err := b.resolveBuildPaths(); err != nil {
 		return err
 	}
-	if b.source != "" {
-		b.source, err = filepath.Abs(b.source)
-		if err != nil {
-			return err
-		}
-		if rel, err := filepath.Rel(b.source, dir); err == nil && filepath.IsLocal(rel) {
-			return errors.New("place --artifacts outside --source")
-		}
-	}
+	dir := b.artifacts
 	store := b.objects
 	if store == nil {
+		var err error
 		store, err = artifact.Open(dir)
 		if err != nil {
 			return err
 		}
 	}
-	if b.source != "" {
-		run.Steps["snapshot"] = engine.Step(func(ctx context.Context, _ any) (artifact.Ref, error) {
-			return store.Snapshot(ctx, b.source, []string{"."})
+	if b.allowRead != "" {
+		run.Steps["snapshot"] = engine.Step(func(ctx context.Context, path string) (artifact.Ref, error) {
+			ref, err := store.SnapshotDir(ctx, b.allowRead, path)
+			if errors.Is(err, artifact.ErrInvalidSnapshotPath) {
+				err = engine.InvalidInput(err)
+			}
+			return ref, err
 		})
 	}
 	if b.allowExec || containers {
@@ -98,7 +115,7 @@ func (b buildOptions) configure(run *engine.Run, logs io.Writer, pipeline string
 		// Only the authoritative namespace is part of the execution grant.
 		dir = store.Namespace()
 	}
-	run.Definition += fmt.Sprintf("\x00local-v1\x00%s\x00%s\x00%t", dir, b.source, b.allowExec)
+	run.Definition += fmt.Sprintf("\x00local-v1\x00%s\x00%s\x00%t", dir, b.allowRead, b.allowExec)
 	if containers || len(b.hostOverrides) != 0 {
 		// Compatible runtimes are interchangeable. Pin the grants, including
 		// explicit opt-outs from isolation, rather than a local executable.

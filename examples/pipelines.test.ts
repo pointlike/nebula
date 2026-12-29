@@ -2,9 +2,22 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { exec, snapshot, type Artifact } from "@nebula/sdk/build"
 import { log } from "@nebula/sdk/steps"
-import { mock, simulate } from "@nebula/sdk/testing"
+import { artifact, assertCalls, mock, mockBuild, simulate } from "@nebula/sdk/testing"
 import build from "./build.ts"
+import hello from "./hello.ts"
 import manifest from "./manifest.ts"
+
+test("the README pipeline shares the selected directory across both builds", async () => {
+  const overrides = mockBuild({ snapshot: path => artifact(path), defaultExec: artifact("binary") })
+  for (const params of [{}, { source: "apps/other" }]) {
+    const result = await simulate(hello(params), { overrides })
+    assert.equal(result.status, "passed")
+    const path = params.source ?? "hello"
+    assertCalls(result, snapshot, [[path]])
+    const builds = result.calls(exec).filter(call => call.input.outputs)
+    assert.deepEqual(builds.map(call => call.input.input?.digest), [path, path])
+  }
+})
 
 test("build uses one source tree and checks each compiled binary", async () => {
   const tree: Artifact = { kind: "tree", digest: "source", size: 10 }
@@ -18,7 +31,7 @@ test("build uses one source tree and checks each compiled binary", async () => {
   })
 
   assert.equal(result.status, "passed")
-  assert.equal(result.calls(snapshot).length, 1)
+  assertCalls(result, snapshot, [["."]])
   const commands = result.calls(exec)
   assert.equal(commands.length, 4)
   for (const mode of ["debug", "release"] as const) {

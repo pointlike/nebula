@@ -12,8 +12,15 @@ export type Artifact = {
   readonly size: number
 }
 
-export function snapshot(): Task<Artifact> {
-  return lazy("step", "snapshot", [], id => request<Artifact>(id, "snapshot", null, 0))
+export function snapshot(path: string): Task<Artifact> {
+  if (arguments.length !== 1 || typeof path !== "string") {
+    throw new TypeError('snapshot(path) requires one directory path as a string; use "." for the --allow-read root')
+  }
+  if (/[\\:\0\ud800-\udfff]/u.test(path) ||
+      (path !== "." && path.split("/").some(part => !part || part === "." || part === ".."))) {
+    throw new TypeError('Invalid snapshot path: use a clean relative directory path such as "src/lib" or "." for the --allow-read root')
+  }
+  return lazy("step", "snapshot", [], id => request<Artifact>(id, "snapshot", path, 1))
 }
 
 type Command = Scheduling & RecoveryOptions & RetryOptions & FileBindings & {

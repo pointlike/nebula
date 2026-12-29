@@ -18,7 +18,7 @@ following examples.
 
 ```sh
 work=$(mktemp -d)
-nebula run --allow-exec --source examples/hello \
+nebula run --allow-exec --allow-read examples/hello \
   --artifacts "$work/objects" --jobs 2 examples/build.ts
 ```
 
@@ -44,12 +44,11 @@ const binary = exec(`build-${mode}`, {
 await exec(`check-${mode}`, { input: binary, argv: ["./bin/hello", mode] })
 ```
 
-- `--source DIR` grants `snapshot()` access to one tree. Share the returned
-  task to snapshot once. Regular files, executable bits and empty directories
-  are supported. Keep symlinks, databases and the artifact store out of the tree.
-- `--artifacts DIR` is required locally for `--source`, `--allow-exec` or
-  `--container-runtime`. Store it somewhere private. A tree reference includes
-  its `kind`, `digest` and `size`.
+- `--allow-read examples/hello` lets `snapshot(".")` capture that whole
+  directory. Both builds share the same task, so Nebula reads it once.
+- `--artifacts DIR` is required locally for `--allow-read`, `--allow-exec`
+  or `--container-runtime`. Keep the store private and outside the directory
+  granted by `--allow-read`. A tree reference includes `kind`, `digest` and `size`.
 - `exec` starts with an empty directory when `input` is omitted. Arguments
   are literal. Host commands get `PATH`, private `HOME` and `TMPDIR` paths
   and variables declared in `env`.
@@ -84,6 +83,29 @@ such as an SDK or system headers, and update it when they change. Leave
   Use fresh IDs for new builds. `resume` verifies recorded artifacts and
   reuses recorded outcomes independently of the cache.
 
+## Choose a source directory
+
+`--allow-read DIR` sets the root for `snapshot(path)` on the local runner
+or coordinator. There's no default. All projects on a coordinator share
+this grant. Keep databases and secrets outside that root. The grant
+doesn't limit host commands run with `--allow-exec`.
+
+The [hello pipeline](../../examples/hello.ts) declares
+`source: input.string({ default: "hello" })` and calls `snapshot(source)`.
+Set `source` in the dashboard form or pass it as JSON. This input selects
+a directory within the grant:
+
+```sh
+nebula run --allow-read examples --allow-exec --artifacts ./objects \
+  --input '{"source":"hello"}' examples/hello.ts
+```
+
+The contents of `examples/hello` become the tree root, so `make` finds
+`Makefile` in its working directory. Use a clean, slash-separated relative path
+like `apps/web`, or `.` for the whole grant. Absolute paths, `..`, `./dir`,
+backslashes, colons and symlinks are rejected. Snapshots preserve regular files,
+executable bits and empty directories.
+
 ## Keep intermediate files between commands
 
 Use `workspace` when several steps need the same writable directory.
@@ -95,7 +117,7 @@ import { pipeline } from "@nebula/sdk"
 import { snapshot, workspace } from "@nebula/sdk/build"
 
 export default pipeline("checked-binary", () =>
-  workspace(snapshot(), async ws => {
+  workspace(snapshot("."), async ws => {
     await ws.exec("build", ["make", "MODE=release"])
     await ws.exec("check", ["./bin/hello", "release"])
     return ws.snapshot(["bin/hello"])
@@ -103,7 +125,7 @@ export default pipeline("checked-binary", () =>
 )
 ```
 
-`snapshot()` reads the granted source. `ws.snapshot(paths)` captures files
+`snapshot(".")` reads the granted directory. `ws.snapshot(paths)` captures files
 inside the workspace. Each `ws.exec` has its own logs, timing and outcome.
 Await operations in order: overlapping operations fail. Keep `ws` and its
 tasks inside the callback. Use separate `exec` calls for cacheable work.
@@ -113,7 +135,7 @@ between two workspaces. Each configures, compiles, links and tests its own
 copy. Only the source and two final binaries enter the store.
 
 ```sh
-nebula run --allow-exec --source examples/hello \
+nebula run --allow-exec --allow-read examples/hello \
   --artifacts "$work/objects" --jobs 2 examples/workspace.ts
 ```
 
@@ -137,7 +159,7 @@ const builder = environment("builder", { image: "gcc:15" })
 export default pipeline("release", () =>
   exec("compile", {
     environment: builder,
-    input: snapshot(),
+    input: snapshot("."),
     argv: ["make", "MODE=release"],
     outputs: ["bin/hello"],
   })
@@ -159,7 +181,7 @@ local Docker. For Podman, use `--container-runtime podman`.
 nebula env list examples/isolated.ts
 nebula env inspect builder examples/environments.ts
 nebula env check --container-runtime docker examples/isolated.ts
-nebula run --container-runtime docker --source examples/hello \
+nebula run --container-runtime docker --allow-read examples/hello \
   --artifacts "$work/objects" --db "$work/builds.db" --id isolated-1 examples/isolated.ts
 nebula inspect --db "$work/builds.db" --id isolated-1
 ```
@@ -199,7 +221,7 @@ each replacement.
 
 ```sh
 nebula run --allow-exec --environment builder=host \
-  --source examples/hello --artifacts "$work/objects" examples/isolated.ts
+  --allow-read examples/hello --artifacts "$work/objects" examples/isolated.ts
 ```
 
 For a [Node test](testing.md), mock `exec` and replace the environment for

@@ -58,7 +58,7 @@ func workloadJSON(t *testing.T, result workloadResult, dst any) {
 
 func workloadBuild(cli workloadCLI, op, id, file string) workloadResult {
 	return cli(op, "--db", workloadDB, "--id", id, "--jobs", "2", "--allow-exec",
-		"--source", "src", "--artifacts", workloadStore, file)
+		"--allow-read", "src", "--artifacts", workloadStore, file)
 }
 
 func workloadExport(t *testing.T, cli workloadCLI, digest, file, want string) {

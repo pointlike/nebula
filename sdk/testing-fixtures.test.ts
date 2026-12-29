@@ -10,7 +10,7 @@ import {
 const source = artifact("source", 100)
 const compile = pipeline("compile", (input: Artifact) =>
   exec("build", { input, argv: ["make"], outputs: ["bin"] }))
-const release = pipeline("release", () => workspace(compile(snapshot()), async ws => {
+const release = pipeline("release", () => workspace(compile(snapshot("src")), async ws => {
   await ws.exec("build", ["make", "package"])
   return ws.snapshot(["dist"])
 }))
@@ -27,6 +27,16 @@ const defaults = mockSet(
     snapshot: async ({ input, paths }) => artifact(`${input.digest}:${paths[0]}`),
   }),
 )
+
+test("snapshot fixtures receive each requested directory and shared tasks run once", async () => {
+  const api = snapshot("apps/api")
+  const result = await simulate(all([api, snapshot("."), api, snapshot("apps/web")]), {
+    overrides: mockBuild({ snapshot: path => artifact(path) }),
+  })
+  assert.equal(result.status, "passed")
+  assertCalls(result, snapshot, [["apps/api"], ["."], ["apps/web"]])
+  assert.deepEqual(result.output.map(tree => tree.digest), ["apps/api", ".", "apps/api", "apps/web"])
+})
 
 test("a nested pipeline can run directly or inline with the same typed fixtures", async () => {
   const direct = await simulate(compile(source), { overrides: defaults })

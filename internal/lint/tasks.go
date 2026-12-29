@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/grafana/sobek/ast"
+
+	"nebula/internal/artifact"
 )
 
 type operand struct {
@@ -80,7 +82,7 @@ func (c call) check(fn symbol, report reporter) Requirement {
 			Severity: "error", Code: "NB1005", Message: "A Task is not callable",
 			Hint: "Await the Task directly. To create another Task, call the original function.",
 		})
-	case builtinTask:
+	case builtinTask, buildFunc:
 		if !c.validArguments(fn.name, report) {
 			return Requirement{}
 		}
@@ -153,6 +155,11 @@ func (c call) validArguments(name string, report reporter) bool {
 	}
 	var message, hint string
 	switch name {
+	case "snapshot":
+		if len(args) != 1 || c.defined(args[0]) && !artifact.ValidSnapshotPath(literal(args[0])) {
+			message = "snapshot(path) expects one clean relative directory path as a string"
+			hint = `Use snapshot("src/lib") for a subdirectory or snapshot(".") for the entire --allow-read root.`
+		}
 	case "child":
 		if len(args) == 0 || first.kind == taskValue || first.createsTask() && (first.kind != taskFunc || first.name != "") {
 			message = "child() expects a pipeline declaration as its first argument"

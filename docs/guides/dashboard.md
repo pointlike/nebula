@@ -34,7 +34,7 @@ with `make` and `cc` on your `PATH`:
 
 ```sh
 nebula run --db runs.db --id build-01 --jobs 2 --previews \
-  --allow-exec --source examples/hello --artifacts ./objects examples/build.ts
+  --allow-exec --allow-read examples/hello --artifacts ./objects examples/build.ts
 ```
 
 This grants host command execution and records small input and output

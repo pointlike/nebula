@@ -90,8 +90,8 @@ reservation and agent, releasing CPU, memory, slots and step permits.
 
 Standalone runs reject impossible requests. A forbidden pool fails immediately.
 A coordinator can wait for a busy or offline worker until `queueTimeout` or
-the [turn timeout](../reference/configuration.md) expires. `snapshot()` uses
-the source directory granted to the coordinator.
+the [turn timeout](../reference/configuration.md) expires. `snapshot(path)`
+reads under the coordinator's `--allow-read` root. Workers receive the tree.
 
 For Linux process quotas, point `--cgroup-root DIR` on the executing host
 at a delegated cgroup v2 subtree. Enable the CPU controller. For memory
@@ -110,7 +110,8 @@ The worker needs Make and a C compiler.
 ```sh
 # Coordinator: keep the checkout here and send process execution to workers.
 nebula serve --listen 127.0.0.1:7331 --db builds.db --config deploy/config.json \
-  --source examples/hello --artifacts ./build-objects --allow-exec --no-local-exec
+  --allow-read examples/hello --artifacts ./build-objects \
+  --allow-exec --no-local-exec
 ```
 
 ```sh

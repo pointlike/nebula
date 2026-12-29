@@ -112,7 +112,7 @@ func (v symbol) member(key string) symbol {
 	case "@nebula/sdk/build":
 		switch key {
 		case "snapshot", "exec", "workspace":
-			return symbol{kind: buildFunc, name: key}
+			return symbol{kind: buildFunc, name: key, unary: key == "snapshot"}
 		}
 	}
 	return symbol{}

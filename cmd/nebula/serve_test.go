@@ -60,8 +60,11 @@ func TestWaitingRunOwnershipAndCancellation(t *testing.T) {
 		}
 		return response.WakeAt
 	}
-	objects := t.TempDir()
-	start("manual", "--source", dir, "--artifacts", objects)
+	readRoot, objects := t.TempDir(), t.TempDir()
+	start("manual", "--allow-read", readRoot, "--artifacts", objects)
+	if err := os.Remove(readRoot); err != nil {
+		t.Fatal(err)
+	}
 	start("cancel")
 	if ok, err := service.Cancel(ctx, "cancel"); err != nil || !ok {
 		t.Fatalf("cancel: %v, %v", ok, err)
@@ -120,10 +123,10 @@ func TestWaitingRunOwnershipAndCancellation(t *testing.T) {
 		}
 	}
 
-	// A second service may explicitly opt into this run's exact source
-	// grant. The index is only a hint: the definition still fences it.
+	// A matching grant still identifies the wake after the directory is gone.
+	// The index is only a hint: the definition still fences it.
 	var reader engine.Run
-	if err := (grants{buildOptions: buildOptions{source: dir, artifacts: objects}}).configureRun(&reader, io.Discard, ""); err != nil {
+	if err := (grants{buildOptions: buildOptions{allowRead: readRoot, artifacts: objects}}).configureRun(&reader, io.Discard, ""); err != nil {
 		t.Fatal(err)
 	}
 	manual, err := b.NextWake(ctx, reader.ResumeKey)

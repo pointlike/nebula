@@ -15,7 +15,7 @@ export default pipeline("test", async () => {
   const task = read(), alias = task
   if (alias) await log("empty?")
   const count = read().trim().length
-  const {digest} = snapshot()
+  const {digest} = snapshot(".")
   const [a, b] = all([task, read()])
   await log("value: " + task)
   await log(` + "`input: ${alias}`" + `)
@@ -82,6 +82,7 @@ function local(globalThis) { return globalThis.Promise.all(tasks) }`
 
 func TestUnaryStepCallbacks(t *testing.T) {
 	const source = `import { map as collect, mapSettled, step, extension } from "@nebula/sdk"
+import { snapshot as capture } from "@nebula/sdk/build"
 import * as steps from "@nebula/sdk/steps"
 const report = steps.log, { log } = steps
 const echo = extension("test.echo", { input: x => x, output: x => x })
@@ -94,13 +95,14 @@ async function job() {
   ;["abc"].map(steps.log)
   Array.from(items).map(step("log"))
   new Array("abc").map(echo)
+  items.map(capture)
 }`
 	ds := Analyze("callback.ts", source)
-	if len(ds) != 7 {
+	if len(ds) != 8 {
 		t.Fatalf("diagnostics: %+v", ds)
 	}
 	for i, d := range ds {
-		if d.Line != 7+i || d.Code != "NB1010" || d.Severity != "warning" ||
+		if d.Line != 8+i || d.Code != "NB1010" || d.Severity != "warning" ||
 			!strings.Contains(d.Message, "index") || strings.Contains(d.Message, "array") != (i >= 2) ||
 			!strings.Contains(d.Hint, "=>") {
 			t.Errorf("diagnostic %d: %+v", i, d)
@@ -163,6 +165,40 @@ export default sdk.pipeline("main", async () => {
 	for i, d := range ds {
 		if d.Line != 7+i || d.Code != "NB1005" || d.Severity != "error" || d.Hint == "" {
 			t.Errorf("diagnostic %d: %+v", i, d)
+		}
+	}
+}
+
+func TestSnapshotArguments(t *testing.T) {
+	const source = `import { snapshot as read } from "@nebula/sdk/build"
+import * as build from "@nebula/sdk/build"
+const capture = read
+export async function plan(path, args) {
+  await read()
+  await build.snapshot(null)
+  await capture({path})
+  await capture(".", "src")
+  await capture("../src")
+  await read("src\\lib")
+  await read("C:/src")
+  await read(".")
+  await capture("src/lib")
+  await read(path)
+  return build.snapshot(...args)
+}`
+	ds, rs := AnalyzeWithRequirements("build.js", source)
+	if len(ds) != 7 || len(rs) != 4 {
+		t.Fatalf("diagnostics: %+v, requirements: %+v", ds, rs)
+	}
+	for i, d := range ds {
+		if d.Line != 5+i || d.Code != "NB1005" || d.Severity != "error" ||
+			!strings.Contains(d.Message, "snapshot(path)") || !strings.Contains(d.Hint, `snapshot(".")`) {
+			t.Errorf("diagnostic %d: %+v", i, d)
+		}
+	}
+	for i, r := range rs {
+		if r.Line != 12+i || r.Handler != "snapshot" {
+			t.Errorf("requirement %d: %+v", i, r)
 		}
 	}
 }
@@ -263,7 +299,7 @@ export default pipeline("test", async () => {
   await exec("raw", {argv: ["x"], bindings: []})
   await exec("image", {argv: ["x"], environment: "gcc:15"})
   const op = step("ext.action", {environment: builder})
-  await workspace(snapshot(), async ws => {
+  await workspace(snapshot("."), async ws => {
     await ws.exec("x", ["x"], {environment: builder})
     return ws.snapshot(["out"])
   }, {secretFiles: {TOKEN: token}})
@@ -301,7 +337,7 @@ export default pipeline("run", async options => {
   await b.exec("two", {argv:["test"], ...options})
   await b.exec("three", {argv:["test"], environment:other, secretFiles: {TOKEN: options.secret}})
   await b.exec("four", {argv:["test"]})
-  await b.workspace(b.snapshot(), ws => ws.snapshot(["out"]), {environment: builder})
+  await b.workspace(b.snapshot("."), ws => ws.snapshot(["out"]), {environment: builder})
 })`
 	ds, rs := AnalyzeWithRequirements("valid.ts", source)
 	if len(ds) > 0 {

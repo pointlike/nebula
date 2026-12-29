@@ -3,7 +3,7 @@ import { snapshot } from "@nebula/sdk/build"
 import { buildAndCheck } from "./compile.ts"
 
 export default pipeline("build", async () => {
-  const tree = snapshot()
+  const tree = snapshot(".")
   const [debug, release] = await all([
     buildAndCheck(tree, "debug"),
     buildAndCheck(tree, "release"),

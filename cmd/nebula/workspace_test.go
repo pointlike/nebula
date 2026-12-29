@@ -37,7 +37,7 @@ func TestWorkspaceBuildAndReplay(t *testing.T) {
 	ctx := t.Context()
 	db := filepath.Join(dir, "runs.db")
 	args := []string{"run", "--id", "stages", "--db", db, "--jobs", "2", "--allow-exec",
-		"--artifacts", objects, "--source", src, "../../examples/workspace.ts"}
+		"--artifacts", objects, "--allow-read", src, "../../examples/workspace.ts"}
 	var out, logs bytes.Buffer
 	if err := run(ctx, args, &out, &logs); err != nil {
 		t.Fatalf("build: %v\n%s", err, logs.String())
@@ -148,27 +148,27 @@ func TestWorkspaceGrantsAndLifetime(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "build.ts")
 	objects := filepath.Join(dir, "objects")
-	source := []string{"--source", "../../examples/hello"}
-	enabled := []string{"--source", "../../examples/hello", "--allow-exec"}
+	read := []string{"--allow-read", "../../examples/hello"}
+	enabled := []string{"--allow-read", "../../examples/hello", "--allow-exec"}
 	for _, tc := range []struct {
 		name, body, want string
 		flags            []string
 	}{
-		{"exec grant", `return workspace(snapshot(), ws => ws.exec("x", ["true"]))`, `"workspace.exec" is not registered`, source},
-		{"snapshot grant", `return workspace(snapshot(), ws => ws.snapshot(["."]))`, `"workspace.snapshot" is not registered`, source},
-		{"source grant", `return workspace(snapshot(), ws => ws.exec("x", ["true"]))`, `"snapshot" is not registered`, []string{"--allow-exec"}},
+		{"exec grant", `return workspace(snapshot("."), ws => ws.exec("x", ["true"]))`, `"workspace.exec" is not registered`, read},
+		{"snapshot grant", `return workspace(snapshot("."), ws => ws.snapshot(["."]))`, `"workspace.snapshot" is not registered`, read},
+		{"read grant", `return workspace(snapshot("."), ws => ws.exec("x", ["true"]))`, `"snapshot" is not registered`, []string{"--allow-exec"}},
 		{"outside", `return step("workspace.exec")({argv: ["true"]})`, "not registered", enabled},
-		{"escape", `let handle; await workspace(snapshot(), ws => { handle = ws }); return handle.exec("x", ["true"])`, "escape", enabled},
-		{"task", `let task; await workspace(snapshot(), ws => { task = ws.exec("x", ["true"]) }); return task`, "escape", enabled},
-		{"overlap", `return workspace(snapshot(), ws => Promise.all([ws.exec("x", ["true"]), ws.snapshot(["."])]))`, "Overlapping", enabled},
-		{"traversal", `return workspace(snapshot(), ws => ws.snapshot(["../other"]))`, "invalid artifact path", enabled},
-		{"swapped root", `return workspace(snapshot(), async ws => {
+		{"escape", `let handle; await workspace(snapshot("."), ws => { handle = ws }); return handle.exec("x", ["true"])`, "escape", enabled},
+		{"task", `let task; await workspace(snapshot("."), ws => { task = ws.exec("x", ["true"]) }); return task`, "escape", enabled},
+		{"overlap", `return workspace(snapshot("."), ws => Promise.all([ws.exec("x", ["true"]), ws.snapshot(["."])]))`, "Overlapping", enabled},
+		{"traversal", `return workspace(snapshot("."), ws => ws.snapshot(["../other"]))`, "invalid artifact path", enabled},
+		{"swapped root", `return workspace(snapshot("."), async ws => {
 			await ws.exec("swap", ["sh", "-c", "cd ..; mv workspace saved; ln -s saved workspace"])
 			return ws.snapshot(["hello.c"])
 		})`, "workspace root was replaced", enabled},
-		{"empty", `return workspace(snapshot(), ws => ws.snapshot([]))`, "at least one path", enabled},
-		{"process failure", `return workspace(snapshot(), ws => ws.exec("configure", ["sh","-c","exit 17"]))`, "configure: sh: exit status 17", enabled},
-		{"callback failure", `return workspace(snapshot(), async ws => { await ws.exec("x", ["true"]); throw Error("stop now") })`, "stop now", enabled},
+		{"empty", `return workspace(snapshot("."), ws => ws.snapshot([]))`, "at least one path", enabled},
+		{"process failure", `return workspace(snapshot("."), ws => ws.exec("configure", ["sh","-c","exit 17"]))`, "configure: sh: exit status 17", enabled},
+		{"callback failure", `return workspace(snapshot("."), async ws => { await ws.exec("x", ["true"]); throw Error("stop now") })`, "stop now", enabled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code := workspaceImports + `export default pipeline("test", async () => {` + tc.body + `})`
@@ -201,7 +201,7 @@ func TestWorkspaceMaterializationAndFailureCleanup(t *testing.T) {
 	p, err := orchestration.Compile("workspace.ts", workspaceImports+`
 		const count = step("count")
 		export default pipeline("build", async () => {
-			const tree = await snapshot()
+			const tree = await snapshot(".")
 			await workspace(tree, ws => {
 				ws.exec("unused", ["false"])
 				return count(0)
@@ -237,7 +237,7 @@ func TestWorkspaceMaterializationAndFailureCleanup(t *testing.T) {
 			return nil, err
 		}),
 	}}
-	options := buildOptions{allowExec: true, source: "../../examples/hello", artifacts: dir}
+	options := buildOptions{allowExec: true, allowRead: "../../examples/hello", artifacts: dir}
 	if err := options.configure(&run, io.Discard, "workspace.ts"); err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestWorkspaceInterruptedHistory(t *testing.T) {
 	p, err := orchestration.Compile("test.ts", workspaceImports+`
 		const log = step("log")
 		export default pipeline("build", async () => {
-			const ref = await workspace(snapshot(), async ws => {
+			const ref = await workspace(snapshot("."), async ws => {
 				await ws.exec("generate", ["sh", "-c", "echo generated > file; echo mutated"])
 				await log("before snapshot")
 				return ws.snapshot(["file"])
@@ -271,7 +271,7 @@ func TestWorkspaceInterruptedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	options := buildOptions{allowExec: true, source: "../../examples/hello", artifacts: dir}
+	options := buildOptions{allowExec: true, allowRead: "../../examples/hello", artifacts: dir}
 	run := engine.Run{History: db, ID: "original", Steps: builtinSteps(&logs)}
 	if err := options.configure(&run, &logs, "test.ts"); err != nil {
 		t.Fatal(err)
@@ -342,7 +342,7 @@ func TestCancelActiveWorkspace(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "build.ts")
 	code := workspaceImports + `
-		export default () => workspace(snapshot(), async ws => {
+		export default () => workspace(snapshot("."), async ws => {
 			await ws.exec("setup", ["sh", "-c", "echo configured > config"])
 			await ws.exec("wait", ["sh", "-c", "test -s config && echo ready; sleep 10"])
 		})
@@ -352,7 +352,7 @@ func TestCancelActiveWorkspace(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	err := run(ctx, []string{"run", "--artifacts", dir, "--source", "../../examples/hello", "--allow-exec", file}, io.Discard, cancelOnReady{cancel})
+	err := run(ctx, []string{"run", "--artifacts", dir, "--allow-read", "../../examples/hello", "--allow-exec", file}, io.Discard, cancelOnReady{cancel})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}

@@ -18,7 +18,7 @@ test("CI tests only affected packages, passing one snapshot to each child", asyn
     overrides: [mock(snapshot, source), mock(exec, undefined)],
   })
   assert.equal(result.status, "passed")
-  assertCalls(result, snapshot, 1)
+  assertCalls(result, snapshot, [["."]])
   assertChildRuns(result, checkPackage, [[source, "cart"], [source, "receipt"]])
   for (const run of result.calls(checkPackage)) {
     assertCalls(run.result!, exec, [[{ input: source, argv: ["node", `${run.args[1]}/test.mjs`] }]])

@@ -335,7 +335,7 @@ func TestAccessAcrossSignalWakeAndRestart(t *testing.T) {
 	import {signal} from "@nebula/sdk/events"
 	const done=signal("done",v=>v)
 	export default pipeline("release", async()=>{
-		await snapshot()
+		await snapshot(".")
 		await done({key:"v1",timeout:"1d"})
 		await step("log")("after signal")
 	})`
@@ -347,7 +347,7 @@ func TestAccessAcrossSignalWakeAndRestart(t *testing.T) {
 	defer cancel()
 	objects := filepath.Join(dir, "artifacts")
 	args := func() []string {
-		return []string{"--listen", "127.0.0.1:0", "--db", path, "--source", src, "--artifacts", objects}
+		return []string{"--listen", "127.0.0.1:0", "--db", path, "--allow-read", src, "--artifacts", objects}
 	}
 	start := func() (string, func()) {
 		child, stop := context.WithCancel(ctx)

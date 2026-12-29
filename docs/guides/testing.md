@@ -177,7 +177,7 @@ test("both binaries share one snapshot", async () => {
   })
 
   assert.equal(result.status, "passed")
-  assertCalls(result, snapshot, 1)
+  assertCalls(result, snapshot, [["."]])
   assert.equal(result.output.release.digest, "build-release")
 })
 ```

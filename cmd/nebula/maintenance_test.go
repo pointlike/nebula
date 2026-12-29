@@ -32,7 +32,7 @@ func TestBackupAndResumeSuspendedBuild(t *testing.T) {
 	import {signal} from "@nebula/sdk/events"
 	const delivered=signal("delivered",v=>v)
 	export default pipeline("release", async()=>{
-		const ref=await snapshot()
+		const ref=await snapshot(".")
 		await step("log")("built")
 		const receipt=await delivered({key:"v1",timeout:"1d"})
 		return [ref.digest, receipt.data]
@@ -50,7 +50,7 @@ func TestBackupAndResumeSuspendedBuild(t *testing.T) {
 		}
 		return out.String()
 	}
-	build := []string{"--id", "release", "--source", src, "--artifacts", objects, entry}
+	build := []string{"--id", "release", "--allow-read", src, "--artifacts", objects, entry}
 	if got := cli("run", build...); !strings.Contains(got, "waiting") {
 		t.Fatal(got)
 	}

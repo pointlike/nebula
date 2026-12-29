@@ -56,10 +56,11 @@ event identifies results by invocation ID and attempt number. Replay delivers
 the recorded groups without calling handlers. Only new decisions are appended.
 A mismatch stops the run before new effects.
 
-The CLI pins the absolute source and artifact paths, process and network
-grants, and sorted host overrides. It does not hash the live checkout on resume.
-The host verifies recorded artifacts before their references reach the VM.
-Files remain in the artifact store.
+The CLI pins the absolute `--allow-read` and local `--artifacts` paths,
+process and network grants, and sorted host overrides. With S3 it pins the
+store namespace in place of the local cache path. The relative path passed
+to `snapshot(path)` determines the step input hash. Replay verifies the
+recorded tree in the store without hashing the live checkout again.
 
 ## Selective reruns
 

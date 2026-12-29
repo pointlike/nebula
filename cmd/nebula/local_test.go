@@ -82,7 +82,7 @@ func TestIsolatedBuildAndReplay(t *testing.T) {
 	dir := t.TempDir()
 	store := filepath.Join(dir, "objects")
 	args := []string{"run", "--id", "isolated", "--db", filepath.Join(dir, "runs.db"), "--jobs", "2",
-		"--container-runtime", cli, "--artifacts", store, "--source", "../../examples/hello", "../../examples/isolated.ts"}
+		"--container-runtime", cli, "--artifacts", store, "--allow-read", "../../examples/hello", "../../examples/isolated.ts"}
 	var out, logs bytes.Buffer
 	if err := run(t.Context(), args, &out, &logs); err != nil {
 		t.Fatalf("isolated build: %v\n%s", err, logs.String())
@@ -118,7 +118,7 @@ func TestBuildExportAndResume(t *testing.T) {
 	}
 	store := filepath.Join(base, "store")
 	named := []string{"--db", filepath.Join(base, "runs.db"), "--id", "example"}
-	build := []string{"--artifacts", store, "--source", src, "../../examples/build.ts"}
+	build := []string{"--artifacts", store, "--allow-read", src, "../../examples/build.ts"}
 	var out, logs bytes.Buffer
 	invoke := func(args ...string) error {
 		out.Reset()

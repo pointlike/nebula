@@ -107,7 +107,7 @@ func TestRerunGrantsAndDiagnostics(t *testing.T) {
 		import { snapshot } from "@nebula/sdk/build"
 		export default pipeline("job", async args => {
 			await log(args.message)
-			const value = (await snapshot()).digest
+			const value = (await snapshot(".")).digest
 			await log(value)
 			return value
 		}, { inputs: { message: input.string({default: "before"}) } })
@@ -120,7 +120,7 @@ func TestRerunGrantsAndDiagnostics(t *testing.T) {
 	}
 	objects := filepath.Join(dir, "objects")
 	granted := func(args ...string) error {
-		return invoke(append(args, "--source", source, "--artifacts", objects)...)
+		return invoke(append(args, "--allow-read", source, "--artifacts", objects)...)
 	}
 	if err := granted("run", entry, "--id", "source"); err == nil || logs.String() != "before\n" {
 		t.Fatalf("expected a failed snapshot after the first step: %v, %q", err, logs.String())
@@ -129,7 +129,7 @@ func TestRerunGrantsAndDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	devWrite(t, filepath.Join(source, "payload"), "after")
-	for _, args := range [][]string{{}, {"--source", t.TempDir(), "--artifacts", objects}, {"--dry-run"}} {
+	for _, args := range [][]string{{}, {"--allow-read", t.TempDir(), "--artifacts", objects}, {"--dry-run"}} {
 		err := invoke(append([]string{"rerun", "source", "--failed", "--id", "fixed"}, args...)...)
 		if !errors.Is(err, engine.ErrDiverged) || logs.Len() != 0 {
 			t.Fatalf("mismatched grants %v: %v, %q", args, err, logs.String())
@@ -143,6 +143,9 @@ func TestRerunGrantsAndDiagnostics(t *testing.T) {
 	wantLog, wantOutput := logs.String(), out.String()
 	if err := os.RemoveAll(source); err != nil {
 		t.Fatal(err)
+	}
+	if err := invoke("resume", entry, "--id", "fixed", "--allow-read", t.TempDir(), "--artifacts", objects); !errors.Is(err, engine.ErrDiverged) {
+		t.Fatalf("resume with a changed read grant: %v", err)
 	}
 	// No previews were requested. The isolated log must still receive its
 	// exact private input, without repeating the now-impossible snapshot.
@@ -210,7 +213,7 @@ func TestRerunInvalidFlags(t *testing.T) {
 		{"source", "--steps", "2", "--steps", "3"},
 		{"source", "--steps", "1,"}, {"source", "--steps", "a,3"}, {"source", "--steps", "99999999999999999999"},
 		{"source", "--server", server}, {"source", "--remote", "--db", "runs.db"},
-		{"source", "--remote", "--source", "host"}, {"source", "--remote", "--allow-exec"},
+		{"source", "--remote", "--allow-read", "host"}, {"source", "--remote", "--allow-exec"},
 	} {
 		if err := run(t.Context(), append([]string{"rerun"}, args...), io.Discard, io.Discard); err == nil || errors.Is(err, os.ErrNotExist) {
 			t.Errorf("did not reject %q before opening history: %v", args, err)

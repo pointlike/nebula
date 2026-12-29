@@ -36,7 +36,7 @@ tests all four packages; `--input '{"changed":"cart"}'` tests just cart and rece
 
 ```sh
 nebula run --db "$d/local.db" --id ci \
-  --source "$shop" --allow-exec --artifacts "$d/objects" examples/ci.ts
+  --allow-read "$shop" --allow-exec --artifacts "$d/objects" examples/ci.ts
 nebula inspect --db "$d/local.db" --id ci --tree
 ```
 
@@ -59,7 +59,7 @@ the artifact store. A failed publish fails the run and logs the candidate.
 ```sh
 release() {
   nebula "$1" --db "$d/local.db" --id release --allow-exec \
-    --source "$shop" --artifacts "$d/objects" examples/release.ts
+    --allow-read "$shop" --artifacts "$d/objects" examples/release.ts
 }
 release run
 nebula signal --db "$d/local.db" --id review-1 --key stable --data '"approve"' release release.reviewed
@@ -88,7 +88,7 @@ Use the same `PAGER_KEY` in the sending shell.
 ```sh
 export PAGER_KEY=$(openssl rand -hex 32)
 nebula serve --listen 127.0.0.1:7331 --project examples/workflows --db "$d/server.db" \
-  --source "$shop" --allow-exec --artifacts "$d/remote-objects"
+  --allow-read "$shop" --allow-exec --artifacts "$d/remote-objects"
 ```
 
 From another terminal with `nebula` on PATH (the coordinator resumes waits):

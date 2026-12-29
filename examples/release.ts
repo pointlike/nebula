@@ -11,7 +11,7 @@ export const reviewed = signal("release.reviewed", decision => {
 export default pipeline("release", async ({ channel }) => {
   const runId = run.id
   const candidate = await exec("package", {
-    input: snapshot(),
+    input: snapshot("."),
     argv: ["sh", "-ec", "mkdir dist; npm pack --offline --ignore-scripts --pack-destination dist"],
     outputs: ["dist"],
   })

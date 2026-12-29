@@ -135,7 +135,7 @@ function release(dir, destination) {
 
   console.log("Building and testing with Nebula")
   const input = JSON.stringify({ go: GOCACHE, modules: GOMODCACHE, npm })
-  const grants = ["--allow-exec", "--source", source, "--artifacts", objects, "--input", input]
+  const grants = ["--allow-exec", "--allow-read", source, "--artifacts", objects, "--input", input]
   run(source, [cli, "check", ...grants, "examples/self.ts"], env)
   const result = run(source, [cli, "run", "--timeout", "15m", ...grants, "examples/self.ts"], env, "pipe")
   run(dir, [cli, "export", "--artifacts", objects, JSON.parse(result).digest, exported], env)

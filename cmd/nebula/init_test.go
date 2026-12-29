@@ -82,7 +82,7 @@ func TestInitStarters(t *testing.T) {
 				if _, err := exec.LookPath("cc"); err != nil {
 					t.Skip("build starter needs cc")
 				}
-				const command = "nebula run --source src --artifacts .nebula/objects --allow-exec build.ts"
+				const command = "nebula run --allow-read src --artifacts .nebula/objects --allow-exec build.ts"
 				if !strings.Contains(next, command) {
 					t.Fatalf("missing build instructions: %s", next)
 				}

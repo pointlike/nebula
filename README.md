@@ -1,100 +1,88 @@
 # <img src="web/public/nebula.svg" width="32" alt=""> Nebula
 
-**Nebula is a local-first workflow engine for TypeScript and JavaScript.**
+> **v0.1.0 · Early development.** APIs and storage formats can change.
 
-Run a build on your laptop, inspect each step in the browser and pause
-for an approval that might come tomorrow. When a job outgrows one machine,
-run the same code across a fleet of agents. One executable includes the
-runtime, scheduler and dashboard.
+**Nebula is what you’ve always wanted Jenkins to be.**
 
-[Quick start](#quick-start) · [Examples](#examples) · [Dashboard](docs/guides/dashboard.md) · [Playground](docs/getting-started/playground.md) · [Documentation](docs/README.md) · [v0.1.0 (experimental)](#project-status)
+It's a workflow engine for TypeScript and JavaScript. Write your build,
+test and deployment pipelines as functions and run them locally from
+your terminal or across a fleet of agents.
+
+Nebula handles dependencies, parallel execution, retries and recovery.
+A built-in dashboard lets you inspect every step as it runs.
+
+Same code. Same engine. Any scale.
+
+[Quick start](#quick-start) · [Examples](#examples) · [Dashboard](docs/guides/dashboard.md) · [Playground](docs/getting-started/playground.md) · [Documentation](docs/README.md)
+
+This [pipeline](examples/hello.ts) builds and tests debug and release versions
+of [hello.c](examples/hello/hello.c) in parallel. With `--allow-read examples`
+and `source` set to `"hello"`, `snapshot(source)` captures [examples/hello](examples/hello).
+Each build gets its own copy.
+
+```ts
+import { all, input, pipeline } from "@nebula/sdk"
+import { exec, snapshot } from "@nebula/sdk/build"
+
+export default pipeline("build", async ({ source }) => {
+  const tree = snapshot(source)
+
+  function check(mode: "debug" | "release") {
+    const binary = exec(`build-${mode}`, {
+      input: tree,
+      argv: ["make", `MODE=${mode}`],
+      outputs: ["bin/hello"],
+    })
+    return exec(`check-${mode}`, { input: binary, argv: ["./bin/hello", mode] })
+  }
+
+  await all([check("debug"), check("release")])
+  return "Both builds passed"
+}, {
+  inputs: { source: input.string({ default: "hello" }) },
+})
+```
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
-  <img src="docs/images/graph.png" alt="Nebula execution graph: six sales totals run in parallel, then merge into one report">
+  <img src="docs/images/graph.png" alt="Nebula graph: one snapshot feeds the debug and release builds. Both checks passed and the branches rejoined at the all step.">
 </picture>
 
-*The [sales pipeline](examples/playground/projects/analytics/transform.ts) splits 1,000 orders into six groups and merges the results into a CSV.*
+<details>
+<summary>Run this example</summary>
+
+From the repository root, with `nebula`, `make` and `cc` on your `PATH`:
+
+```sh
+nebula run --db demo.db --id hello --allow-read examples \
+  --input '{"source":"hello"}' --artifacts objects --allow-exec examples/hello.ts
+nebula ui --db demo.db
+```
+
+Open [the run](http://127.0.0.1:7331/#hello) and select **Graph**.
+Only use `--allow-exec` with trusted code. Commands run with your permissions.
+
+</details>
 
 ## Quick start
 
-[Install the CLI](docs/getting-started/installation.md) or build it from
-the repository root with Go 1.26+, Node.js 22.18+ and npm:
-
-```sh
-npm run build:cli
-export PATH="$PWD:$PATH"
-```
-
-With `nebula` on your `PATH`, you can run the starter without Node.js,
-Docker or a running server:
+[Install the CLI](docs/getting-started/installation.md), then start the
+dashboard with a [starter project](docs/getting-started/first-pipeline.md):
 
 ```sh
 nebula init hello
 cd hello
-nebula run build.ts
-```
-
-The starter plans a release build. Set `debug` to include a second mode.
-Here's the whole [pipeline](cmd/nebula/templates/minimal/build.ts):
-
-```ts
-import { input, pipeline } from "@nebula/sdk"
-import { log } from "@nebula/sdk/steps"
-
-export default pipeline("build", async ({ revision, debug }) => {
-  const modes = debug ? ["release", "debug"] : ["release"]
-  await log(`Build ${revision} in ${modes.join(" and ")} mode`)
-  return { revision, modes }
-}, {
-  title: "Plan a build",
-  inputs: {
-    revision: input.string({ default: "main", minLength: 1 }),
-    debug: input.boolean({ default: false }),
-  },
-})
-```
-
-`log` returns a [lazy task](docs/concepts/pipelines-and-tasks.md). The
-`await` writes the plan to the run log. The CLI prints the result as JSON.
-
-Try a different input, then open the same project in the browser:
-
-```sh
-nebula run --input '{"revision":"v1","debug":true}' build.ts
 nebula serve --project .
 ```
 
-Open [127.0.0.1:7331](http://127.0.0.1:7331), choose **Pipelines** and
-run `hello/build`. The `inputs` declaration gives you a form. The local
-dashboard grants admin access to anyone who can reach it, so keep it on
-loopback. Stop the server with Ctrl+C.
-
-[Walk through your first pipeline](docs/getting-started/first-pipeline.md) · [Add types and Node.js tests](docs/getting-started/installation.md#optional-install-the-sdk-in-a-project)
-
-## What happens when a workflow has to wait?
-
-Give the run an ID and a SQLite file. At the approval step, the CLI
-saves its progress and exits. Once the reviewer signs off, send the
-decision and resume the run. Nebula reuses the recorded build result and
-continues with the rollout.
-
-[Try it from the terminal](docs/getting-started/first-pipeline.md#pause-for-approval)
-or [run the shop demo](docs/getting-started/playground.md) and approve a
-canary deployment from the dashboard.
-
-<details>
-<summary>Watch an approval, canary check and rollout</summary>
-
-![A reviewer sends an approval signal. The timeline shows the canary, verification and promotion steps completing.](docs/images/approval.gif)
-
-</details>
+Open [the dashboard](http://127.0.0.1:7331), select **Pipelines** and run
+`hello/build`.
 
 ## Examples
 
 | Try this | What you'll learn |
 | --- | --- |
-| [Build a C program](docs/guides/builds.md) | Share one source snapshot between debug and release builds. |
+| [Build a C program](docs/guides/builds.md) | Export the compiled binary and reuse unchanged builds. |
 | [Test affected packages](examples/workflows/README.md#local) | Start child runs for a changed package and everything that depends on it. |
 | [Debug a release](examples/workflows/README.md#try-a-release-without-publishing) | Change a simulated approval in `nebula dev` and see which steps run, without publishing anything. |
 | [Run a small fleet](docs/getting-started/playground.md) | Find a busy queue and add a worker to clear it. |
@@ -116,16 +104,4 @@ Use `nebula run` for a local job. Start a coordinator when you need
 [debug a recorded run](docs/guides/debugging.md#debug-a-recorded-run)
 without repeating its side effects.
 
-[Architecture](ARCHITECTURE.md) · [CLI reference](docs/reference/cli.md) · [TypeScript SDK](docs/reference/sdk.md) · [All guides](docs/README.md)
-
-## Project status
-
-**v0.1.0 · Early development.** APIs and storage formats can change.
-Keep the original CLI, matching SDK and backups for runs you need to resume.
-Even builds with the same version label can differ. See
-[compatibility and recovery](RELEASE.md#compatibility-and-recovery).
-
-Trying Nebula? Open a GitHub issue with what you wanted to build, what
-worked and where you got stuck.
-
-[MIT license](LICENSE)
+[Architecture](ARCHITECTURE.md) · [CLI reference](docs/reference/cli.md) · [TypeScript SDK](docs/reference/sdk.md) · [All guides](docs/README.md) · [MIT license](LICENSE)

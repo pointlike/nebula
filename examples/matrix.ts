@@ -17,6 +17,6 @@ const compile = pipeline("compile", async (source: Artifact, target: Target) => 
 
 export default pipeline("matrix", async () => {
   // One snapshot, two independent histories. Each child receives a reference.
-  const source = snapshot()
+  const source = snapshot(".")
   return map(targets, { concurrency: 2 }, target => child(compile, source, target))
 })

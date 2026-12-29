@@ -11,14 +11,15 @@ export type ExecInput = Omit<Build, "input" | "outputs" | "recovery" | "retry" |
   outputs?: Build["outputs"]
 }
 
-export type SnapshotFunction = typeof capture & Handler<void, Artifact>
+export type SnapshotFunction = typeof capture & Handler<string, Artifact>
 export type ExecFunction = typeof command & Handler<ExecInput, Artifact | void>
 export type WorkspaceFunction = typeof scoped & {
   exec: Handler<WorkspaceExec, void>
   snapshot: Handler<WorkspaceSnapshot, Artifact>
 }
 
-/** Capture the `--source` tree in the artifact store. Pass the same task to multiple commands to share it. */
+/** Capture a directory relative to `--allow-read DIR`. Use slash-separated paths or "." for the whole root.
+ * Pass the same task to multiple commands to share it. */
 export const snapshot: SnapshotFunction = Object.assign(capture, { [handler]: "snapshot" })
 /** Run an argv command on an authorized agent. Specify `outputs` to collect a tree artifact. */
 export const exec: ExecFunction = Object.assign(command, { [handler]: "exec" })

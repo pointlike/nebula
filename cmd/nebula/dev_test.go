@@ -201,7 +201,7 @@ export default pipeline("run",()=>exec("deploy",{argv:["touch","`+marker+`"],sec
 	if len(r.Calls) != 1 || r.Calls[0].Name != "deploy" || r.Calls[0].Handler != "exec" || r.Calls[0].Status != "missing" {
 		t.Fatal(r)
 	}
-	for _, flag := range []string{"--allow-exec", "--bindings", "--extension", "--source"} {
+	for _, flag := range []string{"--allow-exec", "--bindings", "--extension", "--allow-read"} {
 		if err := run(t.Context(), []string{"dev", path, "--once", flag, dir}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
 			t.Fatal(err)
 		}

@@ -9,7 +9,7 @@ const review = signal("review", value => {
 
 export default pipeline("release", async () => {
   const bundle = await exec("package", {
-    input: snapshot(),
+    input: snapshot("."),
     argv: ["sh", "-ec", 'read -r name < shop/title.txt; echo "$name" > bundle; echo packaged'],
     outputs: ["bundle"],
   })

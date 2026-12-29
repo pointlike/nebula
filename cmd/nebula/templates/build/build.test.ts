@@ -1,13 +1,14 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { exec } from "@nebula/sdk/build"
-import { assertDependsOn, fixtureMocks, simulate } from "@nebula/sdk/testing"
+import { exec, snapshot } from "@nebula/sdk/build"
+import { assertCalls, assertDependsOn, fixtureMocks, simulate } from "@nebula/sdk/testing"
 import build from "./build.ts"
 import fixtures from "./fixtures.json" with { type: "json" }
 
 test("the smoke test runs the compiled artifact", async () => {
   const result = await simulate(build(), { overrides: fixtureMocks(fixtures) })
   assert.equal(result.status, "passed")
+  assertCalls(result, snapshot, [["."]])
 
   const [compile, smoke] = result.calls(exec)
   assertDependsOn(result, smoke, compile, "data")

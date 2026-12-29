@@ -39,9 +39,11 @@ and `compare` require an existing file.
 outcomes in the original **delivery order**, even when workers finished
 in a different order. New work can start once replay catches up.
 
-- Supply the original entry, module root, JSON input and host grants,
-  including the same artifact store. Resume verifies recorded artifacts
-  and stops on a missing or corrupt object. For a tree, resume the root.
+- Supply the original entry, module root, JSON input and host grants.
+  `--allow-read` and `--artifacts` must resolve to the original absolute
+  paths. `resume` verifies completed snapshots in the store without reading
+  the directory again. Missing or corrupt objects stop replay. For a tree
+  of runs, resume the root.
 - A named standalone run saves the reachable sources and input in a
   checksummed checkpoint. Manual `resume` reads the local entry and local
   helpers again, using the saved package sources even if `node_modules`
@@ -89,7 +91,7 @@ it reports the wait; after the deadline it continues the run. An unnamed
 run waits in the current process and its `--timeout` includes that time.
 Close mutable workspaces before suspending.
 
-**Match the launch grants exactly**: `--source`, `--artifacts`,
+**Match the launch grants exactly**: `--allow-read`, `--artifacts`,
 host and container permissions, network access, `--environment` overrides,
 extensions and bindings. A grant-free service wakes only grant-free runs.
 Use `--allow-exec` only with trusted pipelines and databases.
@@ -109,21 +111,22 @@ import { pipeline, sleep, step } from "@nebula/sdk"
 import type { Artifact } from "@nebula/sdk/build"
 import { log } from "@nebula/sdk/steps"
 
-export const capture = step<() => Artifact>("snapshot", {
+export const capture = step<string, Artifact>("snapshot", {
   retry: { attempts: 4, delay: "1s", backoff: "exponential", maxDelay: "3s" },
 })
 
 export default pipeline("report", async () => {
   await sleep("5m")
-  const tree = await capture()
+  const tree = await capture(".")
   await log(`Captured ${tree.digest}`)
   return tree
 })
 ```
 
 ```sh
-nebula run --db reports.db --id report-1 --source incoming --artifacts objects report.ts
-nebula serve --db reports.db --source incoming --artifacts objects
+nebula run --db reports.db --id report-1 \
+  --allow-read incoming --artifacts objects report.ts
+nebula serve --db reports.db --allow-read incoming --artifacts objects
 ```
 
 Put the report in `incoming/` before the timer expires. If the directory
@@ -161,7 +164,7 @@ import { exec, snapshot } from "@nebula/sdk/build"
 
 export default pipeline("compare", async () => {
   try {
-    await exec("diff", { argv: ["diff", "expected", "actual"], input: snapshot() })
+    await exec("diff", { argv: ["diff", "expected", "actual"], input: snapshot(".") })
     return { changed: false }
   } catch (error) {
     if (!isStepError(error) || error.kind !== "process" || error.exitCode !== 1) throw error

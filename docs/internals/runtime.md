@@ -21,9 +21,9 @@ one” without moving that control flow into a special scheduler operation.
 
 `step<Input, Output>("name")` and `step<(a: A, b: B) => Output>("name")`
 are typed references. Only an entry in the run's Go registry makes a step
-available. For example, `--source` and `--artifacts` enable `snapshot()`
-for a directory chosen by the operator. The pipeline receives a tree
-reference. Separate registries let tests substitute fixtures.
+available. For example, `--allow-read` and `--artifacts` enable `snapshot(path)`.
+The operator grants a root. The pipeline selects a directory within it and
+receives a tree reference. Separate registries let tests substitute fixtures.
 
 The embedded VM has no Node module loader, filesystem, network, process or
 native timer APIs. We remove `Date` and `Math.random`. The SDK's `sleep`
@@ -42,7 +42,7 @@ modules, so two imports of the same module share module-level task handles.
 
 The compiler supplies `@nebula/sdk`, `/steps`, `/build`, `/telemetry` and
 `/events`, plus `/project` in the project configuration. It has no fallback
-to Node package resolution. Neither module loading nor a `--source` grant
+to Node package resolution. Neither module loading nor an `--allow-read` grant
 gives the VM a filesystem API.
 
 Pure libraries explicitly opt in through an exact `nebula` export in

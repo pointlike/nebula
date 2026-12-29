@@ -16,6 +16,32 @@ import (
 	"nebula/internal/history"
 )
 
+func TestSnapshotArgumentsInVM(t *testing.T) {
+	p := compile(t, `
+		import { all } from "@nebula/sdk"
+		import { snapshot as capture } from "@nebula/sdk/build"
+		export default () => {
+			for (const args of [[], [null], [{path: "."}], [".", "src"], [""], ["/src"], ["src/.."],
+				["a//b"], ["a\\b"], ["a\0b"], ["C:src"], ["\ud800"]]) {
+				try { capture(...args) } catch (e) {
+					if (e instanceof TypeError && e.message.includes("snapshot") && e.message.includes("path")) continue
+					throw e
+				}
+				throw Error("accepted " + JSON.stringify(args))
+			}
+			return all([capture("."), capture("apps/🌱")])
+		}
+	`)
+	out, err := p.Run(t.Context(), nil, engine.Registry{
+		"snapshot": engine.Step(func(_ context.Context, path string) (map[string]string, error) {
+			return map[string]string{"digest": path}, nil
+		}),
+	})
+	if err != nil || string(out) != `[{"digest":"."},{"digest":"apps/🌱"}]` {
+		t.Fatalf("snapshot inputs: %s, %v", out, err)
+	}
+}
+
 func TestImmediateStepRejectionOrder(t *testing.T) {
 	p := compile(t, `
 		import { pipeline, step } from "@nebula/sdk"

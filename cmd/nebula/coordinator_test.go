@@ -207,13 +207,13 @@ func TestCoordinatorRemoteWorkspace(t *testing.T) {
 		return log
 	}
 	src := filepath.Join(dir, "tree")
-	if err := os.Mkdir(src, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(src, "app"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "file"), []byte("original"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "app", "file"), []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	server := start("serve", "--db", db, "--listen", "127.0.0.1:0", "--no-local-exec", "--source", src, "--allow-exec", "--artifacts", filepath.Join(dir, "objects"))
+	server := start("serve", "--db", db, "--listen", "127.0.0.1:0", "--no-local-exec", "--allow-read", src, "--allow-exec", "--artifacts", filepath.Join(dir, "objects"))
 	address := server.expect(t, "Nebula coordinator: ")
 	t.Setenv("NEBULA_SERVER", address)
 	resp, err := http.Get(address + "/api/cluster")
@@ -254,7 +254,7 @@ func TestCoordinatorRemoteWorkspace(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		args := []string{"resume", "--db", db, "--id", "pending", "--source", src, "--allow-exec", "--artifacts", filepath.Join(dir, "objects"), entry}
+		args := []string{"resume", "--db", db, "--id", "pending", "--allow-read", src, "--allow-exec", "--artifacts", filepath.Join(dir, "objects"), entry}
 		if err := run(ctx, args, io.Discard, io.Discard); !errors.Is(err, engine.ErrDiverged) {
 			t.Fatalf("standalone recovery: %v", err)
 		}
@@ -267,18 +267,18 @@ func TestCoordinatorRemoteWorkspace(t *testing.T) {
 	worker.expect(t, "Agent builder connected")
 	entry := filepath.Join(dir, "main.ts")
 	if err := os.WriteFile(entry, []byte(`
- import {pipeline} from "@nebula/sdk"
+ import {input, pipeline} from "@nebula/sdk"
  import {snapshot,workspace} from "@nebula/sdk/build"
- export default pipeline("remote",()=>workspace(snapshot(), async ws=>{
-   await ws.exec("write",["sh","-ec","echo changed > file; echo remote-log"])
+ export default pipeline("remote",({source})=>workspace(snapshot(source), async ws=>{
+   await ws.exec("write",["sh","-ec","grep -q original file; echo changed > file; echo remote-log"])
    await ws.exec("check",["grep","changed","file"])
    return ws.snapshot(["file"])
- },{requires:{labels:["compiler"]}}))
+ },{requires:{labels:["compiler"]}}), {inputs:{source:input.string()}})
  `), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	args := []string{"run", "--id", "remote", "--remote", entry}
+	args := []string{"run", "--id", "remote", "--remote", "--input", `{"source":"app"}`, entry}
 	if err := run(ctx, args, &out, io.Discard); err != nil {
 		t.Fatal(err)
 	}

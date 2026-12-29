@@ -19,7 +19,7 @@ const child = pipeline("child", () => steps.log("child"))
 export default pipeline("main", async (label: string) => {
   const unused: Task<string> = read()
   child()
-  await run("build", {input: snapshot(), argv: ["make"]})
+  await run("build", {input: snapshot("."), argv: ["make"]})
   const { log: print } = steps
   print(label)
   return steps.log(read())
@@ -59,13 +59,13 @@ export default n.pipeline("main", async (skip: boolean) => {
   if (!skip) n.sleep("1h")
   skip || n.step<string>("log")("ok")
   void build.exec("test", {argv: ["test"]})
-  const dropped = n.all([read(), read()])
-  skip ? build.snapshot() : approval({key:"x", timeout:"1s"})
-  const check = n.pipeline("check", () => read())
+  const dropped = n.all([read("src"), read("docs")])
+  skip ? build.snapshot(".") : approval({key:"x", timeout:"1s"})
+  const check = n.pipeline("check", () => read("src"))
   n.child(check)
-  n.settled([n.child(check), read()])
+  n.settled([n.child(check), read("docs")])
   await n.mapSettled([1], {concurrency: 1}, () => n.child(check))
-  return skip ? read() : await read()
+  return skip ? read("src") : await read(".")
 })`
 	d := Analyze("tasks.ts", source)
 	var lines []int
@@ -161,7 +161,7 @@ function test() { if (true) { var process = 1 }; return process }
 	if d, r := AnalyzeWithRequirements("names.ts", source); len(d)+len(r) != 0 {
 		t.Fatalf("inferred from a spelling: %+v, %+v", d, r)
 	}
-	if d, r := AnalyzeWithRequirements("names.ts", source+"read(); process.exit()"); len(d) != 2 || len(r) != 1 {
+	if d, r := AnalyzeWithRequirements("names.ts", source+`read("."); process.exit()`); len(d) != 2 || len(r) != 1 {
 		t.Fatalf("lost outer bindings: %+v, %+v", d, r)
 	}
 }
@@ -179,7 +179,7 @@ export function plan(name) { return step(name)() }`
 
 func TestWorkspaceCallback(t *testing.T) {
 	const source = `import {snapshot, workspace as use} from "@nebula/sdk/build"
-export const build = () => use(snapshot(), async ws => {
+export const build = () => use(snapshot("."), async ws => {
   ws.exec("make", ["make"])
   await ws.exec("check", ["make", "check"])
   return ws.snapshot(["out"])

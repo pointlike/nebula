@@ -23,7 +23,7 @@ function commands<T>(options: Commands<T>, make: (fixture: Fixture<T> | undefine
   return entries
 }
 
-/** Mock snapshot() and selected exec() commands. Only commands declaring outputs return a tree. */
+/** Mock snapshot(path) and selected exec() commands. Only commands declaring outputs return a tree. */
 export function mockBuild(options: Commands<typeof exec> & { snapshot?: Fixture<typeof snapshot> }): StepOverride[] {
   const entries = commands<typeof exec>(options, fixture => mock(exec, async (command, info) => {
     if (fixture instanceof Error) throw fixture

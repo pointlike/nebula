@@ -281,7 +281,7 @@ func TestChildArtifactReplay(t *testing.T) {
 	if err := os.WriteFile(entry, []byte(`
 		import { pipeline, child } from "@nebula/sdk"
 		import { snapshot } from "@nebula/sdk/build"
-		const leaf = pipeline("leaf", () => snapshot())
+		const leaf = pipeline("leaf", () => snapshot("."))
 		const mid = pipeline("exec", async () => ({
 			source: await child(leaf),
 			label: "sha256:" + "0".repeat(64),
@@ -293,7 +293,7 @@ func TestChildArtifactReplay(t *testing.T) {
 	var result bytes.Buffer
 	execute := func(action string) error {
 		result.Reset()
-		return run(t.Context(), []string{action, "--id", "tree", "--db", path, "--source", source,
+		return run(t.Context(), []string{action, "--id", "tree", "--db", path, "--allow-read", source,
 			"--artifacts", objects, entry}, &result, io.Discard)
 	}
 	if err := execute("run"); err != nil {

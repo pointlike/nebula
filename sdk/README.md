@@ -107,7 +107,7 @@ import { isStepError, pipeline, settled } from "@nebula/sdk"
 import { snapshot } from "@nebula/sdk/build"
 
 export default pipeline("inspect", async () => {
-  const { tree } = await settled({ tree: snapshot() })
+  const { tree } = await settled({ tree: snapshot(".") })
   if (tree.status === "failed") {
     if (!isStepError(tree.error)) throw tree.error
     const { step, kind, attempt } = tree.error
@@ -118,10 +118,13 @@ export default pipeline("inspect", async () => {
 ```
 
 Save as `inspect.ts`. With a source directory named `src`, run
-`nebula run --source src --artifacts objects inspect.ts`. `isStepError` also
-narrows caught errors. Check `kind` and optional `exitCode`. `attempt`
-is the last attempt number, or zero if none started. A failed child
-reports a separate run failure to its parent.
+`nebula run --allow-read src --artifacts objects inspect.ts`.
+`snapshot(".")` captures all of `src`. Use `snapshot("lib")` to capture
+just the contents of `src/lib`. There's no default read grant.
+
+`isStepError` also narrows caught errors. Check `kind` and optional `exitCode`.
+`attempt` is the last attempt number, or zero if none started. A failed
+child reports a separate run failure to its parent.
 
 For longer lists use `map(items, { concurrency: 4 }, item => log(item))`.
 `map` stops taking new items on failure. `mapSettled` continues and returns
@@ -175,7 +178,7 @@ import {
 
 const compile = pipeline("compile", (input: Artifact) =>
   exec("build", { input, argv: ["make"], outputs: ["bin"] }))
-const release = pipeline("release", () => workspace(compile(snapshot()), async ws => {
+const release = pipeline("release", () => workspace(compile(snapshot("src")), async ws => {
   await ws.exec("package", ["make", "package"])
   return ws.snapshot(["dist"])
 }))
@@ -192,6 +195,7 @@ assertCalls(unit, exec, [[{ input: source, argv: ["make"], outputs: ["bin"] }]])
 
 const result = await simulate(release(), { overrides })
 if (result.status === "failed") throw result.error
+assertCalls(result, snapshot, [["src"]])
 assertDependsOn(result, compile, snapshot, "data")
 assertCalls(result, workspace.snapshot, [[{ input: unit.output, paths: ["dist"] }]])
 ```

@@ -35,9 +35,13 @@ above its directory. Give `run` the same root.
 ### Grants and limits
 
 - `log(message)` needs no grants. Pass small values as JSON with `--input`.
-- `--source DIR` grants `snapshot()`. `--allow-exec` permits host commands;
-  `--container-runtime docker` or `podman` permits container commands.
-  Each needs `--artifacts DIR` for local runs. See [Builds](../guides/builds.md).
+- `--allow-read DIR` grants `snapshot(path)` read-only access under `DIR`.
+  Use `.` for the whole root. There's no default read grant. For remote
+  runs, set the grant on `serve`.
+- `--allow-exec` permits host commands; `--container-runtime docker` or
+  `podman` permits container commands. Both are independent of `--allow-read`.
+- `--artifacts DIR` is required locally for any of the three grants above.
+  Keep the store outside the [read root](../guides/builds.md#choose-a-source-directory).
 - `--extension DIR` grants trusted host code independently of `--allow-exec`.
   Repeat it for multiple bundles. `--bindings FILE` configures
   [secrets and resources](../guides/extensions.md).
@@ -62,7 +66,8 @@ nebula rerun --db "$db" --steps 6 --dry-run first
 - `inspect` prints a JSON trace with dependencies, attempts, errors and timings
   in microseconds. Add `--tree` for child runs and `--after INVOCATION` to page.
 - `resume` continues the same run using recorded results. Supply the original
-  build, code, input, grants and artifact store. A completed run returns its
+  build, code, input and grants, including the same absolute paths for
+  `--allow-read` and `--artifacts` when used. A completed run returns its
   result. `--progress` also works here.
 - `rerun SOURCE` starts a new attempt from a finished root run's saved code
   and inputs. `--failed` selects failed steps; `--steps 6,7` selects invocation
@@ -117,7 +122,7 @@ For `run --remote` and `rerun --remote`, omit `--db` and local grants.
 | `nebula ui --db PATH [--port 7331]` | View local history in the [dashboard](../guides/dashboard.md). |
 | `nebula serve --project DIR` | Watch a project, start the coordinator and dashboard on loopback, and enable [automation](../guides/automation.md). Use `--listen HOST:PORT` to choose the listener or serve without a watched project. |
 | `nebula run --remote [--detach] FILE` | Submit the file and its imports. Set `--id` to choose a run ID. Use `--priority` and `--queue` to request scheduling settings. |
-| `nebula publish [DIR]`, `publish --project NAME FILE` | Publish a [project](../guides/projects.md) or one pipeline. A revision captures orchestration code; `snapshot()` still reads the coordinator's source grant. |
+| `nebula publish [DIR]`, `publish --project NAME FILE` | Publish a [project](../guides/projects.md) or one pipeline. A revision captures orchestration code; `snapshot(path)` reads under the coordinator's `--allow-read` root. |
 | `nebula pipelines`, `launch [--revision DIGEST] PROJECT/PIPELINE` | List published pipelines or launch one and receive the accepted run ID. |
 | `nebula cluster [RUN]`, `explain RUN` | Inspect scheduling and find out why a run is waiting. |
 | `nebula priority RUN LEVEL`, `pause QUEUE`, `unpause QUEUE`, `cancel RUN`, `preempt RUN` | Adjust scheduling, stop a run, or interrupt a restartable attempt. |

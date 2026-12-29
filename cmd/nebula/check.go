@@ -72,6 +72,9 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 	if err := c.validateGrants(); err != nil {
 		return err
 	}
+	if err := c.resolveBuildPaths(); err != nil {
+		return err
+	}
 	// Omission skips a sample; an explicitly empty value is not a sample.
 	f.Visit(func(opt *flag.Flag) {
 		switch opt.Name {
@@ -225,8 +228,8 @@ func (c *checker) checkRequirements(file string, requirements []lint.Requirement
 			}
 			switch {
 			case r.Handler == "snapshot":
-				if c.source == "" {
-					missing = append(missing, "--source")
+				if c.allowRead == "" {
+					missing = append(missing, "--allow-read DIR")
 				}
 			case r.Dynamic:
 				if !c.allowExec && c.containerRuntime == "" {

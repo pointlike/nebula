@@ -20,8 +20,9 @@ The [pipeline](../linux.ts) and [native control](native.ts) run the same
 [recipe](recipe.ts):
 
 1. Check the compressed archive against the pinned kernel.org SHA-256, then
-   unpack it once in a private directory. Only the archive goes in `--source`;
-   the extracted tree contains symlinks and never enters the artifact store.
+   unpack it once in a private directory. Grant `--allow-read` on a directory
+   containing only the archive. The extracted tree contains symlinks and
+   never enters the artifact store.
 2. Run Make `tinyconfig` in two clean `O=` directories, turn `CONFIG_PRINTK`
    off for `tiny` and on for `printk`, and run `olddefconfig` and `bzImage`.
    Builds are serial; each object tree is removed before the next build.
@@ -68,7 +69,7 @@ worker, pass `1` as the last native argument and `--input '{"jobs":1}'` to
 time node examples/linux/native.ts "$src" "$root/native"
 
 time nebula run --db "$root/local.db" --id linux-local --timeout 1h \
-  --jobs 1 --allow-exec --source "$src" --artifacts "$root/local-objects" \
+  --jobs 1 --allow-exec --allow-read "$src" --artifacts "$root/local-objects" \
   examples/linux.ts > "$root/local.json"
 ```
 
@@ -105,7 +106,7 @@ commands to the worker. Set a one-hour timeout on both coordinator and submissio
 NEBULA_TOKEN=$(cat "$root/client-token") \
 NEBULA_AGENT_TOKEN=$(cat "$root/agent-token") nebula serve \
   --listen 127.0.0.1:7331 --timeout 1h --db "$root/remote.db" \
-  --source "$root/source" --artifacts "$root/remote-objects" --allow-exec --no-local-exec
+  --allow-read "$root/source" --artifacts "$root/remote-objects" --allow-exec --no-local-exec
 ```
 
 ```sh
