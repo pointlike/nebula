@@ -4,9 +4,9 @@
 
 **Nebula is what you’ve always wanted Jenkins to be.**
 
-It's a workflow engine for TypeScript and JavaScript. Write your build,
-test and deployment pipelines as functions and run them locally from
-your terminal or across a fleet of agents.
+It's a workflow engine for TypeScript and JavaScript. From software
+builds to data processing and infrastructure automation, write your
+pipelines as functions and run them locally or across a fleet of agents.
 
 Nebula handles dependencies, parallel execution, retries and recovery.
 A built-in dashboard lets you inspect every step as it runs.
