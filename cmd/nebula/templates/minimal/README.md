@@ -1,7 +1,8 @@
 # Fingerprint text
 
-`build.ts` counts lines and hashes the same text in parallel. Inspect the
-inputs and try the two-line example in `fixtures.json`:
+`build.ts` counts lines and hashes the same text in parallel. From this
+directory, use the `nebula` CLI to inspect the input, check the project
+and try the two-line example. The CLI includes the runtime SDK.
 
 ```sh
 nebula describe
@@ -9,24 +10,32 @@ nebula check
 nebula dev build.ts --fixtures fixtures.json --once
 ```
 
-Look for `lineCount` and `sha256` in the preview. Drop `--once` to watch
-for edits, then change `input.text` in `fixtures.json` and save.
+Look for `lineCount` and `sha256` in the trace and `"lines":2` in the
+result. Drop `--once`, edit `input.text` in `fixtures.json` and save to
+try another example. Type `quit` to exit.
 
-Run with the default text or supply your own:
+## Run the pipeline
 
 ```sh
 nebula run build.ts
 nebula run --input '{"text":"one\ntwo"}' build.ts
 ```
 
-For a run form, start `nebula serve --project .` and open http://127.0.0.1:7331.
+The first run uses `"Hello, Nebula!"`. Both print JSON with `lines` and
+`digest`. For a run form, start `nebula serve --project .` and open
+http://127.0.0.1:7331. Stop the server with Ctrl+C.
 
-Optional: install editor types and run the simulation test with Node.js 22.18+.
-For an unpublished SDK, use `npm install -D /path/to/nebula-sdk-0.1.0.tgz`
-instead of `npm install` (create it with `npm run pack:sdk` in the Nebula checkout).
+## Optional: type-check and test
+
+`build.test.ts` checks that both steps receive the same text.
+
+Use Node.js 22.18+ and the local SDK tarball from the same build as your
+CLI. To make the tarball from source, run `npm ci` and `npm run pack:sdk`
+in the Nebula checkout. Then run these commands here, substituting the
+path to your tarball:
 
 ```sh
-npm install
+npm install --save-dev /path/to/nebula-sdk-0.1.0.tgz
 npm run check
 npm test
 ```

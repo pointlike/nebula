@@ -1,48 +1,56 @@
 # Build and run a C program
 
-Inspect the pipeline and test its control flow without a compiler:
+`build.ts` snapshots `src`, compiles `hello.c` and runs the binary in a
+fresh directory. From this directory, preview the steps with just the
+`nebula` CLI. The CLI includes the runtime SDK.
 
 ```sh
 nebula describe
 nebula dev build.ts --fixtures fixtures.json --once
 ```
 
-`fixtures.json` supplies the results of `snapshot`, `compile` and `smoke-test`
-by step name. No commands run. Drop `--once` to watch for edits. Try replacing
-`"output": null` with `"error": "bad exit code"` to simulate a failed smoke test.
+`fixtures.json` supplies replies for `snapshot`, `compile` and `smoke-test`.
+No compiler runs. Drop `--once` to watch for edits. Replace `"output": null`
+with `"error": "bad exit code"` to simulate a failing test. Restore the
+fixture and type `quit` to exit.
 
-For a real build, put `cc` on your PATH and add these grants to the run
-example from `describe`:
+## Compile and run
+
+Put `cc` on your `PATH`. Use trusted code and sources: `--allow-exec`
+lets the pipeline run commands with your host permissions.
 
 ```sh
 nebula check --source src --artifacts .nebula/objects --allow-exec
 nebula run --source src --artifacts .nebula/objects --allow-exec build.ts
 ```
 
-`build.ts` snapshots `src`, compiles `hello.c` and runs the binary in a fresh
-workspace. The greeting goes to stderr; stdout contains the artifact reference.
-`--allow-exec` grants host command access, so use trusted code only.
-
-To keep a copy, replace `sha256:…` with the returned digest and use a new directory:
+The greeting goes to stderr. Stdout contains a tree reference. Replace
+`sha256:…` with its `digest` to export into a new directory:
 
 ```sh
 nebula export --artifacts .nebula/objects sha256:… dist
 ./dist/hello
 ```
 
-To run from the dashboard at http://127.0.0.1:7331:
+To launch builds from http://127.0.0.1:7331, start a local coordinator
+with the same grants. Stop it with Ctrl+C.
 
 ```sh
 nebula serve --project . --source src --artifacts .nebula/objects --allow-exec
 ```
 
-Optional: run `build.test.ts` with Node.js 22.18+. It reuses `fixtures.json`
-to check that the smoke test receives the compiled binary.
-For an unpublished SDK, use `npm install -D /path/to/nebula-sdk-0.1.0.tgz`
-instead of `npm install` (create it with `npm run pack:sdk` in the Nebula checkout).
+## Optional: type-check and test
+
+`build.test.ts` reuses `fixtures.json` to check that the smoke test receives
+the compiled binary.
+
+Use Node.js 22.18+ and the local SDK tarball from the same build as your
+CLI. To make the tarball from source, run `npm ci` and `npm run pack:sdk`
+in the Nebula checkout. Then run these commands here, substituting the
+path to your tarball:
 
 ```sh
-npm install
+npm install --save-dev /path/to/nebula-sdk-0.1.0.tgz
 npm run check
 npm test
 ```

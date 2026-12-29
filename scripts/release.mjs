@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
-  copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
+  copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
   realpathSync, rmSync, writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -25,7 +25,7 @@ function run(cwd, [file, ...args], env, stdout = "inherit") {
 function stage(dir) {
   const paths = run(root, [
     "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--exclude=node_modules/", "--",
-    "go.mod", "go.sum", "cmd", "internal", "benchmarks", "examples", "sdk",
+    "LICENSE", "go.mod", "go.sum", "cmd", "internal", "benchmarks", "examples", "sdk",
     "package.json", "package-lock.json", "tsconfig.json", "scripts/build-sdk.mjs", "scripts/build-cli.mjs",
     "web/package.json", "web/package-lock.json", "web/index.html", "web/tsconfig.json", "web/vite.config.ts",
     "web/src", "web/public", "web/logs", "web/fonts", "web/test",
@@ -72,6 +72,34 @@ function smoke(dir, release, env) {
   run(project, ["npm", "test"], env)
 }
 
+// Collect the target CLI's dependencies, excluding test and build tools.
+// Keep checkout and module cache paths out of the distributed notices.
+function notices(bootstrap, env) {
+  const go = (...args) => run(bootstrap, ["go", ...args], env, "pipe").trim()
+  const license = process.env.NEBULA_GO_LICENSE || [
+    join(go("env", "GOROOT"), "LICENSE"), "/usr/share/licenses/go/LICENSE",
+  ].find(existsSync)
+  if (!license) throw new Error("Set NEBULA_GO_LICENSE to the Go distribution's LICENSE file")
+  const parts = []
+  function add(name, path) {
+    parts.push(`=== ${name} ===\n\n${readFileSync(path, "utf8").trimEnd()}\n`)
+  }
+  add("Go", license)
+  const format = "{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}}\t{{.Dir}}{{end}}{{end}}"
+  const modules = go("list", "-mod=readonly", "-deps", "-f", format, "./cmd/nebula")
+  for (const entry of [...new Set(modules.split("\n"))].sort()) {
+    const [name, dir] = entry.split("\t")
+    const files = readdirSync(dir).filter(file =>
+      /^(license(-[\w-]+)?|copying|notice|copyright)(\.(md|txt))?$/i.test(file))
+    if (!files.length) throw new Error(`Review dependency notices for ${name}: no license found`)
+    for (const file of files.sort()) add(`${name} / ${file}`, join(dir, file))
+  }
+  for (const file of ["licenses.md", "inter-license.txt", "jetbrains-mono-license.txt"]) {
+    add(`Dashboard / ${file}`, join(bootstrap, "internal/dashboard/dist", file))
+  }
+  return parts.join("\n")
+}
+
 function release(dir, destination) {
   const source = join(dir, "source")
   const bootstrap = join(dir, "bootstrap")
@@ -94,6 +122,11 @@ function release(dir, destination) {
   console.log("Bootstrapping the dashboard, CLI and SDK")
   // Even go list needs the embedded dashboard to exist.
   run(bootstrap, buildDashboard, env)
+  const metadata = {
+    VERSION: version + "\n",
+    LICENSE: readFileSync(join(source, "LICENSE")),
+    "THIRD_PARTY_NOTICES.txt": notices(bootstrap, env),
+  }
   // Warm test-only modules as well as dependencies of the CLI.
   run(bootstrap, ["go", "list", "-mod=readonly", "-deps", "-test", "./..."], env, "ignore")
   run(bootstrap, buildCLI, env)
@@ -114,12 +147,13 @@ function release(dir, destination) {
   })
   console.log("Checking fresh installs")
   smoke(dir, out, env)
-  const label = version + "\n"
-  sums.push(`${sha256(label)}  VERSION\n`)
   mkdirSync(destination)
   try {
     for (const file of artifacts) copyFileSync(join(out, file), join(destination, file))
-    writeFileSync(join(destination, "VERSION"), label)
+    for (const [file, contents] of Object.entries(metadata)) {
+      writeFileSync(join(destination, file), contents)
+      sums.push(`${sha256(contents)}  ${file}\n`)
+    }
     writeFileSync(join(destination, "SHA256SUMS"), sums.join(""))
   } catch (error) {
     rmSync(destination, { recursive: true, force: true })

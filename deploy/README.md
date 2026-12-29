@@ -1,5 +1,7 @@
 # Operate an HA coordinator
 
+[Documentation](../docs/README.md) · [Deployment](../docs/operations/deployment.md)
+
 Choose **one** deployment below. Two replicas share PostgreSQL and S3. Only
 the elected leader serves clients and agents. The `builder` agent runs host
 commands for trusted pipelines; give it a dedicated execution environment.
@@ -40,7 +42,8 @@ Stage these files outside Git in `/etc/nebula`. Distribute only the files
 needed by each role. Keep replicas on the same build, grants and configuration,
 with unique replica names and private, disposable artifact caches.
 
-- [config.json](config.json) and the edited `s3.json` for coordinators.
+- [config.json](config.json) and the edited `s3.json` for coordinators. See
+  [configuration](../docs/reference/configuration.md) for field names and defaults.
 - `tls.crt` (PEM chain) and `tls.key` for coordinators. Include the routed DNS
   name in the server SANs and `nebula` for the Kubernetes agent. Restrict key
   access to the service account (UID 10001 in Compose).
@@ -64,14 +67,14 @@ independent admin and worker tokens (`openssl rand -hex 32` per token).
 Give each worker its own identity and private persistent `--dir` for receipts.
 Never scale copies of the same identity.
 
-To [enroll more workers](../README.md#enroll-a-worker-in-a-live-pool) without
-restarting replicas, use the routed coordinator URL for both enrollment and
-connection. Keep the resulting credential in that worker's `--dir`. For a
-fleet with only live enrollments, configure `"agents": {}`. Deployment-managed
-agents instead require a unique name and `tokenEnv` on every replica. Create
-their destination pools before adding them to an existing installation.
+To [enroll workers](../docs/operations/distributed-execution.md#enroll-a-worker-while-the-coordinator-runs)
+without restarting replicas, use the routed URL for enrollment and connection.
+Keep the credential in the worker's `--dir`. Set `"agents": {}` for a fleet
+with only live enrollments. Static agents need a unique name and `tokenEnv`
+on every replica. Create their destination pools before adding them to an
+existing installation.
 
-PostgreSQL persists enrollments, [operational settings](../README.md#manage-a-coordinator)
+PostgreSQL persists enrollments, [operational settings](../docs/operations/administration.md)
 and management history. Queue definitions and operational limits in `config.json`
 seed the first startup. Use `nebula admin plan` and `nebula admin apply` for
 subsequent updates. A reviewed plan remains valid across a leadership change
@@ -146,7 +149,7 @@ done
 Route external TCP traffic to Service `nebula:7331`. Its only ready endpoint
 is the leader. **1/2 Ready is healthy** for the StatefulSet. `Parallel` starts
 both replicas; `OnDelete` requires explicit pod replacement after updates.
-Check `kubectl get pods,endpointslices` rather than waiting for all pods Ready.
+Check the leader endpoint with `kubectl get pods,endpointslices`.
 
 ## Verify and recover service
 
@@ -177,42 +180,42 @@ With `--metrics`, watch `nebula_coordinator_epoch`,
 `nebula_coordinator_renewal_seconds`, `nebula_recovering_attempts`,
 `nebula_archive_failures_total` and `nebula_archive_{upload,download}_bytes_total`.
 Counters restart each term. S3 traffic measures coordinator-observed
-publication and reads (including verification); direct agent downloads
-do not traverse that counter. `/api/cluster` exposes recent elections and
+publication and reads (including verification), excluding direct agent
+downloads. `/api/cluster` exposes recent elections and
 replica heartbeats to administrators. A replica disappears from the recent
 list after 15 seconds without a heartbeat.
 
 ## Maintenance
 
-For [compatible remote agent upgrades](../README.md#roll-out-compatible-agents),
-keep the coordinator running. Use the same named credentials, private state
-directory, labels and capacity settings. Wait for the selected batch to
-reach `maintenance`, rotate the binaries externally and check
-`nebula upgrade status` before advancing. Check the original run ID after a disconnect.
-Preserve the receipt spool and epoch file even when an agent looks idle.
+For [compatible agent upgrades](../docs/operations/deployment.md#upgrade-compatible-agents),
+keep the coordinator running. Preserve each worker's private directory,
+including the receipt spool and epoch file, even when the worker looks idle.
 
 To stop a rollout, `nebula upgrade abort`. An active batch stays isolated.
 If the previous binary is compatible, restore it externally, inspect each
-reconnected agent, then `nebula maintenance exit AGENT`. A compatible
-rollback report only compares known release contracts. It does not test
-your backups or reverse a migration. Keep the prior binary and its digest.
+reconnected agent, then run `nebula maintenance exit AGENT`. A rollback
+report compares known release contracts. Test backups and migrations
+separately. Keep the prior binary and its digest.
 
 For coordinator replacement, incompatible contracts or a full restore:
 
-1. **Quiesce.** Block new submissions and triggers, finish or cancel outstanding
-   work (including waits), then `nebula drain builder`. Check `nebula cluster`
-   for active attempts. Stop agents, then all coordinators including standbys;
+1. **Quiesce.** Block new submissions and triggers. Finish or cancel outstanding
+   work (including waits), then run `nebula maintenance enter builder --wait`
+   for the example worker. Wait for [clearance](../docs/operations/deployment.md#take-a-worker-out-of-service)
+   on every worker. Stop agents, then all coordinators including standbys;
    disable automatic replacement (scale workloads to zero on Kubernetes).
 2. **Back up.** Keep PostgreSQL base backups and WAL for point-in-time recovery.
    At a stopped checkpoint, record the restore point and snapshot the bucket
    versions and agent state. Save the build digest, grants, configuration and
    secret versions with it. Protect backups separately and rehearse isolated
-   restores with triggers and external effects blocked. SQLite backup commands
-   and coordinator caches do not cover HA data.
+   restores with triggers and external effects blocked. HA recovery requires
+   the authoritative database and bucket backups.
 3. **Upgrade.** Test schema compatibility on a restored copy first. Unless
    release notes explicitly permit mixed versions, replace coordinators and
    agents together while stopped. Start replicas, confirm a single leader,
-   start agents, `nebula undrain builder`, smoke test, then reopen traffic.
+   start agents and check health. Release maintenance on each serviced
+   worker (`nebula maintenance exit builder` in this example). Smoke test
+   before reopening traffic.
 4. **Rollback.** Quiesce and fence the failed installation. Revert the build
    and configuration only if the stored schema and history are compatible.
    Otherwise restore the matched PostgreSQL, S3 and receipt checkpoint with
@@ -251,7 +254,7 @@ or inconsistent exports. For example, put
 `{"retention":{"unusedArtifacts":"30d"}}` in a separate `retention.json`.
 Run this rule offline only. Give the maintenance identity conditional
 `DeleteObject` on `sha256/` and use an endpoint enforcing `If-Match`.
-Ordinary coordinators should not have that permission. Keep bucket versions
+Reserve that permission for offline maintenance. Keep bucket versions
 for at least the database recovery window. New objects released by run
 retention become candidates on the **next** pass.
 

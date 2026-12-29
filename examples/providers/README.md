@@ -1,5 +1,7 @@
 # Bind secrets and typed resources
 
+[Documentation](../../docs/README.md) · [Handlers, secrets and resources](../../docs/guides/extensions.md)
+
 Use `secret("npm-config")` for a file of bytes and
 `resource("releases", "hmac.signer/v1")` for a versioned contract that
 combines settings and secret files. The pipeline can ask for either by
@@ -10,26 +12,29 @@ name. Only the worker handling the attempt resolves it.
 Run from the repository root with `nebula` and Python 3 on `PATH`.
 The [provider](demo/provider.py) derives a demo key. A separate
 [handler](signer/sign.py) reads the resource and returns a signature.
-Both use only the Python standard library.
+Both use only the Python standard library. Review both bundles first:
+providers and handlers execute **trusted host code as the worker account**.
+`--extension` grants that access independently of `--allow-exec` and
+container settings.
 
 ```sh
 nebula provider check examples/providers/demo
 nebula provider test examples/providers/demo
 nebula extension test examples/providers/signer --json
 
-export DEMO_PROVIDER_TOKEN=example-only
-nebula resource check releases --bindings examples/providers/bindings.json \
+DEMO_PROVIDER_TOKEN=example-only nebula resource check releases \
+  --bindings examples/providers/bindings.json \
   --extension examples/providers/demo
-nebula run examples/sign.ts --input '"v1.2.3"' \
+DEMO_PROVIDER_TOKEN=example-only nebula run examples/sign.ts --input '"v1.2.3"' \
   --bindings examples/providers/bindings.json \
   --extension examples/providers/demo --extension examples/providers/signer
 ```
 
-`provider check` inspects the captured bundle, commands and fixtures.
-`provider test` executes the fixtures. `resource check` does a **live**
-local acquisition and release of the named resource or secret. It can
-contact external services. It does not run the consumer or print values.
-All three support `--json`.
+`provider check` inspects the captured bundle, commands and fixtures
+without running them. `provider test` executes the fixtures.
+`resource check` performs a **live** local acquisition and release of
+the named resource or secret. It can contact external services. It skips
+the consumer and keeps values private. All three support `--json`.
 
 In [sign.ts](../sign.ts) the `release.sign` extension declares:
 
@@ -50,9 +55,9 @@ The handler reads the JSON file at the path in `SIGNER`. For example:
 Follow the path in `secrets.key` to read the bytes. Never save a path
 for another attempt. Nebula matches the exact type string; the consumer
 defines and validates the schema of `config` and the required aliases.
-Use a new type version for incompatible contracts. See the
-[SDK guide](../../sdk/README.md#request-secret-and-resource-files) to test
-the pipeline without real credentials.
+Use a new type version for incompatible contracts. The
+[binding tests](../../sdk/bindings.test.ts) show how to test the pipeline
+without real credentials.
 
 ## Configure an execution host
 
@@ -101,12 +106,14 @@ This larger example shows the three source choices and a leased resource:
   rotation symlinks. Restart a process to change its inherited environment.
 - A provider grant names an installed `--extension` bundle and one of
   its providers. `provider` can be omitted for a single-provider bundle.
-  `env` grants up to 64 variable names to the provider only. The timeout
-  defaults to 5s and must be positive and at most 1m. Use `resolve` (the
-  default) for lookup and `acquire` for renewable credentials.
+  `env` grants up to 64 distinct host variable names to the provider only.
+  `PATH`, `HOME` and `TMPDIR` are reserved. The timeout defaults to 5s
+  and must be positive and at most 1m. Use `resolve` (the default) for
+  lookup and `acquire` for renewable credentials.
 - `secretFiles` and `resourceFiles` map environment variable names to
-  references. They work with `exec`, `extension` and namespaced `step`
-  handlers. Use distinct names, separate from `env`, `PATH`, `HOME`,
+  references. They work with host or container `exec`, `extension` and
+  namespaced `step` handlers. Close mutable workspaces first. Use distinct
+  names, separate from `env`, `PATH`, `HOME`,
   `TMPDIR`, `TRACEPARENT` and `NEBULA_IDEMPOTENCY_KEY`. An attempt can
   request 16 paths and expand to at most 16 distinct secrets. A resource
   can have 16 aliases. Multiple references to the same logical secret
@@ -134,10 +141,10 @@ Declare up to 128 providers in [extension.json](demo/extension.json):
 }
 ```
 
-Providers can coexist with `handlers` in a bundle. A provider name is
-local to that bundle and cannot be invoked as a step. The same
-[installation and command rules](../extensions/README.md#install-the-program)
-apply. Each operation runs a fresh process in a private copy of the
+Providers can coexist with `handlers` in a bundle. Provider names are
+local to that bundle (up to 64 characters) and cannot be invoked as steps.
+Follow the [bundle and command rules](../extensions/README.md#install-the-program).
+Each operation runs a fresh process in a private copy of the
 bundle, with `PATH`, private `HOME` and `TMPDIR`, and any granted variables.
 Use an external service for state shared across processes. Vendor SDKs
 and authentication logic belong in the provider.
@@ -160,8 +167,9 @@ stdout, at most 128 KiB including whitespace. Use these exact fields:
 | `renew` | `{"expiresAt":"2099-01-01T00:10:00Z"}` |
 | `revoke` | `{"ok":true}` |
 
-`value` is standard padded base64 without line breaks. `version` and
-`lease` are nonempty private strings. Return future RFC 3339 timestamps.
+`value` encodes 1–65,536 bytes as standard padded Base64 without line
+breaks. `version` and `lease` are nonempty private strings. Return future
+RFC 3339 timestamps.
 `renew` must extend the previous expiry without changing the value or
 lease. A `resolve` value with an expiry is never renewed.
 
@@ -171,6 +179,8 @@ Implement `resolve`; use `unsupported` for unimplemented optional
 operations. A provider offering `acquire` must support renewal and
 revocation. Stderr is discarded. Nonzero exit, timeout and malformed
 output are failures; arbitrary text is never a public diagnosis.
+
+### Test a provider
 
 Use [provider-tests.json](demo/provider-tests.json) for conformance:
 1–128 cases, at most 1 MiB. Each supplies `provider`, `operation` (`check`,
@@ -182,15 +192,24 @@ remaining lifetime, with the fixture wait capped at 1s. It gets a fresh
 `limit`, must finish before expiry and must extend the lease. Use a short
 fixture lifetime if the provider enforces a renewal window. Revocation gets
 up to 5s for cleanup even after cancellation. The suite validates all cases
-first, has a 30s deadline and grants no bootstrap variables. Run against fixtures
-or dedicated test infrastructure. The demo authenticates lease tokens but
-does not maintain a real revocation service.
+first, has a 30s deadline and grants no bootstrap variables. Run against
+fixtures or dedicated test infrastructure. The demo authenticates lease
+tokens and simulates revocation.
+
+| Diagnostic | Action |
+| --- | --- |
+| `unknown binding` | Use the logical secret or resource name from `--bindings`, such as `releases`. |
+| `invalid provider grant or unknown extension` | Pass the provider's `--extension DIR` and match `extension` to the bundle name in `extension.json`. |
+| `secret provider: denied` | Check the provider's `env` allowlist, the worker's inherited variables and upstream permissions. |
+| `secret provider: not_found` | Check the configured `ref` and optional `field` against the provider. |
+| `invalid secret provider response` | Check the operation's fields, Base64 encoding, size and expiry using synthetic fixtures. |
+| `secret renewal failed` | Confirm the provider extends the current lease before expiry. Check its timeout and renewal window. |
 
 ## Run on a worker
 
 For a loopback trial use separate terminals, the same `NEBULA_AGENT_TOKEN`
 on the coordinator and worker and a fresh database and worker directory.
-Set `NEBULA_TOKEN` on the coordinator and client for admin access.
+Set a distinct `NEBULA_TOKEN` on the coordinator and client for admin access.
 Set `DEMO_PROVIDER_TOKEN` **only on the worker**.
 
 ```sh
@@ -214,20 +233,22 @@ nebula secrets list
 nebula resource inspect releases --agent signing --since 24h
 ```
 
-An admin can grant `use resource:releases` to the execution identity.
-That permits the consumer to read **all** the resource's nested secret
-files. It does not grant a separate request for `secret:signing-key`.
-A machine grant and permission to run the pipeline are still required.
-For managed deployments use [named agents](../../README.md#add-an-agent)
-and [execution boundaries](../../README.md#limit-execution-to-particular-machines).
+For a managed pipeline, use [named agents](../../docs/operations/distributed-execution.md)
+and [execution boundaries](../../docs/operations/access.md). For example,
+`nebula grant service:deployer use resource:releases` lets that execution
+identity read **all** the resource's nested secret files. A separate direct
+request for `signing-key` requires `use secret:signing-key`. The caller
+needs permission to run the pipeline and the execution identity needs a
+machine grant. Revocation blocks new authorizations, including retries.
+Already authorized commands can finish.
 
-**Agents → Resources** shows exact matches on accepting workers. Availability
-is a configuration match, not a live check of an external service. Use
-`nebula explain RUN` for queue diagnostics. `resource inspect NAME` models
-loss of that logical binding, including a directly requested secret. Omit
-`--agent` to remove it everywhere in the replay. Other bindings, including
-resources backed by the same secret, remain available. This is a forecast
-of lost placement capability, not a provider-wide outage.
+**Administration → Secrets & resources** shows matching workers, authorized
+identities and assigned steps. Use `nebula explain RUN` for queue diagnostics
+and `nebula resource check` on the worker for live availability.
+`nebula resource inspect NAME` models loss of one logical binding, including a
+directly requested secret. Omit `--agent` to remove it everywhere in the
+replay. Other bindings, including resources backed by that same secret,
+remain available. The preview leaves the fleet unchanged.
 
 ## Rotation, recovery and trust
 

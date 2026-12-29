@@ -4,7 +4,7 @@ The largest improvements were in queries that used to visit most of a
 history to produce one page, and in the wait for a high-priority grant
 behind a blocked batch. Whole-build throughput is a separate measurement.
 See the [workload definitions](README.md#compare-builds) and
-[implementation notes](../ARCHITECTURE.md#milestone-26-scale-performance-and-efficiency).
+[implementation notes](verification.md#milestone-26-scale-performance-and-efficiency).
 
 ## Reproduce the comparison
 

@@ -1,4 +1,10 @@
-# Build a local release
+# Build and verify a release
+
+For a first run, follow [Install Nebula](docs/getting-started/installation.md).
+This page covers the longer, independent builds used to prepare a release.
+No step here publishes anything.
+
+## Build locally
 
 From a trusted Git checkout on a Unix host with Go 1.26+, Node.js 22.18+,
 npm and `env` on `PATH`, choose a **new** directory under an existing parent:
@@ -9,10 +15,17 @@ node scripts/release.mjs ../nebula-release
 ```
 
 The directory gets the native `nebula` executable, `nebula-sdk-<version>.tgz`,
-`VERSION` (from `package.json`) and `SHA256SUMS`. Nothing is published.
+`VERSION` (from `package.json`), `LICENSE`, `THIRD_PARTY_NOTICES.txt`
+and `SHA256SUMS`.
 For a repeatable comparison use the same source, target and Go, Node and npm
 versions. Both builds generate the dashboard from source using
 `web/package-lock.json` before Go embeds it in the CLI.
+
+The script collects licenses and notices from Go, the CLI's dependency
+modules and the dashboard build. If your Go distribution installs its
+license outside `GOROOT` and `/usr/share/licenses/go`, set
+`NEBULA_GO_LICENSE` to the path of its license file. Review the notices
+when dependencies change.
 
 The script stages current sources, including new non-ignored files in the
 build and test directories. It rejects symlinks and excludes `.git`,
@@ -52,11 +65,49 @@ editor types and Node simulation. The version comes from the source
 package; different development builds can have the same version. Record
 the Git commit, toolchain versions and checksums with a build you deploy.
 
+## Prepare GitHub assets
+
+Start with a clean checkout of the intended commit. Run the build above
+on the target platform. For **Linux x86-64**, use GNU tar and coreutils
+from the repository root to prepare a separate upload directory:
+
+```sh
+(
+  set -eu
+  cd ../nebula-release
+  sha256sum -c SHA256SUMS
+  version=$(cat VERSION)
+  archive="nebula-$version-linux-amd64.tar.gz"
+  sdk="nebula-sdk-$version.tgz"
+  mkdir ../nebula-assets
+  tar --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -czf "../nebula-assets/$archive" nebula VERSION LICENSE THIRD_PARTY_NOTICES.txt
+  cp "$sdk" ../nebula-assets/
+  cd ../nebula-assets
+  sha256sum "$archive" "$sdk" > SHA256SUMS
+  sha256sum -c SHA256SUMS
+)
+```
+
+The public checksums cover the two downloads. The local checksums cover
+the unpacked release directory. Test the [download instructions](docs/getting-started/installation.md#from-a-release)
+in a fresh directory before distribution.
+
+For **v0.1.0**, mark the GitHub release as a **pre-release**. Include the
+target OS and architecture, source commit, checks performed and any known
+limits. Link the first pipeline and Playground at the tagged revision.
+Attach the archive, SDK tarball and public `SHA256SUMS` together. The
+SDK can be installed from the tarball without publishing it to npm.
+
 ## Compatibility and recovery
 
 Before 1.0, use matching CLI and SDK builds. Keep the binary with
-its [backup](README.md#check-back-up-and-restore), including the artifacts.
-To recover an existing run, use that build and its original grants. A
+its [backup](docs/operations/storage.md#check-back-up-and-restore-sqlite),
+including the artifacts. Keep the original sources and grants too.
+Even two builds reporting `0.1.0` and the same storage and history epochs
+can embed different SDKs. A pending run may stop at `pipeline digest mismatch`.
+Resume it with the original binary. Finish or cancel pending work before
+replacing a coordinator unless that exact upgrade has been verified. A
 breaking development build requires a new database and republication from
 source. Never run two coordinators against a restored copy and the original
 with access to the same external effects.
@@ -106,12 +157,7 @@ provider implementation or resource contract requires a new profile.
 Retain the original until its work has drained. After a hard stop, check
 the issuer for outstanding leases and the worker for abandoned private files.
 
-The target for 1.0 is a versioned public SDK and CLI contract. Within a
-major version, preserve documented calls and commands, announce protocol
-changes with their required upgrade order, and require a tested migration
-and restore procedure for storage changes. Release notes should state which
-versions can resume in-flight runs. Until that is established, finish or
-cancel outstanding work before replacing the coordinator.
+## Release validation
 
 For release validation, run `npm run build:dashboard` in a clean checkout
 before `go vet ./...`, `go test -race ./...` and `go mod tidy -diff`.
@@ -151,6 +197,6 @@ kills or suspends a coordinator subprocess after a visible effect and
 checks the successor and the resumed stale process. `TestS3Endpoint` uses
 random prefixes under `nebula-tests/` and verifies real multipart transfers,
 conditional publication and conditional deletion. Review the
-[failure measurements](ARCHITECTURE.md#milestone-19-shared-infrastructure)
+[failure measurements](benchmarks/verification.md#milestone-19-shared-infrastructure)
 and repeat the [deployment smoke test](deploy/README.md#verify-and-recover-service)
 through the intended load balancer before rollout.

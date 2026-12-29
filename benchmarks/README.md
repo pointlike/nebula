@@ -136,7 +136,7 @@ helps separate storage latency from CPU costs but is not a durability test.
   module with (`check`) and without (`dev`) collecting grant requirements.
   [Watch mode](../internal/dev/watch/watch_test.go) measures an idle file
   scan, excluding initial compilation, the polling interval and debounce.
-  See [developer feedback](../ARCHITECTURE.md#milestone-23-developer-feedback)
+  See [developer feedback](verification.md#milestone-23-developer-feedback)
   for save-to-prompt latency and ordinary execution measurements.
 - [Orchestration](../internal/orchestration/benchmark_test.go): compile the
   same TypeScript module, start an empty run on a compiled program, then run
@@ -175,7 +175,7 @@ helps separate storage latency from CPU costs but is not a durability test.
   [Bound execution](../internal/local/bindings_test.go) supplies an
   environment-backed secret file to a tiny handler, checks its result and
   cleans up. These isolate two different costs. Neither includes network
-  access, lease renewal or revocation. See the [milestone 22 results](../ARCHITECTURE.md#milestone-22-secrets-and-resources).
+  access, lease renewal or revocation. See the [milestone 22 results](verification.md#milestone-22-secrets-and-resources).
 - [Distributed loopback](../internal/cluster/benchmark_test.go): one tiny
   echo per connected single-slot agent. Times a new durable engine run
   through the terminal commit with real authenticated WebSockets, lease
@@ -280,7 +280,7 @@ NEBULA_BENCH_SCALE=large GOMAXPROCS=4 go test -p 1 -run '^$' -benchmem \
   ./internal/scheduler ./internal/cluster ./internal/history ./benchmarks
 ```
 
-The [fleet trials](../ARCHITECTURE.md#milestone-20-fleet-operations) also
+The [fleet trials](verification.md#milestone-20-fleet-operations) also
 measure end-to-end HTTP calls and operations with real agent processes.
 The Go inventory benchmark measures the snapshot alone, without JSON,
 HTTP or client decoding.

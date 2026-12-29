@@ -15,11 +15,14 @@ test("the packed SDK works in a standalone ESM project", t => {
 
   const [pack] = JSON.parse(npm("pack", resolve("dist"), "--json"))
   for (const { path } of pack.files) {
-    assert.match(path, /^(README\.md|package\.json|(sdk|internal\/orchestration)\/[\w-]+\.(js|d\.ts))$/)
+    assert.match(path, /^(LICENSE|README\.md|package\.json|(sdk|internal\/orchestration)\/[\w-]+\.(js|d\.ts))$/)
   }
   cpSync("scripts/consumer", cwd, { recursive: true })
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ private: true, type: "module" }))
   npm("install", "--no-audit", "--no-fund", "--ignore-scripts", `./${pack.filename}`)
+  const sdk = join(cwd, "node_modules/@nebula/sdk")
+  assert.equal(JSON.parse(readFileSync(join(sdk, "package.json"))).license, "MIT")
+  assert.deepEqual(readFileSync(join(sdk, "LICENSE")), readFileSync("LICENSE"))
 
   // Use the repo compiler, but resolve all imports from the installed tarball.
   const tsc = fileURLToPath(import.meta.resolve("typescript/bin/tsc"))

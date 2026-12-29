@@ -1,15 +1,18 @@
 # Four small workflows
 
-From the repository root, with Go, Node.js 22.18+, npm, `sh`, `tar` and
-`sha256sum`. The shop fixture has no dependencies. Use fresh run IDs on repeats.
+[Examples](../README.md) · [Debugging](../../docs/guides/debugging.md) · [Signals](../../docs/guides/signals-and-events.md)
+
+Start at the repository root with [Nebula on your PATH](../../docs/getting-started/installation.md).
+For the shop examples, install Node.js 22.18+, npm, `sh`, `tar` and
+`sha256sum`. Keep this shell open and use fresh run IDs on repeats.
 
 ```sh
 d=$(mktemp -d)
-npm run build:cli -- -o "$d/nebula"
-export PATH="$d:$PATH"
 shop=examples/workflows/shop
-node --test examples/workflows.test.ts
 ```
+
+To run the [Node tests](../workflows.test.ts) too, use `npm ci` and
+`node --test examples/workflows.test.ts`.
 
 ## Try a release without publishing
 
@@ -97,7 +100,7 @@ nebula run --remote --id release examples/release.ts
 nebula signal --id review-1 --key stable --data '"approve"' release release.reviewed
 ```
 
-In **Triggers → Sources → pager**, copy the endpoint into `PAGER_URL`.
+Under **Automation → Sources → pager**, copy the endpoint into `PAGER_URL`.
 Send the same event twice: one receipt, one run. Set `RUN` to its ID from
 the delivery history, then answer the first page. Reusing an ID with changed
 content returns HTTP 409. Deduplication lives in the coordinator; the simulator

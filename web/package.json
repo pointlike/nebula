@@ -1,6 +1,7 @@
 {
   "name": "nebula-dashboard",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",

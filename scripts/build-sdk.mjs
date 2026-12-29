@@ -38,10 +38,11 @@ if (diagnostics.length) fail(diagnostics)
 const exports = Object.fromEntries(Object.entries(pkg.exports).map(([key, source]) => [
   key, { types: source.replace(/\.ts$/, ".d.ts"), default: source.replace(/\.ts$/, ".js") },
 ]))
-const { name, version, type, engines } = pkg
+const { name, version, license, type, engines } = pkg
 const manifest = {
-  name, version, type, engines, types: exports["."].types, exports,
+  name, version, license, type, engines, types: exports["."].types, exports,
   description: "Typed pipelines, simulation and event producers for Nebula",
 }
 writeFileSync("dist/package.json", JSON.stringify(manifest, null, 2) + "\n")
 copyFileSync("sdk/README.md", "dist/README.md")
+copyFileSync("LICENSE", "dist/LICENSE")

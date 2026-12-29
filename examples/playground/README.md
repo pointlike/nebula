@@ -1,5 +1,7 @@
 # Nebula Playground
 
+[Five-minute walkthrough](../../docs/getting-started/playground.md) · [Dashboard guide](../../docs/guides/dashboard.md)
+
 Run a small online shop on a local coordinator. Checkout tests pass a
 package between workers, media jobs compete for an encoder, and a release
 waits for a decision. Every run in the dashboard comes from a launch, a
