@@ -2,6 +2,7 @@ package insights
 
 import (
 	"cmp"
+	"encoding/json"
 	"slices"
 
 	"nebula/internal/engine"
@@ -72,9 +73,20 @@ type Projection struct {
 	Steps        map[string]*Distribution `json:"steps,omitempty"`
 }
 
+// Decode lets a scan reuse one destination. Clear every reference so
+// visitors can retain earlier rows. Run-only reads skip step maps and
+// per-call timings for drill-downs and the preceding comparison period.
+func (p *Projection) Decode(data []byte, steps bool) error {
+	*p = Projection{}
+	if !steps {
+		return json.Unmarshal(data, &p.Run)
+	}
+	return json.Unmarshal(data, p)
+}
+
 type Distribution struct {
 	Counters
-	Durations []int64     `json:"durations,omitempty"`
+	Durations samples     `json:"durations,omitempty"`
 	Metrics   stepMetrics `json:"metrics,omitzero"`
 
 	// Prediction metadata only. Repeated calls have no unique start from
@@ -185,7 +197,7 @@ func (d *Distribution) record(status string, work Work, duration int64, timed bo
 	}
 	d.Work.add(work)
 	if timed {
-		d.Durations = append(d.Durations, duration)
+		d.Durations.add(duration)
 	}
 }
 
@@ -196,7 +208,7 @@ func (d *Distribution) merge(src *Distribution) {
 	d.Canceled += src.Canceled
 	d.Blocked += src.Blocked
 	d.Work.add(src.Work)
-	d.Durations = append(d.Durations, src.Durations...)
+	d.Durations.add(src.Durations...)
 }
 
 func (d *Distribution) stats() Stats {

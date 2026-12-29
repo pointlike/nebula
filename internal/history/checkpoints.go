@@ -28,9 +28,21 @@ type previews struct {
 	Failure []byte   `json:"failure,omitempty"`
 }
 
-func hash(b []byte) string {
+func hexDigest(b []byte) (buf [sha256.Size * 2]byte) {
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	hex.Encode(buf[:], sum[:])
+	return buf
+}
+
+func hash(b []byte) string {
+	buf := hexDigest(b)
+	return string(buf[:])
+}
+
+// Compare directly so preview checks don't allocate a digest string.
+func matchesHash(b []byte, want string) bool {
+	buf := hexDigest(b)
+	return string(buf[:]) == want
 }
 
 // One row per delivery, even for wide fan-outs. Each result already
@@ -243,7 +255,37 @@ func (s *Store) InspectWindowEvents(ctx context.Context, id string, offset, limi
 		return events, err
 	}
 	visible := func(id engine.ID) bool { return limit == 0 || int(id) > offset && int(id)-offset <= limit }
-	rows, err := s.readers.QueryContext(ctx, `SELECT seq,value FROM previews WHERE run=? AND seq<=?`, id, len(events))
+	needed := func(e *engine.Event) bool {
+		if e.FailureHash != "" {
+			return true
+		}
+		for _, a := range e.StepCommands() {
+			if visible(a.Invocation) {
+				return true
+			}
+		}
+		for i := range e.Results {
+			if visible(e.Results[i].Invocation) {
+				return true
+			}
+		}
+		return false
+	}
+	// Narrow the indexed scan before the driver copies any preview blobs.
+	// Deliveries can be out of order, so still check batches inside the range.
+	first, last := 0, len(events)
+	if limit != 0 {
+		for first < last && !needed(&events[first]) {
+			first++
+		}
+		for first < last && !needed(&events[last-1]) {
+			last--
+		}
+	}
+	if first == last {
+		return events, nil
+	}
+	rows, err := s.readers.QueryContext(ctx, `SELECT seq,value FROM previews WHERE run=? AND seq BETWEEN ? AND ?`, id, first+1, last)
 	if err != nil {
 		return nil, err
 	}
@@ -254,16 +296,15 @@ func (s *Store) InspectWindowEvents(ctx context.Context, id string, offset, limi
 		if err := rows.Scan(&seq, &b); err != nil {
 			return nil, err
 		}
-		if seq < 1 {
-			continue
-		}
 		e := &events[seq-1]
-		if limit != 0 && e.FailureHash == "" &&
-			!slices.ContainsFunc(e.Attempts, func(a engine.Attempt) bool { return visible(a.Invocation) }) &&
-			!slices.ContainsFunc(e.Results, func(r engine.Result) bool { return visible(r.Invocation) }) {
+		if limit != 0 && !needed(e) {
 			continue
 		}
-		var p previews
+		// A batch has one slot per command/result, even for omitted values.
+		p := previews{
+			Inputs:  make([][]byte, 0, len(e.Attempts)+len(e.Reused)),
+			Results: make([][]byte, 0, len(e.Results)),
+		}
 		if json.Unmarshal(b, &p) != nil {
 			continue
 		}
@@ -272,7 +313,7 @@ func (s *Store) InspectWindowEvents(ctx context.Context, id string, offset, limi
 				break
 			}
 			input := p.Inputs[i]
-			if visible(a.Invocation) && len(input) <= engine.PreviewLimit && json.Valid(input) && hash(input) == a.InputHash {
+			if visible(a.Invocation) && len(input) <= engine.PreviewLimit && json.Valid(input) && matchesHash(input, a.InputHash) {
 				a.Input = input
 			}
 		}
@@ -281,7 +322,7 @@ func (s *Store) InspectWindowEvents(ctx context.Context, id string, offset, limi
 				continue
 			}
 			r := &e.Results[i]
-			if !visible(r.Invocation) || r.Checkpoint == nil || r.Checkpoint.Hash != hash(result) {
+			if !visible(r.Invocation) || r.Checkpoint == nil || !matchesHash(result, r.Checkpoint.Hash) {
 				continue
 			}
 			if r.Error != "" {
@@ -290,7 +331,7 @@ func (s *Store) InspectWindowEvents(ctx context.Context, id string, offset, limi
 				r.Output = result
 			}
 		}
-		if len(p.Failure) > 0 && len(p.Failure) <= engine.PreviewLimit && hash(p.Failure) == e.FailureHash {
+		if len(p.Failure) > 0 && len(p.Failure) <= engine.PreviewLimit && matchesHash(p.Failure, e.FailureHash) {
 			e.Failure = string(p.Failure)
 		}
 	}

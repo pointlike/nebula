@@ -112,6 +112,14 @@ func (s *Scheduler) pick(now int64) candidate {
 				}
 				return i == 0
 			}
+			// Before any ticket ages, later tickets in this run rank below
+			// its head and have waited through no more grants. Skip them if
+			// the head loses and none can claim backfill protection.
+			if i == 0 && t.width < len(c.ready) && best.t != nil &&
+				s.grants-t.after < maxBackfills && s.batches[0].queuedAt > now-ageInterval.Microseconds() &&
+				!t.before(best.t, now) {
+				break
+			}
 			blocked.add(reason, t.width)
 			if held == nil && possible != nil && t.class() != 0 &&
 				(s.grants-t.after >= maxBackfills || now-t.QueuedAt >= ageInterval.Microseconds()) &&

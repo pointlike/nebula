@@ -193,7 +193,21 @@ func (r *Run) open(ctx context.Context) (*journal, error) {
 		}
 		j.past = events
 	}
-	return j, j.commit(ctx, Event{Kind: Started, Definition: r.Definition, Input: r.Input, ResumeData: r.StartData, Rerun: r.Rerun})
+	err := j.commit(ctx, Event{Kind: Started, Definition: r.Definition, Input: r.Input, ResumeData: r.StartData, Rerun: r.Rerun})
+	if err == nil && r.Resume {
+		// Avoid recopying the graph as each recorded turn is replayed.
+		// Reserve space only: commit still validates every declaration in order.
+		j.trace.Nodes = slices.Grow(j.trace.Nodes, invocationCount(j.past))
+	}
+	return j, err
+}
+
+func invocationCount(events []Event) int {
+	count := 0
+	for i := range events {
+		count += len(events[i].Invocations)
+	}
+	return count
 }
 
 func (j *journal) replaying() bool { return j.version < len(j.past) }

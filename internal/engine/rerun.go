@@ -136,11 +136,7 @@ func (r *Run) prepareRerun(ctx context.Context, req *Rerun, past []Event, next A
 }
 
 func indexReusable(plan *RerunPlan, events, past []Event) *rerunState {
-	count := 0
-	for i := range events {
-		count += len(events[i].Invocations)
-	}
-	s := &rerunState{steps: make([]recordedStep, count+1)}
+	s := &rerunState{steps: make([]recordedStep, invocationCount(events)+1)}
 	for _, d := range plan.Decisions {
 		if d.Action == "reuse" {
 			s.steps[d.ID].reuse = true

@@ -38,20 +38,16 @@ func BenchmarkIndexMetrics(b *testing.B) {
 }
 
 // Mirror projection decoding without database I/O. There are 1,000 current
-// runs of 20 parallel calls and 1,000 previous runs decoded as Run alone.
+// runs and 1,000 previous runs decoded as Run alone.
 type metricCursor struct {
 	Store
 	rows [][]byte
 }
 
 func (c metricCursor) ScanStats(_ context.Context, q Query, visit func(Projection)) error {
+	var p Projection
 	for at := q.To - 1; at >= q.From; at-- {
-		var p Projection
-		var dst any = &p
-		if at < q.StepsFrom {
-			dst = &p.Run
-		}
-		if err := json.Unmarshal(c.rows[at], dst); err != nil {
+		if err := p.Decode(c.rows[at], at >= q.StepsFrom); err != nil {
 			return err
 		}
 		visit(p)
@@ -60,8 +56,20 @@ func (c metricCursor) ScanStats(_ context.Context, q Query, visit func(Projectio
 }
 
 func BenchmarkExploreMetrics(b *testing.B) {
+	benchmarkExploreMetrics(b, 20)
+}
+
+func BenchmarkExploreFanOut(b *testing.B) {
+	for _, calls := range []int{1, 200} {
+		b.Run("calls="+strconv.Itoa(calls), func(b *testing.B) {
+			benchmarkExploreMetrics(b, calls)
+		})
+	}
+}
+
+func benchmarkExploreMetrics(b *testing.B, calls int) {
 	cursor := metricCursor{rows: make([][]byte, 2000)}
-	p := indexTrace(b, fanOut(20).events...)
+	p := indexTrace(b, fanOut(calls).events...)
 	for i := range cursor.rows {
 		p.ID, p.StartedAt = strconv.Itoa(i), int64(i)
 		data, err := json.Marshal(p)
@@ -74,7 +82,9 @@ func BenchmarkExploreMetrics(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		r, err := service.Explore(b.Context(), Query{From: 1000, To: 2000}, true)
-		if err != nil || r.Totals.Count != 1000 || *r.Steps[0].P95QueueUs != 19 || *r.Pipelines[0].Previous.CacheMisses != 20000 {
+		if err != nil || r.Totals.Count != 1000 || r.Steps[0].Timed != 1000*calls ||
+			r.Steps[0].P99Us != 40 || *r.Steps[0].P95QueueUs != int64((95*calls+99)/100) ||
+			*r.Pipelines[0].Previous.CacheMisses != 1000*calls {
 			b.Fatal(err)
 		}
 	}

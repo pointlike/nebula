@@ -27,7 +27,7 @@ type stepMetrics struct {
 	RetriedPasses int     `json:"retriedPasses,omitempty"`
 	Critical      int     `json:"critical,omitempty"`
 	NoQueue       bool    `json:"noQueue,omitempty"`
-	Queues        []int64 `json:"queues,omitempty"`
+	Queues        samples `json:"queues,omitempty"`
 }
 
 // A single call's queue time is already in Work.QueueUs. Only repeated
@@ -41,12 +41,12 @@ func (d *Distribution) recordQueue(s *Step) {
 	}
 	if d.Count == 1 {
 		if !m.NoQueue {
-			m.Queues = append(m.Queues, d.QueueUs)
+			m.Queues.add(d.QueueUs)
 		}
 		m.NoQueue = false
 	}
 	if measured {
-		m.Queues = append(m.Queues, s.QueueUs)
+		m.Queues.add(s.QueueUs)
 	}
 }
 
@@ -135,7 +135,7 @@ func (a *aggregate) recordRun(r Run) {
 	}
 	a.addWork(r.Metrics.workMetrics)
 	if r.Metrics.QueueUs != nil {
-		a.Metrics.Queues = append(a.Metrics.Queues, *r.Metrics.QueueUs)
+		a.Metrics.Queues.add(*r.Metrics.QueueUs)
 	}
 }
 
@@ -150,9 +150,9 @@ func (a *aggregate) mergeStep(d *Distribution, measured bool) {
 	a.Metrics.RetriedPasses += d.Metrics.RetriedPasses
 	a.Metrics.Critical += d.Metrics.Critical
 	if d.Count == 1 && !d.Metrics.NoQueue {
-		a.Metrics.Queues = append(a.Metrics.Queues, d.QueueUs)
+		a.Metrics.Queues.add(d.QueueUs)
 	} else {
-		a.Metrics.Queues = append(a.Metrics.Queues, d.Metrics.Queues...)
+		a.Metrics.Queues.add(d.Metrics.Queues...)
 	}
 }
 

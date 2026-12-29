@@ -192,7 +192,9 @@ var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func digest(data []byte) string {
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	var buf [sha256.Size * 2]byte
+	hex.Encode(buf[:], sum[:])
+	return string(buf[:])
 }
 
 // Execute advances orchestration only on the calling goroutine. Each dispatch

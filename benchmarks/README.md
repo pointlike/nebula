@@ -6,8 +6,81 @@ For a short mixed workload with bounded storage, see the
 [stability harness](stability.md). The [Linux 6.18 build](../examples/linux/README.md)
 is a separate, opt-in trial with a shared native and Nebula recipe.
 
-Run from the repository root. On a fresh checkout, generate the embedded
-[dashboard](../README.md#build-from-source) with `npm run build:dashboard`.
+## Compare builds
+
+The [Milestone 26 measurements](scale.md) use the local profile below.
+Build the embedded dashboard once, then run from the repository root:
+
+```sh
+npm run build:dashboard
+npm run bench
+npm run bench -- --compare main
+npm run bench -- --only history,dashboard,insights --compare main --samples 5 --iterations 3
+npm run -s bench -- --only mixed,events --json > samples.json
+```
+
+`--compare` resolves a **trusted** Git commit, exports its Go sources to
+temporary storage with `git archive` and `tar`, and builds the test binaries
+there. The working tree includes uncommitted changes. The two sides use the
+same embedded UI and the runner supplies the new benchmark fixtures to
+older builds. Start with a revision close enough to support their APIs.
+A build error, missing suite, change in workload names or failed correctness
+check stops the comparison. The runner leaves the checkout and branch alone.
+
+| `--only` | Local selection | `--profile large` |
+|---|---|---|
+| `engine` | 64 steps in memory and SQLite; 1,000-command replays | Same |
+| `orchestration` | 1,000 steps, `Parallel` and `Map64`, live and replay | 100,000 steps |
+| `scheduler` | 1,000 ready requests, placement, 1,000/10,000 mixed backlog, full-queue retry | 100,000 ready requests and additional backlog |
+| `fleet` | 10 connected loopback agents, durable distributed round trip | 1,000 connected; 100 for the round trip |
+| `writes` | 100 simultaneous SQLite runs | 1,000 runs |
+| `history` | First and deep pages of 1,000 runs; status filters over 10,000 catalog runs and one legacy failure | 1,000,000 runs for paging |
+| `catalog` | One or 50 pipeline keys in 150,000 launches; all-time statistics | Same |
+| `suspended` | Next wake, signal and recovery in 1,000 waits | 1,000,000 waits |
+| `artifacts` | Verify and materialize 1,000 files | 100,000 files |
+| `dashboard` | First and last 200 of 1,000 steps; batched 1 KiB previews; Insights with previous period | 100,000 steps for the wide trace |
+| `events` | First event frame for 8 subscribers to a 50-row page | 50 subscribers |
+| `logs` | Last 100 lines by cursor in a 10,000-line journal | 1,000,000 lines |
+| `insights` | Index 200 calls and explore two 1,000-run periods | Same |
+| `mixed` | Twenty concurrent durable TypeScript builds, with 0 and 8 dashboard clients | 0 and 50 clients |
+
+Large workloads are opt-in. Prefer one suite at a time, for example
+`npm run bench -- --profile large --only events,mixed`. Omitting `--only`
+runs all suites sequentially, including the multi-GiB fixtures. Check RAM,
+temporary disk space, inodes and open-file limits first. Allow over 2,000
+file descriptors for 1,000 loopback connections. For slower disks or
+individual subcases, use the [native commands](#larger-workloads-and-profiling).
+
+### Reading results and checking regressions
+
+- The runner defaults to `GOMAXPROCS=2` and respects an explicit value.
+  `--samples` controls fresh processes per build and suite (three for local
+  comparisons, one otherwise). The first build alternates between samples.
+  `--iterations` sets Go's fixed operation count per benchmark, default one.
+  Increase it for very short operations. Each process has a ten-minute timeout.
+- The table reports medians. A positive time delta means the current build was
+  slower. `--json` retains raw samples, including all Go metrics, process CPU
+  seconds and, on Linux, peak RSS in KiB and block I/O counts when nonzero.
+  Process counters include setup and cleanup for the whole suite. `B/op`
+  covers cumulative heap allocation during the timed benchmark.
+- For a regression check on a stable host, set a positive percentage, e.g.
+  `npm run bench -- --only history,insights --compare main --samples 7 --iterations 5 --fail-above 20`.
+  The command reports every workload whose median `ns/op` increased by more
+  than 20% and exits nonzero. Tune the threshold to the host's measured
+  variance. Keep the JSON as a CI artifact for memory, throughput, queue
+  latency and tail comparisons. The time gate covers whole operations;
+  a change in `ns/short-grant` can be hidden by draining the backlog.
+- [Mixed load](mixed_test.go) reserves one of four slots for a watched build.
+  Each measured run writes a log while holding a shared permit, releases it
+  and fans out four calls. Clients read history, watched detail and logs once
+  each after the first measured write. `runs/s` ends at the last measured
+  build. `ns/op` includes any remaining client work. Per-endpoint and pooled
+  p95s use nearest ranks within each process, including client JSON decode.
+  Requests run in-process. Use the [stability test](stability.md) for repeated
+  restart, signal, cancellation and replay checks.
+
+## Native Go benchmarks
+
 These are native Go benchmarks: regular
 `go test ./...` compiles them but does not run the workloads. There are no
 new dependencies in the Nebula binary.

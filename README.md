@@ -61,6 +61,11 @@ The `go run`, `go build` and `go test` examples below assume the dashboard
 has been built. On a fresh checkout or after changing the frontend, run
 `npm run build:dashboard` before using those Go commands directly.
 
+Run `npm run bench` for the local performance suite, or
+`npm run bench -- --compare main` to compare uncommitted changes with a
+trusted revision. See [benchmarks](benchmarks/README.md) for workload sizes,
+resource requirements and regression checks.
+
 The [manifest pipeline](examples/manifest.ts) reads the granted file once, computes
 its digest and line count in parallel, then decides whether to log a summary.
 The CLI writes the JSON result to stdout and logs to stderr. For a long
@@ -3365,6 +3370,11 @@ Reclaimable bytes estimate what the supplied rules can remove now. The
 pipeline ranking shows up to 100 groups by database payload; shared files
 are counted once in the store. Deleting rows frees pages for reuse and
 usually leaves the database file the same size.
+
+On first open, SQLite builds the recent-launch index for existing catalog
+memberships. Allow extra startup time and free space for this write. In the
+[150,000-launch benchmark](benchmarks/scale.md#history-and-inspection) the
+index added about 12 MB. The cost depends on ID and pipeline name lengths.
 
 ### Set a retention policy
 

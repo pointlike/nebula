@@ -123,6 +123,17 @@ func testExecutionStatsBackfillAndRestart(t *testing.T, path string) {
 	db = statsDB(t, path)
 	service.Store = db
 	catchUp(t, db)
+	// A visitor may retain projections across rows. The earlier period
+	// only needs run totals; it must not inherit newer step data.
+	var rows []insights.Projection
+	err = db.ScanStats(ctx, insights.Query{To: 300, StepsFrom: 150}, func(p insights.Projection) {
+		rows = append(rows, p)
+	})
+	if err != nil || len(rows) != 3 || rows[0].ID != "rejected" || rows[0].Steps != nil ||
+		rows[1].ID != "standalone" || rows[1].Steps["local"] == nil || rows[1].Project != "" ||
+		rows[2].ID != "build" || rows[2].Steps != nil || rows[2].CPUUs == nil || *rows[2].CPUUs != 14 {
+		t.Fatalf("retained projections: %+v %v", rows, err)
+	}
 	standalone, err := service.Overview(ctx, insights.Query{From: 100, To: 300, ExactProject: true, Limit: 1})
 	if err != nil || len(standalone.Recent) != 1 || standalone.Recent[0].ID != "standalone" {
 		t.Fatalf("standalone scope before limit: %+v %v", standalone.Recent, err)

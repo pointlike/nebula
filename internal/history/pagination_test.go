@@ -88,6 +88,7 @@ func testRunPages(t *testing.T, path string) {
 		t.Fatalf("unexpected summaries: %+v %v", list, err)
 	}
 	// Compare the indexed path and a Store exposing only List.
+	scope := &runs.Scope{Pipelines: []string{"p/ci"}}
 	for _, store := range []runs.Store{db, struct{ runs.Store }{db}} {
 		service := runs.Service{Store: store}
 		for q, want := range map[runs.PageQuery]string{
@@ -96,12 +97,14 @@ func testRunPages(t *testing.T, path string) {
 			{ID: "aged"}: "aged", {ID: "absent"}: "", {Search: " déPloY "}: "d",
 			{History: true, Since: 20}:                                   "e,d,c,b",
 			{History: true, Since: 10, Revision: "nE", Status: "failed"}: "c",
+			{History: true, Status: "passed"}:                            "old",
+			{History: true, Status: "failed", Scope: scope}:              "d,c",
 			{Search: "P/CI", Status: "failed"}:                           "d,c", {Status: "failed"}: "d,c,a",
 			{Search: "b", Status: "waiting"}: "b",
 			{Status: "active"}:               "e,b", {Phase: "waiting"}: "b",
 			{Status: "interrupted"}: "aged", {Status: "running"}: "e",
-			{Scope: &runs.Scope{}}:                            "",
-			{Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}: "d,c",
+			{Scope: &runs.Scope{}}: "",
+			{Scope: scope}:         "d,c",
 			{Scope: &runs.Scope{Projects: []string{"other"}}}: "a",
 		} {
 			q.Limit = 2
@@ -306,13 +309,17 @@ func TestRunPagePlan(t *testing.T) {
 	if _, err := db.db.ExecContext(t.Context(), `CREATE TABLE trigger_deliveries(id TEXT PRIMARY KEY,run TEXT,dedupe TEXT)`); err != nil {
 		t.Fatal(err)
 	}
+	before := &runs.Cursor{StartedAt: 42, ID: "b"}
 	for q, want := range map[runs.PageQuery][]string{
 		{Limit: 10}: {"run_time", "launch_time"},
+		{Limit: 50, History: true, Status: "passed"}:                              {"run_time", "SEARCH run_endings USING PRIMARY KEY"},
+		{Limit: 50, History: true, Status: "failed", Before: before}:              {"run<?", "(accepted,run)<", "SEARCH run_endings USING PRIMARY KEY"},
+		{Limit: 50, History: true, Search: "build"}:                               {"run_time", "launch_time"},
 		{Limit: 10, History: true, Source: "schedule", Since: 12, Revision: "R%"}: {"run_time", "launch_time", "SEARCH a USING PRIMARY KEY", "SEARCH d USING INDEX"},
 		{Limit: 50, Scope: &runs.Scope{Pipelines: []string{"p/ci"}}}:              {"run_time", "launch_time"},
-		{Limit: 10, Before: &runs.Cursor{StartedAt: 42, ID: "b"}}:                 {"run<?", "(accepted,run)<"},
-		{Limit: 1, ID: "b"}:                      {"SEARCH events USING PRIMARY KEY", "SEARCH launch_failures USING PRIMARY KEY"},
-		{Limit: 1, Project: "p", Pipeline: "ci"}: {"pipeline_scope", "SEARCH a USING PRIMARY KEY", "SEARCH d USING INDEX"},
+		{Limit: 10, Before: before}:                                               {"run<?", "(accepted,run)<"},
+		{Limit: 1, ID: "b"}:                                                       {"SEARCH events USING PRIMARY KEY", "SEARCH launch_failures USING PRIMARY KEY"},
+		{Limit: 1, Project: "p", Pipeline: "ci"}:                                  {"pipeline_scope", "SEARCH a USING PRIMARY KEY", "SEARCH d USING INDEX"},
 	} {
 		query, args := db.pageSQL(q, true)
 		if !q.ForPipeline() && q.Source == "" && (strings.Contains(query, "run_access") || strings.Contains(query, "trigger_deliveries") || strings.Contains(query, "child_runs")) {

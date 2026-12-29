@@ -233,6 +233,35 @@ func BenchmarkScopedHistory(b *testing.B) {
 	}
 }
 
+// The only failure predates all completed catalog runs. Its standalone
+// journal has no synchronous outcome, just like older catalog journals.
+func BenchmarkHistoryStatus(b *testing.B) {
+	const n = 10_000
+	db, _ := seedHistory(b, n, false)
+	if _, err := db.db.ExecContext(b.Context(), `
+		INSERT INTO pipeline_runs SELECT run,'p','ci','rev',X'00' FROM events WHERE seq=1;
+		INSERT INTO run_endings SELECT run,'passed',json_extract(CAST(body AS TEXT),'$.at')
+			FROM events WHERE seq=4`); err != nil {
+		b.Fatal(err)
+	}
+	record(b, db, "old", engine.Event{Kind: engine.Started, At: 1},
+		engine.Event{Kind: engine.Finished, At: 2, Failure: "error"})
+	for _, status := range []string{"passed", "failed", "active"} {
+		b.Run(status, func(b *testing.B) {
+			q := runs.PageQuery{Limit: 50, History: true, Status: status}
+			b.ReportAllocs()
+			for b.Loop() {
+				page, err := db.Page(b.Context(), q)
+				if err != nil || status == "passed" && (len(page.Runs) != 50 || page.Next == nil) ||
+					status == "failed" && (len(page.Runs) != 1 || page.Runs[0].ID != "old") ||
+					status == "active" && len(page.Runs) != 0 {
+					b.Fatalf("%s: %d rows: %v", status, len(page.Runs), err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkSQLiteHistory(b *testing.B) {
 	for _, n := range historyScales([]int{1000, 10_000}, 1_000_000) {
 		b.Run(fmt.Sprintf("runs=%d", n), func(b *testing.B) {

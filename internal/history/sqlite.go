@@ -103,7 +103,7 @@ const sqliteSchema = journalSchema + signalSchema + childSchema + objectSchema +
 			json_extract(CAST(body AS TEXT),'$.invocations[0].name') AS root_name,
 			json_type(CAST(body AS TEXT),'$.failure') IS NOT NULL AS failed,
 			json_extract(CAST(body AS TEXT),'$.wakeAt') AS wake_at
-		FROM events;` + pageSchema
+		FROM events;` + pageSchema + catalogIndex
 
 // OpenAnalytics creates a dedicated adapter for projections and samples.
 // Its revision observes journal commits and ignores its own analytics writes.
@@ -185,14 +185,17 @@ func (s *Store) Append(ctx context.Context, id string, version int, event engine
 	if err != nil {
 		return err
 	}
-	insert := `INSERT INTO events(run, seq, body)
-		SELECT ?1, CAST(?2 AS BIGINT) + 1, ?3
-		WHERE ?2 = (SELECT COALESCE(MAX(seq), 0) FROM events WHERE run = ?1)`
+	const appendEvent = `INSERT INTO events(run, seq, body)
+		SELECT ?1, CAST(?2 AS BIGINT) + 1, ?3 WHERE `
+	// The journal primary key supplies its last sequence directly.
+	// An empty journal can only accept an explicit first append.
+	insert := appendEvent + `?2 = (SELECT seq FROM events WHERE run=?1 ORDER BY seq DESC LIMIT 1)`
 	if version == 0 {
 		// Retirement and deletion commit together. Once the journal is
 		// gone the version check alone would admit a second first event.
-		insert += ` AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run = ?1)
-			AND NOT EXISTS (SELECT 1 FROM retired_runs WHERE run = ?1)`
+		insert = appendEvent + `NOT EXISTS (SELECT 1 FROM events WHERE run=?1)
+			AND NOT EXISTS (SELECT 1 FROM launch_failures WHERE run=?1)
+			AND NOT EXISTS (SELECT 1 FROM retired_runs WHERE run=?1)`
 	}
 	r := appendRequest{ctx: ctx, id: id, version: version, event: event, insert: insert, body: body, values: values}
 	if version == 0 && engine.IsChildID(id) {

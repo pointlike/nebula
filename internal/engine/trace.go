@@ -98,6 +98,9 @@ func (n *Node) CanRepeat() bool { return n.Recovery == "repeat" && n.Recoveries 
 
 func Inspect(events []Event) (Trace, error) {
 	var t Trace
+	// Unlike live execution, inspection already has every declaration. Reserve
+	// space once, but only expose nodes as their events pass validation.
+	t.Nodes = slices.Grow(t.Nodes, invocationCount(events))
 	for i := range events {
 		if events[i].Joined && (events[i].Kind != Completed || i == 0 || !events[i-1].hasDelivery()) {
 			return Trace{}, fmt.Errorf("event %d: unexpected delivery extension", i+1)

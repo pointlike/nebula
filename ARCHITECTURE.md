@@ -753,6 +753,13 @@ open a separate stream only while needed. A policy change ends the
 subscription. Refreshing the session disposes protected run data even
 when the user's name and journal version stay the same.
 
+The [event handler](internal/dashboard/event_pages.go) shares one read of
+the default 50-row page for at most 350 ms. The journal revision, catalog
+version and full list grants must match. A heartbeat deadline can shorten
+that interval. Each subscriber still samples live scheduling state, reads
+any off-page selection separately and checks access before sending. Filtered
+requests bypass sharing. A canceled reader cannot end another subscription.
+
 The [Runs list](web/src/Runs.tsx) opts into global history with
 `history=1` on filtered and older pages. A pipeline filter there includes
 child runs. Pipeline details keep their launch-only semantics. `source`
@@ -775,6 +782,16 @@ from the shared feed. For large catalogs it can read one additional history
 window per catalog page before switching to batched per-pipeline lookups.
 Duration and latest-status filters cover all matching definitions. The
 recent-runs endpoint accepts up to 50 authorized keys per request.
+
+SQLite [indexes catalog launches](internal/history/catalog_recent.go) by
+project, pipeline, start time and run ID. The first open backfills existing
+memberships in one savepoint. Triggers track membership, rejection and
+completion, leaving ordinary event inserts alone. A lookup merges indexed
+starts with starts read directly from journals for unresolved memberships.
+It excludes children and diagnostics before taking 12 per pipeline, then
+reads outcomes, waits and activity in the same snapshot. Deleting a
+membership also deletes its index row. PostgreSQL uses the original joined
+query with a lateral lookup for each key in a batch.
 
 Run summaries keep the journal's `status` for lifecycle operations.
 The [execution projection](internal/runs/execution.go) adds a display
@@ -2768,6 +2785,30 @@ module consistency, 121 TypeScript tests, the packed SDK consumer and
 the dashboard build passed. The offline self-build matched the direct
 build byte for byte for both the 31,187,104-byte static Linux amd64
 executable and the SDK tarball.
+
+### Milestone 26: Scale, performance and efficiency
+
+The [comparison runner](benchmarks/cmd/bench) builds the working tree and
+an optional trusted Git revision in separate test binaries. The local
+profile runs 14 suites. The large profile is opt-in. See the [measurements
+and limits](benchmarks/scale.md) for before/after results, resource costs
+and mixed-load checks.
+
+- Replay and inspection reserve space from recorded invocation counts.
+  Nodes still enter the trace in journal order, with the usual validation.
+  The append fence checks for an empty journal on creation and the latest
+  sequence on continuation, in the insert itself.
+- Whenever a better candidate is already available, the scheduler can skip
+  the rest of a blocked run if its head loses, no batch has aged and the
+  head has seen fewer than eight grants. Otherwise it checks for backfill
+  and protection as usual. The final pass still counts every blocked ticket.
+- Status filters skip known incompatible outcomes before joining event
+  headers. Legacy runs still use journal evidence. Insights decodes compact
+  integer samples in one allocation per array and keeps every timing for
+  exact nearest-rank percentiles. Existing projections remain readable.
+- A detail window bounds the preview query by the first and last relevant
+  event, including inherited commands and terminal errors. The service
+  validates the entire trace and checks hashes before exposing values.
 
 ### Milestone 27: Dashboard checks
 

@@ -155,6 +155,42 @@ func TestFailedAndInterruptedRuns(t *testing.T) {
 	}
 }
 
+func TestInspectWindowValidatesOffPageResults(t *testing.T) {
+	s := service(t)
+	ctx := t.Context()
+	dispatch := func(id engine.ID, at int64) engine.Event {
+		return engine.Event{Kind: engine.Dispatched, At: at,
+			Changes:  engine.Changes{Invocations: []engine.Invocation{{ID: id, Kind: "step", Name: "compile"}}},
+			Attempts: []engine.Attempt{{Invocation: id, Number: 1}}}
+	}
+	complete := func(id engine.ID, start, end int64) engine.Event {
+		return engine.Event{Kind: engine.Completed, At: end, Results: []engine.Result{{
+			Invocation: id, Attempt: 1, Output: json.RawMessage("true"),
+			Timing: &engine.Timing{StartedAt: start, EndedAt: end},
+		}}}
+	}
+	for i, e := range []engine.Event{
+		{Kind: engine.Started, At: 1},
+		dispatch(1, 2), complete(1, 3, 5),
+		dispatch(2, 6), complete(2, 7, 10),
+	} {
+		if err := s.Store.Append(ctx, "run", i, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := s.InspectWindow(ctx, "run", 1, 1)
+	if err != nil || d.Version != 5 || len(d.Nodes) != 2 || len(d.Values) != 1 || string(d.Values[2].Output) != "true" ||
+		d.Measure(time.Now()) != (runs.WallTime{QueueUs: 2, ExecutionUs: 5}) {
+		t.Fatalf("deep inspection: %+v, %v", d, err)
+	}
+	if err := s.Store.Append(ctx, "run", d.Version, complete(1, 11, 12)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InspectWindow(ctx, "run", 1, 1); err == nil || !strings.Contains(err.Error(), "event 6: unexpected result for invocation 1") {
+		t.Fatalf("off-page duplicate: %v", err)
+	}
+}
+
 // Simulate the dashboard requesting cancellation as soon as the follow-up
 // starts. The original, still-running sibling must survive the first commit
 // in the live progress snapshot.

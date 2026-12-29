@@ -21,8 +21,14 @@ func TestConcurrentWritersClaimDispatchOnce(t *testing.T) {
 		return db
 	}
 	a, b := open(), open()
+	if err := a.Append(ctx, "run", 1, engine.Event{Kind: engine.Dispatched}); !errors.Is(err, engine.ErrConflict) {
+		t.Fatalf("missing journal accepted a later version: %v", err)
+	}
 	if err := a.Append(ctx, "run", 0, engine.Event{Kind: engine.Started}); err != nil {
 		t.Fatal(err)
+	}
+	if err := b.Append(ctx, "run", 0, engine.Event{Kind: engine.Started}); !errors.Is(err, engine.ErrConflict) {
+		t.Fatalf("duplicate start: %v", err)
 	}
 	start := make(chan struct{})
 	outcomes := make(chan error, 2)

@@ -17,6 +17,7 @@
   },
   "engines": { "node": ">=22.18" },
   "scripts": {
+    "bench": "go run ./benchmarks/cmd/bench",
     "build": "node scripts/build-sdk.mjs",
     "build:cli": "node scripts/build-cli.mjs",
     "build:dashboard": "node scripts/build-cli.mjs --dashboard-only",

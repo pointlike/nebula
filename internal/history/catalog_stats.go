@@ -16,13 +16,13 @@ type CatalogStats struct {
 // submissions that haven't started or failed yet, just as Page does.
 func (s *Store) CatalogStats(ctx context.Context, project, pipeline string) (CatalogStats, error) {
 	stats := CatalogStats{Recent: []CatalogRun{}}
-	starts, order := s.catalogStarts()
+	starts, order := s.catalogStarts(catalogPipeline)
 	// Share the same snapshot and scoped start lookups between the all-time
 	// aggregates and the completed sample, regardless of how many runs are open.
 	rows, err := s.readers.QueryContext(ctx, `
 		WITH scope AS MATERIALIZED (
 			SELECT p.run,p.started,`+catalogOutcome+`
-			FROM (`+starts+catalogPipeline+`) p
+			FROM (`+starts+`) p
 			LEFT JOIN run_endings e ON e.run=p.run
 		), ranked AS (
 			SELECT ended-started AS duration, row_number() OVER (ORDER BY ended-started) AS i, count(*) OVER () AS n
@@ -37,7 +37,7 @@ func (s *Store) CatalogStats(ctx context.Context, project, pipeline string) (Cat
 			`+order+` LIMIT 32
 		)
 		SELECT totals.*,coalesce(p.run,''),coalesce(p.started,0),coalesce(p.ended,0),coalesce(p.status,'')
-		FROM totals LEFT JOIN completed p ON TRUE`+order, project, pipeline)
+		FROM totals LEFT JOIN completed p ON TRUE`+order, s.catalogArgs(nil, project, pipeline)...)
 	if err != nil {
 		return stats, err
 	}

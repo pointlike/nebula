@@ -26,6 +26,7 @@ func TestPostgres(t *testing.T) {
 		{"Search", testPostgresSearch},
 		{"CatalogStats", testCatalogStatsAcrossPages},
 		{"Checkpoints", testMixedDeliveryKeepsErrorsOutOfTheJournal},
+		{"PreviewWindow", testPreviewWindowAcrossBatches},
 		{"Signals", testSignalResolutionOrderingAndFences},
 		{"SignalRace", testSignalWakeAndConcurrentRetry},
 		{"TimerRace", testSignalCommitsBetweenPollAndSuspension},

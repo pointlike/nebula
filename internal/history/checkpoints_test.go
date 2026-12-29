@@ -125,3 +125,70 @@ func testMixedDeliveryKeepsErrorsOutOfTheJournal(t *testing.T, path string) {
 		t.Fatal("accepted a truncated terminal diagnostic")
 	}
 }
+
+func TestPreviewWindowAcrossBatches(t *testing.T) {
+	testPreviewWindowAcrossBatches(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testPreviewWindowAcrossBatches(t *testing.T, path string) {
+	ctx := t.Context()
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	attempt := func(id engine.ID, input string) engine.Attempt {
+		return engine.Attempt{Invocation: id, Number: 1, Input: json.RawMessage(input), InputHash: hash([]byte(input))}
+	}
+	// Commands and deliveries can arrive in different orders.
+	for i, e := range []engine.Event{
+		{Kind: engine.Started},
+		{Kind: engine.Dispatched, Attempts: []engine.Attempt{attempt(2, "2"), attempt(1, "1")},
+			Changes: engine.Changes{Invocations: []engine.Invocation{
+				{ID: 1, Kind: "step", Name: "one"}, {ID: 2, Kind: "step", Name: "two"}, {ID: 3, Kind: "step", Name: "three"},
+			}}},
+		{Kind: engine.Dispatched, Attempts: []engine.Attempt{attempt(3, "3")}},
+		{Kind: engine.Completed, Results: []engine.Result{{Invocation: 3, Attempt: 1, Output: json.RawMessage("30")}}},
+		{Kind: engine.Completed, Results: []engine.Result{
+			{Invocation: 1, Attempt: 1, Output: json.RawMessage("10")},
+			{Invocation: 2, Attempt: 1, Output: json.RawMessage("20")},
+		}},
+		{Kind: engine.Finished, Failure: "terminal diagnostic"},
+	} {
+		if err := store.Append(ctx, "run", i, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for offset, want := range []struct{ input, output string }{
+		{"1", "10"}, {"2", "20"}, {"3", "30"}, {"", ""},
+	} {
+		events, err := store.InspectWindowEvents(ctx, "run", offset, 1)
+		if err != nil || len(events) != 6 || events[5].Failure != "terminal diagnostic" {
+			t.Fatalf("offset %d: missing terminal diagnostic: %v", offset, err)
+		}
+		var input, output string
+		for i := range events {
+			for _, a := range events[i].Attempts {
+				input += string(a.Input)
+			}
+			for _, r := range events[i].Results {
+				output += string(r.Output)
+			}
+		}
+		if input != want.input || output != want.output {
+			t.Errorf("offset %d: input %q, output %q", offset, input, output)
+		}
+	}
+	// Swapped, syntactically valid previews must still match each digest.
+	swapped, err := json.Marshal(previews{Inputs: [][]byte{[]byte("1"), []byte("2")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE previews SET value=? WHERE run='run' AND seq=2`, swapped); err != nil {
+		t.Fatal(err)
+	}
+	events, err := store.InspectWindowEvents(ctx, "run", 0, 1)
+	if err != nil || len(events) != 6 || events[1].Attempts[1].Input != nil || string(events[4].Results[0].Output) != "10" {
+		t.Fatalf("mismatched input or lost output: %v", err)
+	}
+}

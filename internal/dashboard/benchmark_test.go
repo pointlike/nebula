@@ -35,18 +35,17 @@ func BenchmarkDashboard(b *testing.B) {
 	}
 	b.Run(fmt.Sprintf("steps=%d", n), func(b *testing.B) {
 		for _, test := range []struct {
-			name, query string
-			count       int
-		}{{"detail", "", n}, {"detailWindow", "&limit=200", 200}} {
+			name, query   string
+			offset, count int
+		}{
+			{"detail", "", 0, n},
+			{"detailWindow", "&limit=200", 0, 200},
+			{"detailDeep", fmt.Sprintf("&limit=200&offset=%d", n-200), n - 200, 200},
+		} {
 			b.Run(test.name, func(b *testing.B) {
 				db, handler := open(b)
 				seedTrace(b, db, n)
-				body := dashboardResponse(b, handler, "/api/run?id=build"+test.query)
-				var detail runs.Detail
-				if err := json.Unmarshal(body, &detail); err != nil || detail.Status != "passed" ||
-					len(detail.Nodes) != test.count || len(detail.Values) != test.count {
-					b.Fatalf("detail: %d nodes, %d values, status %q: %v", len(detail.Nodes), len(detail.Values), detail.Status, err)
-				}
+				benchmarkDetail(b, handler, test.query, test.offset, test.count, fmt.Sprint(test.offset))
 			})
 		}
 
@@ -74,26 +73,57 @@ func BenchmarkDashboard(b *testing.B) {
 			}
 		})
 	})
+
+	// Bounded fan-out with 1 KiB inputs and outputs. Most preview rows
+	// belong entirely to other pages, even though all nodes need validation.
+	b.Run("batches", func(b *testing.B) {
+		db, handler := open(b)
+		const format = `"%01022d"`
+		seedBatches(b, db, 1000, 20, format)
+		for _, offset := range []int{0, 800} {
+			b.Run(fmt.Sprintf("offset=%d", offset), func(b *testing.B) {
+				query := fmt.Sprintf("&limit=200&offset=%d", offset)
+				benchmarkDetail(b, handler, query, offset, 200, fmt.Sprintf(format, offset))
+			})
+		}
+	})
+}
+
+func benchmarkDetail(b *testing.B, handler http.Handler, query string, offset, count int, first string) {
+	body := dashboardResponse(b, handler, "/api/run?id=build"+query)
+	var d runs.Detail
+	id := engine.ID(offset + 1)
+	if err := json.Unmarshal(body, &d); err != nil || d.Status != "passed" ||
+		len(d.Nodes) != count || len(d.Values) != count || d.Nodes[0].ID != id ||
+		string(d.Values[id].Input) != first || string(d.Values[id].Output) != first {
+		b.Fatalf("detail: %d nodes, %d values, status %q: %v", len(d.Nodes), len(d.Values), d.Status, err)
+	}
 }
 
 func seedTrace(b testing.TB, db *history.Store, n int) {
+	seedBatches(b, db, n, n, "%d")
+}
+
+func seedBatches(b testing.TB, db *history.Store, n, width int, format string) {
 	run := engine.Run{
 		History: db, ID: "build", Definition: "bench", Parallelism: 4,
 		Steps: engine.Registry{"compile": func(_ context.Context, in json.RawMessage) (engine.Result, error) {
 			return engine.Result{Output: in}, nil
 		}},
 	}
-	left := n
+	var sent, done int
 	_, err := run.Execute(b.Context(), func(results []engine.Result) (engine.Turn, error) {
 		var turn engine.Turn
-		if results == nil {
-			for i := range n {
-				id := engine.ID(i + 1)
-				turn.Invocations = append(turn.Invocations, engine.Invocation{ID: id, Kind: "step", Name: "compile"})
-				turn.Commands = append(turn.Commands, engine.Command{ID: id, Input: fmt.Appendf(nil, "%d", i)})
-			}
-		} else if left -= len(results); left == 0 {
+		done += len(results)
+		if done == n {
 			turn.Output = json.RawMessage("null")
+		} else if done == sent {
+			for range min(width, n-sent) {
+				id := engine.ID(sent + 1)
+				turn.Invocations = append(turn.Invocations, engine.Invocation{ID: id, Kind: "step", Name: "compile"})
+				turn.Commands = append(turn.Commands, engine.Command{ID: id, Input: fmt.Appendf(nil, format, sent)})
+				sent++
+			}
 		}
 		return turn, nil
 	})

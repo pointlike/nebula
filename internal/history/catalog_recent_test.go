@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -93,6 +94,16 @@ func testCatalogRecent(t *testing.T, path string) {
 			t.Fatalf("completed run %d: %+v", i, r)
 		}
 	}
+	// A live start ties the newest completed run. The merge must apply
+	// the ID tiebreaker and the per-key limit across both populations.
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO pipeline_runs VALUES ('new','other','build','rev','')`); err != nil {
+		t.Fatal(err)
+	}
+	record(t, db, "new", start(159))
+	got, err = db.CatalogRecent(ctx, []string{"other/build"})
+	if err != nil || len(got) != 12 || got[0].ID != "new" || got[1].ID != "job-00" || got[11].ID != "job-10" {
+		t.Fatalf("merged page: %+v %v", got, err)
+	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := db.CatalogRecent(canceled, keys); !errors.Is(err, context.Canceled) {
@@ -103,7 +114,7 @@ func testCatalogRecent(t *testing.T, path string) {
 func TestCatalogRecentPlan(t *testing.T) {
 	db := statsDB(t, filepath.Join(t.TempDir(), "history.db"))
 	query, _ := db.catalogPicks(2)
-	rows, err := db.readers.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, "p", "ci", "q", "build")
+	rows, err := db.readers.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, "p", "ci", "p", "ci", "q", "build", "q", "build")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,9 +131,87 @@ func TestCatalogRecentPlan(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	for _, seek := range []string{"USING COVERING INDEX pipeline_scope", "SEARCH events USING PRIMARY KEY"} {
+	for _, seek := range []string{"SEARCH p USING INDEX catalog_time", "MERGE (UNION ALL)", "SEARCH events USING PRIMARY KEY"} {
 		if strings.Count(plan, seek) != 2 {
 			t.Errorf("expected a %q lookup per requested pipeline:\n%s", seek, plan)
 		}
 	}
+}
+
+func TestCatalogStartIndexLifecycle(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "runs.db")
+	// Simulate a pre-index store, including a rejected launch and a run
+	// with no run_endings record. Reopening must preserve both.
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if _, err := legacy.ExecContext(ctx, journalSchema+runSchema+`
+		INSERT INTO pipeline_runs VALUES ('old','p','ci','r',''),('failed','p','ci','r','');
+		INSERT INTO events VALUES ('old',1,'{"kind":"started","at":4}');
+		INSERT INTO launch_failures VALUES ('failed',5,9,'message')`); err != nil {
+		t.Fatal(err)
+	}
+	db := statsDB(t, path)
+	check := func(want string) {
+		t.Helper()
+		rows, err := db.CatalogRecent(ctx, []string{"p/ci"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, r := range rows {
+			ids = append(ids, fmt.Sprintf("%s:%d", r.ID, r.StartedAt))
+		}
+		if got := strings.Join(ids, ","); got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+	}
+	check("failed:5,old:4")
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO pipeline_runs VALUES ('live','p','ci','r',''),('diag','p','ci','r','');
+		INSERT INTO run_attempts VALUES ('diag','old','old',1)`); err != nil {
+		t.Fatal(err)
+	}
+	event := engine.Event{Kind: engine.Started, At: 7}
+	record(t, db, "diag", event)
+	check("failed:5,old:4") // unstarted and diagnostic runs aren't launches
+	record(t, db, "live", event)
+	check("live:7,failed:5,old:4")
+	if err := db.Append(ctx, "live", 1, engine.Event{Kind: engine.Finished, At: 8}); err != nil {
+		t.Fatal(err)
+	}
+	var at int64
+	if err := db.db.QueryRowContext(ctx, `SELECT started FROM catalog_starts WHERE run='live'`).Scan(&at); err != nil || at != 7 {
+		t.Fatalf("indexed start %d, %v", at, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = statsDB(t, path)
+	check("live:7,failed:5,old:4")
+	// A maintenance transaction that rolls back must also restore its
+	// index rows. The committed delete below must remove them.
+	tx, err := db.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pipeline_runs WHERE run='live'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	check("live:7,failed:5,old:4")
+	// History retention removes membership and the journal atomically.
+	if _, err := db.db.ExecContext(ctx, `DELETE FROM pipeline_runs WHERE run IN ('failed','live')`); err != nil {
+		t.Fatal(err)
+	}
+	check("old:4")
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO pipeline_runs VALUES ('live','p','ci','r','')`); err != nil {
+		t.Fatal(err)
+	}
+	check("live:7,old:4") // linking after journal creation
 }

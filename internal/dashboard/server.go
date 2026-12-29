@@ -65,10 +65,11 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 		page, err := service.Page(r.Context(), q)
 		respondRun(w, r, page, err)
 	})
+	var pages eventPages
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := listQuery(w, r)
 		if ok {
-			stream(w, r, service, database, catalogVersion, runner, revision, q)
+			pages.stream(w, r, service, database, catalogVersion, runner, revision, q)
 		}
 	})
 	var observer forecast.Observer
@@ -353,7 +354,7 @@ func same[T comparable](a, b *T) bool {
 
 // Poll a single SQLite counter while idle, refreshing active runs on
 // heartbeat expiry even after a crash. A pinned run can leave the window.
-func stream(w http.ResponseWriter, r *http.Request, service runs.Service, database string, catalogVersion func() uint64, runner bool, revision func(context.Context) (int64, error), q runs.PageQuery) {
+func (pages *eventPages) stream(w http.ResponseWriter, r *http.Request, service runs.Service, database string, catalogVersion func() uint64, runner bool, revision func(context.Context) (int64, error), q runs.PageQuery) {
 	ctx := r.Context()
 	a := access(ctx)
 	if q.Scope != nil {
@@ -362,7 +363,7 @@ func stream(w http.ResponseWriter, r *http.Request, service runs.Service, databa
 	watch, delta := r.URL.Query().Get("watch"), r.URL.Query().Has("delta")
 	w.Header().Set("Content-Type", "text/event-stream")
 	controller := http.NewResponseController(w)
-	ticker := time.NewTicker(350 * time.Millisecond)
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	var previous int64 = -1
 	var current, previousCatalog uint64
@@ -377,7 +378,7 @@ func stream(w http.ResponseWriter, r *http.Request, service runs.Service, databa
 			current = catalogVersion()
 		}
 		if current != previousCatalog || version != previous || (!check.IsZero() && time.Now().After(check)) {
-			page, err := service.Page(ctx, q)
+			page, err := pages.load(ctx, service, q, version, current)
 			if err != nil {
 				return
 			}

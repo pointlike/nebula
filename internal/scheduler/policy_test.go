@@ -90,6 +90,66 @@ func TestBlockedEquivalentHeadsProtectAndBackfill(t *testing.T) {
 	one(t, first).Release()
 }
 
+func TestPriorityAgainstBackfill(t *testing.T) {
+	now := time.Unix(100, 0)
+	for _, tc := range []struct {
+		priority  string
+		recovered bool
+		wantBulk  bool
+	}{
+		{"high", false, false},
+		{"normal", false, true}, // equal priority: earlier submission wins
+		{"high", true, true},    // recovered backfill has aged to high
+	} {
+		s := scheduler.New(scheduler.Config{Now: func() time.Time { return now }})
+		bulk := open(t, s, "bulk", scheduler.Policy{})
+		short := open(t, s, "short", scheduler.Policy{Priority: tc.priority})
+		batch := requests(2)
+		batch[0].Options.Resources.CPUMillis = 2000
+		if tc.recovered {
+			batch[1].QueuedAt = now.Add(-30 * time.Second).UnixMicro()
+		}
+		check(t, bulk.Submit(batch))
+		check(t, short.Submit(requests(1)))
+		check(t, s.Register(scheduler.Agent{ID: "one", MaxConcurrent: 1, Handlers: []string{"build"}}))
+		first, second := short, bulk
+		if tc.wantBulk {
+			first, second = bulk, short
+		}
+		one(t, first).Release()
+		one(t, second).Release()
+		if st := s.Stats(); st.Ready != 1 || st.Blocked.Capacity != 1 {
+			t.Fatalf("%+v: wrong blocked counts: %+v", tc, st)
+		}
+	}
+}
+
+func TestBackfillProtectionAgainstHighPriority(t *testing.T) {
+	s := scheduler.New(scheduler.Config{Now: func() time.Time { return time.Unix(100, 0) }})
+	check(t, s.Register(scheduler.Agent{ID: "two", MaxConcurrent: 2, Handlers: []string{"build"}}))
+	busy := open(t, s, "busy", scheduler.Policy{})
+	check(t, busy.Submit(requests(1)))
+	held := one(t, busy)
+	bulk := open(t, s, "bulk", scheduler.Policy{})
+	batch := requests(2)
+	batch[0].Options.Resources.CPUMillis = 3000 // impossible
+	batch[1].Options.Resources.CPUMillis = 2000 // needs both slots
+	check(t, bulk.Submit(batch))
+	high := open(t, s, "high", scheduler.Policy{Priority: "high"})
+	check(t, high.Submit(requests(9)))
+	for range 8 {
+		one(t, high).Release()
+	}
+	// The ninth high-priority start must wait for the second bulk ticket.
+	held.Release()
+	large := one(t, bulk)
+	if large.Invocation != 2 {
+		t.Fatalf("wrong protected grant: %+v", large)
+	}
+	large.Release()
+	one(t, high).Release()
+}
+
 func TestPlacementTiesUsePreferenceThenLocalityThenID(t *testing.T) {
 	s := scheduler.New(scheduler.Config{})
 	for _, id := range []string{"z", "a", "m"} {

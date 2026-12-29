@@ -213,6 +213,46 @@ func TestIndexQueueSamples(t *testing.T) {
 	}
 }
 
+func TestProjectionSamplesJSON(t *testing.T) {
+	// The optimized arrays must accept exactly the same samples as []int64,
+	// including legacy JSON and measurements too large for a float64.
+	for _, wire := range []string{
+		`[0,9,0,9007199254740993,9223372036854775807,-9223372036854775808]`,
+		`[0]`, `[]`, `null`, `[ 2, 1, 0 ]`, `[3,null,4]`,
+		`[9223372036854775808]`, `[-9223372036854775809]`, `[1.1]`, `[1e2]`, `["1"]`, `[[1]]`, `[1,]`, `{}`,
+	} {
+		var want []int64
+		var got samples
+		wantErr := json.Unmarshal([]byte(wire), &want)
+		err := json.Unmarshal([]byte(wire), &got)
+		if (err == nil) != (wantErr == nil) || err == nil && ((got == nil) != (want == nil) || !slices.Equal(got, want)) {
+			t.Errorf("%s: got %v (%v), want %v (%v)", wire, got, err, want, wantErr)
+		}
+	}
+}
+
+func TestWideStepPercentiles(t *testing.T) {
+	var group aggregate
+	// Vary the fan-out across runs, mixing single calls and batches. Insert
+	// the same 10,000 timings in opposite orders for execution and queue.
+	for end, batch := 0, 1; end < 10_000; batch *= 2 {
+		count := min(batch, 10_000-end)
+		d := Distribution{Counters: Counters{Count: count, Passed: count}}
+		for i := range count {
+			d.Durations = append(d.Durations, int64(9999-end-i))
+			if count > 1 {
+				d.Metrics.Queues = append(d.Metrics.Queues, int64(end+i))
+			}
+		}
+		group.mergeStep(&d, true)
+		end += count
+	}
+	s := group.stats()
+	if s.P50Us != 4999 || s.P95Us != 9499 || s.P99Us != 9899 || s.P95QueueUs == nil || *s.P95QueueUs != 9499 {
+		t.Fatalf("step timings: %+v", s)
+	}
+}
+
 func TestMixedProjectionCoverage(t *testing.T) {
 	var old Projection
 	if err := json.Unmarshal([]byte(`{"project":"a","pipeline":"ci","status":"passed","startedAt":2,"retries":2,

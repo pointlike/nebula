@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"nebula/internal/pgtest"
 )
@@ -17,6 +18,7 @@ func BenchmarkCatalogRecent(b *testing.B) {
 
 func benchmarkCatalogRecent(b *testing.B, path string) {
 	db := statsDB(b, path)
+	start := time.Now()
 	if _, err := db.db.ExecContext(b.Context(), `
 		WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<149999)
 		INSERT INTO pipeline_runs
@@ -28,6 +30,7 @@ func benchmarkCatalogRecent(b *testing.B, path string) {
 		ANALYZE pipeline_runs; ANALYZE events; ANALYZE run_endings`); err != nil {
 		b.Fatal(err)
 	}
+	seed := time.Since(start)
 	keys, busy := make([]string, 50), make([]string, 50)
 	for i := range keys {
 		keys[i] = fmt.Sprintf("p/ci-%d", i)
@@ -41,6 +44,10 @@ func benchmarkCatalogRecent(b *testing.B, path string) {
 				if err != nil || len(rows) != len(batch)*12 {
 					b.Fatalf("recent: %d rows: %v", len(rows), err)
 				}
+			}
+			if !db.pg {
+				b.ReportMetric(float64(databaseBytes(b, db)), "db-B")
+				b.ReportMetric(seed.Seconds(), "seed-s")
 			}
 		})
 	}

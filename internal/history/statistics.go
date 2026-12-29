@@ -115,18 +115,12 @@ func (s *Store) ScanStats(ctx context.Context, q insights.Query, visit func(insi
 	defer rows.Close()
 	var started int64
 	var data sql.RawBytes
+	var p insights.Projection
 	for rows.Next() {
 		if err := rows.Scan(&started, &data); err != nil {
 			return err
 		}
-		var p insights.Projection
-		// Avoid allocating step maps and per-call durations for the preceding
-		// period and for drill-downs that only need the list of runs.
-		var dst any = &p
-		if started < q.StepsFrom {
-			dst = &p.Run
-		}
-		if err := json.Unmarshal(data, dst); err != nil {
+		if err := p.Decode(data, started >= q.StepsFrom); err != nil {
 			return err
 		}
 		if p.StartedAt != started {

@@ -148,6 +148,16 @@ func (s *Store) startTimeSQL() string {
 
 func (s *Store) pageSQL(q runs.PageQuery, deliveries bool) (string, []any) {
 	starts, failures, args := s.runScope(q, deliveries)
+	if q.Status != "" {
+		// Eliminate known nonmatches before looking up journal headers.
+		// Catalog roots publish their outcome in the terminal commit.
+		// Missing outcomes (including legacy runs) still use the journal.
+		starts += ` AND NOT EXISTS (SELECT 1 FROM run_endings WHERE run=events.run AND status<>:outcome)`
+		args = append(args, sql.Named("outcome", q.Status))
+		if q.Status != "failed" {
+			failures += ` AND FALSE` // A rejected launch is always failed.
+		}
+	}
 	key, at := "run", s.startTimeSQL()
 	if s.pg {
 		// Match the byte order used by Go cursors, independent of the cluster's locale.
@@ -175,6 +185,14 @@ func (s *Store) pageSQL(q runs.PageQuery, deliveries bool) (string, []any) {
 	keys, matches := ` LIMIT :limit`, ``
 	if where != "" {
 		keys, matches = ``, ` LIMIT :limit`
+		if !s.pg && (q.Project == "" || q.Search == "") {
+			// Preserve the ordered merge across the summary joins. Without
+			// a LIMIT SQLite discards the inner ORDER BY and sorts every
+			// match, even for the first page of a common status. Project
+			// searches use pipeline_scope and need a sort anyway; leave
+			// that until after the text filter has narrowed the results.
+			keys = ` LIMIT -1`
+		}
 		where = ` WHERE TRUE` + where
 	}
 	order := ` ORDER BY started DESC,` + key + ` DESC`

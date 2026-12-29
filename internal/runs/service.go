@@ -344,7 +344,18 @@ func (s Service) inspect(ctx context.Context, id string, values bool, offset, li
 		visible := func(id engine.ID) bool {
 			return limit == 0 || int(id) > offset && int(id)-offset <= limit
 		}
-		detail.Values = make(map[engine.ID]Values)
+		// Reserve at most one entry per visible invocation. Steps and children
+		// have inputs; pipelines, joins and other waits don't.
+		size := 0
+		for i := range events {
+			e := &events[i]
+			size += len(e.Attempts) + len(e.Reused) + len(e.Children)
+			if limit > 0 && size >= limit {
+				size = limit
+				break
+			}
+		}
+		detail.Values = make(map[engine.ID]Values, min(size, max(0, len(trace.Nodes)-offset)))
 		for i := range events {
 			e := &events[i]
 			for _, child := range e.Children {
@@ -357,7 +368,8 @@ func (s Service) inspect(ctx context.Context, id string, values bool, offset, li
 					detail.Values[a.Invocation] = Values{InputHash: a.InputHash, Input: a.Input}
 				}
 			}
-			for _, result := range e.Results {
+			for j := range e.Results {
+				result := &e.Results[j]
 				if !visible(result.Invocation) {
 					continue
 				}
