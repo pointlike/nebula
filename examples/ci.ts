@@ -1,23 +1,13 @@
 import { child, input, map, pipeline } from "@nebula/sdk"
 import { exec, snapshot, type Artifact } from "@nebula/sdk/build"
-import { readText } from "@nebula/sdk/steps"
 
 // Plan before dispatch: a bad graph must not start even the first wave.
-function plan(text: string, changed: string) {
-  if (text.length > 65536) throw Error("Dependency map too large")
-  const graph: unknown = JSON.parse(text)
-  if (!graph || typeof graph !== "object" || Array.isArray(graph)) throw Error("Expected a dependency map")
-  const entries = Object.entries(graph)
-  if (entries.length > 32) throw Error("At most 32 packages")
-  const names = new Set(Object.keys(graph))
-  if (!names.has(changed)) throw Error("Unknown changed package")
-  const pending = new Map<string, string[]>()
-  for (const [name, deps] of entries) {
-    if (!/^[a-z][a-z0-9-]{0,39}$/.test(name) || !Array.isArray(deps) || deps.length > 32) {
-      throw Error("Invalid package")
-    }
-    if (deps.some(dep => !names.has(dep))) throw Error(`Unknown dependency of ${name}`)
-    pending.set(name, deps)
+function plan(packages: { name: string, deps: string[] }[], changed: string) {
+  const pending = new Map(packages.map(({ name, deps }) => [name, deps]))
+  if (pending.size !== packages.length) throw Error("Duplicate package")
+  if (!pending.has(changed)) throw Error("Unknown changed package")
+  for (const [name, deps] of pending) {
+    if (deps.some(dep => !pending.has(dep))) throw Error(`Unknown dependency of ${name}`)
   }
 
   const affected = new Set([changed])
@@ -43,8 +33,8 @@ export const checkPackage = pipeline("check-package", async (tree: Artifact, nam
   return name
 })
 
-export default pipeline("ci", async ({ changed }) => {
-  const waves = plan(await readText(), changed)
+export default pipeline("ci", async ({ changed, packages }) => {
+  const waves = plan(packages, changed)
   const tree = snapshot()
   const tested: string[] = []
   for (const wave of waves) {
@@ -52,5 +42,17 @@ export default pipeline("ci", async ({ changed }) => {
   }
   return { changed, tested }
 }, {
-  inputs: { changed: input.string({ default: "money" }) },
+  inputs: {
+    changed: input.string({ default: "money" }),
+    packages: input.array(input.object({
+      name: input.string({ pattern: "^[a-z][a-z0-9-]{0,39}$" }),
+      deps: input.array(input.string({ maxLength: 40 }), { maxItems: 32, default: [] }),
+    }), {
+      maxItems: 32,
+      default: [
+        { name: "money" }, { name: "cart", deps: ["money"] },
+        { name: "tax", deps: ["money"] }, { name: "receipt", deps: ["cart", "tax"] },
+      ],
+    }),
+  },
 })

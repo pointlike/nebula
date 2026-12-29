@@ -82,7 +82,8 @@ func TestProgressStandalone(t *testing.T) {
 			await log("root")
 			await child(leaf)
 			const msg = await ready({key: "x", timeout: "1d"})
-			return step("lineCount")(msg.data)
+			await log("received")
+			return msg.data.split("\n").length
 		})
 	`), 0600); err != nil {
 		t.Fatal(err)
@@ -106,8 +107,8 @@ func TestProgressStandalone(t *testing.T) {
 		t.Fatal(err)
 	}
 	execute("resume")
-	if out.String() != "2\n" || !strings.Contains(logs.String(), `"lineCount" (attempt 1) passed (`) ||
-		strings.Contains(logs.String(), "private") || strings.Count(logs.String(), "\n") != 2 {
+	if out.String() != "2\n" || !strings.Contains(logs.String(), `"log" (attempt 1) passed (`) ||
+		strings.Contains(logs.String(), "private") || strings.Count(logs.String(), "\n") != 3 {
 		t.Fatalf("resume: %s, logs: %q", out.String(), logs.String())
 	}
 	execute("resume")
@@ -119,10 +120,15 @@ func TestProgressStandalone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	for id, want := range map[string]string{"r": "root\n", engine.ChildID("r", 3): "child\n"} {
+	for id, want := range map[string][]string{"r": {"root\n", "received\n"}, engine.ChildID("r", 3): {"child\n"}} {
 		page, err := store.Logs(ctx, id, 0)
-		if err != nil || len(page.Logs) != 1 || page.Logs[0].Text != want {
+		if err != nil || len(page.Logs) != len(want) {
 			t.Fatalf("dashboard logs for %s: %+v, %v", id, page, err)
+		}
+		for i, entry := range page.Logs {
+			if entry.Text != want[i] {
+				t.Fatalf("dashboard log %d for %s: %q", i, id, entry.Text)
+			}
 		}
 	}
 }

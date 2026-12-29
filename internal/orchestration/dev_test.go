@@ -67,7 +67,7 @@ export async function inspect(text: string) {
   return notify(marker)
 }`
 	const pkg = `import { step } from "@nebula/sdk"
-export const read = step("readText")
+export const read = step("test.read")
 export function notify(value) {
   return read(value)
 }`

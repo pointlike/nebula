@@ -21,9 +21,9 @@ one” without moving that control flow into a special scheduler operation.
 
 `step<Input, Output>("name")` and `step<(a: A, b: B) => Output>("name")`
 are typed references. Only an entry in the run's Go registry makes a step
-available. For example, `--file` installs `readText` with a path selected
-by the operator. Pipeline code cannot choose another path. Separate
-registries let tests substitute fixtures.
+available. For example, `--source` and `--artifacts` enable `snapshot()`
+for a directory chosen by the operator. The pipeline receives a tree
+reference. Separate registries let tests substitute fixtures.
 
 The embedded VM has no Node module loader, filesystem, network, process or
 native timer APIs. We remove `Date` and `Math.random`. The SDK's `sleep`

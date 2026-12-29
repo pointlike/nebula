@@ -60,7 +60,8 @@ func TestWaitingRunOwnershipAndCancellation(t *testing.T) {
 		}
 		return response.WakeAt
 	}
-	start("manual", "--file", helper)
+	objects := t.TempDir()
+	start("manual", "--source", dir, "--artifacts", objects)
 	start("cancel")
 	if ok, err := service.Cancel(ctx, "cancel"); err != nil || !ok {
 		t.Fatalf("cancel: %v, %v", ok, err)
@@ -84,7 +85,7 @@ func TestWaitingRunOwnershipAndCancellation(t *testing.T) {
 	results := make(chan error, 2)
 	for _, store := range []*history.Store{a, b} {
 		go func() {
-			run := engine.Run{Definition: "cli-v1:", Steps: registry("", io.Discard)}
+			run := engine.Run{Definition: "cli-v1:", Steps: builtinSteps(io.Discard)}
 			results <- resumeDue(ctx, store, wake, run, 30*time.Second)
 		}()
 	}
@@ -119,10 +120,10 @@ func TestWaitingRunOwnershipAndCancellation(t *testing.T) {
 		}
 	}
 
-	// A second service may explicitly opt into this run's exact file
+	// A second service may explicitly opt into this run's exact source
 	// grant. The index is only a hint: the definition still fences it.
 	var reader engine.Run
-	if err := (grants{file: helper}).configureRun(&reader, io.Discard, ""); err != nil {
+	if err := (grants{buildOptions: buildOptions{source: dir, artifacts: objects}}).configureRun(&reader, io.Discard, ""); err != nil {
 		t.Fatal(err)
 	}
 	manual, err := b.NextWake(ctx, reader.ResumeKey)

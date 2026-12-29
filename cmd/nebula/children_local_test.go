@@ -21,7 +21,7 @@ func TestStandaloneChildOutput(t *testing.T) {
 	path, file := filepath.Join(dir, "run.db"), filepath.Join(dir, "job.ts")
 	if err := os.WriteFile(file, []byte(`
 		import { pipeline, child, step, all } from "@nebula/sdk"
-		const count = pipeline("count", s => step("lineCount")(s))
+		const count = pipeline("count", async s => { await step("log")(s); return s.split("\n").length })
 		const add = pipeline("add", async s => (await child(count, s)) + 1)
 		export default pipeline("main", () => all([child(add, "a\nb"), child(count, "x")]))
 	`), 0600); err != nil {

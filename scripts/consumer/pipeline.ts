@@ -3,7 +3,7 @@ import { exec, snapshot, workspace } from "@nebula/sdk/build"
 import { run } from "@nebula/sdk/events"
 import { interval } from "@nebula/sdk/project"
 import { scenario } from "@nebula/sdk/simulation"
-import { lineCount, readText } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 import { counter } from "@nebula/sdk/telemetry"
 
 export const compile = exec
@@ -15,7 +15,9 @@ export const registry = resource("releases", "oci.registry/v1")
 export const publish: Task<void> = exec("publish", {
   argv: ["npm", "publish"], secretFiles: { NPM_CONFIG_USERCONFIG: npm }, resourceFiles: { REGISTRY: registry },
 })
-export const format = step<(id: string, lines: number) => string>("ci.format", { secretFiles: { CONFIG: npm } })
+export const changes = step<() => string[]>("ci.changes")
+export const count = step<string[], number>("ci.count")
+export const format = step<(id: string, files: number) => string>("ci.format", { secretFiles: { CONFIG: npm } })
 export const report = extension<string, number, { id: number }>("ci.report", {
   resourceFiles: { REGISTRY: registry },
   input(value) {
@@ -30,8 +32,8 @@ export const report = extension<string, number, { id: number }>("ci.report", {
   },
 })
 export const summary = pipeline("summary", async () => {
-  const lines: Task<number> = lineCount(readText())
-  const label = await format(run.id, lines)
+  const files: Task<number> = count(changes())
+  const label = await format(run.id, files)
   await counter("summaries").inc()
   return { label, digest: (await snapshot()).digest }
 })
@@ -70,9 +72,9 @@ function invalidCalls() {
   // @ts-expect-error only known fault kinds are supported
   scenario({ faults: [{ type: "retry" }] })
   // @ts-expect-error the positional step expects a number or a Task<number>
-  format("id", readText())
+  format("id", changes())
   // @ts-expect-error the extension accepts a string or a Task<string>
-  report(lineCount("text"))
-  // @ts-expect-error the built-in returns a number, not a string
-  const count: Task<string> = lineCount("text")
+  report(count(["text"]))
+  // @ts-expect-error the log returns a void task
+  const message: Task<string> = log("text")
 }

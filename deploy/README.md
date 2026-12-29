@@ -5,7 +5,7 @@
 Choose **one** deployment below. Two replicas share PostgreSQL and S3. Only
 the elected leader serves clients and agents. The `builder` agent runs host
 commands for trusted pipelines; give it a dedicated execution environment.
-Use portable submissions (no coordinator `--source`, `--file` or `--project`).
+Use portable submissions (no coordinator `--source` or `--project`).
 
 ## Provision once
 

@@ -1,10 +1,14 @@
-import { all, input, pipeline } from "@nebula/sdk"
-import { lineCount, sha256 } from "@nebula/sdk/steps"
+import { input, pipeline } from "@nebula/sdk"
+import { log } from "@nebula/sdk/steps"
 
-export default pipeline("build", async ({ text }) => {
-  const [lines, digest] = await all([lineCount(text), sha256(text)])
-  return { lines, digest }
+export default pipeline("build", async ({ revision, debug }) => {
+  const modes = debug ? ["release", "debug"] : ["release"]
+  await log(`Build ${revision} in ${modes.join(" and ")} mode`)
+  return { revision, modes }
 }, {
-  title: "Fingerprint text",
-  inputs: { text: input.string({ default: "Hello, Nebula!" }) },
+  title: "Plan a build",
+  inputs: {
+    revision: input.string({ default: "main", minLength: 1 }),
+    debug: input.boolean({ default: false }),
+  },
 })

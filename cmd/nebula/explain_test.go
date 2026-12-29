@@ -32,7 +32,7 @@ func TestExplainRun(t *testing.T) {
 		import { pipeline, all, secret, step } from "@nebula/sdk"
 		import { exec } from "@nebula/sdk/build"
 		export default pipeline("demo", input => {
-			if (input.fail) return step("sha256")(step("test.echo")(input.text))
+			if (input.fail) return step("log")(step("test.echo")(input.text))
 			return all([
 				step("test.echo", {secretFiles:{PRIVATE_FILE:secret("publish")}})(input.text),
 				step("test.use")(input.text),
@@ -154,7 +154,7 @@ func TestExplainRun(t *testing.T) {
 	waitForRun(t, store, "broken", "failed")
 	r := checkScoped("broken")
 	if r.Status != "failed" || r.Code != "invalid-result" || r.Failed != 1 || r.Blocked != 1 || len(r.Work) != 2 ||
-		r.Work[0].Name != "test.echo" || r.Work[1].Name != "sha256" || r.Work[1].Code != "blocked_dependency" ||
+		r.Work[0].Name != "test.echo" || r.Work[1].Name != "log" || r.Work[1].Code != "blocked_dependency" ||
 		r.Work[1].Dependency != r.Work[0].Invocation || !strings.Contains(r.Hint, "Side effects") {
 		t.Fatalf("failure report: %+v", r)
 	}

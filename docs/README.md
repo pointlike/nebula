@@ -1,8 +1,8 @@
 # Nebula documentation
 
 New to Nebula? [Install the CLI](getting-started/installation.md), then
-[run your first pipeline](getting-started/first-pipeline.md). You'll see
-two tasks run together and resume a workflow after the CLI has exited.
+[run your first pipeline](getting-started/first-pipeline.md). Change a
+build plan from the dashboard, then resume a workflow after the CLI exits.
 
 To explore the dashboard, [launch a project from the browser](guides/projects.md#launch-the-catalog-example).
 For a busier system, [start the Playground](getting-started/playground.md):

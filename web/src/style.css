@@ -209,7 +209,7 @@ h1 { font-size: 18px; font-weight: 610; letter-spacing: -.028em; line-height: 1.
 .project-icon[data-color="4"] { color: var(--amber); background: var(--amber-bg) }
 .step-icon { width: 33px; height: 33px; display: inline-grid; place-items: center; flex: none; border-radius: var(--radius); background: var(--tint); color: var(--accent) }
 .step-icon svg { width: 19px; height: 19px; stroke-width: 2 }
-.step-icon[data-type=snapshot], .step-icon[data-type=readText] { color: var(--blue); background: var(--blue-bg) }
+.step-icon[data-type=snapshot] { color: var(--blue); background: var(--blue-bg) }
 .step-icon[data-type=all] { color: var(--green); background: var(--green-bg) }
 .step-icon[data-type=child] { background: var(--hover); color: var(--blue) }
 dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 28px; padding: 20px var(--pad) }

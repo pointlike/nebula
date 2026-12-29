@@ -63,21 +63,18 @@ func TestDevJSONLoadErrors(t *testing.T) {
 func TestDevReplayForkAndExport(t *testing.T) {
 	dir := t.TempDir()
 	entry, db := filepath.Join(dir, "entry.ts"), filepath.Join(dir, "runs.db")
-	source := filepath.Join(dir, "input")
-	devWrite(t, source, "private payload")
-	const original = `import {pipeline} from "@nebula/sdk"
-import {readText,log} from "@nebula/sdk/steps"
+	bundle, _ := echoExtension(t)
+	extensionFile(t, bundle, "echo.sh", `cat >/dev/null; echo '"private payload"'`)
+	const original = `import {pipeline,step} from "@nebula/sdk"
+import {log} from "@nebula/sdk/steps"
 export default pipeline("example",async()=>{
-  const text=await readText()
+  const text=await step("test.echo")("request")
   await log("ok")
   return text
 })`
 	devWrite(t, entry, original)
-	args := []string{"run", entry, "--id", "snapshot", "--db", db, "--file", source}
+	args := []string{"run", entry, "--id", "snapshot", "--db", db, "--extension", bundle}
 	if err := run(t.Context(), args, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(source); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(db)
@@ -139,13 +136,13 @@ func TestDevForkInvalidatesPendingSibling(t *testing.T) {
 	dir := t.TempDir()
 	path, db := filepath.Join(dir, "main.ts"), filepath.Join(dir, "r.db")
 	const program = `import {pipeline,all} from "@nebula/sdk"
-import {lineCount,sha256} from "@nebula/sdk/steps"
-export default pipeline("two",()=>all([lineCount("abc"),sha256("abc")]))`
+import {log} from "@nebula/sdk/steps"
+export default pipeline("two",()=>all([log("first"),log("abc")]))`
 	devWrite(t, path, program)
 	if err := run(t.Context(), []string{"run", path, "--id", "parallel", "--db", db}, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	devWrite(t, path, strings.Replace(program, `sha256("abc")`, `sha256("xyz")`, 1))
+	devWrite(t, path, strings.Replace(program, `log("abc")`, `log("xyz")`, 1))
 	r := devJSON(t, "passed", path, "--from", "parallel", "--db", db)
 	if len(r.Calls) != 2 || r.ChangedID != 3 || r.Calls[0].Source != "builtin" || r.Calls[1].Source != "builtin" {
 		t.Fatal(r)

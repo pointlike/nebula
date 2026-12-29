@@ -166,7 +166,7 @@ nebula serve --listen :7331 --postgres --replica west \
   `Retry-After` for application requests.
 - **Submissions:** Use portable published bundles or `run --remote`.
   PostgreSQL requires `--no-local-exec` and an explicit `agents` map
-  (`{}` for live enrollment only). Omit `--db`, `--file`, `--source` and
+  (`{}` for live enrollment only). Omit `--db`, `--source` and
   watched `--project` directories.
 - **Artifacts:** With S3, `--artifacts` is a private disposable cache. Agents
   and coordinators must reach the bucket; only coordinators need S3 credentials.

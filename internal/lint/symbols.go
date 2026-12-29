@@ -48,11 +48,8 @@ func (v symbol) createsTask() bool {
 }
 
 func builtinStep(name string) symbol {
-	switch name {
-	case "sha256", "lineCount", "log":
+	if name == "log" {
 		return symbol{kind: taskFunc, name: name, unary: true}
-	case "readText":
-		return symbol{kind: taskFunc, name: name}
 	}
 	return symbol{}
 }

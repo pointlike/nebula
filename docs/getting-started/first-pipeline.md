@@ -3,8 +3,8 @@
 [Documentation](../README.md) · [Installation](installation.md) · [Playground](playground.md)
 
 Start with the [CLI](installation.md) and an empty working directory.
-You'll run two checks in parallel, inspect their results and see how a
-workflow can pause across separate CLI invocations.
+You'll plan a build, change its inputs and see how a workflow can pause
+across separate CLI invocations.
 
 ## Run the starter
 
@@ -16,21 +16,21 @@ nebula run build.ts
 ```
 
 The [starter](../../cmd/nebula/templates/minimal/README.md) uses `nebula.json`
-to map the name `build` to `build.ts`. That file defines one
-input, `text`, with the default `"Hello, Nebula!"`. The result is:
+to map the name `build` to `build.ts`. The pipeline plans a release build of
+`main` by default:
 
 ```json
-{"lines":1,"digest":"1dd46d17d945f10eb28ce3934104f162e4ec05289a2864adde7650bac3a33007"}
+{"revision":"main","modes":["release"]}
 ```
 
-Change the text without editing the pipeline:
+Include a debug build of a different revision:
 
 ```sh
-nebula run --input '{"text":"one\ntwo"}' build.ts
+nebula run --input '{"revision":"v1","debug":true}' build.ts
 ```
 
-Now `lines` is `2` and the digest changes. Results go to stdout. Log
-messages and `--progress` updates go to stderr.
+The JSON result on stdout now includes both modes. Log messages and
+`--progress` updates go to stderr.
 
 ## Watch the steps
 
@@ -38,8 +38,8 @@ messages and `--progress` updates go to stderr.
 nebula dev build.ts --fixtures fixtures.json
 ```
 
-The starter's fixture supplies the same two lines. Look for `lineCount`
-and `sha256` in the preview. Change `input.text` in `fixtures.json` and
+The starter's fixture requests both modes. Look for `log` in the trace
+and the plan in the result. Set `input.debug` to `false` in `fixtures.json` and
 save. Nebula runs the preview again. Type `quit` when you're done.
 
 `dev` can simulate steps that would normally touch the outside world.
@@ -57,7 +57,7 @@ nebula serve --project .
    choose **Keep local** if prompted. Anyone with access to this local
    server can administer it.
 2. Open **Pipelines**, find `hello/build` and start a run. Edit the
-   text in the form before submitting.
+   revision or select **debug** in the form before submitting.
 3. Switch between **Graph** and **Timeline**. Select a step to see its
    timing and dependencies.
 

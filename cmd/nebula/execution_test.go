@@ -23,9 +23,9 @@ func TestExecutionPhasesAcrossSignal(t *testing.T) {
 		import { signal } from "@nebula/sdk/events"
 		const go = signal("go", value => value)
 		export default pipeline("release", async () => {
-			await step("sha256")("before")
+			await step("log")("before")
 			await go({key:"v1",timeout:"1h"})
-			return step("sha256")("after")
+			return step("log")("after")
 		}, {concurrency: {group: "one"}})`
 	query("root", "/api/publish", fmt.Sprintf(`{"name":"demo","pipelines":{"job":{"entry":"job.ts","sources":{"job.ts":%q}}}}`, entry), 200)
 	hold := func(action string) {

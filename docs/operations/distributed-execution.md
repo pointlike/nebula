@@ -2,8 +2,8 @@
 
 [Documentation](../README.md) · [Configuration](../reference/configuration.md) · [Deployment](deployment.md)
 
-Run the [checksum example](../../examples/scheduling.ts) locally from the
-repository root. It hashes three strings and returns the digests in input order.
+Run the [scheduling example](../../examples/scheduling.ts) locally from the
+repository root. It logs each item and returns the list in input order.
 
 ```sh
 nebula run examples/scheduling.ts
@@ -23,7 +23,7 @@ In a second terminal, submit the same pipeline and inspect the scheduler:
 
 ```sh
 export NEBULA_SERVER=http://127.0.0.1:7331
-nebula run --remote --id checks-1 examples/scheduling.ts
+nebula run --remote --id reports-1 examples/scheduling.ts
 nebula cluster
 ```
 
@@ -35,19 +35,23 @@ For scoped [access](access.md), [launch a catalog pipeline](../guides/projects.m
 
 ## Control concurrency
 
-`map` keeps at most eight callbacks in flight per call. The `checksums`
+`map` keeps at most eight callbacks in flight per call. The `reports`
 group allows four concurrent step attempts across all runs:
 
 ```ts
 import { map, pipeline, step } from "@nebula/sdk"
 
-const digest = step<(value: string) => string>("sha256", {
+// The same pipeline runs locally or through a shared coordinator.
+const report = step<string>("log", {
   resources: { cpu: 0.25, memory: "8MiB" },
-  concurrency: { group: "checksums", limit: 4 },
+  concurrency: { group: "reports", limit: 4 },
 })
 
-export default pipeline("checksums", (items: string[] | null) =>
-  map(items ?? ["first", "second", "third"], { concurrency: 8 }, item => digest(item)),
+export default pipeline("reports", async (items: string[] | null) =>
+  map(items ?? ["first", "second", "third"], { concurrency: 8 }, async item => {
+    await report(`Processed ${item}`)
+    return item
+  }),
   { priority: "normal" },
 )
 ```
@@ -86,8 +90,8 @@ reservation and agent, releasing CPU, memory, slots and step permits.
 
 Standalone runs reject impossible requests. A forbidden pool fails immediately.
 A coordinator can wait for a busy or offline worker until `queueTimeout` or
-the [turn timeout](../reference/configuration.md) expires. `snapshot()` and
-`readText` use the coordinator's directory and file grants.
+the [turn timeout](../reference/configuration.md) expires. `snapshot()` uses
+the source directory granted to the coordinator.
 
 For Linux process quotas, point `--cgroup-root DIR` on the executing host
 at a delegated cgroup v2 subtree. Enable the CPU controller. For memory

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import { child, input, map, mapSettled, pipeline, settled, step, type Pipeline, type Settled, type Task } from "@nebula/sdk"
-import { sha256 } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 import { mock, simulate } from "@nebula/sdk/testing"
 
 test("settled is a lazy join, shares handles and observes failures without blocking the next task", async () => {
@@ -46,14 +46,14 @@ test("map and mapSettled pass the index to binary steps and support wrapped unar
   const job = pipeline("labels", async () => [
     await map(["a", "b"], options, label),
     await mapSettled(["c"], options, label),
-    await map(["abc"], options, text => sha256(text)),
+    await map(["abc"], options, text => log(text)),
   ])
   const result = await simulate(job(), { overrides: [
-    mock(label, (value, index) => `${index}:${value}`), mock(sha256, "hash"),
+    mock(label, (value, index) => `${index}:${value}`), mock(log, undefined),
   ] })
   assert.equal(result.status, "passed")
-  assert.deepEqual(result.output, [["0:a", "1:b"], [{ status: "passed", value: "0:c" }], ["hash"]])
-  assert.deepEqual(result.calls(sha256)[0].args, ["abc"])
+  assert.deepEqual(result.output, [["0:a", "1:b"], [{ status: "passed", value: "0:c" }], [null]])
+  assert.deepEqual(result.calls(log)[0].args, ["abc"])
 })
 
 test("mapSettled bounds active work and collects sync and async failures in item order", async () => {
@@ -92,7 +92,7 @@ test("empty collections start no work and mapSettled still validates concurrency
 
 async function verifyTypes() {
   // @ts-expect-error a direct step would receive an unwanted index
-  map(["abc"], { concurrency: 1 }, sha256)
+  map(["abc"], { concurrency: 1 }, log)
   // @ts-expect-error custom unary steps also require an explicit callback
   mapSettled(["abc"], { concurrency: 1 }, step<string, number>("size"))
   const read = step<() => number>("read")

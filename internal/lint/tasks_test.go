@@ -8,9 +8,9 @@ import (
 
 func TestTaskValues(t *testing.T) {
 	const source = `import {pipeline, all, map, mapSettled, step} from "@nebula/sdk"
-import {readText as read, log} from "@nebula/sdk/steps"
+import {log} from "@nebula/sdk/steps"
 import {snapshot} from "@nebula/sdk/build"
-const save = step("ci.save")
+const read = step<() => string>("ci.read"), save = step("ci.save")
 export default pipeline("test", async () => {
   const task = read(), alias = task
   if (alias) await log("empty?")
@@ -83,16 +83,16 @@ function local(globalThis) { return globalThis.Promise.all(tasks) }`
 func TestUnaryStepCallbacks(t *testing.T) {
 	const source = `import { map as collect, mapSettled, step, extension } from "@nebula/sdk"
 import * as steps from "@nebula/sdk/steps"
-const digest = steps.sha256, { lineCount } = steps
+const report = steps.log, { log } = steps
 const echo = extension("test.echo", { input: x => x, output: x => x })
 const items = ["abc"], alias = items
 async function job() {
-  await collect(items, { concurrency: 1 }, digest)
+  await collect(items, { concurrency: 1 }, report)
   await mapSettled(items, { concurrency: 2 }, echo)
-  items.map(lineCount)
+  items.map(log)
   alias["map"](steps.log)
-  ;["abc"].map(steps.sha256)
-  Array.from(items).map(step("sha256"))
+  ;["abc"].map(steps.log)
+  Array.from(items).map(step("log"))
   new Array("abc").map(echo)
 }`
 	ds := Analyze("callback.ts", source)
@@ -106,17 +106,17 @@ async function job() {
 			t.Errorf("diagnostic %d: %+v", i, d)
 		}
 	}
-	if ds[0].Column != 44 || !strings.Contains(ds[0].Hint, "item => digest(item)") {
+	if ds[0].Column != 44 || !strings.Contains(ds[0].Hint, "item => report(item)") {
 		t.Errorf("expected a fix at the callback: %+v", ds[0])
 	}
-	if !strings.Contains(ds[4].Hint, "item => steps.sha256(item)") {
+	if !strings.Contains(ds[4].Hint, "item => steps.log(item)") {
 		t.Errorf("lost namespace: %+v", ds[4])
 	}
 }
 
 func TestCollectionCallbackArityUnknownOrIndexed(t *testing.T) {
 	const source = `import { map, mapSettled, step, pipeline } from "@nebula/sdk"
-import { sha256 } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 const indexed = step<(value: string, index: number) => string>("test.indexed")
 const unknown = step("test.other")
 const sub = pipeline("two", (x, i) => [x, i])
@@ -124,18 +124,18 @@ async function job(items, options, other) {
   await map(items, options, indexed)
   await map(items, options, other)
   await mapSettled(items, options, sub)
-  await mapSettled(items, options, (x, i) => sha256(x + i))
-  await map(...items, options, sha256)
-  items.map(sha256)
+  await mapSettled(items, options, (x, i) => log(x + i))
+  await map(...items, options, log)
+  items.map(log)
   ;["a"].map(unknown)
-  ;["a"].map(x => sha256(x))
-  ;["a"].map((x, i, a) => sha256(a[i]))
+  ;["a"].map(x => log(x))
+  ;["a"].map((x, i, a) => log(a[i]))
 }
 function shadow(map, Array) {
-  map(["a"], {}, sha256)
-  Array.of("a").map(sha256)
+  map(["a"], {}, log)
+  Array.of("a").map(log)
 }
-function local(sha256) { return ["a"].map(sha256) }`
+function local(log) { return ["a"].map(log) }`
 	if ds := Analyze("callback.ts", source); len(ds) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", ds)
 	}
@@ -143,16 +143,16 @@ function local(sha256) { return ["a"].map(sha256) }`
 
 func TestInvalidTaskCalls(t *testing.T) {
 	const source = `import * as sdk from "@nebula/sdk"
-import {readText} from "@nebula/sdk/steps"
-const sub = sdk.pipeline("sub", () => readText())
+const read = sdk.step("test.read")
+const sub = sdk.pipeline("sub", () => read())
 const { child: spawn, all: join } = sdk
 export default sdk.pipeline("main", async () => {
-  const t = readText()
+  const t = read()
   await spawn(sub())
-  await spawn(readText)
+  await spawn(read)
   await join(t)
-  await join(t, readText())
-  await sdk.settled([readText])
+  await join(t, read())
+  await sdk.settled([read])
   await t()
   await sdk.sleep(t)
 })`
@@ -212,7 +212,7 @@ export function test() {
 func TestValidTaskUses(t *testing.T) {
 	const source = `import {pipeline, child, map, all, step} from "@nebula/sdk"
 import * as steps from "@nebula/sdk/steps"
-import {readText as read} from "@nebula/sdk/steps"
+const read = step<() => string>("test.read")
 import {exec} from "@nebula/sdk/build"
 const sub = pipeline("sub", (value: string) => steps.log(value))
 const custom = step("child")
@@ -238,7 +238,7 @@ export default pipeline("main", async params => {
     map([1], x => x)
     return read().length
   }
-  return steps.sha256(alias)
+  return steps.log(alias)
 })`
 	if ds := Analyze("valid.ts", source); len(ds) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", ds)

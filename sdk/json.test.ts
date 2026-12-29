@@ -1,34 +1,35 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { all, child, input, pipeline, step, type Task } from "@nebula/sdk"
-import { sha256 } from "@nebula/sdk/steps"
 import { mock, simulate } from "@nebula/sdk/testing"
+
+const lookup = step<string, string>("test.lookup")
 
 test("nested task handles fail at JSON boundaries without demanding the task", async () => {
   const send = step<unknown>("send")
   const echo = pipeline("echo", (data: unknown) => data)
-  const digest = sha256("abc")
-  for (const data of [{ digest }, [digest]]) {
+  const value = lookup("abc")
+  for (const data of [{ value }, [value]]) {
     const leak = pipeline("leak", () => data)
     for (const task of [leak(), send(data), child(echo, data), child(leak)]) {
-      const result = await simulate<unknown>(task, { overrides: [mock(send, undefined), mock(sha256, "hash")] })
+      const result = await simulate<unknown>(task, { overrides: [mock(send, undefined), mock(lookup, "result")] })
       assert.equal(result.status, "failed")
       assert.match(String(result.error), /Task.*await.*all\(\)/)
-      assert.equal(result.calls(sha256).length, 0)
+      assert.equal(result.calls(lookup).length, 0)
       assert.equal(result.calls(send).length, 0)
       assert.equal(result.calls(echo).length, 0)
-      assert.equal(result.calls(leak)[0]?.result?.calls(sha256).length ?? 0, 0)
+      assert.equal(result.calls(leak)[0]?.result?.calls(lookup).length ?? 0, 0)
     }
   }
 })
 
 test("handles can still travel in memory before a named join", async () => {
-  const prepare = pipeline("prepare", () => ({ digest: sha256("abc") }))
+  const prepare = pipeline("prepare", () => ({ value: lookup("abc") }))
   const job = pipeline("job", async () => all(await prepare()))
-  const result = await simulate(job(), { overrides: [mock(sha256, "hash")] })
+  const result = await simulate(job(), { overrides: [mock(lookup, "result")] })
   assert.equal(result.status, "passed")
-  assert.deepEqual(result.output, { digest: "hash" })
-  assert.equal(result.calls(sha256).length, 1)
+  assert.deepEqual(result.output, { value: "result" })
+  assert.equal(result.calls(lookup).length, 1)
 })
 
 test("child defaults apply to omitted and trailing undefined arguments; null stays explicit", async () => {

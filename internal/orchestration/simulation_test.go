@@ -180,13 +180,13 @@ func TestSimulationFlowNoEffects(t *testing.T) {
 	marker := filepath.Join(dir, "effect")
 	file := simulationFile(t, dir, "pipeline.ts", fmt.Sprintf(`
 		import { all, pipeline, step } from "@nebula/sdk"
-		import { readText } from "@nebula/sdk/steps"
+		const load = step("test.load")
 		import { exec, workspace } from "@nebula/sdk/build"
 		const verify = step("verify")
 		let runs = 0
 		export default pipeline("build", async () => {
 			if (++runs !== 1 || typeof process !== "undefined" || Math.random) throw Error()
-			const text = readText()
+			const text = load()
 			const [value] = await all([verify(text), exec("write", { argv: ["touch", %q] }), text])
 			if (value !== true || await text !== "fake") throw Error()
 			await workspace({kind: "tree", digest: "fixture", size: 0}, async ws => {
@@ -196,7 +196,7 @@ func TestSimulationFlowNoEffects(t *testing.T) {
 		})
 	`, marker, marker))
 	factory, err := orchestration.SimulationFlow(t.Context(), file, json.RawMessage(`{"steps":{
-		"readText":{"duration":"10ms","output":"fake"}, "verify":{"duration":"20ms","output":true},
+		"test.load":{"duration":"10ms","output":"fake"}, "verify":{"duration":"20ms","output":true},
 		"exec":{"duration":"1s"}, "edit":{"duration":"2s"}, "workspace.snapshot":{"duration":"30ms"}
 	}}`))
 	if err != nil {
@@ -212,7 +212,7 @@ func TestSimulationFlowNoEffects(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(f.Close)
-		first := advanceFlow(t, f, 0, "", "", "readText", "write")
+		first := advanceFlow(t, f, 0, "", "", "test.load", "write")
 		if first[1].Handler != "exec" || first[1].DurationUs != 1000000 {
 			t.Fatal(first)
 		}

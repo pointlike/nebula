@@ -20,7 +20,7 @@ type Props = {
 }
 
 function FirstRun(p: { db: string }) {
-  const command = () => `nebula run --db '${p.db.replaceAll("'", "'\\''")}' --id first --file README.md examples/manifest.ts`
+  const command = () => `nebula run --db '${p.db.replaceAll("'", "'\\''")}' --id first examples/manifest.ts`
   return <div class="runs-message runs-first">
     <p>No runs yet. Start a pipeline in another terminal to see it here.</p>
     <div><code>{command()}</code><CopyButton what="command" value={command()} /></div>

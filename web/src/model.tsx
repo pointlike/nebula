@@ -1,7 +1,7 @@
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import {
   Ban, Check, Circle, CircleCheck, CircleDashed, CircleHelp, CirclePause, CircleX, Clock3, ClockAlert,
-  Copy, CopyCheck, Folder, GitFork, GitMerge, Package, Radio, SquareFunction, Terminal, UserRound, Workflow, Zap,
+  Copy, CopyCheck, Folder, GitFork, GitMerge, Radio, SquareFunction, Terminal, UserRound, Workflow, Zap,
 } from "@lucide/solid"
 import { checkSession } from "./session"
 import type { Prediction, WorkProgress } from "./forecast"
@@ -237,9 +237,8 @@ export function StepIcon(p: { node: Step }) {
       <Match when={p.node.kind === "timer"}><Clock3 /></Match>
       <Match when={p.node.kind === "join"}><GitMerge /></Match>
       <Match when={p.node.kind === "pipeline"}><Workflow /></Match>
-      <Match when={target() === "snapshot" || target() === "readText"}><Folder /></Match>
+      <Match when={target() === "snapshot"}><Folder /></Match>
       <Match when={target() === "exec"}><Terminal /></Match>
-      <Match when={target() === "sha256"}><Package /></Match>
     </Switch>
   </span>
 }

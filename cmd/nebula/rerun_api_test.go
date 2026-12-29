@@ -41,8 +41,8 @@ func TestCoordinatorCatalogRerun(t *testing.T) {
 	const pipeline = "/api/pipelines/app/job"
 	first := publish(`
 		import { pipeline, step } from "@nebula/sdk"
-		const hash = step("sha256")
-		export default pipeline("job", async p => hash(await hash(p.text)), {priority:"low",queueTimeout:"1m"})
+		const log = step("log")
+		export default pipeline("job", async p => { await log(p.text); await log("done") }, {priority:"low",queueTimeout:"1m"})
 	`)
 	// Whitespace and HTML-sensitive characters are part of the untyped
 	// input fingerprint. A round trip through json.Marshal would change it.
@@ -154,10 +154,10 @@ func TestCoordinatorRerunGroupPolicy(t *testing.T) {
 	const code = `
 		import { pipeline, step } from "@nebula/sdk"
 		import { run } from "@nebula/sdk/events"
-		const blocked = step("sha256", {requires:{labels:["offline"]}})
+		const blocked = step("log", {requires:{labels:["offline"]}})
 		export default pipeline("job", p => {
 			if (run.id === "diag") throw Error("entered original body")
-			return p.hold ? blocked(p.group) : step("sha256")(p.group)
+			return p.hold ? blocked(p.group) : step("log")(p.group)
 		}, {concurrency:{group: p => run.id === "diag" ? "wrong-group" : p.group}})
 	`
 	const endpoint = "/api/pipelines/app/job/run"
@@ -204,11 +204,11 @@ func waitForQueuedDiagnostic(t *testing.T, q func(string, string, string, int) s
 
 func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 	dir := t.TempDir()
-	path, file, config := filepath.Join(dir, "runs.db"), filepath.Join(dir, "input"), filepath.Join(dir, "config.json")
+	path, source, config := filepath.Join(dir, "runs.db"), filepath.Join(dir, "input"), filepath.Join(dir, "config.json")
 	if err := os.WriteFile(config, []byte(`{"queues":{"build":{"weight":1}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, []byte("first"), 0600); err != nil {
+	if err := os.Mkdir(source, 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NEBULA_TOKEN", "root")
@@ -217,7 +217,7 @@ func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 	log := notices{make(chan string, 32)}
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, []string{"--listen", "127.0.0.1:0", "--db", path, "--file", file, "--config", config}, log)
+		done <- serve(ctx, []string{"--listen", "127.0.0.1:0", "--db", path, "--source", source, "--artifacts", filepath.Join(dir, "objects"), "--config", config}, log)
 	}()
 	defer func() {
 		stop()
@@ -234,9 +234,9 @@ func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 	s := orchestration.Snapshot{Entry: "job.ts", Sources: map[string]string{"job.ts": `
 		import { pipeline, step } from "@nebula/sdk"
 		import { run } from "@nebula/sdk/events"
-		const read = step("readText", {retry:{attempts:2,delay:"1s"}})
-		const blocked = step("sha256", {requires:{labels:["offline"]}})
-		export default pipeline("job", p => run.id === "source" ? read() : blocked(p.group), {
+		const capture = step("snapshot", {retry:{attempts:2,delay:"1s"}})
+		const blocked = step("log", {requires:{labels:["offline"]}})
+		export default pipeline("job", p => run.id === "source" ? capture() : blocked(p.group), {
 			queue:"build", priority:"high", queueTimeout:"10s",
 			concurrency:{group: p => p.group, policy:"cancel-previous"}
 		})
@@ -254,7 +254,7 @@ func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 	}
 	submit("source")
 	waitForRun(t, store, "source", "passed")
-	if err := os.Remove(file); err != nil {
+	if err := os.Remove(source); err != nil {
 		t.Fatal(err)
 	}
 	q("root", "/api/control", `{"action":"pause","id":"build"}`, 200)
@@ -265,7 +265,7 @@ func TestCoordinatorRerunDiagnosticWake(t *testing.T) {
 	// A continuation must wait rather than superseding a newer group owner.
 	submit("hold")
 	waitForRun(t, store, "hold", "running")
-	if err := os.WriteFile(file, []byte("second"), 0600); err != nil {
+	if err := os.Mkdir(source, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if r := waitForQueuedDiagnostic(t, q); r.Queue != "build" || r.Priority != "high" {
@@ -288,10 +288,10 @@ func TestCoordinatorRawRerun(t *testing.T) {
 	s := orchestration.Snapshot{Entry: "job.ts", Sources: map[string]string{"job.ts": `
 		import { pipeline, step } from "@nebula/sdk"
 		import { run } from "@nebula/sdk/events"
-		const hash = step("sha256")
+		const log = step("log")
 		export default pipeline("job", async p => {
-			const first = await hash(p.text)
-			return hash(run.id === "broken" ? {} : first)
+			await log("starting")
+			return log(run.id === "broken" ? {} : p.text)
 		})
 	`}, Input: ` { "text" : "private input" } `, Jobs: 1, Timeout: time.Minute}
 	if _, err := s.Pin(ctx); err != nil {
@@ -352,12 +352,13 @@ func TestCoordinatorRerunRecoveryAndWake(t *testing.T) {
 		import { pipeline, step, child } from "@nebula/sdk"
 		import { signal } from "@nebula/sdk/events"
 		const gate = signal("gate", x => x)
-		const hash = step("sha256")
-		const nested = pipeline("nested", text => hash(text))
+		const log = step("log")
+		const nested = pipeline("nested", text => log(text))
 		export default pipeline("job", async p => {
-			const first = await hash(p)
+			await log(p)
 			await gate({key:"x", timeout:"1h"})
-			return child(nested, await hash(first))
+			await log("approved")
+			return child(nested, p)
 		})
 	`}, Input: `"input"`, Timeout: time.Minute}
 	if _, err := s.Pin(ctx); err != nil {

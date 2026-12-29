@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { exec, snapshot, type Artifact } from "@nebula/sdk/build"
-import { lineCount, log, readText, sha256 } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 import { mock, simulate } from "@nebula/sdk/testing"
 import build from "./build.ts"
 import manifest from "./manifest.ts"
@@ -34,19 +34,11 @@ test("build uses one source tree and checks each compiled binary", async () => {
   }
 })
 
-test("built-in references share one lazy read and retain their argument types", async () => {
-  const result = await simulate(manifest({ label: "release" }), {
-    overrides: [
-      mock(readText, "hello\n"),
-      mock(sha256, "fixture digest"),
-      mock(lineCount, text => text.trim().split("\n").length),
-      mock(log, () => {}),
-    ],
-  })
-
+test("the release manifest uses one version for both platforms", async () => {
+  const result = await simulate(manifest({ version: "2.1" }), { overrides: [mock(log, undefined)] })
   assert.equal(result.status, "passed")
-  assert.deepEqual(result.output, { label: "release", digest: "fixture digest", lines: 1 })
-  assert.equal(result.calls(readText).length, 1)
-  assert.equal(result.calls(sha256)[0].input, "hello\n")
-  assert.equal(result.calls(log)[0].input, "release: 1 lines")
+  assert.deepEqual(result.output, { linux: "app-v2.1-linux-x64.tar.gz", mac: "app-v2.1-mac-arm64.tar.gz" })
+  const messages = result.calls(log).map(call => call.input)
+  assert.equal(messages.pop(), "Manifest ready")
+  assert.deepEqual(messages.sort(), ["Planned app-v2.1-linux-x64.tar.gz", "Planned app-v2.1-mac-arm64.tar.gz"])
 })

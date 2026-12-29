@@ -7,7 +7,7 @@ the repository root:
 
 ```sh
 npm run build:cli
-./nebula run --file README.md examples/manifest.ts
+./nebula run examples/manifest.ts
 ```
 
 The [build script](../scripts/build-cli.mjs) installs the locked web

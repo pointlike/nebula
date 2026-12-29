@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,7 +27,7 @@ func TestCoordinatorShutdown(t *testing.T) {
 			dir := t.TempDir()
 			path, entry := filepath.Join(dir, "runs.db"), filepath.Join(dir, "job.ts")
 			if err := os.WriteFile(entry, []byte(`import {pipeline,step} from "@nebula/sdk"
-				export default pipeline("digest", () => step("sha256")("input"))`), 0600); err != nil {
+				export default pipeline("report", async () => { await step("log")("ready"); return "ok" })`), 0600); err != nil {
 				t.Fatal(err)
 			}
 			ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
@@ -58,8 +57,8 @@ func TestCoordinatorShutdown(t *testing.T) {
 			go func() {
 				var output bytes.Buffer
 				err := client(ctx, base, "/api/submit", submission{ID: "first", Program: s}, &output)
-				if err == nil && output.String() != fmt.Sprintf("\"%x\"\n", sha256.Sum256([]byte("input"))) {
-					err = fmt.Errorf("wrong digest: %s", output.String())
+				if err == nil && output.String() != "\"ok\"\n" {
+					err = fmt.Errorf("wrong result: %s", output.String())
 				}
 				attached <- err
 			}()

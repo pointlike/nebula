@@ -30,26 +30,20 @@ Save this as `examples/manifest.test.ts` in the checkout:
 ```ts
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { lineCount, log, readText, sha256 } from "@nebula/sdk/steps"
-import { assertCalls, assertDependsOn, mock, simulate } from "@nebula/sdk/testing"
+import { log } from "@nebula/sdk/steps"
+import { assertCalls, mock, simulate } from "@nebula/sdk/testing"
 import manifest from "./manifest.ts"
 
-test("the manifest reads one file and hashes its contents", async () => {
-  const result = await simulate(manifest({ label: "manual" }), {
-    overrides: [
-      mock(readText, "one\ntwo"),
-      mock(sha256, "fixture"),
-      mock(lineCount, 2),
-      mock(log, undefined),
-    ],
+test("both archive names use the requested version", async () => {
+  const result = await simulate(manifest({ version: "2.1" }), {
+    overrides: [mock(log, undefined)],
   })
 
   assert.equal(result.status, "passed")
-  assert.deepEqual(result.output, { label: "manual", digest: "fixture", lines: 2 })
-  assertCalls(result, readText, 1)
-  assertCalls(result, sha256, [["one\ntwo"]])
-  assertCalls(result, log, [["manual: 2 lines"]])
-  assertDependsOn(result, sha256, readText, "data")
+  assert.equal(result.output.linux, "app-v2.1-linux-x64.tar.gz")
+  assert.equal(result.output.mac, "app-v2.1-mac-arm64.tar.gz")
+  assertCalls(result, log, 3)
+  assert.equal(result.calls(log).at(-1)?.input, "Manifest ready")
 })
 ```
 
@@ -59,7 +53,7 @@ node --test examples/manifest.test.ts
 
 - `mock` accepts a typed value, `Error`, or sync or async callback. Supply
   a mock for every dispatched handler, including built-ins. Use a registry
-  name such as `mock("readText", "hello")` for a private reference.
+  name such as `mock("ci.lookup", "v1")` for a private reference.
   Callbacks receive resolved arguments followed by metadata such as
   `name`, `id`, `attempt` and `elapsedMs`.
 - `simulate` returns `{ status: "passed", output, … }` or
@@ -89,21 +83,22 @@ To test five minutes of waiting and three retry delays, save the
 ```ts
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { sha256 } from "@nebula/sdk/steps"
-import { assertCalls, mock, mockSequence, mockSet, simulate } from "@nebula/sdk/testing"
-import report, { read } from "./report.ts"
+import { log } from "@nebula/sdk/steps"
+import { artifact, assertCalls, mock, mockSequence, mockSet, simulate } from "@nebula/sdk/testing"
+import report, { capture } from "./report.ts"
 
-test("the digest waits for a successful read", async () => {
-  const defaults = mockSet(mock(read, "ready"), mock(sha256, "digest"))
+test("the report logs only after a successful snapshot", async () => {
+  const tree = artifact("report")
+  const defaults = mockSet(mock(capture, tree), mock(log, undefined))
   const busy = Error("not ready")
-  const overrides = mockSet(defaults, mockSequence(read, busy, busy, busy, "ready"))
+  const overrides = mockSet(defaults, mockSequence(capture, busy, busy, busy, tree))
   const result = await simulate(report(), { overrides })
 
   assert.equal(result.status, "passed")
   assert.equal(result.elapsedMs, 306_000)
-  assert.deepEqual(result.calls(read).map(call => call.elapsedMs),
+  assert.deepEqual(result.calls(capture).map(call => call.elapsedMs),
     [300_000, 301_000, 303_000, 306_000])
-  assertCalls(result, sha256, [["ready"]])
+  assertCalls(result, log, [["Captured report"]])
 })
 ```
 
@@ -118,7 +113,7 @@ from a mock.
 
 Try `cancelAt: "300.5s"` in the simulation options to cancel during the
 first retry delay. Expect a failed result with an `AbortError` and just
-one read. Cancellation wins ties with virtual deadlines and signal
+one snapshot attempt. Cancellation wins ties with virtual deadlines and signal
 deliveries. Active mocks drain first; use your test runner for a real-time
 timeout.
 
@@ -129,21 +124,24 @@ Use `mockChild` to test the parent in isolation:
 
 ```ts
 import { child, pipeline } from "@nebula/sdk"
-import { sha256 } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 import { assertCalls, assertChildRuns, mock, mockChild, simulate } from "@nebula/sdk/testing"
 
-const digest = pipeline("digest", (text: string) => sha256(text))
-const release = pipeline("release", () => child(digest, "v1"))
+const announce = pipeline("announce", async (tag: string) => {
+  await log(tag)
+  return tag
+})
+const release = pipeline("release", () => child(announce, "v1"))
 
-const tree = await simulate(release(), { overrides: [mock(sha256, "abc")] })
-assertChildRuns(tree, digest, [["v1"]])
-assertCalls(tree.calls(digest)[0].result!, sha256, [["v1"]])
+const tree = await simulate(release(), { overrides: [mock(log, undefined)] })
+assertChildRuns(tree, announce, [["v1"]])
+assertCalls(tree.calls(announce)[0].result!, log, [["v1"]])
 
-const parent = await simulate(release(), { overrides: [mockChild(digest, "abc")] })
-assertChildRuns(parent, digest, 1)
+const parent = await simulate(release(), { overrides: [mockChild(announce, "v1")] })
+assertChildRuns(parent, announce, 1)
 ```
 
-`result.calls(digest)` lists direct children with resolved arguments and
+`result.calls(announce)` lists direct children with resolved arguments and
 run IDs. Only real children have a nested `.result`. They share the virtual
 clock but keep separate traces, attempts and fixture sequences. `mockChild`
 matches that declaration alone. Inline calls and other declarations with

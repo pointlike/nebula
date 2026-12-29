@@ -37,7 +37,7 @@ func TestManagedQueueDrainsAndRevives(t *testing.T) {
 	defer store.Close()
 	if err := os.WriteFile(entry, []byte(`
 		import { pipeline, step } from "@nebula/sdk"
-		export default pipeline("job", text => step("sha256")(text))
+		export default pipeline("job", text => step("log")(text))
 	`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -132,8 +132,8 @@ func TestRestartAboveManagedLimitWithRemotePermits(t *testing.T) {
 	path, entry := filepath.Join(dir, "runs.db"), filepath.Join(dir, "job.ts")
 	if err := os.WriteFile(entry, []byte(`
 		import { pipeline, step } from "@nebula/sdk"
-		const digest = step("sha256", {concurrency: {group: "publish", limit: 2}})
-		export default pipeline("job", text => digest(text))
+		const report = step("log", {concurrency: {group: "publish", limit: 2}})
+		export default pipeline("job", text => report(text))
 	`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestRestartAboveManagedLimitWithRemotePermits(t *testing.T) {
 	}
 	defer ledger.Close()
 	sch := scheduler.New(scheduler.Config{})
-	if err := sch.Register(scheduler.Agent{ID: "remote", Handlers: []string{"sha256"}}); err != nil {
+	if err := sch.Register(scheduler.Agent{ID: "remote", Handlers: []string{"log"}}); err != nil {
 		t.Fatal(err)
 	}
 	const profile = "cluster-v1:"
@@ -178,7 +178,7 @@ func TestRestartAboveManagedLimitWithRemotePermits(t *testing.T) {
 		// Commit actual VM history up to authorization, with an unexpired
 		// lease for a remote worker that hasn't yet reconnected.
 		run := engine.Run{
-			ID: id, Definition: profile + "cli-v1:", ResumeKey: profile, Steps: registry("", io.Discard),
+			ID: id, Definition: profile + "cli-v1:", ResumeKey: profile, Steps: builtinSteps(io.Discard),
 			History: cutHistory{db, engine.Authorized}, Scheduler: sch,
 		}
 		run.Offer = func(ctx context.Context, a engine.Assignment) (engine.Reservation, error) {

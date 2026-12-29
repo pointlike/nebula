@@ -11,7 +11,7 @@ the `@nebula/sdk` tarball from the same v0.1.0 build. See
 | Module | Use it for |
 | --- | --- |
 | `@nebula/sdk` | `pipeline`, `step`, `extension`, `input`, `child`, joins, `sleep`, scheduling and recovery |
-| `@nebula/sdk/steps` | `readText`, `sha256`, `lineCount`, `log` |
+| `@nebula/sdk/steps` | `log` for run messages |
 | `@nebula/sdk/build` | [Artifacts and commands](../guides/builds.md): `snapshot`, `exec`, `workspace`, `Artifact` |
 | `@nebula/sdk/events` | [Durable signals](../guides/signals-and-events.md): `signal`, `run.id` |
 | `@nebula/sdk/telemetry` | [Observability](../operations/observability.md): `progress`, `counter`, `gauge`, `histogram`, structured `log` |
@@ -35,10 +35,13 @@ and a generated launch form. Save this as `labels.ts`:
 
 ```ts
 import { all, input, pipeline } from "@nebula/sdk"
-import { sha256 } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 
-export default pipeline("labels", ({ targets }) =>
-  all(targets.map(target => sha256(target.name))), {
+export default pipeline("labels", async ({ targets }) => {
+  const labels = targets.map(target => `build-${target.name}`)
+  await all(labels.map(label => log(label)))
+  return labels
+}, {
   jobs: 2, timeout: "1m", queueTimeout: "10s",
   inputs: {
     targets: input.array(input.object({
@@ -91,12 +94,9 @@ declaration in a separate run and maps an `undefined` result to `null`.
 
 ## Call a handler
 
-| Built-in step | Result when awaited |
-| --- | --- |
-| `readText()` | UTF-8 contents of the file granted by `--file` (up to 1 MiB) |
-| `sha256(text)` | Lowercase hex SHA-256 digest of the UTF-8 bytes |
-| `lineCount(text)` | Number of lines, including a final unterminated line; empty text gives zero |
-| `log(message)` | Writes one message to the run log; await the task to emit it |
+Use `await log(message)` from `@nebula/sdk/steps` to write one message
+to the run log. Keep ordinary calculations in TypeScript. For files and
+commands, see [Builds](../guides/builds.md).
 
 `step(name, options?)` references a registered handler. For example, declare
 the signature of a two-argument handler installed by an operator:
@@ -185,10 +185,9 @@ these files as `index.ts` and `package.json`:
 
 ```ts
 import { pipeline } from "@nebula/sdk"
-import { sha256 } from "@nebula/sdk/steps"
 
-export const buildLabel = pipeline("build-label", async (revision: string) =>
-  (await sha256(revision)).slice(0, 12))
+export const buildLabel = pipeline("build-label", (revision: string) =>
+  `build-${revision.slice(0, 12)}`)
 ```
 
 ```json

@@ -1,6 +1,9 @@
 import { input, pipeline } from "@nebula/sdk"
-import { sha256 } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 
-export default pipeline("build", ({ revision }) => sha256(revision), {
+export default pipeline("build", async ({ revision }) => {
+  await log(`Build requested for ${revision}`)
+  return { revision }
+}, {
   inputs: { revision: input.string() },
 })

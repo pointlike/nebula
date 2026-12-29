@@ -100,13 +100,14 @@ func TestRerunStandalone(t *testing.T) {
 func TestRerunGrantsAndDiagnostics(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	db, entry, file := filepath.Join(dir, "run.db"), filepath.Join(dir, "main.ts"), filepath.Join(dir, "data")
+	db, entry, source := filepath.Join(dir, "run.db"), filepath.Join(dir, "main.ts"), filepath.Join(dir, "data")
 	devWrite(t, entry, `
 		import { input, pipeline } from "@nebula/sdk"
-		import { log, readText } from "@nebula/sdk/steps"
+		import { log } from "@nebula/sdk/steps"
+		import { snapshot } from "@nebula/sdk/build"
 		export default pipeline("job", async args => {
 			await log(args.message)
-			const value = await readText()
+			const value = (await snapshot()).digest
 			await log(value)
 			return value
 		}, { inputs: { message: input.string({default: "before"}) } })
@@ -117,28 +118,38 @@ func TestRerunGrantsAndDiagnostics(t *testing.T) {
 		logs.Reset()
 		return run(ctx, append(args, "--db", db), &out, &logs)
 	}
-	if err := invoke("run", entry, "--id", "source", "--file", file); err == nil || logs.String() != "before\n" {
-		t.Fatalf("expected a failed read after the first step: %v, %q", err, logs.String())
+	objects := filepath.Join(dir, "objects")
+	granted := func(args ...string) error {
+		return invoke(append(args, "--source", source, "--artifacts", objects)...)
 	}
-	devWrite(t, file, "after")
-	for _, args := range [][]string{{}, {"--file", entry}, {"--dry-run"}} {
+	if err := granted("run", entry, "--id", "source"); err == nil || logs.String() != "before\n" {
+		t.Fatalf("expected a failed snapshot after the first step: %v, %q", err, logs.String())
+	}
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	devWrite(t, filepath.Join(source, "payload"), "after")
+	for _, args := range [][]string{{}, {"--source", t.TempDir(), "--artifacts", objects}, {"--dry-run"}} {
 		err := invoke(append([]string{"rerun", "source", "--failed", "--id", "fixed"}, args...)...)
 		if !errors.Is(err, engine.ErrDiverged) || logs.Len() != 0 {
 			t.Fatalf("mismatched grants %v: %v, %q", args, err, logs.String())
 		}
 	}
-	if err := invoke("rerun", "source", "--failed", "--id", "fixed", "--file", file); err != nil || logs.String() != "after\n" || out.String() != "\"after\"\n" {
+	var digest string
+	if err := granted("rerun", "source", "--failed", "--id", "fixed"); err != nil ||
+		json.Unmarshal(out.Bytes(), &digest) != nil || !strings.HasPrefix(digest, "sha256:") || logs.String() != digest+"\n" {
 		t.Fatalf("failed steps: %v, %q, %q", err, out.String(), logs.String())
 	}
-	if err := os.Remove(file); err != nil {
+	wantLog, wantOutput := logs.String(), out.String()
+	if err := os.RemoveAll(source); err != nil {
 		t.Fatal(err)
 	}
 	// No previews were requested. The isolated log must still receive its
-	// exact private input, without repeating the now-impossible read.
-	if err := invoke("rerun", "fixed", "--steps", "4", "--only", "--id", "diagnostic", "--file", file); err != nil || logs.String() != "after\n" || out.String() != "[null]\n" {
+	// exact private input, without repeating the now-impossible snapshot.
+	if err := granted("rerun", "fixed", "--steps", "4", "--only", "--id", "diagnostic"); err != nil || logs.String() != wantLog || out.String() != "[null]\n" {
 		t.Fatalf("diagnostic: %v, %q, %q", err, out.String(), logs.String())
 	}
-	if err := invoke("resume", entry, "--id", "fixed", "--file", file); err != nil || logs.Len() != 0 || out.String() != "\"after\"\n" {
+	if err := granted("resume", entry, "--id", "fixed"); err != nil || logs.Len() != 0 || out.String() != wantOutput {
 		t.Fatalf("resume of rerun: %v, %q, %q", err, out.String(), logs.String())
 	}
 }
@@ -199,7 +210,7 @@ func TestRerunInvalidFlags(t *testing.T) {
 		{"source", "--steps", "2", "--steps", "3"},
 		{"source", "--steps", "1,"}, {"source", "--steps", "a,3"}, {"source", "--steps", "99999999999999999999"},
 		{"source", "--server", server}, {"source", "--remote", "--db", "runs.db"},
-		{"source", "--remote", "--file", "host"}, {"source", "--remote", "--allow-exec"},
+		{"source", "--remote", "--source", "host"}, {"source", "--remote", "--allow-exec"},
 	} {
 		if err := run(t.Context(), append([]string{"rerun"}, args...), io.Discard, io.Discard); err == nil || errors.Is(err, os.ErrNotExist) {
 			t.Errorf("did not reject %q before opening history: %v", args, err)

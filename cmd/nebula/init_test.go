@@ -2,11 +2,9 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -63,7 +61,7 @@ func TestInitStarters(t *testing.T) {
 			switch tt.kind {
 			case "minimal":
 				t.Setenv("PATH", t.TempDir())
-				want := fmt.Sprintf(`{"lines":1,"digest":"%x"}`, sha256.Sum256([]byte("Hello, Nebula!")))
+				const want = `{"revision":"main","modes":["release"]}`
 				if got := invoke("run", "build.ts"); strings.TrimSpace(got) != want || !strings.Contains(next, "nebula run build.ts") {
 					t.Fatalf("default run: %s\n%s", got, next)
 				}

@@ -66,8 +66,8 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 		if hasFlag(flags, "db") || options.listen == "" || !project.ValidID(options.replica) || os.Getenv("NEBULA_TOKEN") == "" {
 			return errors.New("--postgres requires --listen, --replica NAME and NEBULA_TOKEN; omit --db")
 		}
-		if !options.noLocal || host.file != "" || host.source != "" || len(options.projects) != 0 {
-			return errors.New("--postgres requires --no-local-exec and portable submissions without --file, --source or --project")
+		if !options.noLocal || host.source != "" || len(options.projects) != 0 {
+			return errors.New("--postgres requires --no-local-exec and portable submissions without --source or --project")
 		}
 		cfg, err := config(options.configuration)
 		if err != nil {

@@ -219,10 +219,6 @@ func (c *checker) checkRequirements(file string, requirements []lint.Requirement
 					hint = fmt.Sprintf("The resource type must match %q exactly, including its version.", r.Type)
 				}
 			}
-		case "readText":
-			if c.file == "" {
-				missing = append(missing, "--file")
-			}
 		case "snapshot", "exec", "workspace":
 			if c.artifacts == "" {
 				missing = append(missing, "--artifacts")

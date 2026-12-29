@@ -17,13 +17,19 @@ npm install --save-dev /path/to/nebula-sdk-0.1.0.tgz
 Save this as `build.ts`:
 
 ```ts
-import { all, input, pipeline } from "@nebula/sdk"
-import { lineCount, sha256 } from "@nebula/sdk/steps"
+import { input, pipeline } from "@nebula/sdk"
+import { log } from "@nebula/sdk/steps"
 
-export default pipeline("build", ({ text }) =>
-  all({ digest: sha256(text), lines: lineCount(text) }), {
-  inputs: { text: input.string({ default: "hello" }) },
-  jobs: 2,
+export default pipeline("build", async ({ revision, debug }) => {
+  const modes = debug ? ["release", "debug"] : ["release"]
+  await log(`Build ${revision} in ${modes.join(" and ")} mode`)
+  return { revision, modes }
+}, {
+  title: "Plan a build",
+  inputs: {
+    revision: input.string({ default: "main", minLength: 1 }),
+    debug: input.boolean({ default: false }),
+  },
 })
 ```
 
@@ -32,10 +38,10 @@ With `nebula` on your `PATH`:
 ```sh
 nebula check build.ts
 nebula run build.ts
-nebula run --input '{"text":"one\ntwo"}' build.ts
+nebula run --input '{"revision":"v1","debug":true}' build.ts
 ```
 
-The result contains the SHA-256 digest and line count. The CLI passes
+The result lists the revision and planned build modes. The CLI passes
 one JSON input to the default export. Pipeline code runs in a restricted
 VM. Use steps for I/O, static relative imports with `.ts` or `.js`
 extensions for local helpers and a separate TypeScript check for types.
@@ -48,18 +54,18 @@ Save this as `build.test.ts` beside `build.ts`, then run
 ```ts
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { lineCount, sha256 } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 import { assertCalls, mock, simulate } from "@nebula/sdk/testing"
 import build from "./build.ts"
 
-test("both handlers receive the default text", async () => {
-  const result = await simulate(build(), {
-    overrides: [mock(sha256, "fixture"), mock(lineCount, 1)],
+test("debug adds a second build without dropping release", async () => {
+  const result = await simulate(build({ revision: "v1", debug: true }), {
+    overrides: [mock(log, undefined)],
   })
+
   assert.equal(result.status, "passed")
-  assert.deepEqual(result.output, { digest: "fixture", lines: 1 })
-  assertCalls(result, sha256, [["hello"]])
-  assertCalls(result, lineCount, [["hello"]])
+  assert.deepEqual(result.output, { revision: "v1", modes: ["release", "debug"] })
+  assertCalls(result, log, [["Build v1 in release and debug mode"]])
 })
 ```
 
@@ -85,7 +91,7 @@ for repeatable jitter and `cancelAt: "500ms"` to test cancellation.
   Trailing `undefined` arguments are omitted; an earlier `undefined` fails.
   `null` stays explicit. A child returning `undefined` delivers `null`.
 - `simulate` runs real child orchestration with your mocks. Replace a child
-  with `mockChild(build, { digest: "fixture", lines: 1 })`. Inspect
+  with `mockChild(build, { revision: "main", modes: ["release"] })`. Inspect
   `result.calls(build)` or use `assertChildRuns(result, build, 1)`.
   For optional or rest parameters, use a tuple callback such as
   `mockChild(greet, { withArgs: ([name = "world"], info) => name })`.
@@ -97,26 +103,27 @@ on every branch for selective reruns. `all` waits for every branch before
 throwing `AggregateError` on failure. `settled` preserves individual outcomes:
 
 ```ts
-import { all, isStepError, pipeline, settled } from "@nebula/sdk"
-import { lineCount, readText, sha256 } from "@nebula/sdk/steps"
+import { isStepError, pipeline, settled } from "@nebula/sdk"
+import { snapshot } from "@nebula/sdk/build"
 
 export default pipeline("inspect", async () => {
-  const { file } = await settled({ file: readText() })
-  if (file.status === "failed") {
-    if (!isStepError(file.error)) throw file.error
-    const { step, kind, attempt } = file.error
+  const { tree } = await settled({ tree: snapshot() })
+  if (tree.status === "failed") {
+    if (!isStepError(tree.error)) throw tree.error
+    const { step, kind, attempt } = tree.error
     return { step, kind, attempt }
   }
-  return all({ digest: sha256(file.value), lines: lineCount(file.value) })
+  return tree.value
 })
 ```
 
-Run as `nebula run --file package.json inspect.ts`. `isStepError` also
+Save as `inspect.ts`. With a source directory named `src`, run
+`nebula run --source src --artifacts objects inspect.ts`. `isStepError` also
 narrows caught errors. Check `kind` and optional `exitCode`. `attempt`
 is the last attempt number, or zero if none started. A failed child
 reports a separate run failure to its parent.
 
-For longer lists use `map(items, { concurrency: 4 }, item => sha256(item))`.
+For longer lists use `map(items, { concurrency: 4 }, item => log(item))`.
 `map` stops taking new items on failure. `mapSettled` continues and returns
 `{ status: "passed", value }` or `{ status: "failed", error }` in input
 order. Both pass the item and index to the callback.
@@ -137,7 +144,8 @@ step `timeout` starts at authorization. `queueTimeout` limits the wait.
 ```ts
 import { step } from "@nebula/sdk"
 
-const read = step<() => string>("readText", {
+// Reference an installed handler by its registry name.
+const lookup = step<string, string>("ci.lookup", {
   timeout: "5s", queueTimeout: "2s",
   retry: { attempts: 3, delay: "1s", jitter: true, when: { kinds: ["handler"] } },
 })

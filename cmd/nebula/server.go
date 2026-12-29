@@ -142,7 +142,7 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	if err != nil {
 		return err
 	}
-	handlers := slices.DeleteFunc(slices.Clone(embedded.Handlers), func(name string) bool { return name == "readText" || name == "snapshot" })
+	handlers := slices.DeleteFunc(slices.Clone(embedded.Handlers), func(name string) bool { return name == "snapshot" })
 	if options.noLocal {
 		embedded.Bindings = nil
 		embedded.Handlers = slices.DeleteFunc(embedded.Handlers, func(name string) bool {

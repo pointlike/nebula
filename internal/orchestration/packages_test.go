@@ -52,10 +52,10 @@ func TestPackageCaptureAndReplay(t *testing.T) {
 		}`)},
 		"node_modules/@acme/build/dist/index.js": {Data: []byte(`
 			import { pipeline } from "@nebula/sdk"
-			import { lineCount } from "@nebula/sdk/steps"
+			import { log } from "@nebula/sdk/steps"
 			import { scale } from "units"
 			export { token } from "../token.ts"
-			export const twice = pipeline("twice", async n => scale(n, await lineCount("a\nb")))`)},
+			export const twice = pipeline("twice", async n => { await log("scale"); return scale(n, 2) })`)},
 		"node_modules/@acme/build/token.ts":                        {Data: []byte(`export const token: object = {}`)},
 		"node_modules/@acme/build/private.ts":                      {Data: []byte(`throw Error("private")`)},
 		"node_modules/@acme/build/node_modules/units/package.json": {Data: []byte(`invalid`)},
@@ -98,8 +98,11 @@ func TestPackageCaptureAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	steps := engine.Registry{"lineCount": engine.Step(func(_ context.Context, text string) (int, error) {
-		return len(strings.Split(text, "\n")), nil
+	steps := engine.Registry{"log": engine.Step(func(_ context.Context, message string) (any, error) {
+		if message != "scale" {
+			t.Errorf("unexpected log: %s", message)
+		}
+		return nil, nil
 	})}
 	if got, err := p.Run(t.Context(), nil, steps); err != nil || string(got) != "42" {
 		t.Fatalf("run after reload: %s, %v", got, err)

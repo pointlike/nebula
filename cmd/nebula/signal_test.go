@@ -141,7 +141,7 @@ func TestSignalWakeOwnership(t *testing.T) {
 			t.Fatalf("missing wake for %q: %+v, %v", id, w, err)
 		}
 		resume := func(s *history.Store) error {
-			r := engine.Run{Definition: "cli-v1:", Steps: registry("", io.Discard)}
+			r := engine.Run{Definition: "cli-v1:", Steps: builtinSteps(io.Discard)}
 			return resumeDue(ctx, s, w, r, 10*time.Second)
 		}
 		if id == "canceled" {

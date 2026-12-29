@@ -6,45 +6,48 @@ A pipeline is a TypeScript function that decides which work to run. A step
 asks a registered handler to do that work. Calling either returns a **task**:
 a handle you can await, return, or pass to another task.
 
-## Read once, use the result twice
+## Share one task between two branches
 
-Run the [manifest example](../../examples/manifest.ts) from the repository root:
+From the repository root, try the [manifest example](../../examples/manifest.ts):
 
 ```sh
-nebula run --file README.md --input '{"label":"manual"}' examples/manifest.ts
+nebula run --input '{"version":"2.1"}' examples/manifest.ts
 ```
 
-The CLI passes one JSON value to the default export. `--file` grants
-`readText()` access to one file. Here's the pipeline:
+The pipeline plans filenames for Linux and macOS. Both use the same release tag.
 
 ```ts
-import { all, pipeline } from "@nebula/sdk"
-import { lineCount, log, readText, sha256 } from "@nebula/sdk/steps"
+import { all, input, pipeline } from "@nebula/sdk"
+import { log } from "@nebula/sdk/steps"
 
-export default pipeline("manifest", async (input: { label: string } | null) => {
-  const text = readText()
-  const { digest, lines } = await all({ digest: sha256(text), lines: lineCount(text) })
-  if (lines === 0) throw new Error("Cannot publish an empty manifest")
-  const label = input?.label ?? "document"
-  await log(`${label}: ${lines} lines`)
-  return { label, digest, lines }
+const tag = pipeline("tag", (version: string) => `v${version}`)
+const archive = pipeline("archive", async (tag: string, arch: string) => {
+  const file = `app-${tag}-${arch}.tar.gz`
+  await log(`Planned ${file}`)
+  return file
+})
+
+export default pipeline("manifest", async ({ version }) => {
+  const release = tag(version)
+  const files = await all({ linux: archive(release, "linux-x64"), mac: archive(release, "mac-arm64") })
+  await log("Manifest ready")
+  return files
+}, {
+  inputs: { version: input.string({ default: "1.0", pattern: "^[0-9]+\\.[0-9]+$" }) },
 })
 ```
 
-1. `readText()` creates a lazy `Task<string>`. The read starts when the
-   pipeline awaits the `all` join. An unused task never runs.
-2. Both consumers share `text`, so the handler reads the file once.
-   Two calls to `readText()` would create two independent tasks.
-3. When the text arrives, `sha256` and `lineCount` can run in parallel.
-   If the read fails, both consumers are blocked.
-4. `await all(...)` makes the later `log` depend on both results. Await
-   steps with side effects even when you discard their return values.
+1. `tag(version)` creates a lazy `Task<string>`. An unused task never runs.
+2. Both `archive` calls take `release` as a direct argument. Nebula evaluates
+   that task once and passes its result, `"v2.1"`, to both calls.
+3. `await all(...)` requests both branches together. Their log messages
+   can arrive in either order. The keys `linux` and `mac` identify the results.
+4. The final `log` waits for both branches to finish. Await steps with
+   side effects even when you discard their return values.
 
-Only **direct arguments** resolve automatically. Independent arguments
-can run together; the consumer receives their values in argument order.
-To put tasks inside a JSON result or payload, resolve them first:
-`return all({ digest: sha256(text) })` works. Returning
-`{ digest: sha256(text) }` fails at serialization.
+Only **direct arguments** resolve automatically. To put tasks inside a JSON
+result or payload, resolve them first: `return all({ release })` works.
+Returning `{ release }` fails at serialization.
 
 ## Collect failures in parallel
 
@@ -58,22 +61,22 @@ To put tasks inside a JSON result or payload, resolve them first:
 `all` and `settled` create lazy joins with independently inferred field
 types. `map` and `mapSettled` start processing when called and return
 promises. Both pass `(item, index)`; wrap a one-argument step in a callback.
-For example, save this as `digests.ts`:
+For example, save this as `messages.ts`:
 
 ```ts
 import { mapSettled, pipeline } from "@nebula/sdk"
-import { sha256 } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 
-export default pipeline("digests", async (texts: string[]) => {
-  const results = await mapSettled(texts, { concurrency: 4 }, text => sha256(text))
+export default pipeline("messages", async (texts: string[]) => {
+  const results = await mapSettled(texts, { concurrency: 4 }, text => log(text))
   return results.map(r => r.status === "passed"
-    ? { digest: r.value }
+    ? { logged: true }
     : { failure: String(r.error) })
 })
 ```
 
 ```sh
-nebula run --input '["one","two"]' digests.ts
+nebula run --input '["one","two"]' messages.ts
 ```
 
 A failed outcome carries `error: unknown`. Convert it to JSON before
@@ -82,8 +85,8 @@ returning it. Canceling the run stops the collection.
 Awaiting a join or a completed collection records a dependency on every
 branch. Reading an earlier shared task again preserves that dependency.
 A [selective rerun](durability-and-replay.md#rerun-a-pipeline) of either
-manifest check also reruns `log`. Independent items can be reused even
-if they shared a worker slot.
+archive's log step also reruns the final message. Independent items can be
+reused even if they shared a worker slot.
 
 Native `Promise.all` can reject early and misses the recorded join.
 `nebula check` warns about recognized task arrays in Promise combinators.

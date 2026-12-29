@@ -57,9 +57,9 @@ function smoke(dir, release, env) {
   const [pipeline] = JSON.parse(run(project, [cli, "describe", "--json"], bare, "pipe"))
   assert.equal(pipeline.entry, "build.ts")
   const preview = JSON.parse(run(project, [cli, "dev", "build.ts", "--fixtures", "fixtures.json", "--json"], bare, "pipe"))
-  assert.equal(preview.output.lines, 2)
+  assert.deepEqual(preview.output, { revision: "v1", modes: ["release", "debug"] })
   const result = run(project, [cli, "run", "build.ts"], bare, "pipe")
-  assert.deepEqual(JSON.parse(result), { lines: 1, digest: sha256("Hello, Nebula!") })
+  assert.deepEqual(JSON.parse(result), { revision: "main", modes: ["release"] })
 
   const starter = JSON.parse(readFileSync(join(project, "package.json"), "utf8"))
   assert.equal(starter.devDependencies["@nebula/sdk"], version, "starter SDK version")

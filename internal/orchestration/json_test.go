@@ -13,11 +13,11 @@ import (
 func TestTaskJSONBoundaries(t *testing.T) {
 	p := compile(t, `
 		import { pipeline, child, step, all } from "@nebula/sdk"
-		import { sha256 } from "@nebula/sdk/steps"
+		const lookup = step("test.lookup")
 		const echo = pipeline("echo", data => data)
 		const prepare = pipeline("prepare", array => {
-			const digest = sha256("abc")
-			return array ? [digest] : {digest}
+			const value = lookup("abc")
+			return array ? [value] : {value}
 		})
 		export default pipeline("main", async ([destination, array]) => {
 			if (destination === "child result") return child(prepare, array)
@@ -32,9 +32,9 @@ func TestTaskJSONBoundaries(t *testing.T) {
 	`)
 	var calls atomic.Int32
 	steps := engine.Registry{
-		"sha256": engine.Step(func(context.Context, string) (string, error) {
+		"test.lookup": engine.Step(func(context.Context, string) (string, error) {
 			calls.Add(1)
-			return "hash", nil
+			return "result", nil
 		}),
 		"send": engine.Step(func(context.Context, any) (int, error) {
 			t.Error("nested handle reached the handler")
@@ -52,7 +52,7 @@ func TestTaskJSONBoundaries(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("serialization demanded the nested step")
 	}
-	if out, err := p.Run(t.Context(), json.RawMessage(`["joined",false]`), steps); err != nil || string(out) != `{"digest":"hash"}` || calls.Load() != 1 {
+	if out, err := p.Run(t.Context(), json.RawMessage(`["joined",false]`), steps); err != nil || string(out) != `{"value":"result"}` || calls.Load() != 1 {
 		t.Fatalf("named join: %s, %v, %d calls", out, err, calls.Load())
 	}
 }

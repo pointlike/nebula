@@ -28,21 +28,22 @@ replies and delivers the approval after two virtual minutes.
 
 ## Local
 
-[CI](../ci.ts) reads the package → dependencies map at run time, snapshots
+[CI](../ci.ts) validates a list of packages and dependencies, snapshots
 the shop once and tests the changed package and its transitive consumers.
+The `packages` input defaults to the shop's dependency graph.
 Each wave starts at most two children at once. The default `money` change
 tests all four packages; `--input '{"changed":"cart"}'` tests just cart and receipt.
 
 ```sh
-nebula run --db "$d/local.db" --id ci --file "$shop/graph.json" \
+nebula run --db "$d/local.db" --id ci \
   --source "$shop" --allow-exec --artifacts "$d/objects" examples/ci.ts
 nebula inspect --db "$d/local.db" --id ci --tree
 ```
 
-[Partitions](../partitions.ts) totals comma-separated integer amounts and
-hashes the ordered partition summaries. Change the split (1–64) independently
-of concurrency (1–8). Resume reuses completed results. Only pure hashes opt
-into one replacement after a lost result; the tests inject that interruption.
+[Partitions](../partitions.ts) splits comma-separated amounts in cents
+across child runs. Each child returns a subtotal. The parent combines them
+in row order. Vary the number of partitions (1–64) independently of
+concurrency (1–8). Resume reuses completed results.
 
 ```sh
 batch='{"cents":"1,2,3,4,5","partitions":3,"concurrency":2}'
@@ -87,7 +88,7 @@ Use the same `PAGER_KEY` in the sending shell.
 ```sh
 export PAGER_KEY=$(openssl rand -hex 32)
 nebula serve --listen 127.0.0.1:7331 --project examples/workflows --db "$d/server.db" \
-  --file "$shop/graph.json" --source "$shop" --allow-exec --artifacts "$d/remote-objects"
+  --source "$shop" --allow-exec --artifacts "$d/remote-objects"
 ```
 
 From another terminal with `nebula` on PATH (the coordinator resumes waits):

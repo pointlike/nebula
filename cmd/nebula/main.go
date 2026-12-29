@@ -10,12 +10,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"nebula/internal/engine"
 	"nebula/internal/forecast"
@@ -38,34 +36,25 @@ func main() {
 // One host profile per process. Neither a pipeline nor a saved wake-up
 // can choose the service's filesystem paths or enable host commands.
 type grants struct {
-	file       string
 	extensions extensionGrants
 	buildOptions
 }
 
 func (g *grants) flags(flags *flag.FlagSet) {
 	g.extensions.flag(flags)
-	flags.StringVar(&g.file, "file", "", "grant readText access to one UTF-8 file (up to 1 MiB)")
 	flags.StringVar(&g.artifacts, "artifacts", "", "directory for immutable build snapshots and workspaces")
 	flags.StringVar(&g.source, "source", "", "grant snapshot() access to a directory tree")
 	g.environmentFlags(flags)
 }
 
 func (g grants) requested() bool {
-	return g.file != "" || g.allowExec || g.source != "" || g.artifacts != "" || g.noCache ||
+	return g.allowExec || g.source != "" || g.artifacts != "" || g.noCache ||
 		g.containerRuntime != "" || g.network || len(g.hostOverrides) != 0 || len(g.extensions.dirs) != 0 || g.extensions.path != ""
 }
 
 func (g grants) configureRun(execution *engine.Run, logs io.Writer, pipeline string) error {
-	if g.file != "" {
-		path, err := filepath.Abs(g.file)
-		if err != nil {
-			return err
-		}
-		g.file = path
-	}
-	execution.Definition = "cli-v1:" + g.file
-	execution.Steps = registry(g.file, logs)
+	execution.Definition = "cli-v1:"
+	execution.Steps = builtinSteps(logs)
 	g.bindings = g.extensions.store
 	if err := g.configure(execution, logs, pipeline); err != nil {
 		return err
@@ -478,43 +467,9 @@ func (o *runOutput) standalone(result json.RawMessage, err error) error {
 
 func builtinSteps(logs io.Writer) engine.Registry {
 	return engine.Registry{
-		"sha256": engine.Step(func(_ context.Context, text string) (string, error) {
-			return fmt.Sprintf("%x", sha256.Sum256([]byte(text))), nil
-		}),
-		"lineCount": engine.Step(func(_ context.Context, text string) (int, error) {
-			n := strings.Count(text, "\n")
-			if text != "" && !strings.HasSuffix(text, "\n") {
-				n++
-			}
-			return n, nil
-		}),
 		"log": engine.Step(func(ctx context.Context, message string) (any, error) {
 			_, err := fmt.Fprintln(engine.LogWriter(ctx, "log", logs), message)
 			return nil, err
 		}),
 	}
-}
-
-func registry(file string, logs io.Writer) engine.Registry {
-	steps := builtinSteps(logs)
-	if file != "" {
-		// The host supplies the path. Pipeline input never selects a host file.
-		steps["readText"] = engine.Step(func(_ context.Context, _ any) (string, error) {
-			f, err := os.Open(file)
-			if err != nil {
-				return "", err
-			}
-			defer f.Close()
-			const limit = 1 << 20
-			data, err := io.ReadAll(io.LimitReader(f, limit+1))
-			if err != nil {
-				return "", err
-			}
-			if len(data) > limit || !utf8.Valid(data) {
-				return "", fmt.Errorf("expected UTF-8 text up to 1 MiB")
-			}
-			return string(data), nil
-		})
-	}
-	return steps
 }

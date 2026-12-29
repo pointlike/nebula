@@ -27,9 +27,12 @@ import (
 
 const catalogEntry = `
 import { pipeline, step, input } from "@nebula/sdk"
-const hash = step<string, string>("sha256")
-export default pipeline("digest", async p => hash(p.text), {
-  title: "Make digest", inputs: { text: input.string({default: "hello"}) }, priority: "low"
+const report = step<string>("log")
+export default pipeline("report", async p => {
+  await report("ready")
+  return p.text
+}, {
+  title: "Prepare report", inputs: { text: input.string({default: "hello"}) }, priority: "low"
 })`
 
 func TestCatalogSubmissionFence(t *testing.T) {
@@ -193,7 +196,7 @@ func TestCatalogRecentPermissions(t *testing.T) {
 	body := q(login.Secret, prediction, "", 200)
 	var report struct{ Samples, TypicalUs int64 }
 	if err := json.Unmarshal([]byte(body), &report); err != nil || report.Samples != 1 || report.TypicalUs <= 0 ||
-		strings.Contains(body, "sensitive") || strings.Contains(body, "sha256") {
+		strings.Contains(body, "sensitive") || strings.Contains(body, `"log"`) {
 		t.Fatalf("pipeline forecast: %s (%v)", body, err)
 	}
 	for token, n := range map[string]int{"root": 2, login.Secret: 1} {
@@ -228,7 +231,7 @@ func TestStandaloneSchemaDefaults(t *testing.T) {
 	}
 	for _, command := range []string{"run", "resume"} {
 		var out bytes.Buffer
-		if err := run(t.Context(), []string{command, "--db", path, "--id", "defaults", entry}, &out, io.Discard); err != nil || !strings.Contains(out.String(), "2cf24dba5fb0") {
+		if err := run(t.Context(), []string{command, "--db", path, "--id", "defaults", entry}, &out, io.Discard); err != nil || strings.TrimSpace(out.String()) != `"hello"` {
 			t.Fatalf("%s: %s %v", command, out.String(), err)
 		}
 	}
@@ -282,7 +285,7 @@ func TestPublishLaunchAndRerun(t *testing.T) {
 	if first != publishProject() {
 		t.Fatal("identical publish changed revision")
 	}
-	if items := query(200, "runner", "/api/pipelines", ""); strings.Contains(items, "import ") || !strings.Contains(items, "Make digest") {
+	if items := query(200, "runner", "/api/pipelines", ""); strings.Contains(items, "import ") || !strings.Contains(items, "Prepare report") {
 		t.Fatal(items)
 	}
 	query(401, "other", target, "")

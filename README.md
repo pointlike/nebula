@@ -35,30 +35,33 @@ cd hello
 nebula run build.ts
 ```
 
-The starter counts the lines in a string and computes its SHA-256 digest.
+The starter plans a release build. Set `debug` to include a second mode.
 Here's the whole [pipeline](cmd/nebula/templates/minimal/build.ts):
 
 ```ts
-import { all, input, pipeline } from "@nebula/sdk"
-import { lineCount, sha256 } from "@nebula/sdk/steps"
+import { input, pipeline } from "@nebula/sdk"
+import { log } from "@nebula/sdk/steps"
 
-export default pipeline("build", async ({ text }) => {
-  const [lines, digest] = await all([lineCount(text), sha256(text)])
-  return { lines, digest }
+export default pipeline("build", async ({ revision, debug }) => {
+  const modes = debug ? ["release", "debug"] : ["release"]
+  await log(`Build ${revision} in ${modes.join(" and ")} mode`)
+  return { revision, modes }
 }, {
-  title: "Fingerprint text",
-  inputs: { text: input.string({ default: "Hello, Nebula!" }) },
+  title: "Plan a build",
+  inputs: {
+    revision: input.string({ default: "main", minLength: 1 }),
+    debug: input.boolean({ default: false }),
+  },
 })
 ```
 
-Each step call creates a [lazy task](docs/concepts/pipelines-and-tasks.md).
-Awaiting `all` requests both checks together. Use ordinary `await`, loops
-and conditionals to decide what runs next.
+`log` returns a [lazy task](docs/concepts/pipelines-and-tasks.md). The
+`await` writes the plan to the run log. The CLI prints the result as JSON.
 
 Try a different input, then open the same project in the browser:
 
 ```sh
-nebula run --input '{"text":"one\ntwo"}' build.ts
+nebula run --input '{"revision":"v1","debug":true}' build.ts
 nebula serve --project .
 ```
 

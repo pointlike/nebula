@@ -135,13 +135,14 @@ func TestCoordinatorStructuredChildren(t *testing.T) {
 	if err := os.WriteFile(entry, []byte(`
 		import { pipeline, child, all, mapSettled } from "@nebula/sdk"
 		import { run, signal } from "@nebula/sdk/events"
-		import { lineCount } from "@nebula/sdk/steps"
+		import { log } from "@nebula/sdk/steps"
 		const group = {concurrency:{group:"one"}}
 		const gate = signal("done", x => x)
 		const leaf = pipeline("leaf", async text => {
 			if (text === "fail") throw Error("bad target")
 			if (text === "pause") await gate({key:"x",timeout:"1h"})
-			return {id:run.id,count:await lineCount(text)}
+			await log("done")
+			return {id:run.id,count:text.split("\n").length}
 		}, group)
 		const branch = pipeline("branch", async text => {
 			const shared = child(leaf, text)
@@ -380,7 +381,7 @@ func TestCoordinatorChildRecovery(t *testing.T) {
 				run := engine.Run{
 					ID: id, Definition: profile + "cli-v1:", History: cutHistory{store, stop}, Resume: resume,
 					ResumeKey: profile, ResumeData: func() ([]byte, error) { return json.Marshal(program) },
-					Steps: registry("", io.Discard), ChildDepth: program.ChildDepth,
+					Steps: builtinSteps(io.Discard), ChildDepth: program.ChildDepth,
 					Children: func(ctx context.Context, _ []engine.ChildRequest) ([]engine.Result, error) {
 						return store.ChildResults(ctx, id)
 					},

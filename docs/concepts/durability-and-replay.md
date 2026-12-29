@@ -18,16 +18,16 @@ From the repository root, try the [manifest pipeline](../../examples/manifest.ts
 with a fresh ID:
 
 ```sh
-nebula run --db demo.db --id first --file README.md examples/manifest.ts
+nebula run --db demo.db --id first examples/manifest.ts
 nebula inspect --db demo.db --id first
-nebula resume --db demo.db --id first --file README.md examples/manifest.ts
+nebula resume --db demo.db --id first examples/manifest.ts
 ```
 
-The first command logs a line count and returns a digest. `inspect` shows
+The first command plans two archive names. `inspect` shows
 the JSON trace: invocation IDs, dependencies, attempts, outcomes and errors.
 Timestamps are Unix microseconds; `queueUs` and `durationUs` are durations
-in microseconds. The final command returns the same result without reading
-the file or logging again.
+in microseconds. The final command returns the same result without logging
+again.
 
 `run` can create the SQLite file. Omit both `--db` and `--id` for an
 in-memory run. `inspect`, `resume`, `rerun`, local `signal`, `insights`
@@ -89,7 +89,7 @@ it reports the wait; after the deadline it continues the run. An unnamed
 run waits in the current process and its `--timeout` includes that time.
 Close mutable workspaces before suspending.
 
-**Match the launch grants exactly**: `--file`, `--source`, `--artifacts`,
+**Match the launch grants exactly**: `--source`, `--artifacts`,
 host and container permissions, network access, `--environment` overrides,
 extensions and bindings. A grant-free service wakes only grant-free runs.
 Use `--allow-exec` only with trusted pipelines and databases.
@@ -106,28 +106,31 @@ repeat. Save this as `report.ts`:
 
 ```ts
 import { pipeline, sleep, step } from "@nebula/sdk"
-import { sha256 } from "@nebula/sdk/steps"
+import type { Artifact } from "@nebula/sdk/build"
+import { log } from "@nebula/sdk/steps"
 
-export const read = step<() => string>("readText", {
+export const capture = step<() => Artifact>("snapshot", {
   retry: { attempts: 4, delay: "1s", backoff: "exponential", maxDelay: "3s" },
 })
 
 export default pipeline("report", async () => {
   await sleep("5m")
-  return sha256(read())
+  const tree = await capture()
+  await log(`Captured ${tree.digest}`)
+  return tree
 })
 ```
 
 ```sh
-nebula run --db reports.db --id report-1 --file report.txt report.ts
-nebula serve --db reports.db --file report.txt
+nebula run --db reports.db --id report-1 --source incoming --artifacts objects report.ts
+nebula serve --db reports.db --source incoming --artifacts objects
 ```
 
-Create `report.txt` in the same directory before the timer expires.
-If the read keeps failing, Nebula waits 1, 2 and 3 seconds between calls.
-The digest runs only after a successful read. Shared consumers see the same
-attempts; `catch` receives the final error. Stop `serve` with Ctrl+C after
-the run finishes, or [test the wait](../guides/testing.md) using virtual time.
+Put the report in `incoming/` before the timer expires. If the directory
+is missing, Nebula retries the snapshot after 1, 2 and 3 seconds. Only a
+successful snapshot reaches `log`. Shared consumers see the same attempts;
+`catch` receives the final error. Stop `serve` with Ctrl+C after the run
+finishes, or [test the wait](../guides/testing.md) using virtual time.
 
 `step`, `extension` and `exec` accept the same retry policy:
 
@@ -187,7 +190,8 @@ another attempt. For repeatable work, opt in on `step`, `extension` or `exec`:
 ```ts
 import { step } from "@nebula/sdk"
 
-const checksum = step<(text: string) => string>("sha256", { recovery: "repeat" })
+// An installed handler that looks up a published revision by ID.
+const lookup = step<string, string>("ci.lookup", { recovery: "repeat" })
 ```
 
 `"repeat"` permits **one replacement per logical invocation** across all
@@ -225,20 +229,20 @@ signal inbox. Supply the original host grants. Preview the impact first:
 steps that run again can repeat external effects.
 
 ```sh
-nebula rerun --db demo.db --file README.md --steps 3 --dry-run first
-nebula rerun --db demo.db --file README.md --steps 3 --id check-digest first
+nebula rerun --db demo.db --steps 6 --dry-run first
+nebula rerun --db demo.db --steps 6 --id repeat-linux first
 ```
 
 Find invocation IDs in `inspect` or the dashboard step inspector. In the
-manifest example, selecting `sha256` (#3) reuses `readText` and `lineCount`
-and runs `log` again. Select `readText` (#2) to read the current file.
+manifest example, selecting the first archive's `log` (#6) reuses the
+other archive's log result (#7) and repeats the final message (#8).
 
 | Selection | Work performed |
 | --- | --- |
 | Default | Every step reached by the new execution |
 | `--failed` | Steps whose final attempt failed, plus downstream work |
-| `--steps 3,4` | Selected invocations, plus downstream work |
-| `--steps 3,4 --only` | Isolated diagnostics using each step's own recorded arguments |
+| `--steps 6,7` | Selected invocations, plus downstream work |
+| `--steps 6,7 --only` | Isolated diagnostics using each step's own recorded arguments |
 
 `--db` defaults to `runs.db`; omit `--id` to generate an ID. The JSON
 `--dry-run` plan explains each `run`, `reuse` or `skip` decision on the

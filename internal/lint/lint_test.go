@@ -14,7 +14,7 @@ import * as steps from "@nebula/sdk/steps"
 import { exec as run, snapshot } from "@nebula/sdk/build"
 
 const factory = define
-const read = factory<void, string>("readText")
+const read = factory<void, string>("test.read")
 const child = pipeline("child", () => steps.log("child"))
 export default pipeline("main", async (label: string) => {
   const unused: Task<string> = read()
@@ -22,17 +22,17 @@ export default pipeline("main", async (label: string) => {
   await run("build", {input: snapshot(), argv: ["make"]})
   const { log: print } = steps
   print(label)
-  return steps.sha256(read())
+  return steps.log(read())
 })`
 	d, r := AnalyzeWithRequirements("src/main.ts", source)
 	want := []Requirement{
 		{Handler: "log", Line: 7, Column: 39},
-		{Handler: "readText", Line: 9, Column: 32},
+		{Handler: "test.read", Line: 9, Column: 32},
 		{Handler: "exec", Line: 11, Column: 9},
 		{Handler: "snapshot", Line: 11, Column: 30},
 		{Handler: "log", Line: 13, Column: 3},
-		{Handler: "sha256", Line: 14, Column: 10},
-		{Handler: "readText", Line: 14, Column: 23},
+		{Handler: "log", Line: 14, Column: 10},
+		{Handler: "test.read", Line: 14, Column: 20},
 	}
 	if !slices.Equal(r, want) {
 		t.Errorf("requirements: got %+v, want %+v", r, want)
@@ -51,7 +51,7 @@ export default pipeline("main", async (label: string) => {
 
 func TestDiscardedExpressions(t *testing.T) {
 	const source = `import * as n from "@nebula/sdk"
-import { readText as read } from "@nebula/sdk/steps"
+import { snapshot as read } from "@nebula/sdk/build"
 import { signal } from "@nebula/sdk/events"
 import * as build from "@nebula/sdk/build"
 const approval = signal("approval", (x: unknown) => x)
@@ -82,18 +82,18 @@ export default n.pipeline("main", async (skip: boolean) => {
 
 func TestSharedAndExportedTasks(t *testing.T) {
 	const source = `import { all, pipeline, step, map } from "@nebula/sdk"
-import { readText } from "@nebula/sdk/steps"
-const digest = step<string, string>("sha256")
-export const common = readText()
+const read = step<() => string>("test.read")
+const format = step<string, string>("test.format")
+export const common = read()
 export default pipeline("main", async (skip: boolean) => {
-  const left = readText(), right = readText()
-  const t = digest(left)
+  const left = read(), right = read()
+  const t = format(left)
   if (skip) return t
   const select = () => right
   const pair = { t, other: select() }
-  await all([pair.t, digest(left)])
-  await map(["a", "b"], { concurrency: 2 }, s => digest(s))
-  return digest(skip ? right : left)
+  await all([pair.t, format(left)])
+  await map(["a", "b"], { concurrency: 2 }, s => format(s))
+  return format(skip ? right : left)
 })`
 	if d := Analyze("valid.ts", source); len(d) != 0 {
 		t.Errorf("diagnostics: %+v", d)
@@ -135,19 +135,19 @@ export function plan(value: Input) {
 }
 
 func TestNoInferenceFromSpelling(t *testing.T) {
-	const source = `import { readText as read } from "@nebula/sdk/steps"
+	const source = `import { snapshot as read } from "@nebula/sdk/build"
 import { fetch, Date } from "./helpers.ts"
 import { step } from "./other.ts"
 // Date.now() and read()
 type Result = {process: string, value: Date}
 const text = "read(); process.exit();"
 const match = /setTimeout\(\)/
-const normal = step("readText")
+const normal = step("snapshot")
 normal(); fetch(); new Date()
 function f(read: Function, { Math, process }: Result & any) {
   read(); Math.random(); process.exit()
-  const local = { Date, fetch, setTimeout() {}, readText() {} }
-  local.setTimeout(); local.readText()
+  const local = { Date, fetch, setTimeout() {}, read() {} }
+  local.setTimeout(); local.read()
   try { throw fetch } catch (read) { read() }
   for (const read of [fetch]) read()
   function nested() { console.log(); read() }
@@ -209,13 +209,13 @@ func TestSourcePositions(t *testing.T) {
 
 func BenchmarkAnalyzeWithRequirements(b *testing.B) {
 	const source = `import { step, pipeline, all } from "@nebula/sdk"
-import { log, readText } from "@nebula/sdk/steps"
-const hash = step<string, string>("sha256")
+import { log } from "@nebula/sdk/steps"
+const read = step<() => string>("test.read"), format = step<string, string>("test.format")
 export default pipeline("manifest", async (label: string) => {
-  const text = readText()
-  const [digest, length] = await all([hash(text), step<string, number>("lineCount")(text)])
-  await log(label + ": " + digest)
-  return { digest, length }
+  const text = read()
+  const [formatted, length] = await all([format(text), step<string, number>("test.size")(text)])
+  await log(label + ": " + formatted)
+  return { formatted, length }
 })`
 	b.ReportAllocs()
 	for b.Loop() {
@@ -226,15 +226,16 @@ export default pipeline("manifest", async (label: string) => {
 // A large module with independent scopes and shared SDK imports.
 func BenchmarkAnalyzeLarge(b *testing.B) {
 	var src strings.Builder
-	src.WriteString(`import { all, environment, pipeline } from "@nebula/sdk"
-import { log, readText, sha256 } from "@nebula/sdk/steps"
+	src.WriteString(`import { all, environment, pipeline, step } from "@nebula/sdk"
+import { log } from "@nebula/sdk/steps"
 import { exec } from "@nebula/sdk/build"
+const read = step<() => string>("test.read"), format = step<string, string>("test.format")
 const builder = environment("build", { image: "gcc:15" })
 `)
 	for i := range 200 {
 		fmt.Fprintf(&src, `export const check%d = pipeline("check%d", async (label: string) => {
-  const text = readText()
-  const [a, b] = await all([sha256(text), sha256(label)])
+  const text = read()
+  const [a, b] = await all([format(text), format(label)])
   if (a !== b) await log(label + ": " + a)
   return exec("build", { environment: builder, argv: ["make", b] })
 })

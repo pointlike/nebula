@@ -8,9 +8,9 @@ import (
 func TestCapturedGraph(t *testing.T) {
 	ds, rs := AnalyzeSources(map[string]string{
 		"main.ts": `import {map} from "@nebula/sdk"
-import run, {digest, other, handlers} from "./api.ts"
+import run, {report, other, handlers} from "./api.ts"
 export async function plan(items) {
-  await map(items, {concurrency: 2}, digest)
+  await map(items, {concurrency: 2}, report)
   await run("test")
   await handlers.job("test")
   return other()
@@ -18,7 +18,7 @@ export async function plan(items) {
 function shadow(run) { return run() }`,
 		"api.ts": `export {job as default} from "helpers"
 export * as handlers from "helpers"
-export {sha256 as digest} from "@nebula/sdk/steps"
+export {log as report} from "@nebula/sdk/steps"
 export {other} from "./cycle.ts"`,
 		"cycle.ts":                      `export {other} from "./api.ts"`,
 		"node_modules/.exports/helpers": "./index.js",

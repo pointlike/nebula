@@ -1,23 +1,21 @@
 import assert from "node:assert/strict"
-import { hash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import { exec, snapshot, type Artifact } from "@nebula/sdk/build"
-import { log, readText, sha256 } from "@nebula/sdk/steps"
+import { log } from "@nebula/sdk/steps"
 import { assertCalls, assertChildRuns, fixtureMocks, mock, mockChild, mockSequence, simulate, simulateEvent } from "@nebula/sdk/testing"
 import ci, { checkPackage } from "./ci.ts"
 import events, { acknowledged } from "./events.ts"
-import partitions from "./partitions.ts"
+import partitions, { subtotal } from "./partitions.ts"
 import release, { reviewed } from "./release.ts"
 import project from "./workflows/nebula.ts"
 
 const source: Artifact = { kind: "tree", digest: "source", size: 10 }
-const graph = readFileSync(new URL("./workflows/shop/graph.json", import.meta.url), "utf8")
 
 test("CI tests only affected packages, passing one snapshot to each child", async () => {
   const result = await simulate(ci({ changed: "cart" }), {
-    overrides: [mock(readText, graph), mock(snapshot, source), mock(exec, undefined)],
+    overrides: [mock(snapshot, source), mock(exec, undefined)],
   })
   assert.equal(result.status, "passed")
   assertCalls(result, snapshot, 1)
@@ -31,8 +29,8 @@ test("CI bounds each wave and waits for all dependencies before testing a shared
   const deps: Record<string, string[]> = { app: ["a", "b", "c"], a: ["lib"], b: ["lib"], c: ["lib"], lib: [] }
   const done: string[] = []
   let active = 0, peak = 0
-  const result = await simulate(ci({ changed: "lib" }), {
-    overrides: [mock(readText, JSON.stringify(deps)), mock(snapshot, source), mockChild(checkPackage, async (_, name) => {
+  const result = await simulate(ci({ changed: "lib", packages: Object.entries(deps).map(([name, deps]) => ({ name, deps })) }), {
+    overrides: [mock(snapshot, source), mockChild(checkPackage, async (_, name) => {
       for (const dep of deps[name]) assert.ok(done.includes(dep))
       peak = Math.max(peak, ++active)
       await setImmediate()
@@ -47,49 +45,41 @@ test("CI bounds each wave and waits for all dependencies before testing a shared
 })
 
 test("CI rejects malformed graphs before snapshotting and gates dependents on success", async () => {
-  for (const bad of [{ money: ["missing"] }, { money: ["money"] }, { money: [], "../bad": [] }]) {
-    const result = await simulate(ci(), { overrides: [mock(readText, JSON.stringify(bad)), mock(snapshot, source)] })
+  for (const packages of [
+    [{ name: "money", deps: ["missing"] }], [{ name: "money", deps: ["money"] }],
+    [{ name: "money" }, { name: "money" }], [{ name: "money" }, { name: "../bad" }],
+  ]) {
+    const result = await simulate(ci({ packages }), { overrides: [mock(snapshot, source)] })
     assert.equal(result.status, "failed")
-    assert.match(String(result.error), /Unknown dependency|cycle|Invalid package/)
+    assert.match(String(result.error), /Unknown dependency|cycle|Duplicate package|name/)
     assertCalls(result, snapshot, 0)
     assertChildRuns(result, checkPackage, 0)
   }
   const result = await simulate(ci(), {
-    overrides: [mock(readText, graph), mock(snapshot, source), mock(exec, Error("broken"))],
+    overrides: [mock(snapshot, source), mock(exec, Error("broken"))],
   })
   assert.equal(result.status, "failed")
   assertChildRuns(result, checkPackage, [[source, "money"]])
 })
 
-test("a lost partition result repeats once; the manifest still follows row order", async () => {
-  const result = await simulate(partitions({ cents: "1,2,3,4,5", partitions: 3 }), {
-    interruptions: [{ step: sha256, after: "execution" }],
-    overrides: [mock(sha256, async text => {
-      if (text === "[1]") await setImmediate()
-      return hash("sha256", text)
-    })],
-  })
+test("partition children return ordered totals for uneven slices", async () => {
+  const result = await simulate(partitions({ cents: "1,2,3,4,5", partitions: 3 }))
   assert.equal(result.status, "passed")
-  const parts = [
-    { start: 0, end: 1, total: 1, digest: hash("sha256", "[1]") },
-    { start: 1, end: 3, total: 5, digest: hash("sha256", "[2,3]") },
-    { start: 3, end: 5, total: 9, digest: hash("sha256", "[4,5]") },
-  ]
-  assert.deepEqual(result.output, { parts, total: 15, manifest: hash("sha256", JSON.stringify(parts)) })
-  assertCalls(result, sha256, 5)
-  const attempts = result.calls(sha256).filter(call => call.input === "[1]")
-  assert.deepEqual(attempts.map(call => call.status), ["interrupted", "passed"])
-  assert.equal(attempts[0].idempotencyKey, attempts[1].idempotencyKey)
+  assertChildRuns(result, subtotal, [[0, [1]], [1, [2, 3]], [3, [4, 5]]])
+  assert.deepEqual(result.output, {
+    parts: [{ start: 0, end: 1, total: 1 }, { start: 1, end: 3, total: 5 }, { start: 3, end: 5, total: 9 }],
+    total: 15,
+  })
 })
 
-test("partitions skip empty slices and reject invalid rows or limits before hashing", async () => {
-  const result = await simulate(partitions({ cents: "0", partitions: 8 }), { overrides: [mock(sha256, "hash")] })
+test("partitions skip empty slices and reject invalid rows or limits before dispatch", async () => {
+  const result = await simulate(partitions({ cents: "0", partitions: 8 }))
   assert.equal(result.status, "passed")
-  assert.deepEqual(result.output.parts, [{ start: 0, end: 1, total: 0, digest: "hash" }])
+  assert.deepEqual(result.output.parts, [{ start: 0, end: 1, total: 0 }])
   for (const params of [{ cents: "3,,7" }, { partitions: 1.5 }, { partitions: 65 }, { concurrency: 0 }]) {
-    const invalid = await simulate(partitions(params), { overrides: [mock(sha256, "hash")] })
+    const invalid = await simulate(partitions(params))
     assert.equal(invalid.status, "failed")
-    assertCalls(invalid, sha256, 0)
+    assertChildRuns(invalid, subtotal, 0)
   }
 })
 

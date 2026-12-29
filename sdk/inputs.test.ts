@@ -86,11 +86,11 @@ test("definitions validate defaults and snapshot enum choices", async () => {
 })
 
 test("the release example works with defaults and accepts overrides", async () => {
-  const overrides = [mock("sha256", "1234567890abcdef"), mock("log", undefined)]
+  const overrides = [mock("log", undefined)]
   const result = await simulate(release(), { overrides })
   assert.equal(result.status, "passed")
   assert.deepEqual(result.output, {
-    tag: "x86_64-1234567890ab", build: { revision: "main", mode: "release", arch: "x86_64" }, rollout: 10,
+    tag: "x86_64-release-main", build: { revision: "main", mode: "release", arch: "x86_64" }, rollout: 10,
   })
   const arm = await simulate(release({ arch: "arm64", rollout: 0 }), { overrides })
   assert.equal(arm.status, "passed")

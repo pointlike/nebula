@@ -21,8 +21,8 @@ func TestRestartWithSmallerCapacity(t *testing.T) {
 	path, entry := filepath.Join(dir, "runs.db"), filepath.Join(dir, "job.ts")
 	if err := os.WriteFile(entry, []byte(`
 		import { pipeline, step } from "@nebula/sdk"
-		const digest = step("sha256", {requires:{labels:["offline"]}})
-		export default pipeline("digest", (value: string) => value === "hold" ? digest(value) : step("sha256")(value))
+		const blocked = step("log", {requires:{labels:["offline"]}})
+		export default pipeline("report", (value: string) => value === "hold" ? blocked(value) : step("log")(value))
 	`), 0600); err != nil {
 		t.Fatal(err)
 	}

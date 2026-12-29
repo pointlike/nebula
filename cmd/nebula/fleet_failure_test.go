@@ -106,7 +106,7 @@ func crashBeforeReceipt(t *testing.T, corrupt bool) {
 		}))
 		export default pipeline("parent", async marker => {
 			if (marker) return (await child(publish,marker)).digest
-			const probe = step("lineCount",{concurrency,requires:{labels:["host"]}})
+			const probe = step("log",{concurrency,requires:{labels:["host"]}})
 			return all([step("log")("probe ready"),probe("probe")])
 		})`
 	fleetCheck(t, os.WriteFile(entry, []byte(source), 0600))

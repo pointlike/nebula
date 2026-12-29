@@ -34,10 +34,10 @@ func TestStandalonePackageReplay(t *testing.T) {
 	const pkg = "node_modules/@demo/labels/"
 	write(pkg+"package.json", `{"name":"@demo/labels","exports":{".":{"nebula":"./index.js"}}}`)
 	write(pkg+"index.js", `
-		import { log, lineCount } from "@nebula/sdk/steps"
+		import { log } from "@nebula/sdk/steps"
 		export async function label(value) {
 			await log("first effect")
-			return value + ":" + await lineCount(value)
+			return value + ":" + value.length
 		}`)
 	var out, logs strings.Builder
 	invoke := func(action string) error {
@@ -46,7 +46,7 @@ func TestStandalonePackageReplay(t *testing.T) {
 		logs.Reset()
 		return run(t.Context(), []string{action, "--id", "pkg", "--db", path, "--previews", entry}, &out, &logs)
 	}
-	if err := invoke("run"); err != nil || logs.String() != "first effect\n" || strings.TrimSpace(out.String()) != `"original:1"` {
+	if err := invoke("run"); err != nil || logs.String() != "first effect\n" || strings.TrimSpace(out.String()) != `"original:8"` {
 		t.Fatal(out.String(), logs.String(), err)
 	}
 	want := out.String()

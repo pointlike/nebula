@@ -272,7 +272,7 @@ func TestWorkspaceInterruptedHistory(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	options := buildOptions{allowExec: true, source: "../../examples/hello", artifacts: dir}
-	run := engine.Run{History: db, ID: "original", Steps: registry("", &logs)}
+	run := engine.Run{History: db, ID: "original", Steps: builtinSteps(&logs)}
 	if err := options.configure(&run, &logs, "test.ts"); err != nil {
 		t.Fatal(err)
 	}

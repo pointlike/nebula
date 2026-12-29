@@ -26,9 +26,6 @@ func TestExecutionMetricsOnlyAfterCommit(t *testing.T) {
 	}
 	defer db.Close()
 	o := &observation{Metrics: telemetry.New()}
-	cmd := engine.Step(func(ctx context.Context, input string) (string, error) {
-		return input, nil
-	})
 	entry := filepath.Join(t.TempDir(), "test.ts")
 	if err := os.WriteFile(entry, []byte(catalogEntry), 0600); err != nil {
 		t.Fatal(err)
@@ -36,7 +33,7 @@ func TestExecutionMetricsOnlyAfterCommit(t *testing.T) {
 	for _, resume := range []bool{false, true} {
 		r := engine.Run{
 			History: &observedHistory{History: db, o: o}, ID: "sensitive-id", Resume: resume,
-			Steps: engine.Registry{"sha256": cmd},
+			Steps: builtinSteps(io.Discard),
 		}
 		if _, err := orchestration.ExecuteFile(ctx, entry, "", json.RawMessage(`{"text":"private"}`), r); err != nil {
 			t.Fatal(err)
@@ -60,12 +57,11 @@ func TestInsightsAndMetricsAccess(t *testing.T) {
 	path := filepath.Join(dir, "runs.db")
 	const pipeline = `import {pipeline,step} from "@nebula/sdk"
 	import {counter,log} from "@nebula/sdk/telemetry"
-	const hash=step("sha256"), count=counter("files")
+	const report=step("log"), count=counter("files")
 	export default pipeline("example",async()=>{
 	  await count.add(3)
-	  const value=await hash("private-input")
+	  await report("private-input")
 	  await log.info("measured",{files:3})
-	  return value
 	})`
 	for file, src := range map[string]string{"job.ts": pipeline, "nebula.json": `{"name":"test","pipelines":{"job":"job.ts"}}`} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(src), 0600); err != nil {

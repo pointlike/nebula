@@ -45,23 +45,23 @@ export function helper(n: number) {
 		ds[0].Code != "NB1001" || ds[1].Line != 4 || ds[1].Severity != "error" {
 		t.Fatal(ds)
 	}
-	write("helper.ts", `import {readText} from "@nebula/sdk/steps"
+	write("helper.ts", `import {snapshot} from "@nebula/sdk/build"
 export function helper(n: number) {
   if (n > 0) throw Error("body was executed")
-  return readText()
+  return snapshot()
 }`)
 	ds = checkJSON(t, true, entry)
-	if len(ds) != 1 || ds[0].Code != "NB2002" || !strings.Contains(ds[0].Message, "--file") {
+	if len(ds) != 1 || ds[0].Code != "NB2002" || !strings.Contains(ds[0].Message, "--source") {
 		t.Fatal(ds)
 	}
 	unopened := filepath.Join(dir, "absent")
-	if ds := checkJSON(t, true, entry, "--input", `{"n":1}`, "--file", unopened, "--artifacts", unopened, "--allow-exec"); len(ds) != 0 {
+	if ds := checkJSON(t, true, entry, "--input", `{"n":1}`, "--source", unopened, "--artifacts", unopened, "--allow-exec"); len(ds) != 0 {
 		t.Fatal(ds)
 	}
 	if _, err := os.Stat(unopened); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("check touched the granted path")
 	}
-	ds = checkJSON(t, false, entry, "--file", unopened, "--input", `{"n":0}`)
+	ds = checkJSON(t, false, entry, "--source", unopened, "--artifacts", unopened, "--input", `{"n":0}`)
 	if len(ds) != 1 || !strings.Contains(ds[0].Message, "at least 1") {
 		t.Fatal(ds)
 	}

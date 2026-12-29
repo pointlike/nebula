@@ -55,11 +55,11 @@ keys, retry and recovery policies and attempt input hashes. Each `completed`
 event identifies results by invocation ID and attempt number. Replay delivers
 the recorded groups without calling handlers. Only new decisions are appended.
 A mismatch stops the run before new effects.
-The CLI pins the absolute file, source and artifact paths, process and network
+
+The CLI pins the absolute source and artifact paths, process and network
 grants, and sorted host overrides. It does not hash the live checkout on resume.
-The host verifies recorded
-artifacts before their references reach the VM. Files remain in the artifact
-store.
+The host verifies recorded artifacts before their references reach the VM.
+Files remain in the artifact store.
 
 ## Selective reruns
 

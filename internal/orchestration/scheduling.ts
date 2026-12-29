@@ -187,7 +187,7 @@ type Mapper<I, O> = ((item: I, index: number) => O | PromiseLike<O>) &
   ({ [handler]?: never } | Reference<[unknown, unknown], unknown>)
 
 /** Run up to `concurrency` operations at once and return results in input order.
- * The callback receives (item, index). Wrap a unary step as `item => sha256(item)`.
+ * The callback receives (item, index). Wrap a unary step as `item => log(item)`.
  * Stops requesting new work on failure. Use `mapSettled` to continue after failures. */
 export function map<I, O>(items: readonly I[], options: { concurrency: number }, fn: Mapper<I, O>): Promise<O[]> {
   return collect("map", items, options, fn)
@@ -226,7 +226,7 @@ async function collect<I, O>(name: string, items: readonly I[], options: { concu
 }
 
 /** Run up to `concurrency` operations at once. As in `map`, wrap a unary
- * step as `item => sha256(item)`. Continue after failures and
+ * step as `item => log(item)`. Continue after failures and
  * return each value or original error in input order. */
 export function mapSettled<I, O>(items: readonly I[], options: { concurrency: number }, fn: Mapper<I, O>): Promise<Settled<O>[]> {
   return collect<I, Settled<O>>("mapSettled", items, options, async (item, index) => {

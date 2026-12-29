@@ -12,7 +12,7 @@ without Node.js, a coordinator or a worker.
 ```sh
 nebula describe examples/catalog/release.ts
 nebula check examples/catalog/release.ts --input '{"rollout":25}'
-nebula check examples/manifest.ts --file README.md
+nebula check examples/manifest.ts
 nebula check examples/automation --trigger publish \
   --event '{"body":{"action":"publish","revision":"v1.2.3"}}'
 ```
@@ -31,7 +31,7 @@ schema (`NB2003`). See [Automation](automation.md).
 The restricted VM evaluates declarations and the requested mapping.
 Pipeline bodies and steps stay idle. `check` reads supplied extension
 bundles and `--bindings` configuration and checks their commands. It never
-resolves credentials, opens the `--file` input or creates an artifact store.
+resolves credentials, snapshots a source directory or creates an artifact store.
 
 ### Read the diagnostics
 
@@ -56,7 +56,7 @@ build.ts:5:3  warning NB1001: Discarded lazy Task will never run
 - For `NB1001`, use `await log("ready")` to run the task. Also check for tasks
   used as values, unjoined maps, unavailable globals and invalid bindings.
 - `NB1010`: a map callback can receive extra arguments. Pass
-  `item => sha256(item)` to `map`, `mapSettled` or an array's `.map()`.
+  `item => log(item)` to `map`, `mapSettled` or an array's `.map()`.
 - `NB2001` covers loading and validation errors, including extension and
   binding setup. `NB2002` identifies missing local grants. Check again with
   the [grants](../reference/cli.md) you intend to use.
@@ -89,7 +89,7 @@ an import or the fixture starts a fresh pass with overrides and time cleared.
 
 | Prompt command | Effect |
 | --- | --- |
-| `mock 2 "one\ntwo"` | Supply a JSON result for a step or child, e.g. `readText` in [manifest.ts](../../examples/manifest.ts). |
+| `mock 2 {"kind":"tree","digest":"src","size":10}` | Supply a JSON result for a step or child, here a snapshot. |
 | `fail 2 busy` | Fail one attempt. A retry can take another reply. |
 | `signal 3 "sam"` | Answer a local wait. This never signals a real run. |
 | `advance 1m` | Advance sleeps, retry backoff and signal deadlines. |
@@ -100,10 +100,9 @@ For a timer example, run `nebula dev examples/events.ts`. Enter `advance 1m`,
 `advance 5s`, then `signal 6 "sam"`. The first page expires and Sam answers
 the second at 65 seconds of virtual time.
 
-`dev` computes `sha256` and `lineCount` in memory and discards `log` messages.
-File reads requested by steps, commands, workspaces, extensions and child
-runs need replies. You can try these paths without grants, credentials or
-an artifact store.
+`dev` discards `log` messages. Snapshots, commands, workspaces, extensions
+and child runs need replies. You can try these paths without grants,
+credentials or an artifact store.
 
 ## Save a scenario
 
@@ -146,7 +145,7 @@ recorded values, even when the terminal hides them.
 
 ```sh
 work=$(mktemp -d)
-nebula run --file README.md --db "$work/runs.db" --id manifest-1 examples/manifest.ts
+nebula run --db "$work/runs.db" --id manifest-1 examples/manifest.ts
 nebula dev examples/manifest.ts --from manifest-1 --db "$work/runs.db"
 ```
 

@@ -11,13 +11,12 @@ first path or name. Run the examples below from the repository root.
 
 ```sh
 nebula describe examples/manifest.ts
-nebula check --file README.md examples/manifest.ts
-nebula run --json --file README.md --input '{"label":"docs"}' examples/manifest.ts
+nebula check examples/manifest.ts
+nebula run --json --input '{"version":"2.1"}' examples/manifest.ts
 ```
 
-The [manifest pipeline](../../examples/manifest.ts) reads the granted file once.
-Look for `label`, `lines` and `digest` under `result`. Omit `--file` to see
-a missing-grant warning in `check` or a `readText` error in `run`.
+The [manifest pipeline](../../examples/manifest.ts) plans two archive names.
+Look for `linux` and `mac` under `result`.
 
 | Command | Use it to |
 | --- | --- |
@@ -35,8 +34,7 @@ above its directory. Give `run` the same root.
 
 ### Grants and limits
 
-- `sha256`, `lineCount` and `log` are built in. `--file PATH` grants `readText`
-  access to one UTF-8 file up to 1 MiB. The operator chooses the path.
+- `log(message)` needs no grants. Pass small values as JSON with `--input`.
 - `--source DIR` grants `snapshot()`. `--allow-exec` permits host commands;
   `--container-runtime docker` or `podman` permits container commands.
   Each needs `--artifacts DIR` for local runs. See [Builds](../guides/builds.md).
@@ -55,10 +53,10 @@ Use a fresh ID for each named run. `run` can create the SQLite file;
 
 ```sh
 db=$(mktemp -d)/runs.db
-nebula run --db "$db" --id first --file README.md examples/manifest.ts
+nebula run --db "$db" --id first examples/manifest.ts
 nebula inspect --db "$db" --id first
-nebula resume --db "$db" --id first --file README.md examples/manifest.ts
-nebula rerun --db "$db" --file README.md --steps 3 --dry-run first
+nebula resume --db "$db" --id first examples/manifest.ts
+nebula rerun --db "$db" --steps 6 --dry-run first
 ```
 
 - `inspect` prints a JSON trace with dependencies, attempts, errors and timings
@@ -67,8 +65,8 @@ nebula rerun --db "$db" --file README.md --steps 3 --dry-run first
   build, code, input, grants and artifact store. A completed run returns its
   result. `--progress` also works here.
 - `rerun SOURCE` starts a new attempt from a finished root run's saved code
-  and inputs. `--failed` selects failed steps; `--steps 3,4` selects invocation
-  IDs. Both include downstream work. `--steps 3,4 --only` runs just those
+  and inputs. `--failed` selects failed steps; `--steps 6,7` selects invocation
+  IDs. Both include downstream work. `--steps 6,7 --only` runs just those
   steps with recorded arguments. Preview with `--dry-run` before repeating
   external effects. Use `--id NEW` to choose the new ID.
   See [Durability and replay](../concepts/durability-and-replay.md).

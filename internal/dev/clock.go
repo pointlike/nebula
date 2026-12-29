@@ -45,19 +45,16 @@ func (s *session) schedule(ctx context.Context, r *request) {
 		reply, found = list[r.Attempts], true
 		r.Source = "interactive"
 	}
-	if !found && r.Kind == "step" {
-		switch handler := cmp.Or(v.Handler, v.Name); handler {
-		case "sha256", "lineCount", "log":
-			if fn := s.Builtins[handler]; fn != nil {
-				res, err := fn(ctx, r.cmd.Input)
-				reply.Output, found, r.Source = res.Output, true, "builtin"
-				if err != nil {
-					reply.Error = err.Error()
-					if engine.IsInvalidInput(err) {
-						failure = &engine.Failure{Kind: "invalid-input"}
-					} else if engine.IsInvalidResult(err) {
-						failure = &engine.Failure{Kind: "invalid-result"}
-					}
+	if !found && r.Kind == "step" && cmp.Or(v.Handler, v.Name) == "log" {
+		if fn := s.Builtins["log"]; fn != nil {
+			res, err := fn(ctx, r.cmd.Input)
+			reply.Output, found, r.Source = res.Output, true, "builtin"
+			if err != nil {
+				reply.Error = err.Error()
+				if engine.IsInvalidInput(err) {
+					failure = &engine.Failure{Kind: "invalid-input"}
+				} else if engine.IsInvalidResult(err) {
+					failure = &engine.Failure{Kind: "invalid-result"}
 				}
 			}
 		}

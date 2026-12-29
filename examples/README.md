@@ -5,12 +5,11 @@
 From the **repository root**, with `nebula` on your `PATH`, try:
 
 ```sh
-nebula run --file README.md examples/manifest.ts
+nebula run examples/manifest.ts
 ```
 
-In [manifest.ts](manifest.ts), one read feeds two steps. The pipeline
-logs a line count and returns JSON with the digest. Change the path after
-`--file` to inspect another text file.
+[manifest.ts](manifest.ts) plans two archive names from a shared release
+tag. Try `nebula run --input '{"version":"2.1"}' examples/manifest.ts`.
 
 ## Try a workflow
 
