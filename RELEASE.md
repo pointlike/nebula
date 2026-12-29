@@ -120,6 +120,19 @@ The self-build uses separate temporary directories. Run `npm ci` and
 [bounded workload](benchmarks/stability.md) and [real kernel build](examples/linux/README.md)
 are separate opt-in checks.
 
+### Production qualification
+
+Run [the qualification suite](benchmarks/qualification/README.md) from
+the repository root with a local Docker Engine and its two images cached.
+`npm run qualify` builds a disposable CLI and runs the smoke profile,
+including failover and a stopped shared restore.
+On a dedicated host, `npm run --silent qualify -- --profile standard --json`
+also builds and installs both release artifacts, checks a compatible
+prior CLI, verifies replication and compares benchmark samples.
+Keep the JSON report and stderr alongside the release checksums. Compare
+the hashes with the artifacts being shipped. A smoke pass covers only
+the shorter profile.
+
 ### Shared backend checks
 
 The Go suite skips external services by default. To include them, point

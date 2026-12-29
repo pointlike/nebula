@@ -2921,6 +2921,30 @@ history. Chromium exercised the embedded dashboard and downloaded the
 sales report. The opt-in smoke test uses a separate temporary checkout
 of the example so it can run alongside an existing playground.
 
+### Milestone 28: Production qualification
+
+The [qualification runner](benchmarks/cmd/qualify) owns the build, temporary
+directory, deadlines and disposable Docker resources. It supplies explicit
+test credentials and a candidate executable to [release drills](benchmarks/qualification).
+The CLI has no qualification mode. An ordinary Go test run skips the
+external fixtures; during qualification, any missing or skipped required
+case fails the selected profile.
+
+Release drills use public commands and HTTP endpoints. Separate Go tests
+control the exact order of events at failure boundaries: disconnect a
+PostgreSQL writer before commit, delay delivery of a successful worker
+receipt until cancellation reaches the worker, lose acknowledgments and
+exercise rollback under storage pressure. This makes the uncertain
+intervals repeatable without production fault switches.
+
+The runner retains control of shared storage while the fleet test stops
+its peers. A private Unix socket lets the test request one restore and
+wait for confirmation before restarting. The full profiles also repeat
+the release self-build, exercise a compatible standalone rollback, compare
+against a trusted revision and run the bounded restart workload. See the
+[profile coverage and limits](benchmarks/qualification/README.md) before
+using a result for a deployment decision.
+
 ### Acceptance scenarios
 
 Use these five scenarios as acceptance criteria:

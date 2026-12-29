@@ -66,6 +66,11 @@ Run `npm run bench` for the local performance suite, or
 trusted revision. See [benchmarks](benchmarks/README.md) for workload sizes,
 resource requirements and regression checks.
 
+With the [qualification images](benchmarks/qualification/README.md) cached
+in a local Docker Engine, run `npm run qualify` for a disposable smoke
+test of the CLI, failover, recovery, access controls and dashboard traffic.
+Longer release checks require an explicit profile.
+
 The [manifest pipeline](examples/manifest.ts) reads the granted file once, computes
 its digest and line count in parallel, then decides whether to log a summary.
 The CLI writes the JSON result to stdout and logs to stderr. For a long

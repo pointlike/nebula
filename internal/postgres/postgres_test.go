@@ -323,6 +323,60 @@ func TestReturningKeepsFenceUntilClose(t *testing.T) {
 	}
 }
 
+// Disconnect only the lazy writer pool. Leave control traffic and every
+// other session alone, even when sharing an external integration database.
+type cutWriter struct {
+	dialer
+	first chan net.Conn
+}
+
+func (d cutWriter) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	c, err := d.dialer.DialContext(ctx, network, addr)
+	if err == nil {
+		select {
+		case d.first <- c:
+		default:
+		}
+	}
+	return c, err
+}
+
+func TestWriterDisconnect(t *testing.T) {
+	ctx := t.Context()
+	c := replica(t, testDSN(t), "writer")
+	cut := cutWriter{dialer{idle: 5 * time.Second}, make(chan net.Conn, 1)}
+	c.source.Dialer(cut)
+	db := pool(t, elect(t, c), false)
+	exec(t, db, `CREATE TABLE receipts (id integer PRIMARY KEY)`)
+	exec(t, db, `INSERT INTO receipts VALUES (1)`)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO receipts VALUES (2)`); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case conn := <-cut.first:
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("writer never connected")
+	}
+	if err := tx.Commit(); !Error(err) {
+		t.Fatalf("lost connection at commit: %v", err)
+	}
+	// Reconnect through the same pool. Only the acknowledged insert survived;
+	// retrying the interrupted transaction must not collide with a stale row.
+	exec(t, db, `INSERT INTO receipts VALUES (2)`)
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM receipts`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("recovered receipts: count=%d, error=%v", count, err)
+	}
+}
+
 func TestStalledSocket(t *testing.T) {
 	c, remote := net.Pipe()
 	defer c.Close()

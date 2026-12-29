@@ -6,6 +6,10 @@ For a short mixed workload with bounded storage, see the
 [stability harness](stability.md). The [Linux 6.18 build](../examples/linux/README.md)
 is a separate, opt-in trial with a shared native and Nebula recipe.
 
+The [production qualification runner](qualification/README.md) combines
+selected benchmarks with release-binary drills on disposable services.
+Use `npm run qualify` for its smoke profile.
+
 ## Compare builds
 
 The [Milestone 26 measurements](scale.md) use the local profile below.

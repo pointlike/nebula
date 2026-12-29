@@ -39,6 +39,55 @@ func TestRemoteAgentFailures(t *testing.T) {
 	t.Run("lost-ack", func(t *testing.T) { crashBeforeReceipt(t, false) })
 	t.Run("corrupt-spool", func(t *testing.T) { crashBeforeReceipt(t, true) })
 	t.Run("lost-cancel", cancelAcrossDisconnect)
+	t.Run("cancel-after-effect", cancelAfterEffect)
+}
+
+// Hold the completion frame until cancellation has reached the worker.
+// The command has already succeeded. Its outcome must still be recorded
+// once, even though cancellation wins the race to finish the parent.
+func cancelAfterEffect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	db, state := filepath.Join(dir, "runs.db"), filepath.Join(dir, "agent")
+	entry, marker := filepath.Join(dir, "finish.ts"), filepath.Join(dir, "marker")
+	fleetCheck(t, os.WriteFile(entry, []byte(`
+		import { pipeline } from "@nebula/sdk"
+		import { exec } from "@nebula/sdk/build"
+		export default pipeline("finish", argv => exec("finish", {argv}))
+	`), 0600))
+	base, _, _ := fleetServer(t, ctx, db)
+	_, connect := fleetAgent(t, ctx, base, state)
+	l := connect()
+	fleetSubmit(t, ctx, base, entry, "race", []string{"sh", "-ec", `printf x >> "$1"`, "finish", marker})
+	token := l.start()
+	fleetAwait(t, ctx, "durable completion", func() error {
+		_, err := os.Stat(filepath.Join(state, "receipts", token))
+		return err
+	})
+	query := coordinatorQuery(t, ctx, base)
+	query("root", "/api/control", `{"action":"cancel","id":"race"}`, 200)
+	if l.relay(l.server, l.agent, "cancel") != token {
+		t.Fatal("canceled the wrong attempt")
+	}
+	l.settle(token, state)
+	store, err := history.Open(ctx, db)
+	fleetCheck(t, err)
+	defer store.Close()
+	d := waitForRun(t, store, "race", engine.Canceled)
+	if len(d.Nodes) != 2 || d.Nodes[1].CompletedAttempts != 1 || d.Nodes[1].Failure != nil {
+		t.Fatalf("lost successful command outcome: %+v", d.Nodes)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "x" {
+		t.Fatalf("expected one effect: %q, %v", data, err)
+	}
+	events, err := store.Load(ctx, "race")
+	fleetCheck(t, err)
+	for i, event := range events {
+		if terminal := event.Kind == engine.Canceled || event.Kind == engine.Finished; terminal != (i == len(events)-1) {
+			t.Fatalf("inconsistent terminal event at %d: %s", i, event.Kind)
+		}
+	}
 }
 
 func crashBeforeReceipt(t *testing.T, corrupt bool) {
