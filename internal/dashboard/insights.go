@@ -28,6 +28,20 @@ type Insights struct {
 	Revision   func(context.Context) (int64, error) // excludes analytics-only writes
 }
 
+func (i Insights) revisions(w http.ResponseWriter, r *http.Request) {
+	q, ok := Window(w, r)
+	if !ok {
+		return
+	}
+	params := r.URL.Query()
+	report, err := i.Service.Revisions(r.Context(), q, params.Get("baseRevision"), params.Get("candidateRevision"))
+	if errors.Is(err, insights.ErrRevisionSelection) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondRun(w, r, report, err)
+}
+
 func (i Insights) routes(mux *http.ServeMux) {
 	if i.Simulation != nil {
 		mux.Handle("/api/simulations", i.Simulation)

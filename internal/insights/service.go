@@ -89,7 +89,8 @@ func (s Service) read(ctx context.Context, id string) (execution, error) {
 }
 
 // Project is for the background indexer. A run in progress has no final
-// statistics. Critical paths and application records are only read on demand.
+// statistics. Index critical-path counts, but leave application records
+// and the full path for on-demand analysis.
 func (s Service) Project(ctx context.Context, id string) (Projection, error) {
 	x, err := s.read(ctx, id)
 	if err != nil {
@@ -98,7 +99,7 @@ func (s Service) Project(ctx context.Context, id string) (Projection, error) {
 	if len(x.events) != 0 && x.events[0].Rerun != nil && x.events[0].Rerun.Only {
 		return Projection{}, nil // a diagnostic doesn't measure pipeline success or duration
 	}
-	p := project(x.summary)
+	p := x.project()
 	if p.Status == "passed" {
 		p.SingleTurn = true
 		for i := range x.events {

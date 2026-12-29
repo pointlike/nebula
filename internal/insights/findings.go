@@ -44,13 +44,13 @@ const (
 	changeLimit  = 4
 )
 
-var findingPriority = map[string]int{"duration": 0, "failures": 1, "retries": 2, "queue": 3, "memory": 4}
+var findingPriority = map[string]int{"duration": 0, "failures": 1, "retries": 2, "queue": 3, "memory": 4, "improvement": 5}
 
 func (f Finding) delta() float64 {
 	if f.Previous == nil {
 		return f.Recent.Value
 	}
-	return f.Recent.Value - f.Previous.Value
+	return math.Abs(f.Recent.Value - f.Previous.Value)
 }
 
 func compareFinding(a, b Finding) int {
@@ -91,7 +91,7 @@ type reading struct {
 }
 
 func (g *pipelineGroup) observe(p Projection, list []Finding) []Finding {
-	if p.Status == "canceled" {
+	if p.Status != "passed" && p.Status != "failed" {
 		return list
 	}
 	e := g.evidence
@@ -208,7 +208,9 @@ func (e *evidence) compare(id Identity, list []Finding) []Finding {
 		before, previous := summarizeFive(kind, values[5:])
 		switch kind {
 		case "duration":
-			if !regression(e.passed[recent].durationUs, e.passed[5+previous].durationUs) {
+			if before-now >= 100_000 && 10*now <= 7*before {
+				kind = "improvement"
+			} else if !regression(e.passed[recent].durationUs, e.passed[5+previous].durationUs) {
 				return
 			}
 		case "retries":
@@ -273,7 +275,7 @@ func stepValues(kind string, series []reading) (values [10]float64, ok bool) {
 	}
 	for i, s := range series {
 		switch kind {
-		case "duration":
+		case "duration", "improvement":
 			if s.executionUs < 0 {
 				return values, false
 			}

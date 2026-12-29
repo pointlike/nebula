@@ -16,18 +16,19 @@ const (
 // Exploration has the Overview wire format, with qualified step rows,
 // recent examples and evidence for findings across the entire selection.
 type Exploration struct {
-	Alerts        []Alert   `json:"alerts"`
-	From          int64     `json:"from"`
-	To            int64     `json:"to"`
-	Totals        Stats     `json:"totals"`
-	Previous      *Stats    `json:"previous,omitempty"`
-	Series        []Bucket  `json:"series"`
-	Pipelines     []Row     `json:"pipelines"`
-	PipelineCount int       `json:"pipelineCount"`
-	Steps         []Row     `json:"steps"`
-	StepCount     int       `json:"stepCount"`
-	Recent        []Run     `json:"recent"`
-	Findings      []Finding `json:"findings"`
+	Alerts         []Alert   `json:"alerts"`
+	From           int64     `json:"from"`
+	To             int64     `json:"to"`
+	Totals         Stats     `json:"totals"`
+	Previous       *Stats    `json:"previous,omitempty"`
+	Series         []Bucket  `json:"series"`
+	PreviousSeries []Bucket  `json:"previousSeries,omitempty"`
+	Pipelines      []Row     `json:"pipelines"`
+	PipelineCount  int       `json:"pipelineCount"`
+	Steps          []Row     `json:"steps"`
+	StepCount      int       `json:"stepCount"`
+	Recent         []Run     `json:"recent"`
+	Findings       []Finding `json:"findings"`
 }
 
 type Row struct {
@@ -36,6 +37,7 @@ type Row struct {
 	Name     string      `json:"name,omitempty"`
 	Timed    int         `json:"timed"`
 	Samples  []RunSample `json:"samples"`
+	Previous *Stats      `json:"previous,omitempty"`
 	Stats
 }
 
@@ -55,7 +57,7 @@ type stepKey struct {
 }
 
 type stepGroup struct {
-	Distribution
+	aggregate
 	samples []RunSample
 }
 
@@ -72,34 +74,48 @@ func (s Service) Recent(ctx context.Context, q Query) ([]Run, error) {
 	}
 	q.StepsFrom, q.Limit = q.To, exploreLimit
 	recent := []Run{}
-	err := s.Store.ScanStats(ctx, q, func(p Projection) { recent = append(recent, p.Run) })
+	err := s.Store.ScanStats(ctx, q, func(p Projection) {
+		p.Metrics = nil
+		recent = append(recent, p.Run)
+	})
 	return recent, err
 }
 
 // Explore scans both intervals in one indexed snapshot. The preceding
-// interval contributes only to its own totals, never to examples or trends.
+// interval contributes run statistics only, never examples or findings.
 func (s Service) Explore(ctx context.Context, q Query, previous bool) (Exploration, error) {
 	if err := q.validate(); err != nil {
 		return Exploration{}, err
 	}
 	span := q.To - q.From
 	buckets := int64(30)
-	if span == (7 * 24 * time.Hour).Microseconds() {
+	switch span {
+	case (7 * 24 * time.Hour).Microseconds():
 		buckets = 28 // six-hour buckets
+	case (14 * 24 * time.Hour).Microseconds():
+		buckets = 14 // daily buckets
 	}
 	r := explorer{
 		window: newWindow(q, buckets, exploreLimit),
 		steps:  make(map[stepKey]*stepGroup), findings: []Finding{},
 	}
 	scan := q
+	var before interval
 	if previous && q.From >= span {
 		scan.From -= span
 		scan.StepsFrom = q.From
+		before = newInterval(Query{From: scan.From, To: q.From}, buckets)
 	}
-	var before Distribution
 	err := s.Store.ScanStats(ctx, scan, func(p Projection) {
 		if p.StartedAt < q.From {
-			before.record(p.Status, p.Work, p.DurationUs, true)
+			before.record(p.Run)
+			// Newest first: all current groups are known by this point.
+			if g := r.pipelines[pipelineKey{p.Project, p.Pipeline}]; g != nil {
+				if g.previous == nil {
+					g.previous = &aggregate{}
+				}
+				g.previous.recordRun(p.Run)
+			}
 			return
 		}
 		r.add(p)
@@ -112,7 +128,10 @@ func (s Service) Explore(ctx context.Context, q Query, previous bool) (Explorati
 	}
 	report := r.report()
 	if scan.From < q.From {
-		report.Previous = new(before.stats())
+		report.Previous = new(before.totals.stats())
+		if before.totals.Count != 0 {
+			report.PreviousSeries = before.buckets()
+		}
 	}
 	return report, nil
 }
@@ -131,12 +150,8 @@ func (r *explorer) add(p Projection) {
 	}
 	for name, step := range p.Steps {
 		k := stepKey{key, name}
-		g := r.steps[k]
-		if g == nil {
-			g = &stepGroup{}
-			r.steps[k] = g
-		}
-		g.merge(step)
+		g := group(r.steps, k)
+		g.mergeStep(step, p.Metrics != nil)
 		if len(g.samples) < sampleLimit {
 			sample := RunSample{
 				ID: p.ID, StartedAt: p.StartedAt, Status: step.status(),
@@ -161,10 +176,14 @@ func (r *explorer) report() Exploration {
 	}
 	for _, k := range keys {
 		g := r.pipelines[k]
-		report.Pipelines = append(report.Pipelines, Row{
+		row := Row{
 			Project: k.project, Pipeline: k.pipeline, Stats: g.stats(),
 			Timed: len(g.Durations), Samples: g.evidence.samples,
-		})
+		}
+		if g.previous != nil {
+			row.Previous = new(g.previous.stats())
+		}
+		report.Pipelines = append(report.Pipelines, row)
 	}
 	compare := func(a, b stepKey) int {
 		return cmp.Or(cmp.Compare(r.steps[b].ExecutionUs, r.steps[a].ExecutionUs),

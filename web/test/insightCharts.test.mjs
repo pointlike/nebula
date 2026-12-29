@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { bucketAxis, drawing, indexAt, sampleAxis } from "../src/insights/chartData.ts"
+import { change, display, findingGroups, findingValues, highest, trendPlot } from "../src/insights/overviewData.ts"
 
 const seconds = times => times.map(t => ({ at: t * 1e6 }))
 
@@ -58,4 +59,83 @@ test("outcome stacks scale to visible totals, not the tallest individual series"
   const one = drawing({ stacked: true }, lines.slice(1), points)
   assert.ok(both.y(10) >= 0)
   assert.ok(one.y(4) >= 0 && one.y(10) < 0)
+})
+
+test("health metrics preserve zeros and distinguish percentage points from relative changes", () => {
+  const prior = { count: 40, passed: 0, failed: 1, p95Us: 1e6, p95QueueUs: 0, cacheHits: 1, cacheMisses: 3 }
+  const now = { count: 50, passed: 1, failed: 1, p95Us: 2e6, p50Us: 0, queueUs: 10e6, cacheHits: 0, cacheMisses: 3 }
+  assert.deepEqual(change("runs", now, prior), { text: "+25%", tone: "mute" })
+  assert.deepEqual(change("duration", now, prior), { text: "+100%", tone: "red" })
+  assert.deepEqual(change("success", now, prior), { text: "+50 pp", tone: "green" })
+  assert.deepEqual(change("cache", now, prior), { text: "−25 pp", tone: "red" })
+  assert.equal(change("queue", { ...now, p95QueueUs: 10 }, prior), undefined)
+  assert.equal(change("firstPass", now, prior), undefined)
+  assert.equal(display("median", now), "0s")
+  assert.equal(display("queue", now), "—")
+  assert.equal(display("queue", prior), "0s")
+  assert.equal(display("cache", now), "0%")
+  assert.equal(display("firstPass", { count: 1, firstPassRate: .765 }), "76.5%")
+})
+
+test("Overview compares matching bucket indices and never fills in missing prior intervals", () => {
+  const series = [8, 0, 9].map((count, from) => ({ count, p95Us: from, from, to: from + 1 }))
+  const previousSeries = [{ count: 2, p95Us: 2 }, { count: 1, p95Us: 0 }]
+  const plot = trendPlot("duration", { series, previousSeries })
+  assert.deepEqual(plot.lines.map(l => l.values), [[0, undefined, 2], [2, 0, undefined]])
+  assert.equal(plot.lines[1].dashed, true)
+  const { points } = bucketAxis({ from: 0, to: 3 }, series)
+  const { layers } = drawing(plot, plot.lines, points)
+  assert.equal(layers[1].dots.match(/M/g).length, 2)
+  assert.equal(layers[1].path, "")
+  assert.equal(trendPlot("runs", { series }).lines.length, 1)
+  assert.deepEqual(trendPlot("runs", { series }).lines[0].values, [8, 0, 9])
+  assert.deepEqual(trendPlot("queue", { series }).lines[0].values, [undefined, undefined, undefined])
+})
+
+test("the fitted trend scale contains both periods and keeps sparse or flat data finite", () => {
+  for (const [metric, values] of [
+    ["success", [99.2, 99.3, 100]], ["success", [0, 0]], ["runs", [0, 10, 4]],
+    ["duration", [61e6, 62e6, 60e6]], ["duration", [0]], ["duration", [undefined]],
+  ]) {
+    const plot = trendPlot(metric, { series: [] })
+    const { points } = bucketAxis({ from: 0, to: 2 }, [{ from: 0, to: 1 }, { from: 1, to: 2 }])
+    const { ticks, y, layers } = drawing(plot, [{ values: values.slice(0, 2) }, { values: values.slice(2) }], points)
+    assert.ok(ticks.length >= 2 && ticks.length <= 6)
+    assert.equal(new Set(ticks.map(n => plot.format(n))).size, ticks.length)
+    for (const value of values) if (value != null) assert.ok(y(value) >= 0 && y(value) <= 100)
+    for (const line of layers) assert.doesNotMatch(line.path + line.dots, /NaN|Infinity/)
+    if (metric === "success" && values[0] > 99) assert.ok(ticks.at(-1) >= 99)
+  }
+})
+
+test("the findings preview spans pipelines and includes an improvement without losing other findings", () => {
+  const regressions = ["a", "a", "b", "c", "d", "e"].map((project, i) => ({
+    project, pipeline: "ci", kind: i === 1 ? "retries" : "duration",
+  }))
+  const improvement = { project: "c", pipeline: "build", kind: "improvement" }
+  const list = [...regressions, improvement]
+  const groups = findingGroups(list)
+  assert.deepEqual(groups.All.slice(0, 5).map(f => f.project), ["a", "b", "c", "d", "c"])
+  assert.equal(groups.All[4], improvement)
+  assert.deepEqual(new Set(groups.All), new Set(list))
+  assert.equal(groups.All.length, list.length)
+  assert.deepEqual(groups.Regressions, regressions)
+  assert.deepEqual(groups.Improvements, [improvement])
+  assert.deepEqual(findingGroups([]).All, [])
+})
+
+test("finding sparklines use oldest-first observations across cohorts, including binary outcomes", () => {
+  const cohort = (...values) => ({ samples: values.map(value => ({ value })) })
+  const recent = cohort(5, 0, 3)
+  assert.deepEqual(findingValues({ recent, previous: cohort(2, 1) }), [1, 2, 3, 0, 5])
+  assert.deepEqual(recent.samples.map(s => s.value), [5, 0, 3])
+  assert.deepEqual(findingValues({ recent: cohort(1, 0, 0) }), [0, 0, 1])
+})
+
+test("evidence sorting preserves server order for ties and ranks timed zeros above untimed rows", () => {
+  const rows = [{}, { p95Us: 0 }, { p95Us: 5 }, { p95Us: 5 }]
+  const ordered = highest(rows, r => r.p95Us)
+  assert.deepEqual(ordered, [rows[2], rows[3], rows[1], rows[0]])
+  assert.equal(ordered[0], rows[2])
+  assert.equal(rows[0].p95Us, undefined)
 })

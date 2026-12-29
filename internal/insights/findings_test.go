@@ -166,6 +166,37 @@ func TestExploreFindingsRequireMaterialRepeatedEvidence(t *testing.T) {
 	}
 }
 
+func TestDurationImprovement(t *testing.T) {
+	for _, tc := range []struct {
+		before, now int64
+		want        bool
+	}{
+		{1_000_000, 700_000, true}, {1_000_000, 700_001, false},
+		{333_340, 233_338, true}, // exactly 30%, even when 0.7 * before rounds down
+		{200_000, 100_001, false}, {200_000, 100_000, true},
+	} {
+		rows := successfulRuns(func(i int, a *Analysis) {
+			a.DurationUs = tc.before
+			if i < 5 {
+				a.DurationUs = tc.now
+			}
+			if i == 0 {
+				a.DurationUs = 0 // An outlier must not be used as the example.
+			}
+			a.Steps = []Step{{ID: 2, Name: "build", Attempts: 1, Status: "passed", Timed: true, Work: Work{ExecutionUs: a.DurationUs}}}
+		})
+		fs := findingsFor(t, rows)
+		if !tc.want && len(fs) == 0 {
+			continue
+		}
+		if !tc.want || len(fs) != 1 || fs[0].Kind != "improvement" || fs[0].Previous == nil ||
+			fs[0].Recent.Example != "ok-1" || fs[0].Previous.Example != "ok-5" || len(fs[0].Changes) != 1 ||
+			fs[0].Changes[0] != (StepChange{Name: "build", Now: float64(tc.now), Before: float64(tc.before), ID: "ok-1", Invocation: 2}) {
+			t.Errorf("before=%d now=%d: %+v", tc.before, tc.now, fs)
+		}
+	}
+}
+
 func TestExploreEachPressureFindingLinksToItsMedianRun(t *testing.T) {
 	rows := successfulRuns(func(i int, a *Analysis) {
 		for j, name := range []string{"a", "b", "c"} {

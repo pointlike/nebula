@@ -44,6 +44,9 @@ func handler(service runs.Service, database string, catalogVersion func() uint64
 	}
 	if api != nil && !runner {
 		api.routes(mux)
+		if catalogVersion != nil {
+			mux.HandleFunc("GET /api/insights/revisions", api.revisions)
+		}
 	}
 	files, _ := fs.Sub(assets, "dist")
 	mux.Handle("/", http.FileServerFS(files))

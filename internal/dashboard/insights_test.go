@@ -114,6 +114,7 @@ func TestInsightsExploreHTTP(t *testing.T) {
 			}, Attempts: []engine.Attempt{{Invocation: 1, Number: 1, Input: []byte(`"private"`)}}},
 			engine.Event{Kind: engine.Completed, At: at + 3, Results: []engine.Result{{
 				Invocation: 1, Attempt: 1, Output: []byte("null"), Timing: &engine.Timing{StartedAt: at + 2, EndedAt: at + 2},
+				Cache: &engine.CacheInfo{Status: "hit", Key: "private-cache-key"},
 			}}},
 			engine.Event{Kind: engine.Finished, At: at + 4},
 		)
@@ -136,6 +137,17 @@ func TestInsightsExploreHTTP(t *testing.T) {
 		report.Totals.Count != 1 || report.Recent[0].ID != "now" || report.Findings == nil || report.PipelineCount != 1 || report.StepCount != 1 ||
 		report.Steps[0].Timed != 1 || report.Steps[0].Samples[0].Invocation != 1 || *report.Steps[0].Samples[0].DurationUs != 0 || strings.Contains(raw, "private") {
 		t.Fatalf("explore: %s (%v)", raw, err)
+	}
+	// The prior window skips step decoding in ScanStats. Its run metrics
+	// must still survive indexing, storage, and the HTTP round trip.
+	if len(report.PreviousSeries) != len(report.Series) || report.Pipelines[0].Previous == nil {
+		t.Fatalf("missing prior series or pipeline: %s", raw)
+	}
+	for _, stats := range []*insights.Stats{&report.Totals, report.Previous, report.Pipelines[0].Previous} {
+		if stats.FirstPassRate == nil || *stats.FirstPassRate != 1 || stats.CacheHits == nil || *stats.CacheHits != 1 ||
+			stats.CacheMisses == nil || *stats.CacheMisses != 0 || stats.P95QueueUs == nil || *stats.P95QueueUs != 1 {
+			t.Errorf("missing indexed metrics: %+v", stats)
+		}
 	}
 	request(t, h, nil, "insights?explore=1&from=20&to=10", 400)
 	interval := request(t, h, nil, query+"&recent=1", 200)

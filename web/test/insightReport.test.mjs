@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { normalize, range, reportURL, route, selectedInterval, validRange } from "../src/insights/report.ts"
-import { rate } from "../src/insights/types.ts"
+import { intervalRows, normalize, range, reportURL, route, selectedInterval, validRange } from "../src/insights/report.ts"
+import { cacheRate, firstPass, rate } from "../src/insights/types.ts"
 
 const day = 86400e6
 const follow = link => route(link.slice(1))
@@ -10,6 +10,7 @@ test("custom windows override presets exactly and invalid bounds fall back to a 
   const end = 800 * day
   const read = q => range(new URLSearchParams(q), end)
   assert.deepEqual(read(""), { from: end - 7 * day, to: end, preset: "7d" })
+  assert.deepEqual(read("range=14d"), { from: end - 14 * day, to: end, preset: "14d" })
   assert.deepEqual(read("range=1h&from=0&to=901"), { from: 0, to: 901, preset: "custom" })
   assert.equal(validRange({ from: 1, to: 1 + 366 * day }), true)
   for (const [from, to] of [[1, 1], [4, 3], [-1, 1], [0, 366 * day + 1], [2, 3.1], [2 ** 53, 2 ** 53 + 2]]) {
@@ -34,6 +35,56 @@ test("analysis, attempt output and comparison links preserve the investigation, 
   const trends = follow(logs.href({}, "trends"))
   assert.deepEqual(Object.fromEntries(trends.query), { ...pipe, range: "1h", metric: "duration", perfSearch: "video" })
   assert.equal(follow(trends.href({ pipeline: "deploy" })).query.has("perfSearch"), false)
+})
+
+test("the two report tabs reuse data and keep the interval and embedded pipeline", () => {
+  const pipe = { project: "web", pipeline: "checks" }
+  const embedded = hash => route(hash.slice(1), pipe)
+  const base = embedded("#@pipelines/web/checks/insights?interval=3&inspect=bucket:3")
+  assert.equal(base.performance, false)
+  const link = base.href({ section: "performance", perfGroup: "steps" })
+  assert.equal(link, "#@pipelines/web/checks/insights?interval=3&section=performance&perfGroup=steps")
+  const table = embedded(link)
+  assert.equal(table.performance, true)
+  const window = { from: 1, to: 11 }
+  assert.equal(reportURL(base.query, window, "previous"), reportURL(table.query, window, "previous"))
+  assert.equal(embedded(table.href({ section: "overview" })).performance, false)
+  const legacy = follow("#@insights?perfSearch=lint&perfPage=2")
+  assert.equal(legacy.performance, true)
+  const narrowed = follow(legacy.href(pipe))
+  assert.equal(narrowed.performance, true)
+  assert.equal(narrowed.query.has("perfSearch"), false)
+})
+
+test("run and revision comparison links isolate their selections", () => {
+  const runs = follow("#@insights/compare?range=14d&first=11&second=13&cmpFilter=slow")
+  const revisions = follow(runs.href({ compareBy: "revisions", project: "web", pipeline: "build" }))
+  const pair = follow(revisions.href({ baseRevision: "a+b", candidateRevision: "b#c" }))
+  assert.deepEqual(Object.fromEntries(pair.query), {
+    range: "14d", compareBy: "revisions", project: "web", pipeline: "build", baseRevision: "a+b", candidateRevision: "b#c",
+  })
+  const other = follow(pair.href({ pipeline: "deploy" }))
+  assert.equal(other.query.get("compareBy"), "revisions")
+  assert.equal(other.query.has("baseRevision") || other.query.has("candidateRevision"), false)
+  for (const link of [pair.href({ first: "one", second: "two" }), pair.href({ compareBy: "" }), pair.href({}, "trends")]) {
+    const { query } = follow(link)
+    assert.equal(query.has("compareBy") || query.has("baseRevision") || query.has("candidateRevision"), false)
+  }
+})
+
+test("prior intervals end at the current window and optional observations retain zero", () => {
+  const data = normalize({
+    from: 6, to: 12, totals: { count: 2, firstPassRate: 0, cacheHits: 0, cacheMisses: 3 },
+    series: [{ at: 6, count: 2 }], previousSeries: [{ at: 0, count: 1, p95Us: 0 }, { at: 4, count: 0, p95Us: 0 }],
+    pipelines: [{ count: 2, previous: { count: 1, firstPassRate: .75, cacheHits: 0, cacheMisses: 0 } }],
+  })
+  assert.deepEqual(data.previousSeries.map(s => [s.from, s.to, s.p95Us]), [[0, 4, 0], [4, 6, undefined]])
+  assert.equal(firstPass(data.totals), 0)
+  assert.equal(cacheRate(data.totals), 0)
+  assert.equal(firstPass(data.pipelines[0].previous), 75)
+  assert.equal(cacheRate(data.pipelines[0].previous), undefined)
+  assert.equal(cacheRate({ cacheHits: 3 }), undefined)
+  assert.equal(firstPass({}), undefined)
 })
 
 test("report requests do not change when moving through a table or inspector", () => {
@@ -75,6 +126,21 @@ test("chart filtering only requests the chosen server interval, scoped to the cu
   }
   query.delete("interval")
   assert.equal(selectedInterval(query, report), undefined)
+})
+
+test("reusing sparse rows for an interval never compares them with the entire previous window", () => {
+  const report = normalize({
+    from: 6, to: 12, totals: { count: 2 }, previous: { count: 9 },
+    series: [{ at: 6, count: 0 }, { at: 9, count: 2 }],
+    pipelines: [{ count: 2, previous: { count: 9 } }],
+  })
+  const pin = selectedInterval(new URLSearchParams("interval=1"), report)
+  assert.equal(pin.url, "")
+  const rows = intervalRows(report, pin.bucket)
+  assert.deepEqual([rows.from, rows.to], [9, 12])
+  assert.equal(rows.pipelines[0].previous, undefined)
+  assert.equal(rows.pipelines[0].count, 2)
+  assert.equal(report.pipelines[0].previous.count, 9)
 })
 
 test("changing interval resets both table pages; changing scope also drops the selection", () => {

@@ -134,6 +134,13 @@ func testExecutionStatsBackfillAndRestart(t *testing.T, path string) {
 		all.Recent[0].ID != "rejected" || all.Recent[0].DurationUs != 50 || all.Recent[0].Revision != "new" {
 		t.Fatalf("all runs: %+v %v", all, err)
 	}
+	revs, err := service.Revisions(ctx, insights.Query{Project: "p", Pipeline: "ci", From: 100, To: 300}, "", "")
+	if err != nil || revs.Baseline == nil || revs.Candidate == nil ||
+		revs.Baseline.Revision != "rev" || revs.Candidate.Revision != "new" ||
+		revs.Baseline.P95QueueUs == nil || *revs.Baseline.P95QueueUs != 2 || revs.Candidate.P95QueueUs != nil ||
+		len(revs.Steps) != 1 || revs.Steps[0].Candidate != nil || *revs.Steps[0].Baseline.P50Us != 20 {
+		t.Fatalf("revisions after restart: %+v %v", revs, err)
+	}
 	cancellations := 0
 	writer.OnWaitingCanceled = func(id string, start, end int64, seq int) {
 		cancellations++

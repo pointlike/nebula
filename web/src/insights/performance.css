@@ -1,77 +1,169 @@
-.perf-finding { grid-template-columns: auto minmax(140px, .7fr) minmax(250px, 1.5fr) minmax(170px, .9fr) auto }
-.perf-finding .cx-tile { display: inline-flex; width: auto; height: auto; background: none; grid-row: auto }
-.perf-finding .cx-tile svg { width: 16px; height: 16px }
-.perf-open, .perf-tools, .perf-footer, .perf-footer a, .perf-mobile-sort label {
-  display: flex; align-items: center;
+.perf-breakdown {
+  container: performance / inline-size; min-width: 0; scroll-margin-block-start: 18px; font-variant-numeric: tabular-nums;
 }
-.perf-open { gap: 5px; font-size: 12px; font-weight: 480; color: var(--mute) }
-.perf-finding:is(:hover, :focus-visible) .perf-open { color: var(--accent) }
-.perf-open svg { width: 15px }
-.perf-findings small { background: none; padding: 0; font-size: 11.5px; color: var(--mute); font-weight: 465 }
-.perf-finding > :is(strong,span), .perf-name, .perf-detail { overflow-wrap: anywhere }
+.perf-tools, .perf-views, .perf-picker, .perf-footer, .perf-breakdown a.icon { display: flex; align-items: center }
+.perf-tools { gap: 12px; padding: 16px 0 6px }
+.perf-tools .perf-switch span { color: var(--mute); font-size: 11px; font-weight: 460 }
+.perf-views { gap: 4px; padding-left: 12px; border-left: 1px solid var(--edge) }
+.perf-tools .search { height: 30px; max-width: 218px; margin-left: auto; gap: 7px; padding-inline: 8px; font-size: 12px }
+.perf-tools .search input::-webkit-search-cancel-button { display: none }
+.perf-tools .search button { width: 24px; height: 26px; margin-right: -6px }
+.perf-tools .search svg, .perf-picker svg { width: 14px; height: 14px }
+.perf-picker {
+  position: relative; border-radius: var(--radius); min-width: 0; height: 30px;
+  gap: 5px; font-size: 12px; color: var(--secondary); font-weight: 490;
+}
+.perf-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; padding: 0 }
+.perf-picker:hover { color: var(--accent) }
+.perf-picker:focus-within { outline: 2px solid var(--accent); outline-offset: -2px }
+.perf-breakdown a.icon { justify-content: center; width: 28px; height: 28px }
+.perf-breakdown .icon svg { width: 15px; height: 15px }
+.perf-breakdown a.icon:is(:hover, [aria-expanded=true]) { color: var(--accent); background: var(--tint) }
+.perf-views .perf-picker, .perf-mobile-sort, .perf-short, .perf-stat span { display: none }
 .catalog .perf-empty { font-size: 13px; padding: 16px 0; color: var(--mute) }
-.perf-breakdown { container: performance / inline-size; min-width: 0; scroll-margin-block-start: 18px }
-.perf-limit { margin-bottom: 10px }
-.perf-tools { margin: 15px 0 5px; gap: 6px 12px; flex-wrap: wrap }
-.perf-tools .search { margin-left: auto; max-width: 216px; flex: 1 1 112px; height: 30px; font-size: 12px; box-shadow: none }
-.perf-tools .search svg { width: 15px }
-.perf-tools > select { font-size: 12px; height: 30px; padding: 0; border: 0; box-shadow: none; max-width: 100% }
-.perf-mobile-sort, .perf-label { display: none }
-.perf-table { overflow-x: auto }
+.perf-limit { margin-bottom: 8px }
+
+.perf-table { overflow-x: auto; scroll-padding-inline-start: 32cqi }
 .perf-table table {
-  border-collapse: collapse; width: 100%; text-align: right; line-height: 1.4; font-size: 12.5px;
-  color: var(--secondary); --inset: clamp(6px, .95cqi, 12px);
+  width: 100%; border-spacing: 0; text-align: right; font-size: 12.5px; color: var(--secondary);
+  --inset: clamp(6px, .95cqi, 15px);
 }
-.perf-table th, .perf-table td { padding-inline: var(--inset) }
-.perf-table th:first-child { padding-left: 0; text-align: left }
-.perf-table :is(th,td):last-child { padding-right: 0 }
-.perf-table thead th { font-size: 12px; font-weight: 485; color: var(--mute); white-space: nowrap }
-.perf-reports:not(.ix-pair) .perf-table thead th:nth-child(2) { text-align: center }
-.perf-table thead a { display: inline-flex; gap: 4px; min-height: min(35px, var(--row-height)); align-items: center; justify-content: end }
-.perf-table thead a:hover, .perf-table [aria-sort] { color: var(--text) }
-.perf-table tbody tr:is(:hover, :focus-within) strong { color: var(--accent) }
+.perf-table :is(td, th) { padding: 0 var(--inset); white-space: nowrap }
+.perf-table th:first-child { text-align: left; padding-left: 0; white-space: normal }
+.perf-table :is(td, th):last-child { padding-right: 0 }
+.perf-table thead th { border-bottom: 1px solid var(--edge); color: var(--mute); font-weight: 480; font-size: 11.75px }
+.perf-table thead a { display: flex; align-items: center; height: 34px; gap: 3px; justify-content: end; white-space: nowrap }
+.perf-table thead th:first-child a { justify-content: start }
+.perf-table thead th:first-child svg { order: 1 }
 .perf-table thead svg { width: 13px; height: 13px; stroke-width: 2.2 }
-.perf-table tbody tr { position: relative; border-top: 1px solid var(--rule) }
+.perf-table thead a:hover, .perf-table thead [aria-sort] { color: var(--text); font-weight: 565 }
+.perf-table tbody tr { cursor: pointer }
 .perf-table tbody tr:is(:hover, :focus-within) { background: var(--hover) }
-.perf-table tbody tr[data-selected] { background: var(--selected) }
-.perf-table tbody td { white-space: nowrap }
-.perf-table td[data-sorted] { font-weight: 535; color: var(--text) }
-.perf-table td.perf-bad { color: var(--red) }
-.perf-name { display: grid; align-content: center; padding: 8px 0; min-height: var(--row-height); gap: 2px; min-width: 95px; color: var(--text) }
-[data-density=compact] .perf-name { padding-block: 5px }
-.perf-name strong { font-size: 13px; letter-spacing: -.01em; font-weight: 530 }
-.perf-name span { font-size: 11.5px; font-weight: 420; color: var(--mute) }
-.perf-name::after { content: ""; position: absolute; inset: 0 }
+.perf-table tbody tr[data-selected] { background: var(--tint) }
+@container performance (width > 680px) {
+  .perf-table th:first-child { position: sticky; left: 0; z-index: 1; background: var(--paper) }
+  .perf-table tbody tr:is(:hover, :focus-within, [data-selected]) th { background: inherit }
+}
+.perf-table tbody :is(td, th) { border-bottom: 1px solid var(--rule) }
+.perf-table tbody a { scroll-margin-block: 36px 8px; border-radius: var(--radius) }
+.perf-stat[data-active] { color: var(--text); font-weight: 590 }
+.perf-name {
+  display: flex; align-items: center; min-width: 105px; max-width: 32cqi; min-height: var(--row-height);
+  padding: 6px 0; gap: 10px; line-height: 1.3; color: var(--text); overflow-wrap: anywhere;
+}
+[data-density=compact] .perf-name { padding-block: 4px }
+.perf-name strong { font-size: 13px; font-weight: 550; letter-spacing: -.012em }
+.perf-name span span { display: block; margin-top: 1px; font-size: 11.5px; color: var(--mute); font-weight: 425 }
+.perf-table tbody tr:is(:hover, :focus-within, [data-selected]) strong { color: var(--accent) }
+.perf-table .perf-drill { width: 1%; padding-left: 2px }
+.perf-change { color: var(--ink, var(--mute)); font-size: 12px; font-weight: 490; white-space: nowrap }
+
 .perf-trend { text-align: center }
-.perf-spark, .perf-outcomes { width: clamp(56px, 7.5cqi, 80px); height: 22px; vertical-align: middle; color: var(--blue) }
-.perf-outcomes { display: inline-flex; align-items: center; gap: 1px }
-.perf-outcomes i { flex: 1; max-width: 5px; height: 10px; background: var(--faint); border-radius: 2px }
+.perf-spark {
+  display: inline-flex; align-items: center; position: relative; vertical-align: middle;
+  width: clamp(76px, 10cqi, 145px); height: 32px; cursor: crosshair;
+}
+.perf-spark svg { width: 100%; height: 23px; color: var(--bar); fill: none; stroke: currentColor; stroke-width: 1.6 }
+.perf-spark path { stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke }
+.perf-spark circle { fill: var(--accent); stroke: none }
+.perf-spark line { stroke-width: 1; stroke: var(--faint) }
+.perf-spark:is(:focus-visible, :hover) svg { color: var(--accent) }
+.perf-outcomes { display: flex; width: 100%; align-items: center; gap: 2px }
+.perf-outcomes i { flex: 1; height: 10px; background: var(--faint); border-radius: 2px }
+.perf-outcomes i[data-active] { outline: 1px solid var(--accent); outline-offset: 1px }
 .perf-outcomes i[data-status=blocked] { height: 6px }
 .perf-outcomes i[data-status=passed] { height: 14px; background: color-mix(in srgb, var(--green) 68%, var(--paper)) }
 .perf-outcomes i[data-status=failed] { background: var(--red); height: 20px }
-.perf-footer { min-height: 42px; border-top: 1px solid var(--edge); padding: 5px 0; gap: 5px; font-size: 12px; color: var(--mute) }
+.perf-tip {
+  position: absolute; right: 0; bottom: 100%; z-index: 1; pointer-events: none;
+  padding: 5px 8px; background: var(--text); color: var(--paper); border-radius: var(--radius);
+  font-size: 11.5px; font-weight: 490; white-space: nowrap;
+}
+.perf-footer { min-height: 40px; padding: 5px 0; gap: 5px; font-size: 11.5px; color: var(--mute) }
 .perf-footer span:first-child { margin-right: auto }
 .perf-footer [role=status] { margin-right: 4px; color: var(--secondary); white-space: nowrap }
-.perf-footer a { justify-content: center; width: 28px; height: 28px; border-radius: 6px; flex: none }
-.perf-footer a[aria-disabled] { color: var(--faint); cursor: default; opacity: .6 }
-.perf-footer a[href]:hover { background: var(--hover) }
-.perf-footer svg { width: 15px }
-.perf-note { margin-top: 8px }
+.perf-footer a[aria-disabled] { color: var(--faint); cursor: default; opacity: .6; pointer-events: none }
+.catalog .perf-note { font-size: 11.5px }
 
-/* Investigation and grouped step details share the resizable inspector. */
-.perf-detail { line-height: 1.45 }
-.perf-detail :is(.run-actions,.perf-pipeline,.perf-pair,.perf-change,.perf-facts > div) { display: flex; align-items: center; gap: 8px }
+@container performance (max-width: 960px) {
+  .perf-table table { --inset: 5px; font-size: 12px }
+  .perf-table thead th { font-size: 11.5px }
+  .perf-short { display: inline }
+  .perf-long { display: none }
+  .perf-name { gap: 7px }
+}
+@container performance (max-width: 815px) {
+  .perf-views { border: 0; padding: 0 }
+  .perf-views .perf-switch { display: none }
+  .perf-views .perf-picker { display: flex }
+  .perf-table table { --inset: 4px }
+  .perf-table thead a { gap: 1px }
+  .perf-name { min-width: 90px }
+  .perf-name .pc-mark { display: none }
+  .perf-spark { width: 66px }
+}
+@container performance (max-width: 680px) {
+  .perf-tools { flex-wrap: wrap; gap: 6px 10px; padding: 8px 0 10px; border-bottom: 1px solid var(--edge) }
+  .perf-tools .search { flex: 1 1 120px; max-width: none; height: 31px }
+  .perf-mobile-sort { display: flex; align-items: center; gap: 3px }
+  .perf-mobile-sort .perf-picker { padding: 0 4px; max-width: 100px }
+  .perf-mobile-sort .perf-picker span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  .perf-table { overflow: visible }
+  .perf-table table, .perf-table tbody { display: block }
+  .perf-table thead { display: none }
+  .perf-table tbody tr {
+    display: flex; flex-wrap: wrap; align-items: center; padding: 9px 0 11px;
+    border-bottom: 1px solid var(--edge); text-align: left;
+  }
+  .perf-table tbody :is(td, th) { padding: 0; border: 0 }
+  .perf-table tbody :is(th, .perf-trend, .perf-diff, .perf-drill) { order: -1 }
+  .perf-table tbody th { flex: 1; min-width: 0 }
+  .perf-table .perf-name { min-height: 32px; padding: 0 6px 0 0; min-width: 0; max-width: none }
+  .perf-spark { width: clamp(54px, 20cqi, 104px) }
+  .perf-table .perf-diff { min-width: 72px; max-width: 24cqi; text-align: right; white-space: normal }
+  .perf-diff .perf-change { white-space: normal }
+  .perf-table .perf-drill { width: 30px; text-align: right }
+  .perf-table tbody tr::before { content: ""; flex-basis: 100% }
+  .perf-table .perf-stat { flex: 0 0 calc(100% / 6); font-size: 12.5px; white-space: normal; padding-right: 3px }
+  .perf-stat span { display: block; margin: 8px 0 2px; color: var(--mute); font-size: 11px; font-weight: 440 }
+  .perf-stat[data-active] span { color: var(--accent); font-weight: 520 }
+  .perf-footer { flex-wrap: wrap }
+  .perf-footer span:first-child { flex-basis: 100% }
+  .perf-footer [role=status] { margin-right: auto }
+  .perf-footer a.icon { width: 32px; height: 32px }
+}
+@container performance (max-width: 560px) {
+  .perf-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto }
+  .perf-views, .perf-mobile-sort { margin-left: auto }
+  .perf-tools .search { margin-left: 0 }
+  .perf-table .perf-stat { flex-basis: calc(100% / 3) }
+}
+@container performance (max-width: 360px) {
+  .perf-tools { column-gap: 4px }
+  .perf-tools .perf-switch { --tab-pad: 5px }
+  .perf-table .perf-diff { min-width: 64px }
+  .perf-tip { max-width: 58cqi; white-space: normal }
+}
+@container performance (max-width: 316px) {
+  .perf-tools .perf-switch span { display: none }
+}
+/* Pipeline, step and finding evidence in the shared resizable inspector. */
+.perf-detail { line-height: 1.45; overflow-wrap: anywhere; font-variant-numeric: tabular-nums }
+.perf-detail :is(.run-actions,.perf-pipeline,.perf-pair,.perf-step,.perf-facts > div) { display: flex; align-items: center; gap: 8px }
 .perf-detail .run-actions { flex-wrap: wrap; margin-top: 15px }
-.perf-detail .perf-pipeline { color: var(--accent); width: fit-content; font-weight: 550 }
-.perf-pipeline svg { width: 15px }
+.perf-detail .link { display: inline-flex; gap: 6px; align-items: center; font-weight: 525; font-size: 12.5px; min-height: 30px }
+.perf-detail .perf-pipeline { color: var(--accent); width: fit-content; font-weight: 550; margin-bottom: 6px }
 .perf-headline { display: block; font-size: 15px; font-weight: 595; line-height: 1.35; letter-spacing: -.025em; margin: 10px 0 6px }
 .perf-detail p { color: var(--mute); font-size: 12.5px; line-height: 1.55 }
 .perf-detail .perf-examples { margin-top: 8px; font-size: 12px }
-.perf-examples a { color: var(--accent) }
-.perf-detail h3 { border-top: 1px solid var(--rule); padding-top: 17px; margin: 18px 0 9px; font-size: 14px; font-weight: 610; letter-spacing: -.018em }
+.perf-examples a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px }
+.perf-detail h3 { font-size: 14px; font-weight: 610; letter-spacing: -.018em; color: var(--text) }
+.perf-detail > h3, .perf-detail > .perf-pair:has(h3), .perf-distribution > h3 { border-top: 1px solid var(--rule); padding-top: 16px; margin: 16px 0 9px }
 .perf-pair, .perf-facts > div { justify-content: space-between }
-.perf-pair { font-size: 12.5px; color: var(--secondary); margin: 10px 0 6px }
+.perf-pair { font-size: 12.5px; color: var(--secondary); margin: 10px 0 6px; flex-wrap: wrap }
 .perf-pair strong { color: var(--text) }
+.perf-pair label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer }
+.perf-pair input { margin: 0; accent-color: var(--button) }
 .perf-samples {
   display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; font-size: 11px;
   color: var(--secondary); gap: 2px; margin-bottom: 10px;
@@ -85,73 +177,26 @@
 .perf-samples[data-previous] i { background: var(--line) }
 .perf-samples a:is(:hover, :focus-visible) i { background: var(--accent) }
 .perf-distribution p { font-size: 11.5px }
-.perf-change { flex-wrap: wrap; font-size: 12.5px; padding: 9px 0 }
-.perf-change + .perf-change, .perf-execution + .perf-execution { border-top: 1px solid var(--rule) }
-.perf-change a:first-child { margin-right: auto; font-weight: 560; color: var(--accent) }
-.perf-change a:last-child { padding: 5px; display: flex; border-radius: 6px; color: var(--mute) }
-.perf-change a:last-child:hover { color: var(--accent); background: var(--hover) }
-.perf-change a:first-child:hover, .perf-examples a:hover, .perf-pipeline:hover { text-decoration: underline; text-underline-offset: 3px }
-.perf-change span { color: var(--mute); font-size: 12px }
-.perf-change strong { font-weight: 570; white-space: nowrap }
+.perf-step { flex-wrap: wrap; font-size: 12.5px; padding: 9px 0 }
+.perf-step + .perf-step, .perf-execution + .perf-execution { border-top: 1px solid var(--rule) }
+.perf-step a:first-child, a.perf-step > span { margin-right: auto; font-weight: 550; color: var(--accent) }
+.perf-step a:last-child { padding: 5px; display: flex; border-radius: 6px; color: var(--mute) }
+.perf-step a:last-child:hover { color: var(--accent); background: var(--hover) }
+.perf-step a:first-child:hover, .perf-detail :is(.link,.perf-pipeline):hover { text-decoration: underline; text-underline-offset: 3px }
+.perf-step span { color: var(--mute); font-size: 12px }
+.perf-step strong { font-weight: 570; white-space: nowrap }
 .perf-quantiles, .perf-facts { display: grid; padding: 0; gap: 10px }
-.perf-quantiles { grid-template-columns: repeat(3, 1fr); margin: 12px 0 }
+.perf-quantiles { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 12px 0 }
 .perf-quantiles div { display: grid; gap: 3px }
-.perf-quantiles span, .perf-execution time, .perf-execution > span > span { display: block; font-size: 11.5px; color: var(--mute) }
+.perf-quantiles div > span:first-child, .perf-execution time, .perf-execution > span > span { display: block; font-size: 11.5px; color: var(--mute) }
 .perf-quantiles strong { font-size: 15px; letter-spacing: -.015em }
 .perf-facts { grid-template-columns: 1fr; margin-top: 13px }
 .perf-facts dt { margin-bottom: 0 }
-.perf-facts dd { font-size: 12.5px; font-weight: 530; text-align: right }
+.perf-facts dd { font-size: 12.5px; font-weight: 530; justify-content: end }
+.perf-facts .perf-change { min-width: 64px; text-align: right }
 .perf-execution { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; padding: 10px 0; gap: 8px; font-size: 12.5px }
 .perf-execution > span:nth-child(3) { text-align: right }
-.perf-execution svg { width: 15px }
-
-@container (max-width: 960px) {
-  .perf-table table { --inset: 6px; font-size: 12px }
-  .perf-table thead th { font-size: 11.5px }
-  .cx-row.perf-finding { grid-template-columns: auto minmax(140px, .7fr) minmax(0, 1.6fr) auto; gap: 3px 11px }
-  .perf-finding .cx-note { grid-column: 3 }
-  .perf-finding :is(.cx-tile, .perf-open), .perf-finding strong { grid-row: 1 / 3 }
-  .perf-open { grid-column: 4 }
-}
-@container (max-width: 780px) {
-  .cx-row.perf-finding { grid-template-columns: auto minmax(0, 1fr) auto }
-  .perf-finding .cx-note { grid-column: 2 }
-  .perf-finding :is(.cx-tile, .perf-open) { grid-row: 1 / 4 }
-  .perf-finding strong { grid-row: 1 }
-  .perf-open { grid-column: 3 }
-}
-@container performance (max-width: 780px) {
-  .perf-reports:not(.ix-pair) .perf-mobile-sort,
-  .perf-mobile-sort label { display: flex; align-items: center; gap: 7px; color: var(--mute); font-size: 12px }
-  .perf-mobile-sort select { font-size: 12px; height: 32px }
-  .perf-reports:not(.ix-pair) .perf-table {
-    thead { display: none }
-    :is(table,tbody) { display: block }
-    tbody tr { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(88px, 100%),1fr)); padding: 14px 0; gap: 10px }
-    tbody :is(td,th,td:last-child,th:first-child) { padding: 0; text-align: left; white-space: normal }
-    tbody th { grid-column: 1 / -2 }
-    .perf-name { padding: 0; min-width: 0; min-height: 0 }
-    .perf-trend { justify-self: end; align-self: center }
-    .perf-label { display: block; margin-bottom: 3px; color: var(--mute); font-size: 11.5px; font-weight: 440 }
-  }
-  .perf-footer a { width: 32px; height: 32px }
-}
-@container performance (max-width: 440px) {
-  .perf-tools > select { margin-left: auto }
-  .perf-tools .search { order: 1; flex-basis: 100%; max-width: none }
-  .perf-mobile-sort { width: 100%; justify-content: space-between }
-  .perf-mobile-sort label { flex: 1 }
-  .perf-mobile-sort select { flex: 1 }
-  .perf-footer { flex-wrap: wrap }
-  .perf-footer span:first-child:not(:empty) { flex-basis: 100% }
-  .perf-table table { --inset: 4px; font-size: 12px }
-  .perf-table thead th { font-size: 11.5px }
-  .perf-name { min-width: 0 }
-}
-@container (max-width: 520px) {
-  .perf-open span { display: none }
-  .perf-findings h2 { flex-wrap: wrap }
-}
+.perf-execution:is(:hover, :focus-visible), a.perf-step:is(:hover, :focus-visible) { background: var(--hover) }
 @container (max-width: 332px) {
   .perf-samples { font-size: 10px }
 }

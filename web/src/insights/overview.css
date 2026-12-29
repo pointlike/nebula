@@ -1,0 +1,223 @@
+.ix-tools:has(+ .io-health) { margin-bottom: 0 }
+.io-health, .io-layout, .io-layout button, .io-health button { letter-spacing: -.01em }
+.io-health strong, .io-delta { max-width: 100%; white-space: normal; overflow-wrap: anywhere }
+.io-health strong { text-align: left }
+.ix-caption.io-pin { padding-block: 6px }
+.catalog .io-extra { border-top: 1px solid var(--edge) }
+.io-layout + .io-extra { margin-top: 26px }
+.catalog .io-extra > summary { font-size: 12.5px; padding-block: 12px }
+.io-extra > summary:hover, .io-detail p a { color: var(--accent) }
+.io-detail p a { text-decoration: underline; text-underline-offset: 2px }
+.io-extra > p:last-child { padding-bottom: 12px }
+.io-health {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border-bottom: 1px solid var(--edge);
+}
+.io-health button {
+  position: relative;
+  flex-wrap: wrap;
+  justify-content: start;
+  align-content: start;
+  align-items: baseline;
+  padding: 18px 5px 17px clamp(6px, .9cqi, 14px);
+  gap: 6px 9px;
+  color: var(--text);
+}
+.io-health button:first-child { padding-left: 0 }
+.io-health button:hover { background: var(--hover) }
+.io-health button > span:first-child {
+  width: 100%; display: flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--mute); font-weight: 490;
+}
+.io-health svg { width: 14px; height: 14px }
+.io-health strong { font-size: 21px; font-weight: 575; letter-spacing: -.04em; line-height: 1.15 }
+.io-health .io-delta { font-size: 11.5px; font-weight: 500 }
+.io-health button:is([aria-pressed=true], :hover) > span:first-child { color: var(--accent) }
+.io-health button[aria-pressed=true]::after {
+  content: ""; position: absolute; inset: auto 4px -1px 0;
+  height: 2px; background: var(--accent); border-radius: 2px;
+}
+.io-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 20px clamp(30px, 4cqi, 64px);
+  margin-top: 20px;
+}
+.io-context { container: io-context / inline-size }
+.io-feed { container: io-feed / inline-size; --io-symbol: 30px; --io-gap: 13px }
+.io-head {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 7px; min-height: 28px;
+}
+.catalog .io-head h2 { margin: 0; font-size: 14px; font-weight: 610; letter-spacing: -.023em }
+.catalog .io-empty { padding-block: 18px; font-size: 12.5px; line-height: 1.5; color: var(--mute) }
+
+/* The colored markers connect the findings, including the revealed evidence. */
+.io-filters span { font-size: 11px; color: var(--mute); font-weight: 460 }
+.io-timeline { margin-top: 6px }
+.io-entry { position: relative; border-radius: var(--radius) }
+.io-entry[data-tone=green] { --io-ink: var(--green); --io-fill: var(--green-bg) }
+.io-entry[data-tone=amber] { --io-ink: var(--amber); --io-fill: var(--amber-bg) }
+.io-entry[data-tone=red] { --io-ink: var(--red); --io-fill: var(--red-bg) }
+.io-entry[data-current] { background: color-mix(in oklch, var(--tint) 62%, transparent) }
+.io-entry:not(:last-child)::before {
+  content: ""; position: absolute; left: calc(var(--io-symbol) / 2);
+  width: 1px; top: 26px; bottom: -26px; background: var(--edge); pointer-events: none;
+}
+.io-entry + .io-entry::after {
+  content: ""; position: absolute; inset: 0 0 auto calc(var(--io-symbol) + var(--io-gap));
+  height: 1px; background: var(--rule); pointer-events: none;
+}
+.io-summary {
+  position: relative; width: 100%; display: grid; align-items: center; text-align: left;
+  grid-template-columns: var(--io-symbol) minmax(0, 1fr) clamp(56px, 13cqi, 96px) 162px 15px;
+  gap: var(--io-gap); padding: 15px 3px 15px 0;
+  font-size: 13px; font-weight: 450; line-height: 1.35; border-radius: var(--radius);
+}
+.io-summary:hover { background: color-mix(in oklch, var(--hover) 75%, transparent) }
+.io-symbol {
+  width: var(--io-symbol); aspect-ratio: 1; background: var(--io-fill); color: var(--io-ink);
+  display: grid; place-items: center; border-radius: 50%; box-shadow: 0 0 0 4px var(--paper);
+}
+.io-symbol svg { width: 16px; height: 16px; stroke-width: 1.9 }
+.io-subject, .io-impact { display: grid; gap: 4px; overflow-wrap: anywhere }
+.io-subject strong { font-size: 13.5px; font-weight: 580; letter-spacing: -.016em }
+.io-path, .io-impact > span {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  font-size: 12px; color: var(--mute); font-weight: 430;
+}
+.io-impact { justify-items: end; text-align: right }
+.io-impact strong { font-size: 12.5px; font-weight: 550; color: var(--io-ink) }
+.io-impact > span { font-size: 11.5px; justify-content: end }
+.io-impact svg { width: 12px; height: 12px; color: var(--faint) }
+.io-spark {
+  width: 100%; height: 22px; overflow: visible; fill: none; stroke: var(--io-ink);
+  stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round;
+}
+.io-spark path:first-child { opacity: .73 }
+.io-chevron { color: var(--faint); transition: transform 120ms ease }
+[aria-expanded=true] > .io-chevron { transform: rotate(180deg) }
+.io-layout button:hover .io-chevron { color: var(--accent) }
+.io-detail { margin: -4px 16px 0 calc(var(--io-symbol) + var(--io-gap)); padding-bottom: 15px; position: relative }
+.catalog .io-detail p { font-size: 12.5px; color: var(--secondary); line-height: 1.6; max-width: 62ch; overflow-wrap: anywhere }
+.io-actions { margin-top: 9px; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 16px }
+.io-actions > *, .io-more {
+  color: var(--mute); font-size: 12px; font-weight: 510;
+  gap: 5px; min-height: 28px; border-radius: var(--radius);
+}
+.io-actions > :first-child { color: var(--accent); font-weight: 565; background: var(--tint); padding-inline: 9px }
+.io-actions > :first-child:hover { background: var(--ring) }
+.io-actions > :hover, .io-more:hover { color: var(--accent) }
+.io-actions svg, .io-more svg { width: 14px; height: 14px }
+.io-more { margin-left: calc(var(--io-symbol) + var(--io-gap)); gap: 7px }
+.io-more svg { order: 1 }
+
+.io-spark circle { fill: var(--io-ink); stroke: none }
+.io-actions a, .io-pager a { display: inline-flex; align-items: center }
+.io-pager a { margin-right: auto; gap: 5px; font-size: 12px; min-height: 28px }
+.io-feed .hint { margin-top: 8px }
+.io-layout .ic-choice {
+  font-size: 12px; font-weight: 490; color: var(--secondary); min-height: 28px; gap: 6px;
+}
+.io-layout .ic-choice:hover { color: var(--accent) }
+.io-layout .ic-choice svg { width: 13px; height: 13px }
+.io-layout .ic-choice select { height: 100%; padding: 0 }
+.io-trend { outline-offset: 4px; border-radius: var(--radius); scroll-margin-block: 15px }
+.io-reading { display: flex; flex-wrap: wrap; gap: 4px clamp(12px, 5cqi, 24px); align-items: center; margin: 10px 0 4px }
+.io-reading > span {
+  display: flex; align-items: center; gap: 6px;
+  color: var(--mute); font-size: 11.5px; white-space: nowrap;
+}
+.io-reading > span::before { content: ""; width: 15px; border-top: 2px solid var(--accent) }
+.io-reading > span + span::before { border-top: 2px dashed var(--faint) }
+.io-reading strong { font-weight: 555; color: var(--text); font-size: 12px }
+.io-interval { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; margin-block: 5px 14px }
+.io-interval > span { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--mute) }
+.io-interval > span svg { width: 13px; height: 13px }
+.io-interval .ic-choice { margin-left: auto }
+.io-evidence .hint { font-size: 11.5px }
+
+.io-evidence { border-top: 1px solid var(--edge); padding-top: 12px }
+.io-evidence .io-head { margin-bottom: 6px }
+.io-item {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) max-content 14px; align-items: center; text-align: left;
+  width: 100%; gap: 9px; padding: 9px 0; border-radius: 4px;
+  font-size: 12.5px; font-weight: 470; color: var(--secondary);
+}
+.io-item + .io-item { border-top: 1px solid var(--rule) }
+.io-item > svg { color: var(--mute) }
+.io-item > svg:last-child { width: 14px; color: var(--faint) }
+.io-item > :nth-child(2) { display: grid; gap: 3px; white-space: nowrap; color: var(--text) }
+.io-item > :nth-child(2) > * { overflow: hidden; text-overflow: ellipsis }
+.io-item strong { font-weight: 535 }
+.io-item span > span { font-size: 11.5px; font-weight: 420; color: var(--mute) }
+.io-item code { font-size: 11px }
+.io-item:hover { background: var(--hover) }
+.io-item[aria-current] { background: var(--tint) }
+.io-item:is(:hover, [aria-current]) :is(strong, svg:last-child) { color: var(--accent) }
+.io-pager { display: flex; align-items: center; justify-content: end; gap: 3px; margin-top: 6px; color: var(--mute) }
+.io-pager span { font-size: 11.5px; margin-right: 7px }
+.io-pager button { width: 28px; height: 28px; border-radius: 5px }
+.io-pager button:enabled:hover { background: var(--hover) }
+
+@container (max-width: 965px) {
+  .io-health button { padding: 14px 4px; gap: 4px 7px }
+  .io-health strong { font-size: 19px }
+  .io-health .io-delta { width: 100% }
+}
+@container (max-width: 850px) {
+  .io-layout { grid-template-columns: minmax(0, 1fr); margin-top: 15px }
+  .io-trend { padding-top: 12px; border-top: 1px solid var(--edge) }
+}
+@container (max-width: 660px) {
+  .io-health { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-block: 4px }
+  .io-health button { padding: 10px 3px }
+  .io-health button:nth-child(4) { padding-left: 0 }
+  .io-health button[aria-pressed=true]::after { display: none }
+  .io-health button[aria-pressed=true] strong { color: var(--accent) }
+  .io-health strong { font-size: 18px }
+}
+@container (max-width: 405px) {
+  .io-health button > span:first-child { font-size: 11.5px }
+  .io-health svg { display: none }
+  .io-feed { --io-gap: 9px; --io-symbol: 26px }
+}
+@container io-feed (max-width: 500px) {
+  .io-summary { grid-template-columns: var(--io-symbol) minmax(0, 1fr) 156px 14px; column-gap: var(--io-gap) }
+  .io-spark { display: none }
+  .io-subject strong { font-size: 13px }
+  .io-impact strong { font-size: 12px }
+  .io-impact > span { font-size: 11px }
+  .io-detail { margin-right: 0 }
+  .io-actions { column-gap: 10px }
+}
+@container io-feed (max-width: 405px) {
+  .io-feed .io-head { align-items: start; flex-direction: column }
+  .io-filters { width: 100%; justify-content: space-between; flex-wrap: wrap }
+  .io-summary { grid-template-columns: var(--io-symbol) minmax(0, 1fr) 15px; gap: 5px var(--io-gap); padding-block: 13px }
+  .io-summary .io-chevron { grid-area: 1 / 3 }
+  .io-impact { grid-column: 2 / -1; display: flex; gap: 3px 10px; flex-wrap: wrap; align-items: center; text-align: left }
+  .io-impact > span { justify-content: start }
+  .io-subject { gap: 2px }
+  .catalog .io-detail p { font-size: 12px }
+  .io-actions { gap: 4px 9px }
+}
+@container io-feed (max-width: 320px) {
+  .io-filters.perf-switch > button { padding: 0 4px; gap: 3px; font-size: 11px }
+}
+@container io-context (max-width: 325px) {
+  .io-reading { gap: 10px }
+  .io-reading > span { font-size: 11px; gap: 4px }
+  .io-reading > span::before { width: 11px }
+  .io-reading strong { font-size: 11px }
+  .io-evidence .io-head { row-gap: 2px }
+  .io-evidence .ic-choice { margin-left: auto }
+}
+@media (pointer: coarse) {
+  .io-layout .perf-switch > button, .io-actions > *, .io-layout .ic-choice, .io-more, .io-pager button { min-height: 34px }
+  .io-pager button { width: 34px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .io-chevron { transition: none }
+}

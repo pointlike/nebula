@@ -3,9 +3,10 @@ import type { Window } from "./types"
 export type Plot = {
   title: string
   stacked?: boolean
+  fit?: boolean
   unit?: "percent" | "duration"
   format: (value: number) => string
-  lines: { label: string; color: string; values: (number | undefined)[] }[]
+  lines: { label: string; color: string; values: (number | undefined)[]; dashed?: boolean }[]
 }
 
 function point(range: Window, from: number, to: number, at: number, gap = false) {
@@ -58,6 +59,22 @@ function scale(peak: number, unit: Plot["unit"]) {
   return Array.from({ length: steps + 1 }, (_, i) => (steps - i) * step)
 }
 
+// Fit the small Overview line chart to the observed range of both periods.
+// The smallest step must still produce distinct labels at the displayed precision.
+function fittedScale(peak: number, lines: Plot["lines"], unit: Plot["unit"]) {
+  let low = peak
+  for (const line of lines) for (const v of line.values) if (v != null) low = Math.min(low, v)
+  if (low === peak) return scale(peak, unit)
+  const resolution = unit === "percent" ? .1 : unit !== "duration" ? 1
+    : peak >= 3600e6 ? 60e6 : peak >= 60e6 ? 1e6 : peak >= 1e6 ? 10000 : peak >= 1000 ? 100 : 1
+  const target = Math.max(1, (peak - low) / resolution / 3)
+  const base = 10 ** Math.floor(Math.log10(target))
+  const step = ([1, 2, 5, 10].find(n => n * base >= target) ?? 10) * base * resolution
+  const top = Math.ceil(peak / step)
+  const bottom = Math.floor(low / step)
+  return Array.from({ length: top - bottom + 1 }, (_, i) => +((top - i) * step).toFixed(1))
+}
+
 // One path per series. Break both the stroke and the fill at missing readings;
 // a round, zero-length stroke keeps isolated measurements visible.
 export function drawing(plot: Plot, lines: Plot["lines"], points: Axis["points"]) {
@@ -65,8 +82,10 @@ export function drawing(plot: Plot, lines: Plot["lines"], points: Axis["points"]
     const v = line.values[i] ?? 0
     return plot.stacked ? h + v : Math.max(h, v)
   }, 0))
-  const ticks = scale(Math.max(0, ...heights), plot.unit)
-  const y = (v: number) => 100 - 100 * v / ticks[0]
+  const peak = Math.max(0, ...heights)
+  const ticks = plot.fit ? fittedScale(peak, lines, plot.unit) : scale(peak, plot.unit)
+  const floor = ticks[ticks.length - 1]
+  const y = (v: number) => 100 - 100 * (v - floor) / (ticks[0] - floor)
   let area = ""
   // Paint stacks from the top layer down, overlapping to avoid hairline seams.
   const layers = lines.slice().reverse().map(line => {

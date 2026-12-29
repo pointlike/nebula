@@ -2785,20 +2785,31 @@ and coordinator accept JSON scenarios only.
 ## Inspect performance and telemetry
 
 Open **Insights** in the standalone dashboard or as a coordinator administrator.
-**Trends** starts with the last seven days. Pick a project, pipeline or
-custom range in local time. The comparison on each metric uses the preceding
-interval of the same length. Select a metric to change both charts or use
-either chart title to choose its metric. Click an interval to filter the
-tables below. Choose **Inspect interval** for its runs or **Clear interval**
+**Overview** starts with findings from the last seven days. Pick a project,
+pipeline or time range. Open a finding to inspect its evidence and the steps
+that changed. **Previous period** compares metrics with the preceding
+interval of the same length. Findings use the runs in the selected range.
+
+Select a metric to explore its trend. Click an interval to filter the
+report. Choose **Inspect interval** for its runs or **Clear interval**
 to restore the full range. Drag to zoom. With a chart focused, use arrows
 to explore, Shift + arrows to select and Enter to filter or zoom.
 
-Open a finding to see the runs behind it. **Compare runs** starts with
-representative runs from the two groups, or a failure and the previous
-successful run. Pick either side of a step difference to inspect its
+**Performance** keeps the same scope and interval. Search and sort pipelines
+or steps by timing, reliability, efficiency or resource use. Open a row to
+inspect recent examples.
+
+**Compare** can start with representative runs from a finding, or a failure
+and the previous successful run. Pick either side of a step difference to inspect its
 attempts, measurements and output. **Run analysis** also shows the critical
 path, application metrics and structured logs. The URL keeps your selection
 and filters so you can share a comparison or return to an investigation.
+
+On a coordinator, administrators can choose **Compare → Revisions** to
+compare all completed runs for two revisions of one pipeline in the selected
+range. The two most recently run revisions are selected by default. Change
+either revision, swap the pair, or choose **Compare latest runs** to inspect
+individual attempts. The URL keeps both revision IDs.
 
 **System** shows coordinator history across all projects. Relative ranges
 refresh every 15 seconds while visible. A fixed range shows the last recorded
@@ -2831,10 +2842,11 @@ The same reports are available over HTTP:
 
 | GET | Parameters |
 | --- | --- |
-| `/api/insights` | Optional `project`, `pipeline`, `from` and `to`; `explore=1` for Trends, with optional `previous=1`; `recent=1` or `recent=recovered` for runs only |
+| `/api/insights` | Optional `project`, `pipeline`, `from` and `to`; `explore=1` for Overview and Performance, with optional `previous=1`; `recent=1` or `recent=recovered` for runs only |
 | `/api/insights/run` | `id` |
 | `/api/insights/previous` | `id`; returns the latest indexed success started strictly earlier in the same project and pipeline, or an empty ID |
 | `/api/insights/compare` | `first` (baseline), `second` (candidate) |
+| `/api/insights/revisions` | Coordinator administrators: `project` and `pipeline`; optional `from`, `to`, `baseRevision` and `candidateRevision` |
 | `/api/insights/system` | Optional `from` and `to`; `intervalUs` gives the grouping interval for chart samples |
 | `/api/logs` | `id`, `invocation` and `attempt` for a bounded output excerpt; requires log access |
 | `/api/simulations` | Same filters as Insights; `capture=1` exports the workload |
@@ -2842,21 +2854,34 @@ The same reports are available over HTTP:
 Time ranges use Unix microseconds, inclusive start and exclusive end,
 defaulting to the last 24 hours for HTTP requests. The maximum range is 366 days. The overview
 lists up to 20 recent runs, 20 busiest pipelines and 20 steps with the most
-total execution time. Trends raises each limit to 100 and groups steps by
+total execution time. `explore=1` raises each limit to 100 and groups steps by
 project, pipeline and qualified name. Step percentiles count measured calls;
 each sparkline point summarizes one run, including repeated calls.
+
+Revision comparisons list up to 100 recent revisions plus any older selected
+revisions with runs in the range. They show median execution per timed call
+for up to 100 steps ranked by total execution across both revisions.
 
 Run duration is elapsed time, including durable sleeps. Execution and queue
 times are sums across physical attempts, so parallel work can exceed wall time.
 The highlighted dependency path maximizes measured execution time; queue
 contention, timers and retry delays aren't dependency edges.
 
-Trends ranks up to 20 findings across the selected pipelines. Two or more
+First-pass success counts passes without a retry among passed and failed
+runs or calls. Cache hit rate uses only recorded hits and misses. P95
+queue-only time measures the time per run when work was queued and no
+step was executing. For steps, P95 queue uses the summed wait per measured
+call. Critical path frequency is the share of timed calls on the highlighted
+path. Retry time counts execution spent on attempts followed
+by a retry, excluding recovery and preemption. Some metrics are unavailable
+for runs indexed by older versions.
+
+Overview ranks up to 20 findings across the selected pipelines. Two or more
 failures in the latest ten non-canceled runs trigger a finding. Other
 findings compare the latest five successful runs with the previous five
 within the selection, independently of the preceding-period toggle:
 
-- Median duration rose by at least 30% and 100 ms.
+- Median duration rose or fell by at least 30% and 100 ms.
 - Retries rose by at least 50% and two retries, affecting multiple runs.
 - Median queue time rose by at least 50% and five seconds.
 - A step's median peak memory reached 90% of requested memory and rose by at

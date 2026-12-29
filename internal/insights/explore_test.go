@@ -63,12 +63,22 @@ func TestExploreIntervals(t *testing.T) {
 		got.Series[1].At != 310 || got.Series[1].Count != 1 || got.Series[29].Count != 1 {
 		t.Fatalf("buckets: %+v", got.Series)
 	}
+	if len(got.PreviousSeries) != len(got.Series) || got.PreviousSeries[0].Count != 1 ||
+		got.PreviousSeries[29].Count != 1 || got.Pipelines[0].Previous.Count != 2 {
+		t.Fatalf("previous: %+v", got.PreviousSeries)
+	}
+	for i, b := range got.PreviousSeries {
+		if b.At != got.Series[i].At-300 {
+			t.Fatalf("misaligned bucket %d: %d", i, b.At)
+		}
+	}
 	for _, tc := range []struct {
 		q        Query
 		previous bool
 	}{{q, false}, {Query{From: 299, To: 600}, true}} {
 		report, err := svc.Explore(t.Context(), tc.q, tc.previous)
-		if err != nil || report.Previous != nil || s.scans[len(s.scans)-1] != tc.q {
+		if err != nil || report.Previous != nil || report.PreviousSeries != nil ||
+			report.Pipelines[0].Previous != nil || s.scans[len(s.scans)-1] != tc.q {
 			t.Fatalf("unexpected previous: %+v %v", report.Previous, err)
 		}
 	}
@@ -85,6 +95,46 @@ func TestExploreIntervals(t *testing.T) {
 	cancel()
 	if _, err := svc.Explore(ctx, q, true); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled scan: %v", err)
+	}
+}
+
+func TestExploreTwoWeeksUsesAlignedDays(t *testing.T) {
+	day := (24 * time.Hour).Microseconds()
+	s := &projectionStore{rows: []Projection{
+		{Run: Run{StartedAt: 27 * day, Status: "passed"}},
+		{Run: Run{StartedAt: 13 * day, Status: "failed"}},
+	}}
+	report, err := (Service{Store: s}).Explore(t.Context(), Query{From: 14 * day, To: 28 * day}, true)
+	if err != nil || len(report.Series) != 14 || len(report.PreviousSeries) != 14 ||
+		report.Series[13].Passed != 1 || report.PreviousSeries[13].Failed != 1 {
+		t.Fatalf("daily series: %v, %v (%v)", report.Series, report.PreviousSeries, err)
+	}
+}
+
+func TestExplorePreviousRowsUseOnlyRunData(t *testing.T) {
+	// Match ScanStats decoding only the embedded Run for old rows.
+	var prior Projection
+	if err := json.Unmarshal([]byte(`{"project":"a","pipeline":"ci","status":"passed","startedAt":99,
+		"retries":2,"metrics":{"hits":1,"misses":2,"retryUs":10,"queueUs":0},"steps":{"old":{}}}`), &prior.Run); err != nil {
+		t.Fatal(err)
+	}
+	s := &projectionStore{rows: []Projection{
+		{Run: Run{Identity: prior.Identity, StartedAt: 110, Status: "passed"},
+			Steps: map[string]*Distribution{"build": {Counters: Counters{Count: 1}}}},
+		{Run: Run{Identity: Identity{Project: "b", Pipeline: "ci"}, StartedAt: 100, Status: "passed"}},
+		prior,
+		{Run: Run{Identity: Identity{Project: "other", Pipeline: "ci"}, StartedAt: 1, Status: "failed"}},
+	}}
+	r, err := (Service{Store: s}).Explore(t.Context(), Query{From: 100, To: 200}, true)
+	if err != nil || len(s.scans) != 1 || s.scans[0].StepsFrom != 100 || r.Previous.Count != 2 ||
+		r.PipelineCount != 2 || r.Pipelines[1].Previous != nil || r.StepCount != 1 || r.Steps[0].Previous != nil {
+		t.Fatalf("preceding rows: %+v %v", r, err)
+	}
+	for _, stats := range []*Stats{r.Pipelines[0].Previous, &r.PreviousSeries[len(r.Series)-1].Stats} {
+		if stats == nil || stats.Count != 1 || *stats.CacheHits != 1 || *stats.CacheMisses != 2 ||
+			*stats.RetryTimeUs != 10 || *stats.P95QueueUs != 0 || *stats.FirstPassRate != 0 {
+			t.Fatalf("previous metrics: %+v", stats)
+		}
 	}
 }
 

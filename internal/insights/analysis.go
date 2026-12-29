@@ -39,6 +39,8 @@ type Run struct {
 	StartedAt  int64  `json:"startedAt"`
 	DurationUs int64  `json:"durationUs"`
 	Work
+	// ScanStats decodes just Run for the preceding period.
+	Metrics *runMetrics `json:"metrics,omitempty"`
 }
 
 type Step struct {
@@ -50,8 +52,11 @@ type Step struct {
 	Agent      string    `json:"agent,omitempty"`
 	Work
 	Timed         bool `json:"timed"`
-	memoryRequest int64
 	cacheHit      bool
+	timedQueue    bool
+	untimedRetry  bool
+	memoryRequest int64
+	retryTimeUs   int64
 	startedAt     int64
 	placement     Placement
 }
@@ -116,21 +121,24 @@ func (w *Work) add(v Work) {
 	}
 }
 
-func (s *Step) attempt(queued int64, t *engine.Timing, u *resource.Usage) {
+// Return this attempt's execution time for retry accounting.
+func (s *Step) attempt(queued int64, t *engine.Timing, u *resource.Usage) (duration int64, timed bool) {
 	if t != nil && t.StartedAt != 0 {
 		if queued != 0 {
+			s.timedQueue = true
 			s.QueueUs += max(0, t.StartedAt-queued)
 		}
 		if t.EndedAt != 0 {
 			if s.startedAt == 0 || t.StartedAt < s.startedAt {
 				s.startedAt = t.StartedAt
 			}
+			duration, timed = max(0, t.EndedAt-t.StartedAt), true
 			s.Timed = true
-			s.ExecutionUs += max(0, t.EndedAt-t.StartedAt)
+			s.ExecutionUs += duration
 		}
 	}
 	if u == nil {
-		return
+		return duration, timed
 	}
 	if u.CPUSource != "" {
 		sum(&s.CPUUs, &u.CPUUs)
@@ -145,6 +153,7 @@ func (s *Step) attempt(queued int64, t *engine.Timing, u *resource.Usage) {
 	if u.PeakMemorySource != "" && (s.PeakMemoryBytes == nil || u.PeakMemoryBytes > *s.PeakMemoryBytes) {
 		s.PeakMemoryBytes = &u.PeakMemoryBytes
 	}
+	return duration, timed
 }
 
 // A slash in a user-supplied label must not alias a nested pipeline.
@@ -197,9 +206,11 @@ func summarize(id string, identity Identity, trace engine.Trace) Analysis {
 			step.attempt(n.QueuedAt, n.Timing, n.Usage)
 		}
 		for _, h := range n.History {
-			step.attempt(h.QueuedAt, h.Timing, h.Usage)
+			duration, timed := step.attempt(h.QueuedAt, h.Timing, h.Usage)
 			if h.Number < step.Attempts && h.Status != "preempted" && (h.Failure == nil || h.Failure.Kind != "interrupted") {
 				step.Retries++
+				step.untimedRetry = step.untimedRetry || !timed
+				step.retryTimeUs += duration
 			}
 		}
 		step.DurationUs = step.ExecutionUs

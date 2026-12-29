@@ -894,23 +894,34 @@ A paged sweep repairs missed notifications and rebuilds missing projections.
 It decodes public events outside the write transaction and inserts at most
 one immutable `execution_stats` row per terminal run. The table and its
 indexes are disposable; dropping the table while stopped and reopening
-Insights rebuilds it. The CLI catches up before an overview. Per-run and
-comparison requests read public history directly, without recovery payloads
-or previews. A projection includes durations, counts and resource totals,
-never application log messages or metric labels.
+Insights rebuilds it. The CLI catches up before an overview. Analysis and
+comparisons of individual runs read public history directly, without
+recovery payloads or previews. A projection includes durations, counts and
+resource totals, never application log messages or metric labels.
+
+The [indexer](internal/insights/metrics.go) records cache decisions, retry
+execution, queue-only wall time and critical-path membership while the
+validated trace is in memory. A single call reuses its recorded queue total;
+repeated calls retain individual measurements for percentiles. An optional
+run-level field identifies projections that carry these measurements.
+Reports omit incomplete totals for groups that include older projections.
 
 The overview scans the indexed start-time window newest first. It retains
 individual durations for exact nearest-rank percentiles, so memory scales
 with matching samples. It returns at most 60 time buckets and 20 rows per
-ranking. [Trends](internal/insights/explore.go) shares the same accumulators
-but qualifies each step by pipeline, retains 12 example runs per group and
-returns up to 100 rows per ranking. A single scan includes the optional
-preceding period, decoding only run totals for that interval. The
+ranking. [Overview and Performance](internal/insights/explore.go) share a
+dashboard report that qualifies each step by pipeline, retains 12 example
+runs per group and returns up to 100 rows per ranking. A single scan includes
+the optional preceding period, decoding only run totals for that interval.
+The dashboard reuses this report across tabs, searches and sorting. The
 [finding rules](internal/insights/findings.go) compare each pipeline's latest
 ten decisions or successes. They keep representative run and invocation IDs
-for drill-downs. Only the top 20 findings are returned. Chart intervals and
-recovery lists can seek directly into the run index without recomputing
-rankings. Step inspectors request one invocation and a log tail limited to
+for drill-downs. Only the top 20 findings are returned. Pinning an interval
+with a subset of runs requests a report scoped to that bucket. Run lists
+can seek directly into the index without recomputing rankings.
+[Revision comparisons](internal/insights/revisions.go) scan one pipeline
+and window newest first, accumulating samples only for the two selected
+revisions. Step inspectors request one invocation and a log tail limited to
 128 recent batches, 512 writes and 16 KiB, under the usual log grant.
 
 A step's attempt history includes its latest result: aggregate

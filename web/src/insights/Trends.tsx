@@ -1,102 +1,126 @@
-import { For, Show } from "solid-js"
+import { createSignal, For, Show } from "solid-js"
 import type { JSX } from "@solidjs/web"
-import { ArrowDownRight, ArrowUpRight, CircleCheck, Cpu, History, Layers3, MousePointer2, Timer, X } from "@lucide/solid"
+import { CircleCheck, Clock3, Database, History, Layers3, Timer, X, Zap } from "@lucide/solid"
 import { duration, size } from "../model"
+import type { Identity } from "../catalog"
 import { SignalSummary } from "../InsightUI"
-import { Metric } from "../cluster/ui"
 import { intervalLabel } from "./Filters"
-import { Charts } from "./Charts"
+import { Charts, OverviewTrend } from "./Charts"
+import { OverviewFindings, Evidence } from "./OverviewFeed"
+import { change, display, measures } from "./overviewData"
 import { Performance } from "./Performance"
-import { rate, type Overview, type MetricKey, type Stats, type View, type Window } from "./types"
+import { perspective, perspectives, tableOrder } from "./performance"
+import type { Overview, MetricKey, View, Window } from "./types"
+import "./overview.css"
 
-const measures = {
-  runs: { icon: Layers3, title: "Completed runs", tone: "violet", read: (s: Stats) => s.count },
-  success: { icon: CircleCheck, title: "Success rate", tone: "green", read: rate },
-  duration: { icon: Timer, title: "P95 duration", tone: "amber", read: (s: Stats) => s.p95Us },
-  execution: { icon: Cpu, title: "Execution time", tone: "blue", read: (s: Stats) => s.executionUs },
-} as const
+const health = [
+  ["runs", Layers3], ["success", CircleCheck], ["firstPass", Zap],
+  ["duration", Timer], ["queue", Clock3], ["cache", Database],
+] as const
 
-function Delta(p: { metric: MetricKey; current: number | undefined; prior?: number }) {
-  const delta = () => {
-    if (p.current == null || p.prior == null || !p.prior && p.metric !== "success") return
-    const change = p.current - p.prior
-    return +(p.metric === "success" ? change : change / p.prior * 100).toFixed(1)
-  }
-  const tone = (n: number) => p.metric === "runs" || !n ? "neutral" : (p.metric === "success") === (n > 0) ? "green" : "red"
-  return <Show when={delta() != null} fallback="No comparison">
-    <span class="ix-delta" data-tone={tone(delta()!)}>
-      <Show when={delta()} fallback="Unchanged">{n => <>
-        <Show when={n() > 0} fallback={<ArrowDownRight />}><ArrowUpRight /></Show>
-        {Math.abs(n())}{p.metric === "success" ? " pp" : "%"}
-      </>}</Show>
-    </span>
-    <span class="ix-prior"> vs prior</span>
-  </Show>
+type Props = View & {
+  report: Overview; metric: MetricKey; zoom: (range: Window) => void; performance: boolean
+  showTrend: (href: string, rescope: boolean) => void
+  pinned?: number; breakdown?: Overview; children: JSX.Element
 }
 
-export function Trends(p: View & {
-  report: Overview; metric: MetricKey; zoom: (range: Window) => void
-  pinned?: number; breakdown?: Overview; children: JSX.Element
-}) {
+function Work(p: { report: Overview }) {
   const totals = () => p.report.totals
-  const bucket = () => p.pinned == null ? undefined : p.report.series[p.pinned]
-  const count = () => bucket()?.count ?? totals().count
-  const percent = () => rate(totals())
-  const notes = () => ({
-    runs: `${totals().failed} failed · ${totals().canceled} canceled`,
-    success: `${totals().passed.toLocaleString()} of ${(totals().passed + totals().failed).toLocaleString()} passed`,
-    duration: `Median ${duration(totals().p50Us)}`,
-    execution: `${duration(totals().queueUs)} total queue`,
-  })
-  return <Show when={totals().count} fallback={<section class="sheet ix-empty">
-    <History /><h2>No completed runs in this interval</h2>
-    <p>Try a longer range or include all pipelines. New runs may take a moment to appear.</p>
-    <a class="launch-link" href="#@insights">Show the last 7 days</a>
-  </section>}>
-    <div class="ix-stats">
-      <For each={Object.keys(measures) as MetricKey[]}>{name => {
-        const measure = measures[name]
-        const value = () => measure.read(totals())
-        const text = () => name === "runs" ? totals().count.toLocaleString() :
-          name === "success" ? percent() == null ? "—" : `${+percent()!.toFixed(1)}%` : duration(value())
-        return <Metric icon={measure.icon} label={measure.title} tone={measure.tone} value={text()}
-          active={p.metric === name}
-          note={<>
-            <span>{notes()[name]}</span>
-            <Show when={p.report.previous?.count ? p.report.previous : undefined}>{prior =>
-              <span><Delta metric={name} current={value()} prior={measure.read(prior())} /></span>
-            }</Show>
-          </>}
-          onClick={() => location.hash = p.href({
-            metric: name, leftPlot: "", rightPlot: "", inspect: "", perfView: "", perfSort: "", perfPage: "",
-          })} />
-      }}</For>
-    </div>
-    <Charts {...p} />
-    <div class="ix-caption">
-      <span role="status">{intervalLabel(bucket() ?? p.report)} · {count().toLocaleString()} {count() === 1 ? "run" : "runs"}</span>
-      <Show when={bucket()} fallback={<span><MousePointer2 />Select an interval to filter the tables · Drag to zoom</span>}>{at => <>
-        <a class="link" href={p.href({ inspect: `bucket:${p.pinned}` })}>Inspect interval</a>
-        <button class="link" onClick={() => p.zoom(at())}>Zoom to interval</button>
-        <a class="link" href={p.href({ interval: "" })}>Clear interval <X /></a>
-      </>}</Show>
-    </div>
-    {p.children}
-    <Show when={p.breakdown}>{data =>
-      <Show when={count() && data().totals.count} fallback={<p class="missing">No completed runs in this interval.</p>}>
-        <Performance {...p} report={data()} />
-      </Show>
-    }</Show>
-    <h2>Work across all runs</h2>
+  return <details class="io-extra">
+    <summary>Work across all runs</summary>
     <div class="sheet ix-recovery ix-work">
+      <div>Execution<strong>{duration(totals().executionUs)}</strong></div>
+      <div>Total queue<strong>{duration(totals().queueUs)}</strong></div>
       <div>CPU time<strong>{duration(totals().cpuUs)}</strong></div>
       <div>Peak memory<strong>{size(totals().peakMemoryBytes)}</strong></div>
-      <div>Retries<strong>{totals().retries}</strong></div>
-      <div>Recoveries<strong>{totals().recoveries}</strong></div>
-      <div>Preemptions<strong>{totals().preemptions}</strong></div>
+      <div>Retries<strong>{totals().retries.toLocaleString()}</strong></div>
+      <div>Retry time<strong>{duration(totals().retryTimeUs)}</strong></div>
+      <div>Recoveries<strong>{totals().recoveries.toLocaleString()}</strong></div>
+      <div>Preemptions<strong>{totals().preemptions.toLocaleString()}</strong></div>
     </div>
     <Show when={totals()} keyed>{stats => <SignalSummary stats={stats} />}</Show>
-    <p class="hint ix-legend">Completed runs started {intervalLabel(p.report)}. Success excludes canceled runs.
-      Execution and queue totals include parallel attempts.</p>
+    <p class="hint">Completed runs started {intervalLabel(p.report)}. Success excludes canceled runs.
+      Execution and queue totals include parallel attempts. P95 queue measures queue-only wall time.</p>
+  </details>
+}
+
+export function Trends(p: Props) {
+  const [expanded, expand] = createSignal<boolean>()
+  const charts = () => expanded() ?? (p.query.has("leftPlot") || p.query.has("rightPlot"))
+  const bucket = () => p.pinned == null ? undefined : p.report.series[p.pinned]
+  const current = () => bucket() ?? p.report.totals
+  const previous = () => p.pinned == null ? p.report.previous : p.report.previousSeries?.[p.pinned]
+  // Empty pins reuse the main report to avoid a second request. Never show
+  // full-window evidence as if it belonged to the selected interval.
+  const breakdown = () => current().count && p.breakdown?.totals.count ? p.breakdown : undefined
+  function metricHref(metric: MetricKey, pipe?: Identity) {
+    const perfView = perspective(null, metric)
+    return p.href({
+      metric, leftPlot: "", rightPlot: "", inspect: "", perfPage: "", perfField: "", perfExtra: "",
+      perfView: p.performance ? perfView : "",
+      perfSort: p.performance ? tableOrder(null, perspectives[perfView], perfView, metric) : "",
+      ...(pipe && { project: pipe.project, pipeline: pipe.pipeline }),
+    })
+  }
+  function focusTrend(metric: MetricKey, pipe?: Identity) {
+    p.showTrend(metricHref(metric, pipe), !!pipe)
+  }
+  function title(key: MetricKey) {
+    const s = current()
+    const note = key === "runs" ? `${s.failed.toLocaleString()} failed · ${s.canceled.toLocaleString()} canceled`
+      : key === "success" ? `${s.passed.toLocaleString()} of ${(s.passed + s.failed).toLocaleString()} passed`
+      : key === "duration" ? `Median ${duration(s.p50Us)}` : key === "queue" ? "Queue-only wall time" : ""
+    return [p.performance ? "Sort performance" : "View trend", note, previous() && `Previous: ${display(key, previous())}`].filter(Boolean).join(" · ")
+  }
+  return <Show when={p.report.totals.count} fallback={<section class="sheet ix-empty">
+    <History /><h2>No completed runs in this interval</h2>
+    <p>Try a longer range or include all pipelines. New runs may take a moment to appear.</p>
+    <a class="launch-link" href={p.href({ range: "7d", from: "", to: "", project: "", pipeline: "" })}>Show all runs from the last 7 days</a>
+  </section>}>
+    <div class="io-health" role="group" aria-label={`Health metrics. Select a metric to ${p.performance ? "sort performance" : "view its trend"}.`}>
+      <For each={health}>{([key, Icon]) =>
+        <button type="button" aria-pressed={p.metric === key ? "true" : "false"} title={title(key)}
+          onClick={() => p.performance ? location.hash = metricHref(key) : focusTrend(key)}>
+          <span><Icon />{measures[key].title}</span>
+          <strong>{display(key, current())}</strong>
+          <Show when={change(key, current(), previous())}>{delta =>
+            <span class="io-delta" style={{ color: `var(--${delta().tone})` }}>
+              <span class="sr-only">Change from previous period:</span>{delta().text}
+            </span>
+          }</Show>
+        </button>
+      }</For>
+    </div>
+    <Show when={bucket()}>{at =>
+      <div class="ix-caption io-pin">
+        <span role="status">{intervalLabel(at())} · {at().count.toLocaleString()} {at().count === 1 ? "run" : "runs"}</span>
+        <a class="link" href={p.href({ inspect: `bucket:${p.pinned}` })}>Inspect interval</a>
+        <button type="button" class="link" onClick={() => p.zoom(at())}>Zoom to interval</button>
+        <a class="link" href={p.href({ interval: "" })}>Clear interval <X /></a>
+      </div>
+    }</Show>
+    {p.children}
+    <Show when={p.performance} fallback={<>
+      <div class="io-layout">
+        <Show when={breakdown()} fallback={<div><Show when={p.breakdown}><p class="io-empty">No completed runs in this interval.</p></Show></div>}>
+          {data => <OverviewFindings {...p} report={data()} focusTrend={focusTrend} />}
+        </Show>
+        <div class="io-context">
+          <section class="io-trend" tabindex={-1} aria-label={`${measures[p.metric].title} trend`}>
+            <OverviewTrend {...p} choose={key => location.hash = metricHref(key)} />
+          </section>
+          <Show when={breakdown()}>{data => <Evidence {...p} report={data()} />}</Show>
+        </div>
+      </div>
+      <details class="io-extra" open={charts()} onToggle={e => expand(e.currentTarget.open)}>
+        <summary>More charts</summary>
+        <Show when={charts()}><Charts {...p} /></Show>
+      </details>
+      <Work report={p.report} />
+    </>}>
+      <Show when={breakdown()} fallback={<Show when={p.breakdown}><p class="io-empty">No completed runs in this interval.</p></Show>}>
+        {data => <Performance {...p} report={data()} />}
+      </Show>
+    </Show>
   </Show>
 }

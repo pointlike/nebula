@@ -1,77 +1,43 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { ArrowRight, SquareTerminal } from "@lucide/solid"
 import { dateTime, duration, label, runHref, size, Status, UsageDetails, type Detail, type Log, type Step, type Values } from "../model"
-import { short } from "../catalog"
 import { logBuffer, logHref } from "../logOutput"
 import { FleetPager, pageSize } from "../FleetPager"
 import { intervalLabel } from "./Filters"
 import { createRunRequest, RequestStatus } from "./runRequest"
 import { reportURL } from "./report"
-import { scope, type Bucket, type Overview, type Recent, type View, type Window } from "./types"
+import { cacheRate, firstPass, scope, type Bucket, type Overview, type Recent, type View, type Window } from "./types"
 
-export function RunList(p: View & { rows: Recent[]; total: number; recent?: boolean }) {
+function RunList(p: Pick<View, "analyze"> & { rows: Recent[]; total: number }) {
   const [order, setOrder] = createSignal("new")
   const [offset, setOffset] = createSignal(0)
-  const sort = createMemo(() => p.recent ? p.query.get("order") || "new" : order())
-  const [failedOnly, setFailedOnly] = createSignal(false)
-  const failed = createMemo(() => p.recent ? p.query.get("failed") === "1" : failedOnly())
+  const [failed, setFailed] = createSignal(false)
   const rows = createMemo(() => {
     const list = failed() ? p.rows.filter(r => r.status === "failed") : p.rows
-    if (sort() === "queue") return [...list].sort((a,b) => b.queueUs - a.queueUs)
-    return sort() === "slow" ? [...list].sort((a,b) => b.durationUs - a.durationUs) : list
+    return order() === "slow" ? [...list].sort((a,b) => b.durationUs - a.durationUs) : list
   })
-  const start = () => {
-    const n = p.recent ? Number(p.query.get("start")) : offset()
-    return n >= 0 && n < rows().length && n % pageSize === 0 ? n : 0
-  }
+  const start = () => offset() < rows().length ? offset() : 0
   const page = createMemo(() => rows().slice(start(), start() + pageSize))
-  function change(order: string, start: number, only = failed()) {
-    if (p.recent) location.hash = p.href({ order, start: start ? String(start) : "", failed: only ? "1" : "" })
-    else { setOrder(order); setOffset(start); setFailedOnly(only) }
-  }
   return <section class="ix-runs">
     <div>
-      <h2>{p.recent ? "Recent runs" : "Runs"} <small>{rows().length.toLocaleString()}</small></h2>
-      <label><input type="checkbox" checked={failed()} onChange={e => change(sort(), 0, e.currentTarget.checked)} />Failed only</label>
-      <select aria-label="Order runs" value={sort()} onChange={e => change(e.currentTarget.value, 0)}>
+      <h2>Runs <small>{rows().length.toLocaleString()}</small></h2>
+      <label><input type="checkbox" checked={failed()} onChange={e => { setFailed(e.currentTarget.checked); setOffset(0) }} />Failed only</label>
+      <select aria-label="Order runs" value={order()} onChange={e => { setOrder(e.currentTarget.value); setOffset(0) }}>
         <option value="new">Newest first</option>
         <option value="slow">Longest first</option>
-        <Show when={p.recent}><option value="queue">Longest queue</option></Show>
       </select>
     </div>
     <Show when={p.total > p.rows.length}><p class="hint">Showing the latest {p.rows.length} of {p.total.toLocaleString()} runs. Filters and sorting apply to these runs.</p></Show>
     <Show when={rows().length} fallback={<p class="missing">No matching runs in this interval.</p>}>
-      <Show when={p.recent} fallback={
-        <For each={page()}>{run =>
-          <a class="cx-row" href={p.analyze(run.id)} title={`Analyze ${run.id}`}>
-            <Status value={run.status} />
-            <span><strong>{scope(run)}</strong><span><code>{run.id}</code> · {dateTime(run.startedAt)}</span></span>
-            <strong>{duration(run.durationUs)}</strong>
-          </a>
-        }</For>
-      }>
-        <table class="ix-recent" aria-label="Recent runs" data-queue={sort() === "queue" ? "" : undefined}>
-          <thead><tr>
-            <th>Run</th><th>Status</th><th class="ix-revision">Revision</th>
-            <th class="ix-execution">Execution</th><th class="ix-queue">Queue</th><th>Elapsed</th>
-          </tr></thead>
-          <tbody><For each={page()}>{run => <tr>
-            <td>
-              <a href={p.analyze(run.id)} title={`Analyze ${run.id} · ${scope(run)} · ${dateTime(run.startedAt)} · ${duration(run.executionUs)} execution · ${duration(run.queueUs)} queued · ${run.revision}`}>
-                <strong>{scope(run)}</strong>
-                <span><code>{run.id}</code><time>{dateTime(run.startedAt)}</time></span>
-              </a>
-            </td>
-            <td><Status value={run.status} badge /></td>
-            <td class="ix-revision"><code title={run.revision}>{short(run.revision) || "—"}</code></td>
-            <td class="ix-execution">{duration(run.executionUs)}</td>
-            <td class="ix-queue">{duration(run.queueUs)}</td>
-            <td>{duration(run.durationUs)}</td>
-          </tr>}</For></tbody>
-        </table>
-      </Show>
+      <For each={page()}>{run =>
+        <a class="cx-row" href={p.analyze(run.id)} title={`Analyze ${run.id}`}>
+          <Status value={run.status} />
+          <span><strong>{scope(run)}</strong><span><code>{run.id}</code> · {dateTime(run.startedAt)}</span></span>
+          <strong>{duration(run.durationUs)}</strong>
+        </a>
+      }</For>
       <Show when={rows().length > pageSize}>
-        <FleetPager count={rows().length} start={start()} move={i => change(sort(), i)} subject="runs" />
+        <FleetPager count={rows().length} start={start()} move={setOffset} subject="runs" />
       </Show>
     </Show>
   </section>
@@ -90,8 +56,17 @@ export function BucketDetail(p: View & { bucket: Bucket; report: Overview; zoom:
       <div><dt>Passed</dt><dd>{p.bucket.passed}</dd></div>
       <div><dt>Failed</dt><dd>{p.bucket.failed}</dd></div>
       <div><dt>Canceled</dt><dd>{p.bucket.canceled}</dd></div>
+      <Show when={firstPass(p.bucket) != null}>
+        <div><dt>First-pass success</dt><dd>{+firstPass(p.bucket)!.toFixed(1)}%</dd></div>
+      </Show>
       <div><dt>Median duration</dt><dd>{duration(p.bucket.p50Us)}</dd></div>
       <div><dt>P95 duration</dt><dd>{duration(p.bucket.p95Us)}</dd></div>
+      <Show when={p.bucket.p95QueueUs != null}>
+        <div><dt>P95 queue-only time</dt><dd>{duration(p.bucket.p95QueueUs)}</dd></div>
+      </Show>
+      <Show when={cacheRate(p.bucket) != null}>
+        <div><dt>Cache hit rate</dt><dd>{+cacheRate(p.bucket)!.toFixed(1)}%</dd></div>
+      </Show>
       <div><dt>Total execution</dt><dd>{duration(p.bucket.executionUs)}</dd></div>
       <div><dt>Total queue</dt><dd>{duration(p.bucket.queueUs)}</dd></div>
     </dl>

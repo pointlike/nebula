@@ -143,7 +143,8 @@ func TestAttemptAccountingIncludesInterruptedBackoff(t *testing.T) {
 		}}},
 	}
 	canceled := analyzeEvents(t, append(events, engine.Event{Kind: engine.Canceled, At: 60})...)
-	if canceled.Retries != 0 || canceled.Preemptions != 1 || canceled.ExecutionUs != 30 || canceled.QueueUs != 3 ||
+	if canceled.Retries != 0 || project(canceled).Metrics.RetryTimeUs != 0 ||
+		canceled.Preemptions != 1 || canceled.ExecutionUs != 30 || canceled.QueueUs != 3 ||
 		!slices.Equal(canceled.CriticalPath, []engine.ID{1}) || *canceled.CPUUs != 13 {
 		t.Fatalf("canceled: %+v", canceled)
 	}
@@ -151,14 +152,15 @@ func TestAttemptAccountingIncludesInterruptedBackoff(t *testing.T) {
 	result.Results[0].Attempt = 3
 	result.Results[0].Usage = &resource.Usage{CPUSource: "rusage", CPUUs: 8, PeakMemorySource: "rusage", PeakMemoryBytes: 800}
 	a := analyzeEvents(t, append(events, fire(60, 3), result, engine.Event{Kind: engine.Finished, At: 100})...)
-	if a.Retries != 1 || a.Preemptions != 1 || a.ExecutionUs != 60 || a.QueueUs != 6 || a.Steps[0].Attempts != 3 ||
+	if a.Retries != 1 || project(a).Metrics.RetryTimeUs != 20 ||
+		a.Preemptions != 1 || a.ExecutionUs != 60 || a.QueueUs != 6 || a.Steps[0].Attempts != 3 ||
 		*a.CPUUs != 21 || *a.PeakMemoryBytes != 900 || *a.ReadBytes != 0 || *a.WrittenBytes != 100 || a.ThrottledUs != nil {
 		t.Fatalf("completed: %+v", a)
 	}
 }
 
 func TestCanceledQueueDoesNotCountAsExecution(t *testing.T) {
-	a := analyzeEvents(t,
+	events := []engine.Event{
 		engine.Event{Kind: engine.Started, At: 1},
 		engine.Event{Kind: engine.Ready, At: 2, Changes: engine.Changes{Invocations: []engine.Invocation{
 			{ID: 1, Kind: "step", Name: "offered"},
@@ -168,9 +170,14 @@ func TestCanceledQueueDoesNotCountAsExecution(t *testing.T) {
 		engine.Event{Kind: engine.Canceled, At: 4, Results: []engine.Result{{
 			Invocation: 1, Error: "canceled", Failure: &engine.Failure{Kind: "canceled"},
 		}}},
-	)
+	}
+	a := analyzeEvents(t, events...)
 	if a.Steps[0].Attempts != 0 || a.Steps[1].Attempts != 0 || len(a.CriticalPath) != 0 {
 		t.Fatal(a)
+	}
+	p := indexTrace(t, events...)
+	if *p.Metrics.QueueUs != 2 || p.QueueUs != 0 || len(p.Steps["queued"].Metrics.Queues) != 0 {
+		t.Fatal(p)
 	}
 }
 

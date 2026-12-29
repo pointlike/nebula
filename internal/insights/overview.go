@@ -50,10 +50,16 @@ type Counters struct {
 
 type Stats struct {
 	Counters
-	SuccessRate *float64 `json:"successRate,omitempty"`
-	P50Us       int64    `json:"p50Us"`
-	P95Us       int64    `json:"p95Us"`
-	P99Us       int64    `json:"p99Us"`
+	SuccessRate   *float64 `json:"successRate,omitempty"`
+	FirstPassRate *float64 `json:"firstPassRate,omitempty"`
+	CacheHits     *int     `json:"cacheHits,omitempty"`
+	CacheMisses   *int     `json:"cacheMisses,omitempty"`
+	RetryTimeUs   *int64   `json:"retryTimeUs,omitempty"`
+	P95QueueUs    *int64   `json:"p95QueueUs,omitempty"`
+	CriticalRate  *float64 `json:"criticalRate,omitempty"`
+	P50Us         int64    `json:"p50Us"`
+	P95Us         int64    `json:"p95Us"`
+	P99Us         int64    `json:"p99Us"`
 }
 
 // Projection is one immutable run. Collapse repeated calls (e.g. wide fan-out)
@@ -68,7 +74,8 @@ type Projection struct {
 
 type Distribution struct {
 	Counters
-	Durations []int64 `json:"durations,omitempty"`
+	Durations []int64     `json:"durations,omitempty"`
+	Metrics   stepMetrics `json:"metrics,omitzero"`
 
 	// Prediction metadata only. Repeated calls have no unique start from
 	// which to measure wall time through the end of the run.
@@ -90,10 +97,12 @@ func project(a Analysis) Projection {
 		return Projection{}
 	}
 	p := Projection{Run: a.Run, Root: a.childRoot, Steps: make(map[string]*Distribution)}
+	p.Metrics = &runMetrics{}
 	var firstStart int64
 	for _, step := range a.Steps {
 		d := group(p.Steps, step.Name)
 		status := d.status()
+		d.recordQueue(&step)
 		d.record(step.Status, step.Work, step.DurationUs, step.Timed)
 		if d.Count == 1 {
 			d.Placement = step.placement
@@ -106,6 +115,13 @@ func project(a Analysis) Projection {
 		}
 		if step.cacheHit {
 			d.CacheHits++
+		}
+		if step.Status == "passed" && step.Retries != 0 {
+			d.Metrics.RetriedPasses++
+		}
+		for _, m := range []*workMetrics{&d.Metrics.workMetrics, &p.Metrics.workMetrics} {
+			m.RetryTimeUs += step.retryTimeUs
+			m.UntimedRetry = m.UntimedRetry || step.untimedRetry
 		}
 		d.TailUs = 0
 		if delay := step.startedAt - a.StartedAt; a.Status == "passed" && step.startedAt > 0 && delay >= 0 && delay <= a.DurationUs {
@@ -146,11 +162,13 @@ func (d *Distribution) status() string {
 	return ""
 }
 
-func group[K comparable](groups map[K]*Distribution, key K) *Distribution {
-	if groups[key] == nil {
-		groups[key] = &Distribution{}
+func group[K comparable, V any](groups map[K]*V, key K) *V {
+	if g := groups[key]; g != nil {
+		return g
 	}
-	return groups[key]
+	g := new(V)
+	groups[key] = g
+	return g
 }
 
 func (d *Distribution) record(status string, work Work, duration int64, timed bool) {
@@ -216,52 +234,61 @@ func retain[T any](list []T, item T, limit int, compare func(T, T) int) []T {
 }
 
 type pipelineGroup struct {
-	Distribution
+	aggregate
 	trend
 	evidence *evidence
+	previous *aggregate
 }
 
 // Both reports share the time series, run and pipeline statistics and
 // legacy alerts. Their step grouping and drill-down data differ.
 type window struct {
-	query     Query
-	width     int64
+	interval
 	limit     int
-	totals    Distribution
-	series    []Distribution
 	pipelines map[pipelineKey]*pipelineGroup
 	recent    []Run
 }
 
-func newWindow(q Query, buckets int64, limit int) window {
+type interval struct {
+	query  Query
+	width  int64
+	totals aggregate
+	series []aggregate
+}
+
+func newInterval(q Query, buckets int64) interval {
 	span := q.To - q.From
 	width := 1 + (span-1)/buckets
+	return interval{query: q, width: width, series: make([]aggregate, 1+(span-1)/width)}
+}
+
+func (r *interval) record(p Run) {
+	r.totals.recordRun(p)
+	r.series[(p.StartedAt-r.query.From)/r.width].recordRun(p)
+}
+
+func newWindow(q Query, buckets int64, limit int) window {
 	return window{
-		query: q, width: width, series: make([]Distribution, 1+(span-1)/width),
+		interval:  newInterval(q, buckets),
 		pipelines: make(map[pipelineKey]*pipelineGroup), limit: limit, recent: []Run{},
 	}
 }
 
 // ScanStats supplies only matching runs, newest first.
 func (r *window) addRun(p Run) (pipelineKey, *pipelineGroup) {
-	if len(r.recent) < r.limit {
-		r.recent = append(r.recent, p)
-	}
-	bucket := &r.series[(p.StartedAt-r.query.From)/r.width]
+	r.interval.record(p)
 	key := pipelineKey{p.Project, p.Pipeline}
-	pipeline := r.pipelines[key]
-	if pipeline == nil {
-		pipeline = &pipelineGroup{}
-		r.pipelines[key] = pipeline
-	}
+	pipeline := group(r.pipelines, key)
 	pipeline.trend.add(p)
-	for _, d := range []*Distribution{&r.totals, bucket, &pipeline.Distribution} {
-		d.record(p.Status, p.Work, p.DurationUs, true)
+	pipeline.recordRun(p)
+	if len(r.recent) < r.limit {
+		p.Metrics = nil
+		r.recent = append(r.recent, p)
 	}
 	return key, pipeline
 }
 
-func (r *window) buckets() []Bucket {
+func (r *interval) buckets() []Bucket {
 	series := make([]Bucket, len(r.series))
 	for i := range r.series {
 		series[i] = Bucket{r.query.From + int64(i)*r.width, r.series[i].stats()}
@@ -287,17 +314,17 @@ func (r *window) busiest() ([]pipelineKey, []Alert) {
 
 type rollup struct {
 	window
-	steps map[string]*Distribution
+	steps map[string]*aggregate
 }
 
 func newRollup(q Query) *rollup {
-	return &rollup{window: newWindow(q, maxBuckets, topLimit), steps: make(map[string]*Distribution)}
+	return &rollup{window: newWindow(q, maxBuckets, topLimit), steps: make(map[string]*aggregate)}
 }
 
 func (r *rollup) add(p Projection) {
 	r.addRun(p.Run)
 	for name, step := range p.Steps {
-		group(r.steps, name).merge(step)
+		group(r.steps, name).mergeStep(step, p.Metrics != nil)
 	}
 }
 
