@@ -29,11 +29,26 @@ export type ChildInfo = Info & {
   /** Dispatch time relative to the start of the parent run. */
   readonly elapsedMs: number
 }
+export type JSONValue = null | boolean | number | string | readonly JSONValue[] | { readonly [key: string]: JSONValue }
+// Broad types also accept functions. Keep the value branch JSON-only in
+// those cases so callbacks must match the declared fixture signature.
+type FixtureValue<T> = unknown extends T ? JSONValue : object extends T ? T & JSONValue : T
 type Response<A extends unknown[], O, I = AttemptInfo> = O | Error | ((...args: [...A, info: I]) => O | PromiseLike<O>)
+type StepResponse<A extends unknown[], Wire> = Response<A, FixtureValue<Wire>>
+
+// Child dispatch drops trailing undefined values. Only a fixed tuple has
+// an unambiguous metadata slot, unless a schema reserves the input slot.
+type FixedArity<A extends unknown[]> = A["length"] extends 0 ? true
+  : [A] extends [[infer Last]] ? undefined extends Last ? false : true
+  : [A] extends [[unknown, ...infer Rest]] ? FixedArity<Rest> : false
+type ChildResponse<A extends unknown[], O, N> =
+  | { withArgs: (args: A, info: ChildInfo) => O | PromiseLike<O> }
+  | ((unknown extends N ? FixedArity<A> : true) extends true
+    ? Response<A, FixtureValue<O>, ChildInfo> : FixtureValue<O> | Error)
 
 /** Give a reusable value or callback the same types it would get inside mock() or mockChild(). */
-export type Fixture<T> = T extends Reference<infer A, infer O> ? Response<A, O>
-  : T extends Pipeline<infer A, infer O> ? Response<A, O, ChildInfo> : never
+export type Fixture<T> = T extends Reference<infer A, infer Wire> ? StepResponse<A, Wire>
+  : T extends Pipeline<infer A, infer O, infer N> ? ChildResponse<A, O, N> : never
 
 export type StepOverride = {
   readonly handler: string
@@ -74,20 +89,25 @@ function runFixture(fixture: unknown, args: unknown[], info: AttemptInfo | Child
   return typeof fixture === "function" ? fixture(...args, info) : fixture
 }
 
-/** Replace a registered handler with a function, a JSON fixture or a failure. */
-export function mock<A extends unknown[], O>(target: Reference<A, O>, fixture: NoInfer<Response<A, O>>): StepOverride
+/** Replace a registered handler with a function, a raw JSON response or a failure. */
+export function mock<A extends unknown[], Wire>(target: Reference<A, Wire>, fixture: NoInfer<StepResponse<A, Wire>>): StepOverride
 export function mock<I, O>(target: string, fixture: Response<[I], O>): StepOverride
 export function mock<A extends unknown[], O>(target: string, fixture: (...args: A) => O): StepOverride
 export function mock(target: Target, fixture: unknown): StepOverride {
   return { handler: nameOf(target), run: (args, info) => runFixture(fixture, args, info) }
 }
 
-/** Replace child runs of this pipeline with a value, failure or function of
- * the resolved arguments and ChildInfo. Inline calls still execute the body. */
-export function mockChild<A extends unknown[], O>(
-  pipeline: Pipeline<A, O>, fixture: NoInfer<Response<A, O, ChildInfo>>,
+/** Replace child runs with a value, failure or callback. Use
+ * `{ withArgs: (args, info) => ... }` for optional or rest arguments.
+ * Fixed-arity and schema pipelines also accept positional callbacks. */
+export function mockChild<A extends unknown[], O, N = unknown>(
+  pipeline: Pipeline<A, O, N>, fixture: NoInfer<ChildResponse<A, O, N>>,
 ): ChildOverride {
   const { inputs } = pipelineMetadata(pipeline)
+  if (fixture && typeof fixture === "object" && "withArgs" in fixture && typeof fixture.withArgs === "function") {
+    const { withArgs } = fixture
+    return { pipeline, run: (args, info) => withArgs(args as A, info) }
+  }
   return {
     pipeline,
     run(args, info) {
@@ -104,7 +124,7 @@ type Sequence<F> = [first: F, ...rest: F[]]
  * Each simulation starts at the first fixture. Retries and interrupted calls
  * consume entries too. For example, `mockSequence(read, Error("busy"), "ok")`.
  */
-export function mockSequence<A extends unknown[], O>(target: Reference<A, O>, ...fixtures: Sequence<NoInfer<Response<A, O>>>): StepOverride
+export function mockSequence<A extends unknown[], Wire>(target: Reference<A, Wire>, ...fixtures: Sequence<NoInfer<StepResponse<A, Wire>>>): StepOverride
 export function mockSequence<I, O>(target: string, ...fixtures: Sequence<Response<[I], O>>): StepOverride
 export function mockSequence(target: string, ...fixtures: Sequence<unknown>): StepOverride
 export function mockSequence(target: Target, ...fixtures: unknown[]): StepOverride {

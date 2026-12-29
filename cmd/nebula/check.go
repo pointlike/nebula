@@ -72,10 +72,6 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 	if err := c.validateGrants(); err != nil {
 		return err
 	}
-	if err := c.extensions.load(io.Discard, false); err != nil {
-		return err
-	}
-	c.bindings = c.extensions.store.Capabilities()
 	// Omission skips a sample; an explicitly empty value is not a sample.
 	f.Visit(func(opt *flag.Flag) {
 		switch opt.Name {
@@ -88,6 +84,19 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 	if len(c.diagnostics) > 0 {
 		return c.report(out, *format)
 	}
+	if err := c.extensions.load(io.Discard, false); err != nil {
+		// The loader checks the grants together. Only attribute its error
+		// to a specific path when there is a single input.
+		file := target
+		if len(c.extensions.dirs) == 0 {
+			file = c.extensions.path
+		} else if len(c.extensions.dirs) == 1 && c.extensions.path == "" {
+			file = c.extensions.dirs[0]
+		}
+		c.issue(file, err)
+		return c.report(out, *format)
+	}
+	c.bindings = c.extensions.store.Capabilities()
 	info, err := os.Stat(target)
 	switch {
 	case err != nil:
@@ -113,10 +122,10 @@ func checkCommand(ctx context.Context, args []string, out, logs io.Writer) error
 		}
 		c.issue(cmp.Or(s.Entry, target), err)
 	}
-	for file, source := range c.sources {
-		if !strings.HasPrefix(file, "node_modules/.exports/") && (strings.HasSuffix(file, ".ts") || strings.HasSuffix(file, ".js")) {
-			c.analyze(file, source)
-		}
+	diagnostics, requirements := lint.AnalyzeSources(c.sources)
+	c.diagnostics = append(c.diagnostics, diagnostics...)
+	for file, calls := range requirements {
+		c.checkRequirements(file, calls)
 	}
 	return c.report(out, *format)
 }
@@ -197,9 +206,7 @@ func (c *checker) issue(file string, err error) {
 	c.diagnostics = append(c.diagnostics, d)
 }
 
-func (c *checker) analyze(file, source string) {
-	diagnostics, requirements := lint.AnalyzeWithRequirements(file, source)
-	c.diagnostics = append(c.diagnostics, diagnostics...)
+func (c *checker) checkRequirements(file string, requirements []lint.Requirement) {
 	for _, r := range requirements {
 		var missing []string
 		var hint string

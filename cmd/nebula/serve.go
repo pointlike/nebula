@@ -36,12 +36,6 @@ func serve(ctx context.Context, args []string, logs io.Writer) error {
 	if flags.NArg() != 0 || *path == "" || *timeout <= 0 {
 		return errors.New("usage: nebula serve [--db PATH] [--timeout DURATION] [grants]")
 	}
-	if options.telemetry.application && !options.telemetry.metrics && options.telemetry.endpoint == "" {
-		return errors.New("--export-app-metrics requires --metrics or --otlp")
-	}
-	if options.telemetry.propagate && options.telemetry.endpoint == "" {
-		return errors.New("--trace-context requires --otlp")
-	}
 	logs = &lockedWriter{out: logs}
 	if options.telemetry.jsonLogs {
 		logs = diagnosticWriter{slog.New(slog.NewJSONHandler(logs, nil))}
@@ -138,14 +132,14 @@ func serveStore(ctx context.Context, options serverOptions, path string, host gr
 	if options.listen != "" {
 		return coordinate(ctx, options, store, path, host, profile, timeout, logs)
 	}
-	if options.telemetry.metrics || options.telemetry.endpoint != "" {
-		return errors.New("metrics and OTLP export require --listen or --project")
-	}
 	var cfg serverConfig
 	if err := readConfig(options.configuration, &cfg); err != nil {
 		return err
 	}
-	stopRetention := startRetention(ctx, maintenance.Service{Path: path, Artifacts: host.artifacts, Retention: cfg.Retention}, logs)
+	stopRetention, err := startStandaloneRetention(ctx, store, maintenance.Service{Path: path, Artifacts: host.artifacts, Retention: cfg.Retention}, logs)
+	if err != nil {
+		return err
+	}
 	defer stopRetention()
 	for ctx.Err() == nil {
 		wake, err := store.NextWake(ctx, profile.ResumeKey)

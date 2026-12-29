@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,28 +17,61 @@ import (
 	"testing"
 	"time"
 
+	"nebula/internal/catalog"
 	"nebula/internal/cluster"
+	"nebula/internal/engine"
 	"nebula/internal/history"
 	"nebula/internal/project"
 	"nebula/internal/trigger"
 )
 
-func TestSourceIngress(t *testing.T) {
+func sourceCoordinator(t *testing.T) *coordinator {
+	t.Helper()
 	ctx := t.Context()
-	t.Setenv("UPLOAD", "publish-only")
-	t.Setenv("PROVIDER", "mac-key")
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.db")
+	path := filepath.Join(t.TempDir(), "test.db")
 	db, err := history.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	ledger, err := cluster.OpenLedger(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ledger.Close()
+	t.Cleanup(func() { ledger.Close() })
+	cfg, err := config("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &coordinator{ctx: ctx, ledger: ledger, store: db, timeout: time.Minute, cfg: cfg}
+}
+
+func publishSources(t *testing.T, c *coordinator, code string) []trigger.Source {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{"nebula.ts": code, "job.ts": catalogEntry} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := project.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ledger.Catalog.Publish(t.Context(), p, "published"); err != nil {
+		t.Fatal(err)
+	}
+	sources, err := c.ledger.Catalog.Triggers.Sources(t.Context())
+	if err != nil || len(sources) == 0 {
+		t.Fatal(sources, err)
+	}
+	return sources
+}
+
+func TestSourceIngress(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("UPLOAD", "publish-only")
+	t.Setenv("PROVIDER", "mac-key")
 	const code = `import {project,source,defineWebhookProvider} from "@nebula/sdk/project"
 	import job from "./job.ts"
 	const feed=source({secretEnv:"UPLOAD",events:{"job.ready"(value){
@@ -55,24 +91,9 @@ func TestSourceIngress(t *testing.T) {
 	  ready:feed.on("job.ready",job), push:hook.on("job.ready",job),
 	  skip:hook.on("job.ready",job,{when:data=>data.text==="skip"})
 	}})`
-	for name, content := range map[string]string{"nebula.ts": code, "job.ts": catalogEntry} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p, err := project.Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ledger.Catalog.Publish(ctx, p, "published"); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.MaxPendingEvents = 1
-	c := coordinator{ctx: ctx, ledger: ledger, timeout: time.Minute, cfg: cfg}
+	c := sourceCoordinator(t)
+	c.cfg.MaxPendingEvents = 1
+	sources := publishSources(t, c, code)
 	admin, ingress := http.NewServeMux(), http.NewServeMux()
 	c.sourceRoutes(admin, ingress)
 	post := func(mux *http.ServeMux, url, data string, headers http.Header, status int) string {
@@ -90,10 +111,9 @@ func TestSourceIngress(t *testing.T) {
 		}
 		return body
 	}
-	store := ledger.Catalog.Triggers
-	sources, err := store.Sources(ctx)
-	if err != nil || len(sources) != 2 {
-		t.Fatal(sources, err)
+	store := c.ledger.Catalog.Triggers
+	if len(sources) != 2 {
+		t.Fatal(sources)
 	}
 	feed, hook := sources[0], sources[1]
 	url := "/v1/sources/" + feed.ID + "/events"
@@ -179,5 +199,197 @@ func TestSourceIngress(t *testing.T) {
 	events, err := store.SourceHistory(ctx, hook.ID)
 	if err != nil || len(events) != 2 || events[0].Duplicates != 1 || len(events[0].Deliveries) != 2 || events[1].Status != "ignored" {
 		t.Fatal(events, err)
+	}
+}
+
+func sourceSender(t *testing.T, c *coordinator, src trigger.Source, headers http.Header) func(string, int) trigger.Receipt {
+	t.Helper()
+	ingress := http.NewServeMux()
+	c.sourceRoutes(http.NewServeMux(), ingress)
+	path := "/v1/sources/" + src.ID + "/events"
+	if src.Kind == "webhook" {
+		path = "/v1/sources/" + src.ID + "/webhook"
+	}
+	return func(body string, want int) trigger.Receipt {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), "POST", path, strings.NewReader(body))
+		r.Header = headers
+		w := httptest.NewRecorder()
+		ingress.ServeHTTP(w, r)
+		if w.Code != want || want == 503 && w.Header().Get("Retry-After") != "1" {
+			t.Fatalf("want %d, got %d %v: %s", want, w.Code, w.Header(), w.Body)
+		}
+		var receipt trigger.Receipt
+		if want == 202 && (json.Unmarshal(w.Body.Bytes(), &receipt) != nil || receipt.ReceiptID == "") {
+			t.Fatalf("invalid receipt: %s", w.Body)
+		}
+		return receipt
+	}
+}
+
+func TestWebhookReceiptAfterRepublish(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("FIRST", "old")
+	t.Setenv("SECOND", "current")
+	c := sourceCoordinator(t)
+	store := c.ledger.Catalog.Triggers
+	const code = `import {project,defineWebhookProvider} from "@nebula/sdk/project"
+	import job from "./job.ts"
+	const hook=defineWebhookProvider({
+	  name:"Acme",authentication:"bearer",deliveryId:"X-ID",eventType:"X-Kind",headers:["X-Org"],
+	  normalize:({body})=>({type:"ready",data:body})
+	})({secretEnv:"FIRST"})
+	export default project({name:"ops",pipelines:{job},sources:{hook},triggers:{ready:hook.on("ready",job)}})`
+	hook := publishSources(t, c, code)[0]
+	headers := http.Header{"Authorization": {"Bearer old"}, "X-Kind": {"push"}, "X-Org": {"original"}, "X-Team": {"new"}}
+	headers.Set("X-ID", "delivery")
+	send := sourceSender(t, c, hook, headers)
+	const body = `{"text":"<ok>"}`
+	accepted := send(body, 202)
+	work, err := store.Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Reject(ctx, work, "filtered", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The last delivery released the payload. The receipt still pins the original selection.
+	check := func() {
+		t.Helper()
+		if got := send(body, 202); got.Status != "duplicate" || got.ReceiptID != accepted.ReceiptID {
+			t.Fatal("lost original receipt", got)
+		}
+	}
+	publishSources(t, c, strings.Replace(code, `["X-Org"]`, `["X-Org","X-Team"]`, 1))
+	check()
+	headers.Add("X-Team", "second")
+	check() // newly selected headers cannot invalidate the old delivery
+	headers.Set("X-Team", "new")
+
+	changed := strings.NewReplacer(`"FIRST"`, `"SECOND"`, `"X-Kind"`, `"X-Event"`, `["X-Org"]`, `[]`).Replace(code)
+	current := publishSources(t, c, changed)[0]
+	send(body, 401)
+	headers.Set("Authorization", "Bearer current")
+	if err := store.PauseSource(ctx, current.ID, current.Version, true); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	send(`{"text":"changed"}`, 409)
+	headers.Set("X-Org", "changed")
+	send(body, 409)
+	headers.Set("X-Org", "original")
+	headers.Set("X-Kind", "changed")
+	send(body, 409)
+	headers.Del("X-Kind")
+	send(body, 409)
+	events, err := store.SourceHistory(ctx, hook.ID)
+	if err != nil || len(events) != 1 || events[0].Duplicates != 3 || len(events[0].Deliveries) != 1 {
+		t.Fatal(events, err)
+	}
+
+	if err := store.PauseSource(ctx, current.ID, current.Version+1, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Expire(ctx, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	send(body, 400) // the new event header is required for new receipts
+	headers.Set("X-Event", "push")
+	if got := send(body, 202); got.Status != "accepted" || got.ReceiptID == accepted.ReceiptID {
+		t.Fatal("expired receipt reused", got)
+	}
+}
+
+func signalSource(t *testing.T) (*coordinator, trigger.Source) {
+	t.Helper()
+	t.Setenv("FEED", "upload")
+	c := sourceCoordinator(t)
+	src := publishSources(t, c, `import {project,source} from "@nebula/sdk/project"
+	import {signal} from "@nebula/sdk/events"
+	import job from "./job.ts"
+	const feed=source({secretEnv:"FEED"})
+	export default project({name:"ops",pipelines:{job},sources:{feed},
+	  signals:{notify:feed.route("done",job,signal("result",x=>x))},triggers:{audit:feed.on("done",job)}})`)[0]
+	plan, err := c.ledger.Catalog.Prepare(t.Context(), "ops", "job", catalog.Parameters{}, true, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ledger.Submit(t.Context(), "run", "profile", []byte("body"), "normal", plan); err != nil {
+		t.Fatal(err)
+	}
+	return c, src
+}
+
+func TestSourceSignalBeforeStarted(t *testing.T) {
+	ctx := t.Context()
+	c, src := signalSource(t)
+	send := sourceSender(t, c, src, http.Header{"Authorization": {"Bearer upload"}})
+	const event = `{"id":"delivery","type":"done","data":{"runId":"run","key":"k","data":null}}`
+	send(strings.Replace(event, `"run"`, `"missing"`, 1), 422)
+	send(event, 503)
+	store := c.ledger.Catalog.Triggers
+	if rows, err := store.SourceHistory(ctx, src.ID); err != nil || len(rows) != 0 {
+		t.Fatal("receipt before start", rows, err)
+	}
+	if err := c.store.Append(ctx, "run", 0, engine.Event{Kind: engine.Started, At: time.Now().UnixMicro()}); err != nil {
+		t.Fatal(err)
+	}
+	first, retry := send(event, 202), send(event, 202)
+	if first.Status != "accepted" || retry.Status != "duplicate" || retry.ReceiptID != first.ReceiptID {
+		t.Fatal(first, retry)
+	}
+	if rows, err := store.SourceHistory(ctx, src.ID); err != nil || len(rows) != 1 || rows[0].Duplicates != 1 || len(rows[0].Deliveries) != 1 {
+		t.Fatal(rows, err)
+	}
+	var id string
+	err := c.ledger.AdminReader().QueryRowContext(ctx, `SELECT id FROM signals WHERE run='run' AND name='result' AND key='k'`).Scan(&id)
+	if err != nil || id != first.ReceiptID {
+		t.Fatal(id, err)
+	}
+}
+
+func TestSourceSignalFailedLaunch(t *testing.T) {
+	c, src := signalSource(t)
+	send := sourceSender(t, c, src, http.Header{"Authorization": {"Bearer upload"}})
+	if err := c.ledger.Fail(t.Context(), "run", context.DeadlineExceeded); err != nil {
+		t.Fatal(err)
+	}
+	send(`{"id":"delivery","type":"done","data":{"runId":"run","key":"k","data":null}}`, 422)
+}
+
+func TestSourceSignalHTMLBoundary(t *testing.T) {
+	ctx := t.Context()
+	c, src := signalSource(t)
+	send := sourceSender(t, c, src, http.Header{"Authorization": {"Bearer upload"}})
+	if err := c.store.Append(ctx, "run", 0, engine.Event{Kind: engine.Started, At: time.Now().UnixMicro()}); err != nil {
+		t.Fatal(err)
+	}
+	data := `"<é>` + strings.Repeat("&", (64<<10)-6) + `"`
+	over := `"x` + data[1:]
+	const prefix = `{"id":"delivery","type":"done","data":{"runId":"run","key":"k","data":`
+	send(prefix+over+`}}`, 422)
+	receipt := send(prefix+data+`}}`, 202)
+	// Retrying the inbox message directly must see the exact same bytes.
+	m := history.Signal{Run: "run", Name: "result", Key: "k", ID: receipt.ReceiptID, Data: json.RawMessage(data)}
+	if duplicate, err := c.store.SendSignal(ctx, m); err != nil || !duplicate {
+		t.Fatal("direct retry", duplicate, err)
+	}
+	m.Data = json.RawMessage(over)
+	if _, err := c.store.SendSignal(ctx, m); !errors.Is(err, history.ErrSignalLimit) {
+		t.Fatal("direct limit", err)
+	}
+	// Existing producer receipts hash the HTML-escaped {type,data} envelope.
+	var old trigger.Event
+	if err := json.Unmarshal([]byte(prefix+data+`}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var digest string
+	err = c.ledger.AdminReader().QueryRowContext(ctx, `SELECT digest FROM source_events WHERE receipt=?`, receipt.ReceiptID).Scan(&digest)
+	if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256(raw)) {
+		t.Fatal("receipt digest changed", digest, err)
 	}
 }

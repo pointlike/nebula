@@ -202,6 +202,40 @@ func TestCheckEscapesWorkflowCommands(t *testing.T) {
 	}
 }
 
+func TestCheckGrantLoadReports(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "missing,100%:grant"
+	for _, flag := range []string{"--bindings", "--extension"} {
+		ds := checkJSON(t, false, "entry.ts", flag, path)
+		if len(ds) != 1 || ds[0].File != path || ds[0].Code != "NB2001" || ds[0].Severity != "error" ||
+			ds[0].Line != 0 || !strings.Contains(ds[0].Message, strings.TrimPrefix(flag, "--")) {
+			t.Fatalf("%s: %+v", flag, ds)
+		}
+	}
+	for format, prefix := range map[string]string{
+		"github": "::error file=missing%2C100%25%3Agrant,title=NB2001::",
+		"plain":  path + ": error NB2001:",
+		"human":  path + "  error NB2001:",
+	} {
+		var out, logs strings.Builder
+		err := run(t.Context(), []string{"check", "--format", format, "--extension", path}, &out, &logs)
+		if err == nil || !strings.HasPrefix(out.String(), prefix) || strings.Count(out.String(), "\n") != 1 {
+			t.Fatalf("%s: %v, stdout %q, stderr %q", format, err, out.String(), logs.String())
+		}
+	}
+	extensionFile(t, ".", "bindings.json", `{"secrets":{"key":{"value":"PRIVATE"}}}`)
+	extensionFile(t, ".", "extension.json", `{"name":"test","version":"1","protocol":1,"handlers":{"test.echo":{"command":["./missing","PRIVATE"]}}}`)
+	for flag, input := range map[string]string{"--bindings": "bindings.json", "--extension": "."} {
+		var out, logs strings.Builder
+		err := run(t.Context(), []string{"check", "--format=json", flag, input}, &out, &logs)
+		var ds []lint.Diagnostic
+		if err == nil || json.Unmarshal([]byte(out.String()), &ds) != nil || len(ds) != 1 || ds[0].Code != "NB2001" ||
+			strings.Contains(out.String()+logs.String()+err.Error(), "PRIVATE") {
+			t.Fatalf("%s: %v, stdout %q, stderr %q", flag, err, out.String(), logs.String())
+		}
+	}
+}
+
 func TestCheckLongExcerpt(t *testing.T) {
 	var out strings.Builder
 	const marker = "task.digest"
@@ -254,6 +288,43 @@ export default pipeline("build", async () => {
 	}
 	if _, err := os.Stat(objects); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("check opened the artifact store")
+	}
+}
+
+func TestCheckImportedExtensionGrants(t *testing.T) {
+	dir := t.TempDir()
+	pkg := filepath.Join(dir, "node_modules", "@test", "helpers")
+	if err := os.MkdirAll(filepath.Join(pkg, "dist"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const declaration = `import {extension as declare} from "@nebula/sdk"; export const echo = declare("test.echo", {input: x => x, output: x => x})`
+	extensionFile(t, dir, "local.ts", declaration)
+	extensionFile(t, dir, "default.ts", strings.Replace(declaration, "export const echo =", "export default", 1))
+	extensionFile(t, pkg, "package.json", `{"exports":{"./calls":{"nebula":"./dist/index.js"}}}`)
+	extensionFile(t, filepath.Join(pkg, "dist"), "index.js", `export {echo as send} from "../impl.ts"`)
+	extensionFile(t, pkg, "impl.ts", declaration)
+	grant, _ := echoExtension(t)
+	want := lint.Diagnostic{
+		File: "job.ts", Line: 3, Column: 39, Code: "NB2002", Severity: "warning",
+		Message: "Local execution of test.echo needs --extension DIR.",
+	}
+	for _, setup := range []string{
+		declaration,
+		`import {echo} from "./local.ts"`,
+		`import echo from "./default.ts"`,
+		`import {send as echo} from "@test/helpers/calls"`,
+		`import * as helpers from "@test/helpers/calls"; const echo = helpers.send`,
+	} {
+		entry := extensionFile(t, dir, "job.ts", `import {pipeline} from "@nebula/sdk"
+`+setup+`
+export default pipeline("test", () => echo("abc"))`)
+		ds := checkJSON(t, true, entry)
+		if len(ds) != 1 || ds[0] != want {
+			t.Fatalf("%s: %+v", setup, ds)
+		}
+		if ds := checkJSON(t, true, entry, "--extension", grant); len(ds) != 0 {
+			t.Fatalf("granted %s: %+v", setup, ds)
+		}
 	}
 }
 

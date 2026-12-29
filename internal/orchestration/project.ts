@@ -1,6 +1,6 @@
 import { validate, type Schema } from "./inputs.ts"
 import { checkSignalText, type Signal } from "./events.ts"
-import type { Pipeline as Declaration } from "./scheduling.ts"
+import { validIdentifier, type Pipeline as Declaration } from "./scheduling.ts"
 import type { Task } from "./sdk.ts"
 
 // A catalog launch supplies one JSON value. Derive its shape from the lazy
@@ -11,8 +11,8 @@ type Input<P extends Pipeline> = Parameters<P> extends [] ? null
   : unknown extends Raw<P> ? string | boolean | number | null | readonly unknown[] | Record<string, unknown> : Raw<P>
 // The mapper supplies the callable's input; simulation returns the validated
 // value, including defaults at every depth.
-type CheckedInput<P extends Pipeline> = P extends Declaration<infer _A, infer _O, infer N>
-  ? unknown extends N ? Input<P> : N : Input<P>
+type Normalized<P extends Pipeline> = P extends Declaration<infer _A, infer _O, infer N> ? N : unknown
+type CheckedInput<P extends Pipeline> = unknown extends Normalized<P> ? Input<P> : Normalized<P>
 // Resolve the target first so a mapper returning an enum literal keeps its
 // contextual type instead of widening it to string.
 type Mapping<P extends Pipeline, E> = Input<P> extends infer I
@@ -244,16 +244,26 @@ export type SignalRoute<D = unknown> = {
 }
 type Destination = { name: string, pipeline: string, signal: string }
 
-// Unknown data is checked at admission. For a known incompatible payload
-// require a mapping at the call site rather than accepting a broken route.
+// Structural assignability alone allows extra fields. Schema objects are
+// closed at every depth, including array items. Distribute over event unions
+// so an extra field on any variant requires a projection.
+type ExtraFields<D, I> = unknown extends I ? never : unknown extends D ? never
+  : D extends readonly (infer V)[] ? NonNullable<I> extends readonly (infer T)[] ? ExtraFields<V, T> : never
+  : D extends object ? {
+    [K in keyof D]-?: K extends keyof NonNullable<I> ? ExtraFields<D[K], NonNullable<I>[K]> : K
+  }[keyof D] : never
+
+// Unknown data is checked at admission. Only schema-backed targets have a
+// normalized input type; ordinary pipelines retain structural assignability.
 type Subscription<P extends Pipeline, D> = EventOptions<D> & (
   unknown extends D ? { input?: Mapping<P, D> }
-  : [D] extends [Input<P>] ? { input?: Mapping<P, D> }
+  : [D, ExtraFields<D, Normalized<P>>] extends [Input<P>, never] ? { input?: Mapping<P, D> }
   : { input: Mapping<P, D> }
 )
 export type Source<E extends object = Record<string, unknown>> = Stream & {
   /** Subscribe to one event type. Both callbacks receive its data, which
-   * is also the default pipeline input when no mapping is supplied. */
+   * is also the default pipeline input. Supply `input` to project away
+   * fields outside the target's schema, including nested fields. */
   on<K extends Names<E>, P extends Pipeline>(
     event: K, target: P, ...options: Options<Subscription<P, E[K]>>
   ): Trigger<P, { kind: "subscription", event: K }>
@@ -535,7 +545,7 @@ type Project = {
 }
 
 function identifier(key: string) {
-  if (typeof key !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(key)) throw new TypeError(`Invalid ID "${key}"`)
+  if (!validIdentifier(key)) throw new TypeError(`Invalid ID "${key}"`)
   return key
 }
 

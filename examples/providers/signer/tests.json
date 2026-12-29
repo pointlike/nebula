@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "cases": [
+    {
+      "name": "sign a release",
+      "handler": "release.sign",
+      "input": "v1.0.0",
+      "bindings": {
+        "SIGNER": {
+          "type": "hmac.signer/v1",
+          "config": { "label": "release" },
+          "secrets": { "key": "fixture-key" }
+        }
+      },
+      "output": "9fe7f80df3c5e31a8701d9c937071865908e7625d22e90d0195c8e78c416881a"
+    },
+    {
+      "name": "reject an incompatible signer",
+      "handler": "release.sign",
+      "input": "v1.0.0",
+      "bindings": {
+        "SIGNER": {
+          "type": "hmac.signer/v2",
+          "config": { "label": "release" },
+          "secrets": { "key": "fixture-key" }
+        }
+      },
+      "exitCode": 1
+    }
+  ]
+}

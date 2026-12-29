@@ -36,7 +36,7 @@ func insightCommand(ctx context.Context, args []string, out, logs io.Writer) err
 	if !compare && (flags.NArg() > 1 || since < time.Microsecond || since > 366*24*time.Hour) {
 		return errors.New("usage: nebula insights [--db PATH] [--since 24h] [--project NAME] [--pipeline NAME] [RUN]")
 	}
-	db, err := history.Open(ctx, *path)
+	db, err := history.OpenExisting(ctx, *path)
 	if err != nil {
 		return err
 	}

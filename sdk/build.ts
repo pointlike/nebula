@@ -11,13 +11,20 @@ export type ExecInput = Omit<Build, "input" | "outputs" | "recovery" | "retry" |
   outputs?: Build["outputs"]
 }
 
+export type SnapshotFunction = typeof capture & Handler<void, Artifact>
+export type ExecFunction = typeof command & Handler<ExecInput, Artifact | void>
+export type WorkspaceFunction = typeof scoped & {
+  exec: Handler<WorkspaceExec, void>
+  snapshot: Handler<WorkspaceSnapshot, Artifact>
+}
+
 /** Capture the `--source` tree in the artifact store. Pass the same task to multiple commands to share it. */
-export const snapshot = Object.assign(capture, { [handler]: "snapshot" } as Handler<void, Artifact>)
+export const snapshot: SnapshotFunction = Object.assign(capture, { [handler]: "snapshot" })
 /** Run an argv command on an authorized agent. Specify `outputs` to collect a tree artifact. */
-export const exec = Object.assign(command, { [handler]: "exec" } as Handler<ExecInput, Artifact | void>)
+export const exec: ExecFunction = Object.assign(command, { [handler]: "exec" })
 
 /** Run operations in a private, mutable directory on one agent. Mock `workspace.exec` and `workspace.snapshot` in tests. */
-export const workspace = Object.assign(scoped, {
-  exec: { [handler]: "workspace.exec" } as Handler<WorkspaceExec, void>,
-  snapshot: { [handler]: "workspace.snapshot" } as Handler<WorkspaceSnapshot, Artifact>,
+export const workspace: WorkspaceFunction = Object.assign(scoped, {
+  exec: { [handler]: "workspace.exec" },
+  snapshot: { [handler]: "workspace.snapshot" },
 })

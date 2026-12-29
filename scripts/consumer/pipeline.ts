@@ -6,21 +6,27 @@ import { scenario } from "@nebula/sdk/simulation"
 import { lineCount, readText } from "@nebula/sdk/steps"
 import { counter } from "@nebula/sdk/telemetry"
 
+export const compile = exec
+export const capture = snapshot
+export const sandbox = workspace
+
 export const npm: Secret = secret("npm-config")
 export const registry = resource("releases", "oci.registry/v1")
 export const publish: Task<void> = exec("publish", {
   argv: ["npm", "publish"], secretFiles: { NPM_CONFIG_USERCONFIG: npm }, resourceFiles: { REGISTRY: registry },
 })
 export const format = step<(id: string, lines: number) => string>("ci.format", { secretFiles: { CONFIG: npm } })
-export const report = extension("ci.report", {
+export const report = extension<string, number, { id: number }>("ci.report", {
   resourceFiles: { REGISTRY: registry },
   input(value) {
     if (typeof value !== "string") throw TypeError("expected a label")
     return value.trim()
   },
   output(value) {
-    if (typeof value !== "number") throw TypeError("expected a report ID")
-    return value
+    if (!value || typeof value !== "object" || !("id" in value) || typeof value.id !== "number") {
+      throw TypeError("expected a report ID")
+    }
+    return value.id
   },
 })
 export const summary = pipeline("summary", async () => {

@@ -76,7 +76,8 @@ its digest and line count in parallel, then decides whether to log a summary.
 The CLI writes the JSON result to stdout and logs to stderr. For a long
 standalone build, add `--progress` to `run` or `resume` for step names,
 attempt numbers, timings, cache hits and [reported progress](#report-work-units)
-on stderr.
+on stderr. For scripts, [add `--json`](#read-an-execution-outcome) to
+distinguish a result from a suspended run.
 
 ```ts
 import { all, pipeline } from "@nebula/sdk"
@@ -166,6 +167,8 @@ Use `--once` for a single pass or `--json` for a machine-readable pass.
 Both skip sleeps and retry delays, honor explicit signal timeouts, and
 exit nonzero on errors or missing replies. Each pass has a five-second
 wall-clock budget (`--timeout`) and a limit of 100,000 invocations.
+If a recording or fixture fails to load, `dev --json` writes a report
+with `status: "failed"`, `calls: []` and an `error` message.
 A pass tests orchestration decisions; use `nebula simulate` to study fleet
 capacity, placement and queueing.
 
@@ -271,8 +274,12 @@ build.ts:5:3  warning NB1001: Discarded lazy Task will never run
   Use await, return it, or pass it to a step, pipeline, child(), all(), or settled().
 ```
 
-The static checks follow SDK imports and local aliases. They can miss calls
-through wrappers or values passed between modules. Use `npm run check` for
+After flag parsing, failures loading extensions or bindings use the same
+reporter (`NB2001`). Missing grants (`NB2002`) can be traced through
+static imports and named re-exports in local files and captured packages.
+`NB1010` warns about passing a known unary step directly to `map`,
+`mapSettled` or a known array's `.map()`. Wrappers, dynamic references
+and unknown callback arities can escape these checks. Use `npm run check` for
 full TypeScript type checking. If a pipeline throws at runtime, `nebula run`
 maps available stack frames back to the original `.ts` or `.js` files.
 
@@ -652,11 +659,26 @@ was recorded at admission, even after a restart. Older runs without a record
 show that history is unavailable. Use **Queues** or `nebula explain RUN_ID`
 for current placement. Live permissions are checked before new work starts.
 
-The JSON passed to `serve --config` seeds the initial scheduling and
-retention settings. Subsequent restarts and PostgreSQL leadership changes
-restore the persisted configuration, enrollments and holds before recovery.
+On the first coordinator startup (`serve --listen` or `serve --project`),
+`--config` seeds scheduling and retention settings. Subsequent restarts
+and PostgreSQL leadership changes restore the persisted configuration,
+enrollments and holds before recovery. Startup logs identify the mode,
+whether the revision was seeded or restored, and the retention source.
 Keep database and TLS configuration, identity providers, static agent
 credentials and host execution grants in deployment configuration.
+
+The [coordinator](deploy/config.json) and [S3](deploy/s3.json) JSON files
+accept `"schemaVersion": 1`. Omitting it selects v1. This file version is
+independent of the saved configuration revision. Use one UTF-8 object with
+exact, case-sensitive field names. Duplicate keys, unknown fields and
+`null` are errors.
+
+In deployment files and administrative settings, `maxRuns`, `maxReady`,
+`maxPendingEvents`, `maxPendingBytes`, `auditRetentionDays` and
+`deliveryRetentionDays` must be positive when present. Omit them to use
+bootstrap defaults or preserve the current limits in an administrative
+plan. A queue's `maxConcurrentRuns: 0` still means unlimited, and
+`preemptForCritical: false` explicitly disables preemption.
 
 ## Users, teams and execution access
 
@@ -969,6 +991,8 @@ over the exact request bytes. A hook accepts up to 1 MiB of UTF-8 JSON.
 HTTP 202 returns a `deliveryId` after the database commit. Reusing an
 `Idempotency-Key` on the same trigger returns the original ID and increments
 the duplicate count. Without a key, each generic request is a new delivery.
+An unknown hook returns 404. If storage is temporarily unavailable during
+lookup, `/hooks/{id}` returns 503 with `Retry-After`. Retry with the same key.
 
 GitHub uses `X-Hub-Signature-256` and `X-GitHub-Delivery`. GitLab uses
 `X-Gitlab-Token` and `Idempotency-Key` or `X-Gitlab-Event-UUID`. Push, tag and
@@ -1105,8 +1129,11 @@ export default project({
 ```
 
 The `when` and `input` callbacks receive **decoded data**. Omit `input` to
-pass it through. An invalid mapping affects only its own delivery. A decoder
-error rejects the entire event before admission.
+pass it through when it already matches the pipeline. Declared input objects
+are closed, including nested objects. If an event carries `{ ref, id }` and
+the pipeline accepts only `ref`, use `input: ({ ref }) => ({ ref })`.
+An invalid mapping affects only its own delivery. A decoder error rejects
+the entire event before admission.
 
 #### Custom webhook providers
 
@@ -1147,6 +1174,12 @@ non-secret metadata as `headers["x-org"]`. The delivery header is required;
 the event header is optional. Delivery IDs and routing headers are outside
 the HMAC, so base authorization decisions on signed content. Return `null`
 to acknowledge and ignore an unrelated event.
+
+On retry, authenticate with the current source credentials and send the
+same delivery ID, body, event and original selected headers. Within the
+receipt retention window, Nebula compares the headers selected when it
+first accepted that delivery. Republishing with a different header list
+doesn't change the comparison. A changed original value still returns 409.
 
 Test a decoder or all subscriptions in Node with no server:
 
@@ -1274,7 +1307,15 @@ consumer is blocked. Only direct arguments resolve automatically; use `all`
 to collect tasks into an array. Step signatures have a fixed number of arguments.
 Use an array for a variable-length list or an options object for optional fields.
 `step<Input, Output>(name)` still works for single inputs, including arrays.
+Resolve handles before putting them in a JSON payload or result. For example,
+return `all({ digest: sha256(text) })` to run the hash and return its value.
+Serializing `{ digest: sha256(text) }` fails because `digest` is still a task.
 The CLI passes one JSON value to the default export via `--input`.
+
+**TypeScript migration:** `pipeline<I, O>` now takes one input of type `I`,
+including an array or tuple. Call `pipeline<string[], number>("size", xs =>
+xs.length)` with one array. For positional arguments, annotate the body
+parameters or use `pipeline<(name: string, count: number) => string>`.
 
 The CLI bundles static relative imports and re-exports with explicit `.ts` or
 `.js` extensions. It supplies `@nebula/sdk`, `/steps`, `/build`, `/events`
@@ -1326,6 +1367,9 @@ nebula inspect --tree --db builds.db --id release-42
   imported helpers, and need no catalog entry. Direct task arguments resolve
   in the parent. Arguments and results cross a JSON boundary; pass immutable
   artifact references rather than mutable workspaces or large file contents.
+  Trailing `undefined` arguments are omitted so defaults apply. An
+  `undefined` before another supplied value is an error. `null` passes
+  through unchanged. A child returning `undefined` delivers `null`.
 - With a named parent, each child has a stable run ID, its own signal inbox
   and a fresh VM. Send signals to the run that waits for them. For standalone
   recovery, `resume` the root with the original input and grants. An unnamed
@@ -1399,6 +1443,10 @@ return outcomes.map((r, i) => r.status === "passed"
 Import `mapSettled` or `settled` from `@nebula/sdk`. The failed case carries
 `error: unknown`; convert it to a JSON value before returning it from a run.
 Canceling the owning run still stops the collection.
+
+Use an explicit callback for a one-argument step, for example
+`map(files, { concurrency: 4 }, file => sha256(file))`. Both SDK helpers
+pass the item and its index. Native `Array.map` also passes the whole array.
 
 ### Distribute a pipeline helper
 
@@ -1540,6 +1588,7 @@ Try it with a Python 3 provider and handler:
 ```sh
 nebula provider check examples/providers/demo
 nebula provider test examples/providers/demo
+nebula extension test examples/providers/signer --json
 DEMO_PROVIDER_TOKEN=example-only nebula run examples/sign.ts \
   --extension examples/providers/demo --extension examples/providers/signer \
   --bindings examples/providers/bindings.json
@@ -1682,6 +1731,35 @@ IDs across databases that send to the same service. An anonymous run has no
 durable key. Cacheable commands and workspace operations receive no injected
 key, even if the cache is bypassed.
 
+### Read an execution outcome
+
+By default, the CLI prints the pipeline's JSON result or a wait receipt.
+A result can itself look like a receipt. Use `run --json`, `resume --json`
+or `rerun --json` to read one object on stdout after successful flag
+parsing. Logs and diagnostics stay on stderr. The object includes `id`
+when the run ID is known.
+
+| `status` | Fields | Exit |
+| --- | --- | --- |
+| `passed` | `result`: any JSON value, including `null` | 0 |
+| `waiting` | `wakeAt`: Unix microseconds; optional `reason` | 0 |
+| `accepted` | `id`: run accepted for execution by the coordinator | 0 |
+| `failed` | `error.code` and `error.message` | 1 |
+
+For example, `{"status":"passed","result":{"status":"waiting"}}`
+is a completed run. Branch on `error.code` for failures: `command_failed`
+for validation or setup, `execution_failed` for execution, and
+`coordinator_failed` for request errors, rejection or an incompatible
+response. Flag parsing errors use the usual CLI diagnostics. A successful
+`rerun --dry-run` prints its JSON plan even with `--json`.
+
+Attached `run --remote --json` requests a structured response from the
+coordinator (`envelope: true` on submission, `X-Nebula-Result: v1` on the
+response). The CLI fails if it cannot confirm support. Check the run ID
+before resubmitting after a request error. `run --remote --detach` and
+`rerun --remote` report acceptance (HTTP 202); inspect the run for its
+final result.
+
 ### Resume automatically
 
 Try the [five-second reminder](examples/reminder.ts) with a fresh run ID:
@@ -1779,8 +1857,10 @@ and use `--server URL` or `NEBULA_SERVER`, as for `launch`.
   accept new messages. A rerun has its own inbox.
 - Signal names use letters, digits, `.`, `_` and `-`, start with a letter
   or digit and are at most 100 ASCII characters. IDs and keys must be
-  nonblank, NUL-free and at most 256 UTF-8 bytes. Data is JSON, up to 64 KiB
-  per message and 1 MiB across at most 256 accepted messages per run.
+  nonblank, NUL-free and at most 256 UTF-8 bytes. The 64 KiB per-message
+  limit counts compact UTF-8 JSON for `data`, including quotes, without
+  expanding `<`, `>` or `&`. A run can store up to 1 MiB across at most
+  256 accepted messages.
 - **Run details** shows the name, key, deadline and outcome. Keep secrets
   out of keys. The message itself is private recovery data, even with
   `--previews`. Values the pipeline subsequently logs, returns or passes
@@ -1793,10 +1873,16 @@ with `X-Nebula-Action: schedule` and coordinator authentication. It returns
 HTTP 202 with the ID and `accepted` or `duplicate` after durable handoff.
 An administrator sees 404 for an unknown run; a scoped caller sees 403 for
 an unknown or unauthorized run. A closed address or conflicting ID returns
-409. Shared runner credentials cannot send signals. External producers can
-also use a scoped source credential.
+409. Keep the entire request within 80 KiB and resend the same bytes on
+retry. Shared runner credentials cannot send signals. External producers
+can also use a scoped source credential.
 
 ### Route a source to a wait
+
+A launch can be accepted before its first journal entry. In that interval
+a routed signal returns `503` with `Retry-After`. Resend the same source
+event ID and content. An unknown target, failed launch or closed run
+returns `422`. The same 64 KiB limit applies to routed signal data.
 
 The [project example](examples/signals/nebula.ts) maps a provider's payload
 to `{runId, key, data}` and restricts delivery to one pipeline and signal:
@@ -1864,6 +1950,9 @@ In another terminal:
 `--remote` submits the static module closure and input. `--detach` returns the
 accepted ID immediately. The coordinator supplies the host grants, database and
 artifact store. Use `--server URL` or `NEBULA_SERVER` for a different address.
+For execution, an explicit `--server` requires `--remote`. Setting
+`NEBULA_SERVER` alone leaves local runs local. `cluster [RUN]` accepts
+`--server URL` before or after the optional run ID.
 The execution timeout includes queue time; for longer builds raise the
 pipeline or `run --timeout` budget and the `serve --timeout` ceiling.
 A submitted run that suspends wakes on a coordinator
@@ -2085,6 +2174,10 @@ timeouts. Lost live workspaces still require a new run.
 Use **Infrastructure → Agents** or the CLI as a coordinator administrator. Set
 `NEBULA_SERVER` or pass `--server URL`. A scoped operator with agent
 management rights can also `drain` or `undrain` a single agent.
+For a single ID, both commands return JSON `true` on success with or
+without `--json`. Scripts that previously read a fleet view from
+`drain ID --json` can follow up with `agent inspect ID --json` or
+`agents --json` if authorized. Filtered operations still return fleet views.
 
 ```sh
 nebula agents --pool ci --label linux
@@ -2334,6 +2427,9 @@ test("both builds share one source snapshot", async () => {
 - `result.calls(stepReference)` lists actual calls in dispatch order, with
   arguments, outputs or errors. `result.calls(compile)[0].args` is a typed
   `[Artifact, Mode]` tuple. Single-input calls also expose `.input`.
+  For extensions, mocks supply the raw handler response and `.output`
+  records it before the SDK decoder runs. Specify
+  `extension<Input, Result, Wire>` when decoding changes the shape.
   `result.trace` includes pipelines, joins and blocked steps.
 - Each simulation has its own mocks and task results. You can reuse the same
   lazy task in concurrent tests. Node runs the pipeline and mock code directly;
@@ -2391,6 +2487,12 @@ resolved arguments and run IDs. Only real children have a nested `.result`.
 Mocks match the pipeline declaration, so inline calls and other pipelines
 with the same name still run. Children share virtual time but keep separate
 traces, attempt histories and fixture sequences.
+
+For optional, defaulted or rest parameters, use
+`mockChild(greet, { withArgs: ([name = "world"], info) => name })`.
+The first parameter is always the argument tuple and the second is
+metadata, even when the child receives no arguments. Positional mock
+callbacks remain available for fixed signatures and schema inputs.
 
 ### Reuse mocks and check dependencies
 
@@ -2736,6 +2838,12 @@ times use duration strings such as `20s`, `15m` or `2h30m`. See the
 | What if we lose a builder? | `remove` takes agent IDs. `nMinusOne` tests removing each candidate agent separately. `add` supplies new agent profiles; `fleet` changes a pool's replica count, slots or capacity. Placement constraints still apply. |
 | Which improvement helps most? | `sensitivity` separately cuts each step's duration by 20% and adds one agent to each pool. `steps` accepts a step name or `project/pipeline/step`. `transferSpeed: 2` halves measured transfer time. |
 | Can we catch up after an outage? | Supply `faults` with window-relative `at` and optional `duration` (default: through the end). `recoveryTime` measures from the first fault until service returns and the ready queue falls to its pre-fault size. |
+
+To retry a failed upload after one second, use
+`steps: { upload: { retry: { attempts: 2, delayMs: 1000 } } }`.
+Omitting `maxDelayMs` uses the SDK ceiling of 36,500 days. An explicit
+`maxDelayMs: 0` requests immediate retries. An override replaces the
+recorded policy and its measured backoff for that study.
 
 For a changing fleet, use `fleet: { build: { extraReplicas: 1 } }` to add
 one agent in each snapshot where the pool is present, or `replicas` to
@@ -3223,7 +3331,9 @@ or inputs you cannot pin.
 
 ## Record, inspect and resume
 
-Give a run a unique ID and a SQLite file. The database is created on first use:
+Give a run a unique ID and a SQLite file. A named `run` can create the
+database. `inspect`, `resume`, `rerun`, local `signal`, `insights` and
+`compare` require an existing file:
 
 ```sh
 go run ./cmd/nebula run --db runs.db --id first --file README.md examples/manifest.ts
@@ -3240,7 +3350,10 @@ microseconds. Here, `sha256` and `lineCount` both consume the result of `readTex
 returns the original result without reading the granted file or logging again.
 Supply the same pipeline, JSON input, grants and artifact store. The fingerprint
 covers the compiled bundle, including imported helpers. Changing executable
-code in a local helper can invalidate replay. Named standalone runs save
+code in a local helper can invalidate replay. A different CLI build can
+also change the embedded SDK and therefore the digest. Keep the original
+binary for pending workflows and verify replay before upgrading, even if
+`version --json` is unchanged. Named standalone runs save
 the reachable module graph and input in a private, checksummed start
 checkpoint. `resume` uses those exact versions even after `node_modules`
 changes or disappears; it still reads the local pipeline and its local
@@ -3322,8 +3435,10 @@ Clear **Include downstream steps** or add `--only` to run an **isolated
 diagnostic**. Each selected step receives its own recorded arguments, even
 when another selected step produced them. These are real executions with
 normal scheduling and retries. They do not continue the pipeline, fire
-completion triggers or count toward pipeline success rates. Steps without a
-recorded command and mutable workspace operations cannot run in isolation.
+completion triggers or count toward pipeline success rates. They remain
+visible in global history and by run ID, and leave the pipeline's latest
+launch and recent results unchanged. Steps without a recorded command and
+mutable workspace operations cannot run in isolation.
 
 For coordinator runs, administrators can use the dashboard or
 `nebula rerun ID --remote --failed [--server URL]`. Current access and
@@ -3386,7 +3501,13 @@ index added about 12 MB. The cost depends on ID and pipeline name lengths.
 Automatic cleanup is **off by default**. Configure it under **Administration
 → Settings**, in a declaration, or seed `retention` in the JSON file
 passed to `serve --config` on first startup. Cleanup runs at startup and
-then hourly. Offline commands use their own explicit configuration.
+then hourly. With `--listen` or `--project`, the coordinator uses its
+saved policy. Plain `serve` can apply an enabled file policy only to
+unmanaged SQLite history while it holds exclusive coordinator ownership.
+It refuses that policy on managed history. Omit `retention` to wake
+standalone runs with automatic cleanup disabled.
+
+Offline `storage` and `prune` use their own explicit configuration.
 For example, save this as `policy.json`:
 
 ```json

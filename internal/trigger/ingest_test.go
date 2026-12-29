@@ -2,6 +2,7 @@ package trigger_test
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"nebula/internal/catalog"
 	"nebula/internal/cluster"
+	"nebula/internal/orchestration"
 	"nebula/internal/project"
 	"nebula/internal/trigger"
 )
@@ -39,6 +41,50 @@ func publishFeed(t testing.TB, c *catalog.Store, version, rules string) string {
 		t.Fatal(err)
 	}
 	return revs["job"]
+}
+
+func TestWebhookReceiptFences(t *testing.T) {
+	testWebhookReceiptFences(t, filepath.Join(t.TempDir(), "history.db"))
+}
+
+func testWebhookReceiptFences(t *testing.T, path string) {
+	ctx := t.Context()
+	_, ledger, _ := fixtureAt(t, path)
+	store := ledger.Catalog.Triggers
+	src := publishSignals(t, ledger.Catalog, "done")["hooks"]
+	raw := json.RawMessage(`{"event":"ping","headers":{},"body":null}`)
+	accept := func() {
+		t.Helper()
+		if got, err := store.Ingest(ctx, src, "id", raw, signalLimits); err != nil || got.Status != "accepted" {
+			t.Fatal(got, err)
+		}
+	}
+	accept()
+	src = publishSignals(t, ledger.Catalog, "changed")["hooks"]
+	// Interleave retention and ID reuse between selection and the write.
+	// Even an identical digest belongs to a different receipt now.
+	replace := func(pinned orchestration.SourceSpec) (json.RawMessage, error) {
+		if pinned.Signals["done"].Signal != "done" {
+			t.Fatal("lost original config", pinned)
+		}
+		if err := store.Expire(ctx, time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		accept()
+		return raw, nil
+	}
+	if _, err := store.IngestWebhook(ctx, src, "id", replace, signalLimits); err != trigger.ErrConflict {
+		t.Fatal("stale receipt", err)
+	}
+	pause := func(orchestration.SourceSpec) (json.RawMessage, error) {
+		return raw, store.PauseSource(ctx, src.ID, src.Version, true)
+	}
+	if _, err := store.IngestWebhook(ctx, src, "id", pause, signalLimits); err != trigger.ErrConflict {
+		t.Fatal("stale authorization", err)
+	}
+	if rows, err := store.SourceHistory(ctx, src.ID); err != nil || len(rows) != 1 || rows[0].Duplicates != 0 {
+		t.Fatal(rows, err)
+	}
 }
 
 func TestSharedReceipt(t *testing.T) {

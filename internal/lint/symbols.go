@@ -23,7 +23,11 @@ const (
 	workspaceHandle
 	taskValue
 	collectionFunc // map and mapSettled return eager Promises
-	taskArray      // array literal with at least one known Task
+	arrayConstructor
+	arrayFactory
+	arrayValue
+	arrayMap
+	taskArray // array literal with at least one known Task
 	globalObject
 	nativePromise
 	promiseJoin
@@ -32,18 +36,41 @@ const (
 // Only an SDK import can introduce a Task. Keep SDK combinators distinct
 // from native Promise methods and user steps with the same handler name.
 type symbol struct {
+	module *analysis // captured namespace, if available
 	name   string
 	kind   kind
 	bridge bool // environment() with an explicit request for bridge networking
+	unary  bool // step with a known single argument
 }
 
 func (v symbol) createsTask() bool {
 	return v.kind == taskFunc || v.kind == builtinTask || v.kind == buildFunc
 }
 
+func builtinStep(name string) symbol {
+	switch name {
+	case "sha256", "lineCount", "log":
+		return symbol{kind: taskFunc, name: name, unary: true}
+	case "readText":
+		return symbol{kind: taskFunc, name: name}
+	}
+	return symbol{}
+}
+
 func (v symbol) member(key string) symbol {
-	if v.kind == globalObject && key == "Promise" {
-		return symbol{kind: nativePromise}
+	if v.kind == globalObject {
+		switch key {
+		case "Promise":
+			return symbol{kind: nativePromise}
+		case "Array":
+			return symbol{kind: arrayConstructor}
+		}
+	}
+	if v.kind == arrayConstructor && (key == "from" || key == "of") {
+		return symbol{kind: arrayFactory}
+	}
+	if (v.kind == arrayValue || v.kind == taskArray) && key == "map" {
+		return symbol{kind: arrayMap}
 	}
 	if v.kind == nativePromise {
 		switch key {
@@ -55,6 +82,12 @@ func (v symbol) member(key string) symbol {
 		return symbol{kind: buildFunc, name: "workspace." + key}
 	}
 	if v.kind != namespace {
+		return symbol{}
+	}
+	if v.module != nil {
+		if b := v.module.exports[key]; b != nil {
+			return b.resolve()
+		}
 		return symbol{}
 	}
 	switch v.name {
@@ -78,10 +111,7 @@ func (v symbol) member(key string) symbol {
 			return symbol{kind: taskFactory}
 		}
 	case "@nebula/sdk/steps":
-		switch key {
-		case "readText", "sha256", "lineCount", "log":
-			return symbol{kind: taskFunc, name: key}
-		}
+		return builtinStep(key)
 	case "@nebula/sdk/build":
 		switch key {
 		case "snapshot", "exec", "workspace":
@@ -144,14 +174,23 @@ func (s *scope) lookup(name string) *binding {
 	return nil
 }
 
+func (s *scope) namespace(from *ast.FromClause) symbol {
+	ns := symbol{kind: namespace, name: from.ModuleSpecifier.String()}
+	if s.graph != nil {
+		ns.module = s.graph.imported(s.filename, ns.name)
+	}
+	return ns
+}
+
 func (s *scope) imports(d *ast.ImportDeclaration) {
 	clause := d.ImportClause
 	if clause == nil || d.FromClause == nil {
 		return
 	}
-	module := symbol{kind: namespace, name: d.FromClause.ModuleSpecifier.String()}
+	module := s.namespace(d.FromClause)
 	if id := clause.ImportedDefaultBinding; id != nil {
-		s.declare(id.Name.String())
+		b := s.declare(id.Name.String())
+		b.symbol, b.key = module, "default"
 	}
 	if ns := clause.NameSpaceImport; ns != nil {
 		s.declare(ns.ImportedBinding.String()).symbol = module
@@ -159,29 +198,39 @@ func (s *scope) imports(d *ast.ImportDeclaration) {
 	if names := clause.NamedImports; names != nil {
 		for _, spec := range names.ImportsList {
 			key := spec.IdentifierName.String()
-			s.declare(cmp.Or(spec.Alias.String(), key)).symbol = module.member(key)
+			b := s.declare(cmp.Or(spec.Alias.String(), key))
+			b.symbol, b.key = module, key
 		}
 	}
+}
+
+func (b *binding) resolve() symbol {
+	if b.init == nil && b.key == "" {
+		return b.symbol
+	}
+	init, key, value := b.init, b.key, b.symbol
+	b.init, b.key, b.symbol = nil, "", symbol{} // break alias and re-export cycles
+	if init != nil {
+		value = b.scope.resolve(init)
+	}
+	if key != "" {
+		value = value.member(key)
+	}
+	b.symbol = value
+	return value
 }
 
 func (s *scope) resolve(e ast.Expression) symbol {
 	switch n := e.(type) {
 	case *ast.Identifier:
 		if b := s.lookup(n.Name.String()); b != nil {
-			if init := b.init; init != nil {
-				b.init = nil // break cycles
-				b.symbol = b.scope.resolve(init)
-				if b.key != "" {
-					b.symbol = b.symbol.member(b.key)
-				}
-			}
-			return b.symbol
+			return b.resolve()
 		}
 		switch n.Name {
 		case "globalThis":
 			return symbol{kind: globalObject}
-		case "Promise":
-			return symbol{kind: nativePromise}
+		case "Promise", "Array":
+			return symbol{kind: globalObject}.member(n.Name.String())
 		}
 	case *ast.ArrayLiteral:
 		for _, item := range n.Value {
@@ -192,6 +241,11 @@ func (s *scope) resolve(e ast.Expression) symbol {
 			} else if s.resolve(item).kind == taskValue {
 				return symbol{kind: taskArray}
 			}
+		}
+		return symbol{kind: arrayValue}
+	case *ast.NewExpression:
+		if s.resolve(n.Callee).kind == arrayConstructor {
+			return symbol{kind: arrayValue}
 		}
 	case *ast.DotExpression:
 		return s.resolve(n.Left).member(n.Identifier.Name.String())
@@ -207,9 +261,13 @@ func (s *scope) resolve(e ast.Expression) symbol {
 			return symbol{kind: taskValue}
 		}
 		switch fn.kind {
+		case arrayConstructor, arrayFactory, arrayMap:
+			return symbol{kind: arrayValue}
 		case stepFactory:
 			if len(n.ArgumentList) > 0 {
-				return symbol{kind: taskFunc, name: literal(n.ArgumentList[0])}
+				// Type arguments are erased. Don't guess the arity of custom steps.
+				name := literal(n.ArgumentList[0])
+				return symbol{kind: taskFunc, name: name, unary: fn.name == "extension" || builtinStep(name).unary}
 			}
 		case taskFactory:
 			return symbol{kind: taskFunc}

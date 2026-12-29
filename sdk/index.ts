@@ -17,15 +17,16 @@ export {
 } from "../internal/orchestration/scheduling.ts"
 
 // The registry name identifies a handler, even for separately declared
-// references to the same step. Keep its input/output types for test doubles.
+// references to the same step. Test doubles see the handler's wire response.
 declare const signature: unique symbol
-export type Reference<A extends unknown[], O> = {
+export type Reference<A extends unknown[], Wire> = {
   readonly [handler]: string
-  readonly [signature]?: [A, O]
+  readonly [signature]?: [A, Wire]
 }
 export type Handler<I, O> = Reference<Args<I>, O>
-/** A callable handler reference. Each argument can be a value or a lazy dependency. */
-export type Step<A extends unknown[], O> = Reference<A, O> & ((...args: Inputs<A>) => Task<O>)
+/** A callable handler reference. Arguments can be values or lazy dependencies.
+ * The handler returns Wire; the task resolves to O after any decoding. */
+export type Step<A extends unknown[], O, Wire = O> = Reference<A, Wire> & ((...args: Inputs<A>) => Task<O>)
 type Signature = (...args: never[]) => unknown
 
 // Each handler has one wire shape. An optional or rest parameter would
@@ -45,7 +46,11 @@ export function step(name: string, options?: StepOptions<never[]>) {
 }
 
 /** Reference a namespaced handler such as `acme.deploy` with one JSON argument.
- * Both decoders run synchronously on demand. The operator supplies the handler. */
-export function extension<const I, const O>(name: string, options: ExtensionOptions<I, O>): Step<[input: I], O> {
+ * The synchronous decoders infer the input and task result, leaving the raw
+ * response unknown. Declare it with `extension<Input, Result, Wire>(...)`. */
+export function extension<const I, const O, Wire>(name: string, options: ExtensionOptions<I, O>): Step<[input: I], O, Wire>
+/** Specify just `extension<Input, Result>(...)` when decoding preserves the response shape. */
+export function extension<const I, const O>(name: string, options: ExtensionOptions<I, O>): Step<[input: I], O>
+export function extension<I, O>(name: string, options: ExtensionOptions<I, O>) {
   return Object.assign(defineExtension(name, options), { [handler]: name })
 }

@@ -18,6 +18,7 @@ func TestPostgres(t *testing.T) {
 		{"Schedule", testSchedule},
 		{"Completion", testCompletion},
 		{"Webhook", testCodeTrigger},
+		{"WebhookReceiptFences", testWebhookReceiptFences},
 		{"SharedReceipt", testSharedReceipt},
 		{"Removal", testSourceBoundsAndRemoval},
 		{"Signals", testSignals},

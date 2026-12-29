@@ -29,55 +29,81 @@ CREATE TABLE IF NOT EXISTS admin_changes (
 CREATE UNIQUE INDEX IF NOT EXISTS admin_changes_by_resource ON admin_changes(resource,version);
 `
 
-// Open initializes exactly one installation. A restart or leadership change
-// always uses the persisted snapshot, independent of the new bootstrap file.
+// ManagedSQLite checks for the durable snapshot without creating or seeding it.
+// Treat even a damaged or empty state table as managed.
+func ManagedSQLite(ctx context.Context, db *sql.DB) (bool, error) {
+	var managed bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='admin_state' COLLATE NOCASE)`).Scan(&managed)
+	return managed, err
+}
+
+// Open initializes exactly one installation and restores it on every restart.
 func Open(ctx context.Context, db *sql.DB, seed Config) (State, error) {
+	s, _, err := OpenChecked(ctx, db, seed, nil)
+	return s, err
+}
+
+// OpenChecked validates the effective snapshot against the deployment before
+// commit. The check runs on the writer and must not query the database.
+// The bool reports whether this transaction seeded the installation; a restart
+// can still be at revision 1.
+func OpenChecked(ctx context.Context, db *sql.DB, seed Config, check func(Config) error) (State, bool, error) {
 	ddl := schema
 	if postgres.IsDB(db) {
 		ddl = postgres.DDL(ddl)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return State{}, err
+		return State{}, false, err
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, ddl); err != nil {
-		return State{}, err
+		return State{}, false, err
 	}
 	initial, err := json.Marshal(seed)
 	if err != nil {
-		return State{}, err
+		return State{}, false, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO admin_state(id,installation,version,config,owners)
-		VALUES(1,?,1,?,'{}') ON CONFLICT(id) DO NOTHING`, rand.Text(), string(initial)); err != nil {
-		return State{}, err
+	result, err := tx.ExecContext(ctx, `INSERT INTO admin_state(id,installation,version,config,owners)
+		VALUES(1,?,1,?,'{}') ON CONFLICT(id) DO NOTHING`, rand.Text(), string(initial))
+	if err != nil {
+		return State{}, false, err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return State{}, false, err
 	}
 	var s State
 	var config, owners []byte
 	err = tx.QueryRowContext(ctx, `SELECT installation,version,config,owners FROM admin_state WHERE id=1`).
 		Scan(&s.ID, &s.Version, &config, &owners)
 	if err != nil {
-		return State{}, err
+		return State{}, false, err
 	}
 	if err := json.Unmarshal(config, &s.Config); err != nil {
-		return State{}, err
+		return State{}, false, err
 	}
 	if err := json.Unmarshal(owners, &s.Owners); err != nil {
-		return State{}, err
+		return State{}, false, err
 	}
 	if s.ID == "" || s.Version < 1 || s.Owners == nil {
-		return State{}, errors.New("invalid stored admin state")
+		return State{}, false, errors.New("invalid stored admin state")
 	}
 	if err := Validate(s.Config); err != nil {
-		return State{}, err
+		return State{}, false, err
 	}
 	if err := references(s.Config); err != nil {
-		return State{}, err
+		return State{}, false, err
+	}
+	if check != nil {
+		if err := check(s.Config); err != nil {
+			return State{}, false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return State{}, err
+		return State{}, false, err
 	}
-	return s, nil
+	return s, inserted == 1, nil
 }
 
 // Save writes a verified candidate and its audit trail in the caller's

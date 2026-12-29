@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 
@@ -17,9 +16,9 @@ import (
 	"nebula/internal/runs"
 )
 
-const rerunUsage = "nebula rerun SOURCE [--failed | --steps 2,3 [--only]] [--dry-run] [--id NEW] [--db PATH [grants] | --remote [--server URL]]"
+const rerunUsage = "nebula rerun SOURCE [--failed | --steps 2,3 [--only]] [--dry-run] [--json] [--id NEW] [--db PATH [grants] | --remote [--server URL]]"
 
-func rerunCommand(ctx context.Context, args []string, out, logs io.Writer) error {
+func rerunCommand(ctx context.Context, args []string, out, logs io.Writer) (err error) {
 	f := flag.NewFlagSet("rerun", flag.ContinueOnError)
 	f.SetOutput(logs)
 	f.Usage = func() {
@@ -27,6 +26,8 @@ func rerunCommand(ctx context.Context, args []string, out, logs io.Writer) error
 		f.PrintDefaults()
 	}
 	var req rerunRequest
+	output := runOutput{raw: out}
+	output.flags(f)
 	db := f.String("db", "runs.db", "SQLite history file")
 	f.StringVar(&req.ID, "id", "", "new run ID (default: generated)")
 	failed := f.Bool("failed", false, "rerun failed steps and their dependents")
@@ -55,6 +56,10 @@ func rerunCommand(ctx context.Context, args []string, out, logs io.Writer) error
 	if err != nil {
 		return err
 	}
+	output.ID = req.ID
+	if output.asJSON {
+		defer func() { err = output.writeJSON(err) }()
+	}
 	if len(pos) != 1 || !engine.ValidSignalText(pos[0]) || *db == "" {
 		return errors.New("usage: " + rerunUsage)
 	}
@@ -81,20 +86,22 @@ func rerunCommand(ctx context.Context, args []string, out, logs io.Writer) error
 		if hasFlag(f, "db") || host.requested() {
 			return errors.New("remote reruns use the coordinator's database and host grants")
 		}
-		return client(ctx, *server, "/api/rerun", req, out)
+		if req.DryRun {
+			if err := client(ctx, *server, "/api/rerun", req, out); err != nil {
+				return output.coordinatorFailure(err)
+			}
+			return nil
+		}
+		return output.remote(ctx, *server, "/api/rerun", req, true)
 	}
 	if hasFlag(f, "server") {
 		return errors.New("--server requires --remote")
 	}
-	return rerunStandalone(ctx, req, *db, host, out, logs)
+	return rerunStandalone(ctx, req, *db, host, &output, logs)
 }
 
-func rerunStandalone(ctx context.Context, req rerunRequest, db string, host grants, out, logs io.Writer) error {
-	// A typo in the source database must not create an empty history.
-	if _, err := os.Stat(db); err != nil {
-		return err
-	}
-	store, err := history.Open(ctx, db)
+func rerunStandalone(ctx context.Context, req rerunRequest, db string, host grants, out *runOutput, logs io.Writer) error {
+	store, err := history.OpenExisting(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -151,10 +158,11 @@ func rerunStandalone(ctx context.Context, req rerunRequest, db string, host gran
 		return err
 	}
 	if req.DryRun {
-		return json.NewEncoder(out).Encode(plan)
+		return json.NewEncoder(out.raw).Encode(plan)
 	}
 	if req.ID == "" {
 		req.ID = newRunID()
+		out.ID = req.ID
 		fmt.Fprintln(logs, "run ID:", req.ID)
 	}
 	releaseRun, err := store.Claim(req.ID)
@@ -166,6 +174,5 @@ func rerunStandalone(ctx context.Context, req rerunRequest, db string, host gran
 	execution.Private, execution.StartData = !snapshot.Previews, start.ResumeData
 	ctx, flush := recordStandalone(ctx, runs.Service{Store: store}, &execution, logs)
 	defer flush()
-	result, err := program.ResumePortable(ctx, snapshot, execution)
-	return writeRunResult(out, result, err)
+	return out.standalone(program.ResumePortable(ctx, snapshot, execution))
 }

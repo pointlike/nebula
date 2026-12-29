@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"nebula/internal/extension"
@@ -203,5 +204,112 @@ func TestProviderCheckSuiteDeadline(t *testing.T) {
 	var report providerCheckReport
 	if !errors.Is(err, context.DeadlineExceeded) || json.Unmarshal([]byte(out.String()), &report) != nil || report.Failed != 1 {
 		t.Fatalf("suite deadline counted as case timeout: %v, %s", err, out.String())
+	}
+}
+
+func TestProviderCheckLeaseTiming(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		ttl, wait, budget time.Duration
+	}{
+		// Acquisition finishes 150ms into the second. With whole-second
+		// timestamps an immediate renewal would repeat the original expiry.
+		{"whole seconds", 2 * time.Second, 925 * time.Millisecond, 200 * time.Millisecond},
+		{"long lifetime", 24 * time.Hour, time.Second, 200 * time.Millisecond},
+		{"short lifetime", 350 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tc := providerFixture{operation: "acquire", expect: "ok", limit: 200 * time.Millisecond}
+				start := time.Now()
+				var calls []string
+				got := tc.run(t.Context(), func(ctx context.Context, op string, _ provider.Selector, token string) (provider.Result, error) {
+					calls = append(calls, op)
+					deadline, ok := ctx.Deadline()
+					if !ok || ctx.Err() != nil || op != "acquire" && token != "fixture" {
+						t.Fatalf("invalid call: %s", op)
+					}
+					switch op {
+					case "acquire":
+						if time.Until(deadline) != tc.limit {
+							t.Fatal("wrong acquisition budget")
+						}
+						time.Sleep(150 * time.Millisecond)
+						return provider.Result{Lease: "fixture", ExpiresAt: start.Add(tt.ttl)}, nil
+					case "renew":
+						if time.Since(start) != 150*time.Millisecond+tt.wait || time.Until(deadline) != tt.budget {
+							t.Fatalf("renewed at %s with budget %s", time.Since(start), time.Until(deadline))
+						}
+						next := time.Now().Truncate(time.Second).Add(tt.ttl)
+						if tt.ttl < time.Second {
+							next = time.Now().Add(tt.ttl)
+						}
+						return provider.Result{ExpiresAt: next}, nil
+					case "revoke":
+						if time.Until(deadline) != 5*time.Second {
+							t.Fatal("wrong cleanup budget")
+						}
+						return provider.Result{}, nil
+					default:
+						panic(op)
+					}
+				})
+				if got != "" || strings.Join(calls, " ") != "acquire renew revoke" {
+					t.Fatalf("case: %q, calls: %v", got, calls)
+				}
+			})
+		})
+	}
+}
+
+func TestProviderCheckLeaseFailureCleanup(t *testing.T) {
+	for _, scenario := range []string{"unchanged", "expired", "canceled", "revoke timeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				tc := providerFixture{operation: "acquire", expect: "ok", limit: 5 * time.Second}
+				expiry := time.Now().Add(time.Second)
+				want, wantCalls := "expected ok, got renewal failure", "acquire renew revoke"
+				if scenario == "canceled" {
+					time.AfterFunc(100*time.Millisecond, cancel)
+					wantCalls = "acquire revoke"
+				}
+				if scenario == "revoke timeout" {
+					want = "revoke failed"
+				}
+				var calls []string
+				got := tc.run(ctx, func(ctx context.Context, op string, _ provider.Selector, token string) (provider.Result, error) {
+					calls = append(calls, op)
+					switch op {
+					case "acquire":
+						return provider.Result{Lease: "fixture", ExpiresAt: expiry}, nil
+					case "renew":
+						if scenario == "unchanged" {
+							return provider.Result{ExpiresAt: expiry}, nil
+						}
+						if scenario == "expired" {
+							<-ctx.Done() // Even a late success cannot extend an expired lease.
+						}
+						return provider.Result{ExpiresAt: expiry.Add(time.Minute)}, nil
+					case "revoke":
+						deadline, ok := ctx.Deadline()
+						if !ok || time.Until(deadline) != 5*time.Second || ctx.Err() != nil || token != "fixture" {
+							t.Fatal("cleanup lacked an independent deadline or lease")
+						}
+						if scenario == "revoke timeout" {
+							<-ctx.Done()
+							return provider.Result{}, ctx.Err()
+						}
+						return provider.Result{}, nil
+					default:
+						panic(op)
+					}
+				})
+				if got != want || strings.Join(calls, " ") != wantCalls {
+					t.Fatalf("case: %q, calls: %v", got, calls)
+				}
+			})
+		})
 	}
 }

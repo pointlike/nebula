@@ -16,6 +16,10 @@ import (
 
 const maxDelayMs = 36500 * 24 * 60 * 60 * 1000
 
+// DefaultMaxDelayMs is the cap for newly declared retry policies. Recorded
+// policies always have an explicit cap, including zero for immediate retries.
+const DefaultMaxDelayMs = maxDelayMs
+
 // Retry limits ordinary attempts, including the first one. Preemptions
 // and recovery repeats have independent budgets.
 type Retry struct {

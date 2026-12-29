@@ -13,6 +13,17 @@ const batch = (page, entries) => ({
 })
 const ids = page => page.rows.get(key).map(r => r.id)
 
+test("isolated diagnostics affect neither catalog ranking nor latest launch", () => {
+  const failed = run(1, { status: "failed" })
+  const live = [run(3, { diagnostic: true }), run(2, { pipeline: "checks" }), failed]
+  assert.deepEqual([...activityWindow(live, false, "").keys], [quiet, key])
+  const first = recentPage([key], live, true)
+  assert.deepEqual(ids(first), ["run-1"])
+  const older = recentPage([key], live.slice(0, 1), true, first, batch(first, [[key, [failed]]]))
+  assert.deepEqual(ids(older), ["run-1"])
+  assert.equal(older.rows.get(key)[0].status, "failed")
+})
+
 test("a complete shell needs no backfill; child runs do not count toward the twelve", () => {
   const child = run(20, { id: "child-" + "0".repeat(64) })
   const live = [child, ...Array.from({ length: 11 }, (_, i) => run(15 - i))]

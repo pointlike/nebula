@@ -15,6 +15,23 @@ import (
 	"nebula/internal/postgres"
 )
 
+func TestRejectedSeedRollsBack(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "admin.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seed := admin.Config{Queues: map[string]admin.Queue{"default": {Weight: 1}}}
+	rejected := errors.New("incompatible deployment")
+	if _, _, err := admin.OpenChecked(ctx, db, seed, func(admin.Config) error { return rejected }); !errors.Is(err, rejected) {
+		t.Fatalf("seed check: %v", err)
+	}
+	if managed, err := admin.ManagedSQLite(ctx, db); err != nil || managed {
+		t.Fatalf("rejected seed created managed history: %t, %v", managed, err)
+	}
+}
+
 func TestPersistence(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) { testStore(t, filepath.Join(t.TempDir(), "admin.db")) })
 	t.Run("postgres", func(t *testing.T) { testStore(t, pgtest.Path(t)) })

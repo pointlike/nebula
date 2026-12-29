@@ -51,19 +51,23 @@ func (c *coordinator) management() *admin.State {
 }
 
 func (c *coordinator) openManagement(ctx context.Context) error {
-	s, err := admin.Open(ctx, c.ledger.AdminDB(), c.cfg.seedManagement())
+	if err := c.initRegistrations(ctx); err != nil {
+		return err
+	}
+	s, seeded, err := admin.OpenChecked(ctx, c.ledger.AdminDB(), c.cfg.seedManagement(), c.checkPolicy)
 	if err != nil {
 		return err
+	}
+	if c.logs != nil {
+		source := "restored from database"
+		if seeded {
+			source = "seeded from deployment configuration"
+		}
+		fmt.Fprintf(c.logs, "Coordinator mode: configuration revision %d %s; automatic retention from managed settings\n", s.Version, source)
 	}
 	c.adminState.Store(&s)
 	c.ledger.Access.GrantOwner = func(g access.Grant) string {
 		return c.management().Owners[admin.GrantKey(admin.Grant(g))]
-	}
-	if err := c.initRegistrations(ctx); err != nil {
-		return err
-	}
-	if err := c.checkPolicy(s.Config); err != nil {
-		return err
 	}
 	c.applyScheduling(&s)
 	return nil

@@ -133,6 +133,26 @@ func TestEvaluateAdminRestrictions(t *testing.T) {
 	}
 }
 
+func TestEvaluateAdminSettingsPresence(t *testing.T) {
+	file := adminFile(t, t.TempDir(), "settings.js", `
+		import {defineAdmin} from "@nebula/sdk/admin"
+		for (const key of ["maxRuns","maxReady","maxPendingEvents","maxPendingBytes","auditRetentionDays","deliveryRetentionDays"]) {
+			try { defineAdmin({settings:{[key]:0}}) }
+			catch (error) {
+				if (error.message.includes("settings." + key)) continue
+				throw error
+			}
+			throw Error("accepted explicit zero for " + key)
+		}
+		export default defineAdmin({settings:{maxParallelism:0,preemptForCritical:false},
+			queues:{ci:{weight:1,maxConcurrentRuns:0}},pools:{ci:{maxAgents:0}},retention:{keepLast:0}})
+	`)
+	cfg, err := orchestration.EvaluateAdmin(t.Context(), file)
+	if err != nil || cfg.Settings == nil || cfg.Settings.PreemptForCritical == nil || *cfg.Settings.PreemptForCritical {
+		t.Fatalf("settings: %+v, %v", cfg.Settings, err)
+	}
+}
+
 func TestEvaluateAdminRejectsMalformedDefinitions(t *testing.T) {
 	dir := t.TempDir()
 	for _, source := range []string{

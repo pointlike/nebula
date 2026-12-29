@@ -93,9 +93,7 @@ func (s *Store) runScope(q runs.PageQuery, deliveries bool) (starts, failures st
 		filter += ` AND run=:id`
 		args = append(args, sql.Named("id", q.ID))
 	} else if q.ForPipeline() {
-		// Match catalog totals before limiting either arm. A child shares
-		// its parent's catalog grant but isn't a launch of that pipeline.
-		filter += ` AND NOT EXISTS (SELECT 1 FROM child_runs WHERE child=pipeline_runs.run)`
+		filter += catalogLaunchSQL("pipeline_runs.run")
 	}
 	starts = ` FROM events`
 	failures = ` FROM launch_failures JOIN pipeline_runs USING(run)`
@@ -209,6 +207,12 @@ func (s *Store) pageSQL(q runs.PageQuery, deliveries bool) (string, []any) {
 		source, joins = runSourceSQL(deliveries)
 		joins = ` LEFT JOIN run_access a ON a.run=first.run` + joins
 	}
+	// The catalog also builds live launch strips from the global feed.
+	// Only check the selected rows, and skip this lookup for launch pages.
+	diagnostic := `FALSE`
+	if !q.ForPipeline() || q.ID != "" {
+		diagnostic = `EXISTS (SELECT 1 FROM run_attempts WHERE run=first.run AND diagnostic=1)`
+	}
 	// Fetch the small suspension event by primary key only for waiting runs.
 	// This replaces the wake_at extraction and works with existing SQLite
 	// event_headers views, without parsing another field on large deliveries.
@@ -224,7 +228,7 @@ func (s *Store) pageSQL(q runs.PageQuery, deliveries bool) (string, []any) {
 				(SELECT body FROM events WHERE run=first.run AND seq=last.seq) END AS suspension,
 			coalesce((SELECT max(seq) FROM logs WHERE run = first.run AND first.ended IS NULL), 0) AS log_cursor,
 			coalesce(p.project,'') AS project, coalesce(p.pipeline,'') AS pipeline, coalesce(p.revision,'') AS revision,
-			` + source + ` AS source
+			` + source + ` AS source, ` + diagnostic + ` AS diagnostic
 		FROM first
 		LEFT JOIN event_headers root ON root.run = first.run AND root.seq = 2
 		LEFT JOIN event_headers last ON last.run = first.run AND last.seq =
@@ -332,7 +336,7 @@ func scanSummaries(rows *sql.Rows, visit func(runs.Summary) bool) error {
 		run = runs.Summary{}
 		if err := rows.Scan(&run.ID, &run.Name, &run.StartedAt, &run.Version, &kind,
 			&at, &failed, &run.Heartbeat, &run.Canceling, &suspension, &run.LogCursor,
-			&run.Project, &run.Pipeline, &run.Revision, &run.Source); err != nil {
+			&run.Project, &run.Pipeline, &run.Revision, &run.Source, &run.Diagnostic); err != nil {
 			return err
 		}
 		switch kind {

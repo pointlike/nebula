@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"nebula/internal/engine"
 	"nebula/internal/scheduler"
 )
 
@@ -111,7 +110,7 @@ func TestPrepareImmutableOverrides(t *testing.T) {
 		Workload: map[string]Load{"org/ci": {Priority: "high", Parallelism: 4, Queue: "fast"}},
 		Steps: map[string]Modification{
 			"build":        {Multiplier: 2, Resources: &scheduler.Resources{CPUMillis: 1500}},
-			"org/ci/build": {Multiplier: .5, Concurrency: &scheduler.Concurrency{Group: "ci", Limit: 1}, Retry: &engine.Retry{Attempts: 2}},
+			"org/ci/build": {Multiplier: .5, Concurrency: &scheduler.Concurrency{Group: "ci", Limit: 1}, Retry: &RetryOverride{Attempts: 2}},
 		},
 	}
 	before, _ := json.Marshal([]any{w, s})
@@ -165,7 +164,7 @@ func TestPrepareRejectsUnknownTargetsAndOversizedScenarios(t *testing.T) {
 	w.Runs[0].Steps[0].Attempts = make([]Sample, 200)
 	for _, s := range []Scenario{
 		{Frequency: 10000},
-		{Frequency: 3000, Steps: map[string]Modification{"build": {Retry: &engine.Retry{Attempts: 1000}}}},
+		{Frequency: 3000, Steps: map[string]Modification{"build": {Retry: &RetryOverride{Attempts: 1000}}}},
 		{Duration: Duration(maxWindowUs)},
 		{Frequency: 10000, Workload: map[string]Load{"org/ci": {Frequency: new(10000.)}}},
 	} {

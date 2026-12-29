@@ -11,29 +11,44 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"nebula/internal/admin"
 	"nebula/internal/artifact"
+	"nebula/internal/history"
 	"nebula/internal/maintenance"
 	"nebula/internal/postgres"
 )
+
+// Unversioned deployment files use v1. This is independent of the live
+// configuration revision used by the administrative API.
+type schemaVersion int
+
+func (v *schemaVersion) UnmarshalJSON(data []byte) error {
+	if string(data) != "1" {
+		return errors.New("unsupported schemaVersion: expected 1")
+	}
+	*v = 1
+	return nil
+}
+
+func readDeployment[T any](path string, dst *T) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := admin.DecodeDeployment(data, dst); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
 
 func readConfig(path string, cfg *serverConfig) error {
 	if path == "" {
 		return nil
 	}
-	f, err := os.Open(path)
-	if err != nil {
+	if err := readDeployment(path, cfg); err != nil {
 		return err
 	}
-	defer f.Close()
-	d := json.NewDecoder(f)
-	d.DisallowUnknownFields()
-	if err := d.Decode(cfg); err != nil {
-		return err
-	}
-	if d.Decode(new(any)) != io.EOF {
-		return errors.New("expected a single configuration document")
-	}
-	_, err = cfg.Retention.Policy()
+	_, err := cfg.Retention.Policy()
 	return err
 }
 
@@ -243,11 +258,34 @@ func printStorage(out io.Writer, r maintenance.Report) error {
 	return w.Flush()
 }
 
-func startRetention(parent context.Context, s maintenance.Service, logs io.Writer) func() {
+func startStandaloneRetention(parent context.Context, store *history.Store, s maintenance.Service, logs io.Writer) (func(), error) {
 	if !s.Retention.Enabled() {
-		return func() {}
+		fmt.Fprintln(logs, "Standalone mode: automatic retention disabled")
+		return func() {}, nil
 	}
-	return retentionLoop(parent, s, logs, func() maintenance.Settings { return s.Retention })
+	// Keep the coordinator claim until the last pass stops. Otherwise a
+	// coordinator could seed a managed policy after this check.
+	release, err := store.Claim("")
+	if err != nil {
+		return nil, fmt.Errorf("standalone automatic retention requires exclusive coordinator ownership; omit retention to disable automatic cleanup: %w", err)
+	}
+	db, err := maintenance.Open(parent, s.Path)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	managed, err := admin.ManagedSQLite(parent, db)
+	db.Close()
+	if managed {
+		err = errors.New("standalone serve cannot apply file retention to managed history; use --listen or --project for the saved policy, or omit retention to disable automatic cleanup")
+	}
+	if err != nil {
+		release()
+		return nil, err
+	}
+	fmt.Fprintln(logs, "Standalone mode: automatic retention from --config")
+	stop := retentionLoop(parent, s, logs, func() maintenance.Settings { return s.Retention })
+	return func() { stop(); release() }, nil
 }
 
 func (c *coordinator) currentRetention() maintenance.Settings {

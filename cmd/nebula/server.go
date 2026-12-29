@@ -74,6 +74,9 @@ func (s *serverOptions) flags(f *flag.FlagSet) {
 }
 
 func (s *serverOptions) validate() error {
+	if err := s.telemetry.validate(s.listen); err != nil {
+		return err
+	}
 	if s.recordSimulation && s.listen == "" {
 		return errors.New("--record-simulation requires --listen or --project")
 	}
@@ -242,6 +245,12 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 		c.obs.Runs.LaunchFailures.Add(1)
 		c.obs.completedRun(id)
 	}
+	// Validate the deployment's identity provider before committing a seed.
+	passwords := make(passwordLimit, 2)
+	login, err := c.loginRoutes(admin, passwords)
+	if err != nil {
+		return err
+	}
 	if err := c.openManagement(ctx); err != nil {
 		return fmt.Errorf("coordinator configuration: %w", err)
 	}
@@ -283,11 +292,6 @@ func coordinate(parent context.Context, options serverOptions, store *history.St
 	c.sourceRoutes(mux, hooks)
 	// Instance-wide endpoints opt in to the scoped API, never the reverse.
 	restricted := catalog.routes(displayDB, false, api)
-	passwords := make(passwordLimit, 2)
-	login, err := c.loginRoutes(admin, passwords)
-	if err != nil {
-		return err
-	}
 	assets := dashboard.Assets()
 	c.accessRoutes(mux, true, passwords)
 	c.accessRoutes(restricted, false, passwords)
@@ -609,17 +613,25 @@ func (c *coordinator) submission(w http.ResponseWriter, r *http.Request) {
 			result.err = r.Context().Err()
 		}
 	}
-	var wait *engine.WaitingError
-	if errors.As(result.err, &wait) {
+	outcome := executionResult(b.ID, result.out, result.err)
+	if outcome.Error != nil && c.ctx.Err() != nil && (errors.Is(result.err, context.Canceled) || errors.Is(result.err, engine.ErrShutdown)) {
+		http.Error(w, "run accepted; inspect its status after restart", http.StatusServiceUnavailable)
+		return
+	}
+	if b.Envelope {
+		w.Header().Set(resultHeader, "v1")
+		if outcome.Error != nil {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}
+		json.NewEncoder(w).Encode(outcome)
+		return
+	}
+	if wait := outcome.WaitingError; wait != nil {
 		json.NewEncoder(w).Encode(map[string]any{"id": b.ID, "status": "waiting", "wakeAt": wait.WakeAt, "reason": wait.Reason})
 		return
 	}
 	if result.err != nil {
-		if c.ctx.Err() != nil && (errors.Is(result.err, context.Canceled) || errors.Is(result.err, engine.ErrShutdown)) {
-			http.Error(w, "run accepted; inspect its status after restart", http.StatusServiceUnavailable)
-		} else {
-			http.Error(w, result.err.Error(), 422)
-		}
+		http.Error(w, result.err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
 	json.NewEncoder(w).Encode(result.out)

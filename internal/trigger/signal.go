@@ -18,6 +18,8 @@ type routedSignal struct {
 	message  history.Signal
 }
 
+var ErrSignalPending = errors.New("signal target has not started yet")
+
 // Decode only the three permitted fields, preserving numbers and JSON null
 // in data. Neither the destination nor the receipt ID is producer-controlled.
 func decodeSignal(route orchestration.SignalRoute, data json.RawMessage) (*routedSignal, error) {
@@ -66,6 +68,18 @@ func (s *routedSignal) enqueue(ctx context.Context, tx *sql.Tx, project string, 
 		return false, signalError(err)
 	}
 	duplicate, err := history.EnqueueSignal(ctx, tx, s.message, now)
+	if errors.Is(err, runs.ErrNotFound) {
+		// Admission publishes the catalog link and submission together,
+		// before Started. A failed launch removes its submission.
+		var pending bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM submissions WHERE run=?)`,
+			s.message.Run).Scan(&pending); err != nil {
+			return false, err
+		}
+		if pending {
+			return false, ErrSignalPending
+		}
+	}
 	return !duplicate && err == nil, signalError(err)
 }
 

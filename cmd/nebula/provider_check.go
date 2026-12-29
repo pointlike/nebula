@@ -109,7 +109,9 @@ func (r *providerCheckReport) run(ctx context.Context, b *extension.Bundle, fixt
 	for i, tc := range fixtures {
 		var problem string
 		if ctx.Err() == nil {
-			problem = tc.run(ctx, b)
+			// Fixtures never grant access to host environment variables.
+			client := provider.Client{Bundle: b, Name: tc.provider, Config: tc.config}
+			problem = tc.run(ctx, client.Call)
 		}
 		// Interrupting the suite must never satisfy a case expecting a timeout.
 		interrupted := ctx.Err()
@@ -130,26 +132,22 @@ func (r *providerCheckReport) run(ctx context.Context, b *extension.Bundle, fixt
 	return nil
 }
 
-func (tc providerFixture) run(ctx context.Context, b *extension.Bundle) string {
-	ctx, cancel := context.WithTimeout(ctx, tc.limit)
-	defer cancel()
-	// Fixtures never grant access to host environment variables.
-	client := provider.Client{Bundle: b, Name: tc.provider, Config: tc.config}
-	result, err := client.Call(ctx, tc.operation, tc.secret, "")
+type fixtureProviderCall func(context.Context, string, provider.Selector, string) (provider.Result, error)
+
+func (tc providerFixture) run(ctx context.Context, call fixtureProviderCall) string {
+	op, cancel := context.WithTimeout(ctx, tc.limit)
+	result, err := call(op, tc.operation, tc.secret, "")
+	cancel()
 	got := provider.Outcome(err)
 	if tc.operation == "acquire" && result.Lease != "" {
-		if err == nil && tc.expect == "ok" {
-			renew, stop := context.WithDeadline(ctx, result.ExpiresAt)
-			renewed, err := client.Call(renew, "renew", tc.secret, result.Lease)
-			stop()
-			if err != nil || !renewed.ExpiresAt.After(result.ExpiresAt) {
-				got = "renewal failure"
-			}
+		if err == nil && tc.expect == "ok" && !tc.renew(ctx, call, result) {
+			got = "renewal failure"
 		}
 		// Revoke even on unexpected success, failed renewal or cancellation.
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		// Match the worker's independent five-second cleanup budget.
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
-		if _, err := client.Call(cleanup, "revoke", tc.secret, result.Lease); err != nil {
+		if _, err := call(cleanup, "revoke", tc.secret, result.Lease); err != nil {
 			return "revoke failed"
 		}
 	}
@@ -157,4 +155,26 @@ func (tc providerFixture) run(ctx context.Context, b *extension.Bundle) string {
 		return "expected " + tc.expect + ", got " + got
 	}
 	return ""
+}
+
+func (tc providerFixture) renew(ctx context.Context, call fixtureProviderCall, lease provider.Result) bool {
+	// Workers renew halfway through the remaining lifetime. Cap the fixture
+	// wait at one clock tick of a provider using whole-second timestamps.
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(min(time.Until(lease.ExpiresAt)/2, time.Second)):
+	}
+	// Renewal has its own operation budget and must finish before expiry.
+	deadline := time.Now().Add(tc.limit)
+	if lease.ExpiresAt.Before(deadline) {
+		deadline = lease.ExpiresAt
+	}
+	renew, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if renew.Err() != nil {
+		return false
+	}
+	next, err := call(renew, "renew", tc.secret, lease.Lease)
+	return err == nil && time.Now().Before(deadline) && next.ExpiresAt.After(lease.ExpiresAt)
 }

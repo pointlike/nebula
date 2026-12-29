@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,10 +22,13 @@ import (
 )
 
 type submission struct {
-	ID      string                 `json:"id"`
-	Program orchestration.Snapshot `json:"program"`
-	Detach  bool                   `json:"detach,omitempty"`
+	ID       string                 `json:"id"`
+	Program  orchestration.Snapshot `json:"program"`
+	Detach   bool                   `json:"detach,omitempty"`
+	Envelope bool                   `json:"envelope,omitempty"`
 }
+
+const resultHeader = "X-Nebula-Result"
 
 type savedLogin struct {
 	Token   string `json:"token"`
@@ -153,28 +155,37 @@ func client(ctx context.Context, server, path string, body any, out io.Writer) e
 }
 
 func coordinatorResponse(ctx context.Context, server, path string, body any) (io.ReadCloser, error) {
-	base, err := coordinatorURL(server)
-	if err != nil {
-		return nil, err
-	}
-	key, err := coordinatorToken(base)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := coordinatorRequest(ctx, base, path, key, body)
+	resp, key, err := callCoordinator(ctx, server, path, body)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
 		defer resp.Body.Close()
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
-		message := strings.TrimSpace(string(b))
-		if message == "" || key != "" && strings.Contains(message, key) {
-			return nil, fmt.Errorf("coordinator returned HTTP %d", resp.StatusCode)
-		}
-		return nil, errors.New(message)
+		return nil, coordinatorError(resp, key)
 	}
 	return resp.Body, nil
+}
+
+func callCoordinator(ctx context.Context, server, path string, body any) (*http.Response, string, error) {
+	base, err := coordinatorURL(server)
+	if err != nil {
+		return nil, "", err
+	}
+	key, err := coordinatorToken(base)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := coordinatorRequest(ctx, base, path, key, body)
+	return resp, key, err
+}
+
+func coordinatorError(resp *http.Response, key string) error {
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	message := strings.TrimSpace(string(b))
+	if message == "" || key != "" && strings.Contains(message, key) {
+		return fmt.Errorf("coordinator returned HTTP %d", resp.StatusCode)
+	}
+	return errors.New(message)
 }
 
 // Even a same-host redirect can select another port, or replay a password
@@ -209,13 +220,13 @@ func coordinatorRequest(ctx context.Context, base, path, key string, body any) (
 	return coordinatorHTTP.Do(req)
 }
 
-func submit(ctx context.Context, server, id, entry, root, input, priority, queue string, jobs int, timeout time.Duration, jobsSet, previews, detach bool, out io.Writer) error {
+func submit(ctx context.Context, server, entry, root, input, priority, queue string, jobs int, timeout time.Duration, jobsSet, previews, detach bool, out *runOutput) error {
 	p, err := orchestration.CaptureSubmission(ctx, entry, root, input)
 	if err != nil {
 		return err
 	}
-	if id == "" {
-		id = "run-" + strings.ToLower(rand.Text()[:12])
+	if out.ID == "" {
+		out.ID = newRunID()
 	}
 	if jobsSet {
 		p.Jobs = jobs
@@ -231,7 +242,66 @@ func submit(ctx context.Context, server, id, entry, root, input, priority, queue
 		p.Timeout = orchestration.DefaultTimeout
 		path += "&timeout=inherit"
 	}
-	return client(ctx, server, path, submission{id, p, detach}, out)
+	// Older coordinators reject unknown body fields before launching. A
+	// query parameter alone could silently downgrade to a raw user result.
+	req := submission{ID: out.ID, Program: p, Detach: detach, Envelope: out.asJSON && !detach}
+	return out.remote(ctx, server, path, req, detach)
+}
+
+func (o *runOutput) remote(ctx context.Context, server, path string, body any, detached bool) error {
+	if !o.asJSON {
+		return client(ctx, server, path, body, o.raw)
+	}
+	resp, key, err := callCoordinator(ctx, server, path, body)
+	if err != nil {
+		return o.coordinatorFailure(err)
+	}
+	defer resp.Body.Close()
+
+	// Detached launches (including reruns) already have an unambiguous
+	// HTTP 202 receipt. Attached launches require a protocol acknowledgement
+	// outside the JSON body: any JSON object could be raw pipeline output.
+	marked := resp.Header.Get(resultHeader) == "v1"
+	failed := !detached && marked && resp.StatusCode == http.StatusUnprocessableEntity
+	if resp.StatusCode/100 != 2 && !failed {
+		return o.coordinatorFailure(coordinatorError(resp, key))
+	}
+	if !detached && !marked {
+		return o.coordinatorFailure(errors.New("coordinator did not confirm structured results; check the run before retrying"))
+	}
+	var r runResult
+	if decodeObject(resp.Body, &r) != nil || r.ID == "" || o.ID != "" && r.ID != o.ID || !r.validResponse(resp.StatusCode, detached) {
+		return o.coordinatorFailure(errors.New("invalid execution result from coordinator; check the run before retrying"))
+	}
+	o.runResult = r
+	if o.Error != nil {
+		if key != "" && strings.Contains(o.Error.Message, key) {
+			o.Error.Message = fmt.Sprintf("coordinator returned HTTP %d", resp.StatusCode)
+		}
+		return errors.New(o.Error.Message)
+	}
+	return nil
+}
+
+func (o *runOutput) coordinatorFailure(err error) error {
+	o.Status, o.Error = "failed", &runFailure{"coordinator_failed", err.Error()}
+	return err
+}
+
+func (r runResult) validResponse(code int, detached bool) bool {
+	if detached {
+		return code == http.StatusAccepted && r.Status == "accepted" && r.Result == nil && r.WaitingError == nil && r.Error == nil
+	}
+	switch r.Status {
+	case "passed":
+		return code == http.StatusOK && r.Result != nil && r.WaitingError == nil && r.Error == nil
+	case "waiting":
+		return code == http.StatusOK && r.Result == nil && r.WaitingError != nil && r.WakeAt > 0 && r.Error == nil
+	case "failed":
+		return code == http.StatusUnprocessableEntity && r.Result == nil && r.WaitingError == nil &&
+			r.Error != nil && r.Error.Code == "execution_failed"
+	}
+	return false
 }
 
 type change struct {
@@ -258,10 +328,20 @@ func control(ctx context.Context, args []string, out, logs io.Writer) error {
 		if *asJSON {
 			return client(ctx, *server, path, nil, out)
 		}
+	} else if args[0] == "cluster" {
+		pos, err := parseArgs(f, args[1:])
+		if err != nil {
+			return err
+		}
+		if len(pos) > 1 || len(pos) == 1 && pos[0] == "" {
+			return errors.New("usage: nebula cluster [RUN] [--server URL]")
+		}
+		path = "/api/cluster?run="
+		if len(pos) == 1 {
+			path += url.QueryEscape(pos[0])
+		}
 	} else if err := f.Parse(args[1:]); err != nil {
 		return err
-	} else if args[0] == "cluster" {
-		path = "/api/cluster?run=" + url.QueryEscape(f.Arg(0))
 	}
 	if path != "" {
 		var buf bytes.Buffer

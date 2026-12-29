@@ -55,6 +55,15 @@ test("each position accepts a task; shared handles and positional mocks are isol
   await Promise.all([run("debug"), run("release")])
 })
 
+test("explicit array and tuple pipeline inputs each occupy one argument", async () => {
+  const size = pipeline<string[], number>("size", xs => xs.length)
+  const item = pipeline<[string, number], string>("item", ([s, n]) => s.repeat(n))
+  const format = pipeline<(s: string, n: number) => string>("format", (s, n) => s.repeat(n))
+  const result = await simulate(all([size(["abc", "def"]), item(["a", 2]), format("b", 3)]))
+  assert.equal(result.status, "passed")
+  assert.deepEqual(result.output, [2, "aa", "bbb"])
+})
+
 test("one array remains one argument, even when it has the same payload as two arguments", async () => {
   const one = step<(values: number[]) => number>("one")
   const two = step<(first: number, second: number) => number>("two")
@@ -90,7 +99,10 @@ test("thenable input is read asynchronously and shared through native promise re
     seen.push("resumed")
     return result
   })
-  const result = await simulate(job(), { overrides: [mock(echo, (value: unknown) => value)] })
+  const result = await simulate(job(), { overrides: [mock(echo, (value: unknown) => {
+    assert.ok(typeof value === "string")
+    return value
+  })] })
   assert.equal(result.status, "passed")
   assert.deepEqual(seen, ["resumed", "read"])
   assert.deepEqual(result.calls(echo).map(call => call.input), ["plain", "nested"])
@@ -137,6 +149,26 @@ test("a reused invocation copies JSON arguments on both sides of a task", async 
 })
 
 async function verifyTypes() {
+  const size = pipeline<string[], number>("size", xs => xs.length)
+  const item = pipeline<[string, number], string>("item", xs => xs[0])
+  const zeroArgs = pipeline("empty", () => 0)
+  const passthrough = pipeline("passthrough", data => data)
+  size(["a"]) satisfies Task<number>
+  item(["a", 2]) satisfies Task<string>
+  zeroArgs() satisfies Task<number>
+  passthrough("value") satisfies Task<unknown>
+  // @ts-expect-error unannotated inputs stay unknown
+  passthrough("value") satisfies Task<string>
+  // @ts-expect-error array elements are not positional arguments
+  size("abc", "def")
+  // @ts-expect-error even an empty array must be supplied
+  size()
+  // @ts-expect-error tuples are single inputs too
+  item("a", 2)
+  // @ts-expect-error declare positional arguments on the body or via a function signature
+  pipeline<[string, number], string>("bad", (s: string, n: number) => s.repeat(n))
+  // @ts-expect-error no argument inferred for an empty parameter list
+  zeroArgs(1)
   const tree: Task<Artifact> = compile(snapshot(), choose())
   const binary: Task<Artifact> = build(tree, "debug")
   const result = await simulate(binary)

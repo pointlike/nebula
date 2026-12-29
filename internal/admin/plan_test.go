@@ -196,6 +196,30 @@ func TestArchiveReferenceChecks(t *testing.T) {
 	}
 }
 
+func TestSettingsPresence(t *testing.T) {
+	for _, name := range []string{"maxRuns", "maxReady", "maxPendingEvents", "maxPendingBytes", "auditRetentionDays", "deliveryRetentionDays", "MaxRuns"} {
+		var req Request
+		if err := json.Unmarshal([]byte(`{"config":{"settings":{"`+name+`":0}}}`), &req); err == nil {
+			t.Errorf("accepted explicit zero for %s", name)
+		}
+	}
+	var cfg Config
+	if err := json.Unmarshal([]byte(`{
+		"settings":{"preemptForCritical":false,"maxParallelism":0},
+		"queues":{"ci":{"weight":1,"maxConcurrentRuns":0}},
+		"pools":{"build":{"maxAgents":0}},"retention":{"keepLast":0}
+	}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(cfg.Settings)
+	if err != nil || string(data) != `{"preemptForCritical":false}` {
+		t.Fatalf("omitted limits and explicit false: %s (%v)", data, err)
+	}
+}
+
 func TestInvalidRequests(t *testing.T) {
 	for _, raw := range []string{
 		`{"owner":"ops","owner":""}`, `{"adopt":true}`, `{"owner":"../a"}`,

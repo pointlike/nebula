@@ -80,7 +80,7 @@ func modifyStep(step *Step, m Modification, speed float64) error {
 		step.Options = &opt
 	}
 	if m.Retry != nil {
-		step.Retry = m.Retry
+		step.Retry = m.Retry.policy()
 	}
 	mult := cmp.Or(m.Multiplier, 1)
 	if mult == 1 && speed == 1 && m.Retry == nil {

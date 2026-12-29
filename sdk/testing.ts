@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { hash } from "node:crypto"
-import { createResolver, type Args, type Control, type Kind, type RecoveryPolicy, type StepFailure, type Task } from "../internal/orchestration/sdk.ts"
+import { createResolver, type Args, type Control, type JsonResult, type Kind, type RecoveryPolicy, type StepFailure, type Task } from "../internal/orchestration/sdk.ts"
 import { milliseconds, type Duration, type Retry } from "../internal/orchestration/durable.ts"
 import { checkSignalName, checkSignalText, type Signal } from "../internal/orchestration/events.ts"
 import { checkEnvironment, local, type EnvironmentOverride, type EnvironmentSpec, type LocalEnvironment } from "../internal/orchestration/environment.ts"
@@ -180,8 +180,8 @@ type ChildHistory = Map<Function, ChildRun<unknown[], unknown>[]>
 
 // Keep only the history alive when the caller retains a simulation result.
 function callsFor(history: History, children?: ChildHistory) {
-  function calls<A extends unknown[], O>(target: Pipeline<A, O>): readonly ChildRun<A, O>[]
-  function calls<A extends unknown[], O>(target: Reference<A, O>): readonly Call<Payload<A>, O, A>[]
+  function calls<A extends unknown[], O>(target: Pipeline<A, O>): readonly ChildRun<A, JsonResult<O>>[]
+  function calls<A extends unknown[], Wire>(target: Reference<A, Wire>): readonly Call<Payload<A>, Wire, A>[]
   function calls<I = unknown, O = unknown>(target: string): readonly Call<I, O, unknown[]>[]
   function calls(target: Target | Function): readonly (Call<unknown, unknown, unknown[]> | ChildRun<unknown[], unknown>)[] {
     if (typeof target === "function" && "__nebulaMetadata" in target) return children?.get(target) ?? []
@@ -226,7 +226,8 @@ export type SimulationResult<T = unknown> = Outcome<T> & {
   trace: Invocation[]
   measurements: Measurement[]
   logs: LogEntry[]
-  /** Physical step attempts or direct child runs in dispatch order. Blocked tasks have no calls. */
+  /** Physical step attempts or direct child runs in dispatch order. Extension outputs
+   * are raw handler responses, even when decoding fails. Blocked tasks have no calls. */
   calls: ReturnType<typeof callsFor>
 }
 

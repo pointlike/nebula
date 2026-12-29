@@ -1,6 +1,5 @@
-import type { FixtureStep, Override, StepOverride } from "./testing-mocks.ts"
+import type { FixtureStep, JSONValue, Override, StepOverride } from "./testing-mocks.ts"
 
-type JSONValue = null | boolean | number | string | readonly JSONValue[] | { readonly [key: string]: JSONValue }
 type Reply =
   | { output: JSONValue, error?: never, missing?: never, timeout?: never }
   | { error: string, output?: never, missing?: never, timeout?: never }

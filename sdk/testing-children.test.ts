@@ -6,7 +6,7 @@ import { run, signal } from "@nebula/sdk/events"
 import { log } from "@nebula/sdk/telemetry"
 import {
   assertCalls, assertChildRuns, assertDependsOn, mock, mockChild, mockSequence, mockSet, simulate,
-  type SimulationResult,
+  type Fixture, type SimulationResult,
 } from "@nebula/sdk/testing"
 
 const read = step<() => string>("read")
@@ -134,6 +134,44 @@ test("step permits span child runs while calls stay with their owners", async ()
   for (const call of result.calls(worker)) assertCalls(call.result!, write, [call.args])
 })
 
+test("optional child mocks receive the supplied tuple separately from metadata", async () => {
+  const greet = pipeline("greet", (name: string = "default") => name)
+  const fixture: Fixture<typeof greet> = {
+    withArgs: async ([name = "default"], info) => {
+      assert.equal(info.parentRunId, "parent")
+      return name.toUpperCase()
+    },
+  }
+  const job = all([child(greet), child(greet, undefined), child(greet, "Ada")])
+  const result = await simulate(job, { runId: "parent", overrides: [mockChild(greet, fixture)] })
+  assert.equal(result.status, "passed")
+  assert.deepEqual(result.output, ["DEFAULT", "DEFAULT", "ADA"])
+  assertChildRuns(result, greet, [[], [], ["Ada"]])
+})
+
+test("missing child values cross the same JSON boundary for fixtures and history", async () => {
+  const echo = pipeline("echo", (text?: string) => text)
+  const fixture = mockChild(echo, { withArgs: ([text]) => text })
+  for (const overrides of [[], [fixture]]) {
+    const result = await simulate(child(echo), { overrides })
+    assert.equal(result.status, "passed")
+    assert.equal(result.output, null)
+    const [call] = result.calls(echo)
+    assert.equal(call.status, "passed")
+    call.output satisfies string | null
+    assert.equal(call.output, null)
+  }
+})
+
+test("rest child mocks receive no extra arguments, even for an empty list", async () => {
+  const sum = pipeline("sum", (...values: number[]) => values.reduce((a, b) => a + b, 0))
+  const result = await simulate(all([child(sum), child(sum, 1, 2)]), { overrides: [
+    mockChild(sum, { withArgs: (values, info) => values.length + info.elapsedMs }),
+  ] })
+  assert.equal(result.status, "passed")
+  assert.deepEqual(result.output, [0, 2])
+})
+
 test("omitted schema input uses real defaults or leaves room for fixture metadata", async () => {
   const build = pipeline("build", params => params.tag, { inputs: { tag: input.string({ default: "main" }) } })
   const task = child(build)
@@ -146,6 +184,11 @@ test("omitted schema input uses real defaults or leaves room for fixture metadat
   assert.equal(mocked.status, "passed")
   assert.equal(mocked.output, mocked.calls(build)[0].runId)
   assertChildRuns(mocked, build, [[]])
+  const supplied = await simulate(child(build, { tag: "next" }), { overrides: [
+    mockChild(build, (params, info) => `${params?.tag}:${info.name}`),
+  ] })
+  assert.equal(supplied.status, "passed")
+  assert.equal(supplied.output, "next:build")
 })
 
 test("sibling sleeps, receipts and retries share time, with local fixture state and elapsed times", async () => {
@@ -297,6 +340,24 @@ test("real child errors have the engine's rejection formatting and recursive dep
 })
 
 function verifyTypes(result: SimulationResult) {
+  const optional = pipeline("optional", (name: string = "default") => name)
+  mockChild(optional, "default")
+  mockChild(optional, Error("offline"))
+  // @ts-expect-error a positional fixture cannot tell omission from metadata
+  mockChild(optional, (name?: string) => name ?? "default")
+  // @ts-expect-error reusable fixtures must also keep metadata out of the argument tuple
+  const positional: Fixture<typeof optional> = (name?: string) => name ?? "default"
+  // @ts-expect-error the tuple callback must return the declared result type
+  mockChild(optional, { withArgs: () => 1 })
+  const rest = pipeline("rest", (...names: string[]) => names.length)
+  // @ts-expect-error rest arguments leave no fixed slot for metadata
+  mockChild(rest, () => 1)
+  const trailing = pipeline("trailing", (text: string | undefined): unknown => text)
+  // @ts-expect-error trailing undefined is omitted and cannot reserve a metadata slot
+  mockChild(trailing, (text?: string) => text)
+  const broad = pipeline("broad", (name?: string): object => ({ name }))
+  // @ts-expect-error a function cannot bypass the tuple requirement as an object fixture
+  mockChild(broad, (name?: string) => ({ name }))
   const [call] = result.calls(format)
   call.args satisfies [string, number]
   call.input satisfies [string, number]

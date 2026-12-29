@@ -80,6 +80,67 @@ function local(globalThis) { return globalThis.Promise.all(tasks) }`
 	}
 }
 
+func TestUnaryStepCallbacks(t *testing.T) {
+	const source = `import { map as collect, mapSettled, step, extension } from "@nebula/sdk"
+import * as steps from "@nebula/sdk/steps"
+const digest = steps.sha256, { lineCount } = steps
+const echo = extension("test.echo", { input: x => x, output: x => x })
+const items = ["abc"], alias = items
+async function job() {
+  await collect(items, { concurrency: 1 }, digest)
+  await mapSettled(items, { concurrency: 2 }, echo)
+  items.map(lineCount)
+  alias["map"](steps.log)
+  ;["abc"].map(steps.sha256)
+  Array.from(items).map(step("sha256"))
+  new Array("abc").map(echo)
+}`
+	ds := Analyze("callback.ts", source)
+	if len(ds) != 7 {
+		t.Fatalf("diagnostics: %+v", ds)
+	}
+	for i, d := range ds {
+		if d.Line != 7+i || d.Code != "NB1010" || d.Severity != "warning" ||
+			!strings.Contains(d.Message, "index") || strings.Contains(d.Message, "array") != (i >= 2) ||
+			!strings.Contains(d.Hint, "=>") {
+			t.Errorf("diagnostic %d: %+v", i, d)
+		}
+	}
+	if ds[0].Column != 44 || !strings.Contains(ds[0].Hint, "item => digest(item)") {
+		t.Errorf("expected a fix at the callback: %+v", ds[0])
+	}
+	if !strings.Contains(ds[4].Hint, "item => steps.sha256(item)") {
+		t.Errorf("lost namespace: %+v", ds[4])
+	}
+}
+
+func TestCollectionCallbackArityUnknownOrIndexed(t *testing.T) {
+	const source = `import { map, mapSettled, step, pipeline } from "@nebula/sdk"
+import { sha256 } from "@nebula/sdk/steps"
+const indexed = step<(value: string, index: number) => string>("test.indexed")
+const unknown = step("test.other")
+const sub = pipeline("two", (x, i) => [x, i])
+async function job(items, options, other) {
+  await map(items, options, indexed)
+  await map(items, options, other)
+  await mapSettled(items, options, sub)
+  await mapSettled(items, options, (x, i) => sha256(x + i))
+  await map(...items, options, sha256)
+  items.map(sha256)
+  ;["a"].map(unknown)
+  ;["a"].map(x => sha256(x))
+  ;["a"].map((x, i, a) => sha256(a[i]))
+}
+function shadow(map, Array) {
+  map(["a"], {}, sha256)
+  Array.of("a").map(sha256)
+}
+function local(sha256) { return ["a"].map(sha256) }`
+	if ds := Analyze("callback.ts", source); len(ds) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", ds)
+	}
+}
+
 func TestInvalidTaskCalls(t *testing.T) {
 	const source = `import * as sdk from "@nebula/sdk"
 import {readText} from "@nebula/sdk/steps"

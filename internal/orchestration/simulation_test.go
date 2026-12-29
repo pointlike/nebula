@@ -34,6 +34,7 @@ func TestLoadScenario(t *testing.T) {
 		if (Math.random || absent.some(k => k in globalThis)) throw Error("ambient capabilities")
 		export default scenario({
 			duration: "1h30m", sweep: rates.map(x => x / 2),
+			steps: { upload: { retry: { attempts: 2, delayMs: 1000 } } },
 			fleet: { amd: { replicas: 0 } },
 			faults: [{ type: "crash", at: "250us", duration: "2s", pool: "amd" }],
 			expectations: { failedRuns: 0 }
@@ -44,6 +45,7 @@ func TestLoadScenario(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.Duration != 5400000000 || len(s.Sweep) != 3 || s.Sweep[0] != 0.5 ||
+		s.Steps["upload"].Retry == nil || s.Steps["upload"].Retry.MaxDelayMs != 36500*24*60*60*1000 ||
 		len(s.Faults) != 1 || s.Faults[0].At != 250 || s.Faults[0].Duration != 2000000 ||
 		s.Fleet["amd"].Replicas == nil || *s.Fleet["amd"].Replicas != 0 || s.Expectations.FailedRuns == nil {
 		t.Fatalf("unexpected scenario: %+v", s)

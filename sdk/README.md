@@ -62,13 +62,27 @@ test("hashes the input once", async () => {
 Call a pipeline directly to compose it in the current run. `child(build)`
 creates a lazy task for a separate run of a module-level declaration.
 Direct task arguments resolve in the parent. Pass JSON values and artifact
-references across the boundary. `settled([a, b])` and
+references across the boundary. An `undefined` child result arrives as
+`null`. Resolve nested tasks with `await` or `all({ digest: sha256(text) })`
+before serializing a result or an argument. `settled([a, b])` and
 `mapSettled(items, { concurrency: 4 }, fn)` preserve input order and return
 `{ status: "passed", value }` or `{ status: "failed", error }`.
+Both `map` and `mapSettled` pass an item and index. Wrap one-argument
+steps in a callback such as `item => sha256(item)`.
+
+`pipeline<I, O>` takes a single input, even when `I` is an array or tuple.
+Use `pipeline<void, O>` for no input. To migrate a positional argument
+tuple, annotate the body parameters or supply the function signature,
+for example `pipeline<(name: string, count: number) => string>`.
 
 `simulate` runs the child with the same leaf mocks by default. To isolate
 the parent, use `mockChild(build, "digest")` from `/testing`. Inspect
 `result.calls(build)` or check `assertChildRuns(result, build, 1)`.
+Child calls omit trailing `undefined` so default parameters apply, reject
+`undefined` before a supplied value, and preserve explicit `null`.
+For optional, defaulted or rest arguments, replace positional mocks with
+`mockChild(greet, { withArgs: ([name = "world"], info) => name })`.
+This keeps metadata separate even when the argument tuple is empty.
 
 ### Named parallel results and step errors
 
@@ -122,7 +136,9 @@ export default pipeline("checks", ({ targets }) => all(targets.map(t => check(t.
 
 Use `input.integer` for safe whole numbers, `minLength` and `maxLength`
 for string lengths, and `minItems` and `maxItems` for array sizes. Defaults
-apply recursively before the body runs. `jobs` caps simultaneous attempts;
+apply recursively before the body runs. A pipeline queue name starts with
+an ASCII letter or digit and allows letters, digits, `.`, `_` and `-`
+up to 100 characters total. `jobs` caps simultaneous attempts;
 pipeline `timeout` includes queueing, while a step's own `timeout` starts
 at authorization. `exec` supports the same limits and retry options.
 Use `when: { exitCodes: [75] }` to select specific process exits. In tests,
@@ -226,6 +242,9 @@ export default scenario({
 Run `nebula simulate peak.ts --workload week.json` against a saved
 `nebula simulate capture` workload. Scenario times use duration strings.
 Resource overrides use millicores and bytes. Use `--json` for CI reports.
+Step retry overrides use milliseconds. For a one-second delay, specify
+`retry: { attempts: 2, delayMs: 1000 }`. A `maxDelayMs` of zero overrides
+that delay and retries immediately.
 
 Use `/build` for artifacts and commands, `/events` for durable signals,
 `/telemetry` for observations, and `/project` for sources and triggers in
@@ -294,6 +313,13 @@ selector and handler receive the normalized value. Throwing prevents dispatch.
 `output` runs after a successful response. If it throws, `await` rejects, but
 the recorded handler call stays successful and is never retried for that error.
 Keep both decoders synchronous and deterministic: they run again on replay.
+
+`mock`, `mockSequence` and `calls(deploy)[0].output` work with the raw
+JSON response. The example infers the decoded task result and leaves the
+raw type `unknown`. If the handler returns `{ id: string }` and the task
+returns just the ID, declare `extension<Input, string, { id: string }>`
+and mock it with `{ id: "svc" }`. Two explicit types
+(`extension<Input, Result>`) mean the raw response has the shape of `Result`.
 
 The `nebula` export must point to a pure `.js` or `.ts` file. Here the
 package compiles to ESM with declarations and uses the SDK as a peer so

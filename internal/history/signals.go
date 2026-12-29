@@ -42,6 +42,8 @@ var (
 	ErrSignalConflict = errors.New("signal ID already used for different content")
 )
 
+const MaxSignalBytes = 64 << 10
+
 type Signal struct {
 	Run  string          `json:"run"`
 	Name string          `json:"name"`
@@ -51,7 +53,7 @@ type Signal struct {
 }
 
 func ValidateSignal(m Signal) error {
-	if len(m.Data) > 64<<10 {
+	if len(m.Data) > MaxSignalBytes {
 		return ErrSignalLimit
 	}
 	if !engine.ValidSignalName(m.Name) || !engine.ValidSignalText(m.Run) || !engine.ValidSignalText(m.Key) ||

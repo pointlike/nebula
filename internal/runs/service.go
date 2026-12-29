@@ -55,6 +55,9 @@ type Summary struct {
 	LogCursor int64  `json:"logCursor"`
 	Heartbeat int64  `json:"heartbeat,omitempty"`
 	Canceling bool   `json:"canceling,omitempty"`
+
+	// Isolated step reruns appear in global history but aren't catalog launches.
+	Diagnostic bool `json:"diagnostic,omitempty"`
 }
 
 // PageQuery requires a positive limit. Pages are newest first, breaking ties
@@ -246,11 +249,10 @@ func (q PageQuery) Collect(scan func(visit func(Summary) bool) error) (Page, err
 			revision != "" && !strings.HasPrefix(strings.ToLower(run.Revision), revision) {
 			return true
 		}
-		// Children inherit their parent's pipeline for authorization. They
-		// aren't catalog launches, but remain available by ID and in history.
+		// Children and diagnostics remain available by ID and in history.
 		if !pipeline {
 			run.Source = ""
-		} else if q.ID == "" && engine.IsChildID(run.ID) {
+		} else if q.ID == "" && (run.Diagnostic || engine.IsChildID(run.ID)) {
 			return true
 		}
 		if search != "" {

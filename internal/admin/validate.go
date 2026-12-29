@@ -11,9 +11,10 @@ import (
 	"unicode/utf8"
 )
 
-// Match project IDs and the limits used by orchestration without depending
-// on the compiler (which consumes this package).
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
+// ValidID is the shared grammar for project IDs and queue and pool names.
+func ValidID(s string) bool { return identifier.MatchString(s) }
 
 const (
 	maxJobs        = 1_000_000
@@ -79,7 +80,7 @@ func Validate(c Config) error {
 			return errors.New("settings: invalid maxRuns, maxReady, maxPendingEvents or maxPendingBytes")
 		}
 		if s.AuditRetentionDays < 0 || s.AuditRetentionDays > 3650 || s.DeliveryRetentionDays < 0 || s.DeliveryRetentionDays > 3650 {
-			return errors.New("settings: auditRetentionDays and deliveryRetentionDays must be 0–3650")
+			return errors.New("settings: auditRetentionDays and deliveryRetentionDays must be 1–3650 when specified")
 		}
 	}
 	if r := c.Retention; r != nil {

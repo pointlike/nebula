@@ -17,7 +17,7 @@ function newest(a: RecentRun, b: RecentRun) {
 
 // Children inherit the parent scope in the global feed (engine.IsChildID).
 function launchKey(r: Run) {
-  if (r.project && r.pipeline && r.source !== "child" && !/^child-[0-9a-f]{64}$/.test(r.id)) {
+  if (r.project && r.pipeline && !r.diagnostic && r.source !== "child" && !/^child-[0-9a-f]{64}$/.test(r.id)) {
     return `${r.project}/${r.pipeline}`
   }
 }

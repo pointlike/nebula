@@ -1258,7 +1258,10 @@ subscription requested retention. Only subscriptions that opted in can replay.
 - Return a receipt only after commit. A retry of the same event ID on the same
   source returns the original receipt within retention, even after republishing.
   Reject reuse of an ID for different content. Retain the content digest with
-  the receipt so deduplication can outlive the raw payload.
+  the receipt so deduplication can outlive the raw payload. Authenticate
+  webhooks against the current source and select comparison headers from
+  the receipt's pinned source configuration. Recheck both the source
+  version and receipt identity inside the transaction.
 - A producer acknowledges upstream only after receiving that receipt. If the
   response is lost, resend the same event with the same ID. A poller advances
   its cursor only after every event on the page has a receipt. A receipt
@@ -1266,6 +1269,8 @@ subscription requested retention. Only subscriptions that opted in can replay.
 - Bound pending events and bytes. Signal temporary saturation with HTTP 429
   and `Retry-After`. The producer translates that into upstream flow control.
   An invalid envelope is a permanent error, distinct from a retryable failure.
+  A routed signal for an admitted run awaiting its first journal event
+  returns 503 with `Retry-After` and commits neither a receipt nor deliveries.
 
 #### Packaging and testing
 

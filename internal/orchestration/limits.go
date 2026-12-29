@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strconv"
 	"time"
+
+	"nebula/internal/admin"
 )
 
 const (
@@ -29,15 +31,27 @@ func (v *positiveLimit) UnmarshalJSON(data []byte) error {
 // Ordinary JS exports can supply their own descriptor without going through
 // the SDK. Check the wire values before converting to int or time.Duration.
 func (m *Metadata) UnmarshalJSON(data []byte) error {
+	return m.decodeJSON(data, false)
+}
+
+func (m *Metadata) decodeJSON(data []byte, discovery bool) error {
 	type plain Metadata
 	fields := struct {
 		*plain
-		Jobs           positiveLimit `json:"jobs"`
-		TimeoutMs      positiveLimit `json:"timeoutMs"`
-		QueueTimeoutMs positiveLimit `json:"queueTimeoutMs"`
+		Queue          json.RawMessage `json:"queue"`
+		Jobs           positiveLimit   `json:"jobs"`
+		TimeoutMs      positiveLimit   `json:"timeoutMs"`
+		QueueTimeoutMs positiveLimit   `json:"queueTimeoutMs"`
 	}{plain: (*plain)(m)}
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
+	}
+	// Only omission means "inherit" in a new declaration. Older catalog
+	// entries may contain invalid names and must remain readable.
+	if fields.Queue != nil {
+		if err := json.Unmarshal(fields.Queue, &m.Queue); err != nil || discovery && !admin.ValidID(m.Queue) {
+			return errors.New("invalid pipeline queue")
+		}
 	}
 	if fields.Jobs > MaxJobs {
 		return errors.New("invalid pipeline jobs limit")

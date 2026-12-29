@@ -422,7 +422,10 @@ func (p *Program) describe(ctx context.Context) (Metadata, error) {
 		return Metadata{}, errors.New("invalid or oversized pipeline metadata")
 	}
 	var m Metadata
-	if err := json.Unmarshal([]byte(data.String()), &m); err != nil || strings.TrimSpace(m.Name) == "" {
+	if err := m.decodeJSON([]byte(data.String()), true); err != nil {
+		return Metadata{}, fmt.Errorf("invalid pipeline metadata: %w", err)
+	}
+	if strings.TrimSpace(m.Name) == "" {
 		return Metadata{}, errors.New("invalid pipeline metadata")
 	}
 	if len(m.Inputs) != 0 {

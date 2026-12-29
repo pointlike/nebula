@@ -27,6 +27,7 @@ export type Modification = {
   multiplier?: number
   resources?: Resources
   concurrency?: { group: string, limit: number }
+  /** Omit maxDelayMs for the SDK cap (36,500 days); zero retries immediately. */
   retry?: { attempts: number, delayMs?: number, maxDelayMs?: number, exponential?: boolean, jitter?: boolean, when?: RetryWhen }
 }
 

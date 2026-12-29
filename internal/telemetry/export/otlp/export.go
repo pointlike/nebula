@@ -45,14 +45,22 @@ type Span struct {
 	Link               string // optional inbound W3C traceparent
 }
 
-func New(base string, interval time.Duration, snapshot func() telemetry.Snapshot, drop func(uint64)) (*Exporter, error) {
+// Validate checks the deployment settings without starting an exporter.
+func Validate(base string, interval time.Duration) error {
 	u, err := url.Parse(base)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()))) {
-		return nil, errors.New("expected an HTTPS OTLP base URL (HTTP allowed on loopback)")
+		return errors.New("expected an HTTPS OTLP base URL (HTTP allowed on loopback)")
 	}
 	if interval < time.Second || interval > time.Hour {
-		return nil, errors.New("OTLP interval must be between 1s and 1h")
+		return errors.New("OTLP interval must be between 1s and 1h")
+	}
+	return nil
+}
+
+func New(base string, interval time.Duration, snapshot func() telemetry.Snapshot, drop func(uint64)) (*Exporter, error) {
+	if err := Validate(base, interval); err != nil {
+		return nil, err
 	}
 	client := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse

@@ -9,21 +9,27 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"nebula/internal/binding"
 	"nebula/internal/engine"
 	"nebula/internal/extension"
 	"nebula/internal/local"
+	"nebula/internal/scheduler"
+	"nebula/internal/secrets"
 )
 
 type extensionCheckReport struct {
 	extension.Descriptor
 	Fixtures int                   `json:"fixtures"`
+	Warnings []string              `json:"warnings,omitempty"`
 	Tests    []extensionTestResult `json:"tests,omitempty"`
 	Failed   int                   `json:"failed,omitempty"`
 }
@@ -71,6 +77,15 @@ func extensionCheck(ctx context.Context, args []string, out, logs io.Writer) err
 		return err
 	}
 	report.Fixtures = len(fixtures)
+	const precisionWarning = "case %d %s: SDK numbers may lose precision; keep integers within ±9007199254740991 and use strings for exact identifiers"
+	for i, tc := range fixtures {
+		if losesSDKPrecision(tc.input) {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(precisionWarning, i+1, "input"))
+		}
+		if tc.output != nil && losesSDKPrecision(tc.output) {
+			report.Warnings = append(report.Warnings, fmt.Sprintf(precisionWarning, i+1, "output"))
+		}
+	}
 	if args[0] == "test" {
 		if len(fixtures) == 0 {
 			return errors.New("extension test requires tests.json in the bundle")
@@ -86,11 +101,12 @@ func extensionCheck(ctx context.Context, args []string, out, logs io.Writer) err
 func (r *extensionCheckReport) run(ctx context.Context, b *extension.Bundle, fixtures []extensionFixture) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	runner := local.Runner{Logs: io.Discard}
 	for i, tc := range fixtures {
 		var problem string
 		if ctx.Err() == nil {
+			runner := local.Runner{Logs: io.Discard, Bindings: tc.store}
 			call := engine.WithInvocation(ctx, "extension-test:"+r.Digest, engine.ID(i+1))
+			call = engine.WithPlacement(call, scheduler.Options{Bindings: tc.bindings})
 			problem = tc.run(call, runner.Extension(b, tc.handler))
 		}
 		// Preserve the partial report. A suite deadline is never an
@@ -120,6 +136,9 @@ func (r extensionCheckReport) write(out io.Writer, asJSON bool) error {
 	var buf strings.Builder
 	fmt.Fprintf(&buf, "%s@%s (protocol %d, %s)\nHandlers: %s\nFixtures: %d\n",
 		r.Name, r.Version, r.Protocol, r.Digest, strings.Join(r.Handlers, ", "), r.Fixtures)
+	for _, warning := range r.Warnings {
+		fmt.Fprintf(&buf, "WARN %s\n", warning)
+	}
 	for _, test := range r.Tests {
 		if test.Passed {
 			fmt.Fprintf(&buf, "PASS %s (%s)\n", test.Name, test.Handler)
@@ -135,6 +154,32 @@ type extensionFixture struct {
 	name, handler, expect string
 	input, output         json.RawMessage
 	limit                 time.Duration
+	store                 *secrets.Store
+	bindings              []binding.Request
+}
+
+// Only an explicit v2 envelope opts into per-case file bindings. Keep the
+// original array grammar closed and pass case payloads through unchanged.
+func extensionV2Cases(data []byte) (json.RawMessage, error) {
+	bad := errors.New(`tests.json: expected {"version":2,"cases":[...]}`)
+	d := json.NewDecoder(bytes.NewReader(data))
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
+		return nil, bad
+	}
+	var version, cases json.RawMessage
+	fields := map[string]*json.RawMessage{"version": &version, "cases": &cases}
+	for d.More() {
+		key, err := d.Token()
+		field, ok := key.(string)
+		if err != nil || !ok || fields[field] == nil || d.Decode(fields[field]) != nil {
+			return nil, bad
+		}
+		delete(fields, field)
+	}
+	if end, err := d.Token(); err != nil || end != json.Delim('}') || string(version) != "2" || cases == nil || d.Decode(new(json.RawMessage)) != io.EOF {
+		return nil, bad
+	}
+	return cases, nil
 }
 
 // Validate every case before the first invocation. Bound both the work and
@@ -145,6 +190,14 @@ func parseExtensionFixtures(data []byte, handlers []string) ([]extensionFixture,
 	}
 	if !utf8.Valid(data) {
 		return nil, errors.New("tests.json: expected UTF-8")
+	}
+	v2 := bytes.HasPrefix(bytes.TrimSpace(data), []byte("{"))
+	if v2 {
+		var err error
+		data, err = extensionV2Cases(data)
+		if err != nil {
+			return nil, err
+		}
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	if start, err := d.Token(); err != nil || start != json.Delim('[') {
@@ -157,7 +210,7 @@ func parseExtensionFixtures(data []byte, handlers []string) ([]extensionFixture,
 			return nil, errors.New("tests.json: at most 128 cases allowed")
 		}
 		var tc extensionFixture
-		if err := tc.decode(d); err != nil {
+		if err := tc.decode(d, v2); err != nil {
 			return nil, fmt.Errorf("tests.json case %d: %w", len(cases)+1, err)
 		}
 		if names[tc.name] {
@@ -175,7 +228,7 @@ func parseExtensionFixtures(data []byte, handlers []string) ([]extensionFixture,
 	return cases, nil
 }
 
-func (tc *extensionFixture) decode(d *json.Decoder) error {
+func (tc *extensionFixture) decode(d *json.Decoder, v2 bool) error {
 	if start, err := d.Token(); err != nil || start != json.Delim('{') {
 		return errors.New("expected an object")
 	}
@@ -201,6 +254,14 @@ func (tc *extensionFixture) decode(d *json.Decoder) error {
 			}
 		case field == "input":
 			tc.input = value
+		case field == "bindings":
+			if !v2 {
+				return errors.New("bindings require tests.json version 2")
+			}
+			tc.store, tc.bindings, err = secrets.FixtureBindings(value)
+			if err != nil {
+				return err
+			}
 		case field == "limit":
 			var duration string
 			if json.Unmarshal(value, &duration) != nil {
@@ -263,6 +324,32 @@ func (tc extensionFixture) run(ctx context.Context, handler engine.Handler) stri
 		return "output mismatch"
 	}
 	return ""
+}
+
+// Check the SDK's binary64 round trip separately from the exact wire
+// comparison. Tokenize already validated JSON to inspect nested numbers
+// without disclosing any values or object keys in diagnostics.
+func losesSDKPrecision(data json.RawMessage) bool {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return false
+		}
+		n, ok := token.(json.Number)
+		if !ok {
+			continue
+		}
+		f, err := n.Float64()
+		if err != nil || math.Abs(f) > 1<<53-1 {
+			return true
+		}
+		roundTrip := json.Number(strconv.FormatFloat(f, 'g', -1, 64))
+		if !equalExtensionValue(n, roundTrip) {
+			return true
+		}
+	}
 }
 
 // Object order and number spelling don't matter. Avoid rounding distinct

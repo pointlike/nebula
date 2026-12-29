@@ -11,11 +11,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
+	"nebula/internal/admin"
 	"nebula/internal/orchestration"
 )
 
@@ -37,9 +37,7 @@ func (s *PipelineSet) UnmarshalJSON(data []byte) error {
 	return err
 }
 
-var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
-
-func ValidID(s string) bool { return identifier.MatchString(s) }
+func ValidID(s string) bool { return admin.ValidID(s) }
 
 const manifest = "nebula.json"
 const MaxPipelines = 256

@@ -15,6 +15,7 @@ Both use only the Python standard library.
 ```sh
 nebula provider check examples/providers/demo
 nebula provider test examples/providers/demo
+nebula extension test examples/providers/signer --json
 
 export DEMO_PROVIDER_TOKEN=example-only
 nebula resource check releases --bindings examples/providers/bindings.json \
@@ -176,8 +177,12 @@ Use [provider-tests.json](demo/provider-tests.json) for conformance:
 `resolve` or `acquire`), `ref` and `expect`. Optional fields are `field`,
 `config` and `limit` (1ms–5s, default 5s). Expect `ok`, a protocol error
 code, `invalid_response` or `timeout`. An expected successful acquisition
-also tests renewal and revocation. The suite validates all cases first,
-has a 30s deadline and grants no bootstrap variables. Run against fixtures
+also tests renewal and revocation. Renewal starts halfway through the
+remaining lifetime, with the fixture wait capped at 1s. It gets a fresh
+`limit`, must finish before expiry and must extend the lease. Use a short
+fixture lifetime if the provider enforces a renewal window. Revocation gets
+up to 5s for cleanup even after cancellation. The suite validates all cases
+first, has a 30s deadline and grants no bootstrap variables. Run against fixtures
 or dedicated test infrastructure. The demo authenticates lease tokens but
 does not maintain a real revocation service.
 

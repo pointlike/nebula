@@ -92,6 +92,22 @@ func TestDiscoverAndValidateInputs(t *testing.T) {
 	}
 }
 
+func TestDiscoveryRejectsMalformedQueueMetadata(t *testing.T) {
+	var saved Metadata
+	if err := json.Unmarshal([]byte(`{"name":"old","queue":"release/linux"}`), &saved); err != nil || saved.Queue != "release/linux" {
+		t.Fatalf("cannot read older catalog metadata: %+v, %v", saved, err)
+	}
+	for _, queue := range []string{`"release/linux"`, `""`, `null`, `17`} {
+		s := Snapshot{Entry: "main.js", Sources: map[string]string{"main.js": `
+			const job = () => {}
+			job.__nebulaMetadata = {name:"raw", queue:` + queue + `}
+			export default job`}}
+		if _, err := s.Pin(t.Context()); err == nil || !strings.Contains(err.Error(), "invalid pipeline queue") || s.Digest != "" {
+			t.Fatalf("pinned malformed queue %s: %q, %v", queue, s.Digest, err)
+		}
+	}
+}
+
 func TestDiscoveryRejectsMalformedWireSchemas(t *testing.T) {
 	for _, field := range []string{
 		`{type:"object"}`, `{type:"array"}`, `{type:"enum",values:[]}`,

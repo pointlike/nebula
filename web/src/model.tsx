@@ -27,7 +27,7 @@ export function RunSource(p: { source?: Run["source"] }) {
 }
 
 export type Run = Times & RunState & {
-  project?: string; pipeline?: string; revision?: string; source?: keyof typeof sources
+  project?: string; pipeline?: string; revision?: string; source?: keyof typeof sources; diagnostic?: boolean
   id: string; name: string; heartbeat?: number; canceling?: boolean
   version: number; logCursor: number
 }

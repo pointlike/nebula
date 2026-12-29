@@ -50,11 +50,16 @@ RELEASE catalog_index;`
 
 const catalogPipeline = ` AND p.project=? AND p.pipeline=?`
 
-// Rejected launches count once, at acceptance. Exclude children and
-// diagnostics before the per-pipeline limit on both sides of the merge.
+// Children and isolated diagnostics share catalog membership with a launch.
+// Filter before pagination, including the rejected-launch arm of both queries.
+func catalogLaunchSQL(run string) string {
+	return ` AND NOT EXISTS (SELECT 1 FROM child_runs WHERE child=` + run + `)
+		AND NOT EXISTS (SELECT 1 FROM run_attempts WHERE run=` + run + ` AND diagnostic=1)`
+}
+
+// Rejected launches count once, at acceptance.
 func (s *Store) catalogStarts(filter string) (query, order string) {
-	const eligible = ` AND NOT EXISTS (SELECT 1 FROM child_runs WHERE child=p.run)
-		AND NOT EXISTS (SELECT 1 FROM run_attempts WHERE run=p.run AND diagnostic=1)`
+	eligible := catalogLaunchSQL("p.run")
 	if s.pg {
 		return `SELECT p.run,p.project,p.pipeline,coalesce(f.accepted,` + postgresStarted + `) AS started,f.ended AS rejected
 			FROM pipeline_runs p

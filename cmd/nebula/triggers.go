@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -229,7 +230,12 @@ func readHook(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 func (c *coordinator) hook(w http.ResponseWriter, r *http.Request) {
 	store := c.ledger.Catalog.Triggers
 	t, err := store.Get(r.Context(), r.PathValue("id"))
-	if err != nil || t.SecretEnv == "" {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "delivery unavailable", 503)
+		return
+	}
+	if t.SecretEnv == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -274,6 +280,7 @@ func (c *coordinator) hook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		w.Header().Set("Retry-After", "1")
 		http.Error(w, "delivery unavailable", 503)
 		return
 	}

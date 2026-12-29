@@ -32,6 +32,34 @@ func devJSON(t *testing.T, status string, args ...string) dev.Report {
 	return report
 }
 
+func TestDevJSONLoadErrors(t *testing.T) {
+	t.Chdir(t.TempDir())
+	devWrite(t, "entry.ts", `import {pipeline} from "@nebula/sdk"; export default pipeline("demo", () => 1)`)
+	devWrite(t, "broken.db", "PRIVATE")
+	devWrite(t, "bad.json", `{"steps":{"echo":{"output":"PRIVATE","error":"PRIVATE"}}}`)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--from", "run", "--db", "missing.db"}, "history"},
+		{[]string{"--from", "run", "--db", "broken.db"}, "history"},
+		{[]string{"--fixtures", "missing.json"}, "missing.json"},
+		{[]string{"--fixtures", "bad.json"}, "bad.json"},
+	} {
+		var out, logs bytes.Buffer
+		err := run(t.Context(), append([]string{"dev", "--json", "entry.ts"}, tc.args...), &out, &logs)
+		var report struct {
+			dev.Report
+			Error string `json:"error"`
+		}
+		if err == nil || json.Unmarshal(out.Bytes(), &report) != nil || report.Status != "failed" ||
+			report.Calls == nil || len(report.Calls) != 0 || !strings.Contains(report.Error, tc.want) ||
+			strings.Contains(out.String()+logs.String()+err.Error(), "PRIVATE") {
+			t.Fatalf("dev %v: %v, stdout %q, stderr %q", tc.args, err, out.String(), logs.String())
+		}
+	}
+}
+
 func TestDevReplayForkAndExport(t *testing.T) {
 	dir := t.TempDir()
 	entry, db := filepath.Join(dir, "entry.ts"), filepath.Join(dir, "runs.db")

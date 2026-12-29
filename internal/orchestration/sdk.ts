@@ -3,7 +3,7 @@ import { bindTasks, hooks } from "../../sdk/runtime.ts"
 
 export type Kind = "step" | "pipeline" | "child" | "join" | "timer" | "signal"
 export const schedule = Symbol("schedule")
-export const lazy = bindTasks(schedule, createResolver)
+const makeTask = bindTasks(schedule, createResolver)
 const ready = Promise.resolve()
 type Pending<T> = { id: number, output: Promise<T> }
 type Run<T> = (id: number, values: unknown[]) => Promise<T>
@@ -14,6 +14,21 @@ export type Task<T> = PromiseLike<T> & { [schedule](demand: Demand): Pending<T> 
 export type Settled<T> = { status: "passed", value: T } | { status: "failed", error: unknown }
 export type Args<I> = [I] extends [void] ? [] : [input: I]
 export type Inputs<A extends unknown[]> = { [K in keyof A]: A[K] | Task<A[K]> }
+/** A missing top-level run result is stored and delivered as JSON null. */
+export type JsonResult<T> = T extends void ? null : T
+
+// Guard the public handle on both hosts, including Node's reusable wrapper.
+// JSON.stringify invokes this only at a boundary; in-memory joins stay lazy.
+const taskJSON = {
+  value() {
+    throw new TypeError("Cannot serialize a Task as JSON; use await or all() to resolve it first")
+  },
+}
+
+export function lazy<T>(kind: Kind, name: string, inputs: readonly unknown[], run: Run<T>, handler?: string): Task<T> {
+  return Object.defineProperty(makeTask(kind, name, inputs, run, handler), "toJSON", taskJSON)
+}
+
 export type RecoveryOptions = {
   /** If the result is unknown, stop (default) or repeat this invocation once. */
   recovery?: "stop" | "repeat"
@@ -286,7 +301,6 @@ export function step<A extends unknown[], O>(name: string) {
 }
 
 export function pipeline<A extends unknown[], O>(name: string, body: (...args: A) => O | PromiseLike<O>): (...args: Inputs<A>) => Task<O>
-export function pipeline<I, O = void>(name: string, body: (input: I) => O | PromiseLike<O>): (...args: Inputs<Args<I>>) => Task<O>
 export function pipeline<O>(name: string, body: (...args: unknown[]) => O | PromiseLike<O>) {
   if (!name) throw new Error("Missing pipeline name")
   return (...args: unknown[]) => lazy<O>("pipeline", name, args, async (id, values) => {

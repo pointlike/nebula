@@ -52,10 +52,11 @@ const checked = await simulate(inspect(), {
 if (checked.status === "failed") throw checked.error
 if (checked.output[0] !== "process" || checked.output[1] !== 2) throw Error("Missing step error metadata")
 
-const sent = await simulate(report(` ${result.output.label} `), {
-  overrides: [mock(report, label => label.length)],
-})
-if (sent.status === "failed" || sent.output !== 8) throw new Error("Extension failed")
+const reply: Fixture<typeof report> = label => ({ id: label.length })
+const sent = await simulate(report(` ${result.output.label} `), { overrides: [mock(report, reply)] })
+if (sent.status === "failed" || sent.output !== 8 || sent.calls(report)[0].output?.id !== 8) {
+  throw new Error("Extension failed")
+}
 
 const published = await simulate(publish, {
   bindings: [npm, registry],
@@ -90,8 +91,8 @@ function invalidCalls() {
   mockBuild({ exec: { test: "bad" } })
   // @ts-expect-error the mock must preserve the step result type
   mock(lineCount, "two")
-  // @ts-expect-error mock output must match the extension decoder
-  mock(report, "8")
+  // @ts-expect-error a mock supplies the raw response, before decoding
+  mock(report, 8)
   // @ts-expect-error child fixtures must include the digest
   mockChild(summary, { label: "missing" })
   // @ts-expect-error the event payload must match its type

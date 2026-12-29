@@ -65,6 +65,9 @@ func TestHookDeliveryDeduplication(t *testing.T) {
 			t.Errorf("%s: %d %s", tr.Name, res.Code, res.Body.String())
 			return ""
 		}
+		if want == 503 && res.Header().Get("Retry-After") != "1" {
+			t.Error("missing retry hint")
+		}
 		var reply struct{ DeliveryID string }
 		if want == 202 && json.Unmarshal(res.Body.Bytes(), &reply) != nil {
 			t.Error(res.Body.String())
@@ -76,6 +79,15 @@ func TestHookDeliveryDeduplication(t *testing.T) {
 	headers := http.Header{"Authorization": {"Bearer shared secret"}, "Idempotency-Key": {"delivery"}}
 	send(hook, `{`, headers, 400)
 	send(hook, strings.Repeat("x", 1<<20+1), headers, 413)
+	send(trigger.Trigger{ID: "missing"}, `{}`, headers, 404)
+	// Temporarily break the lookup, then restore it before retrying.
+	if _, err := ledger.AdminDB().ExecContext(ctx, `ALTER TABLE triggers RENAME TO offline`); err != nil {
+		t.Fatal(err)
+	}
+	send(hook, `{"text":"abc"}`, headers, 503)
+	if _, err := ledger.AdminDB().ExecContext(ctx, `ALTER TABLE offline RENAME TO triggers`); err != nil {
+		t.Fatal(err)
+	}
 	const n = 32
 	ids := make([]string, n)
 	var wg sync.WaitGroup

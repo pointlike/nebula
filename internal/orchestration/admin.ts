@@ -167,6 +167,12 @@ const count: Read<number> = (value, path) => {
   return value
 }
 
+const positive: Read<number> = (value, path, budget) => {
+  const n = count(value, path, budget)
+  if (!n) throw new RangeError(`Expected a positive integer at ${path}`)
+  return n
+}
+
 function choice<T extends string>(...values: T[]): Read<T> {
   return (value, path) => {
     if (!values.includes(value as T)) throw new TypeError(`Invalid value at ${path}`)
@@ -280,8 +286,8 @@ const readConfig = object<AdminConfig>({
     allowedPools: list(name("pool"), key => key),
   })),
   settings: object<AdminSettings>({
-    ...defaults, ...limits, maxRuns: count, maxReady: count, preemptForCritical: flag, defaultTimeout: text,
-    auditRetentionDays: count, deliveryRetentionDays: count, maxPendingEvents: count, maxPendingBytes: count,
+    ...defaults, ...limits, maxRuns: positive, maxReady: positive, preemptForCritical: flag, defaultTimeout: text,
+    auditRetentionDays: positive, deliveryRetentionDays: positive, maxPendingEvents: positive, maxPendingBytes: positive,
   }),
   retention: object<Retention>({
     runs: text, logs: text, previews: text, revisions: text, unusedArtifacts: text, keepLast: count,

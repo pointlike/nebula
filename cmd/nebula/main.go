@@ -118,7 +118,7 @@ func parseArgs(f *flag.FlagSet, args []string) ([]string, error) {
 	return pos, nil
 }
 
-func run(ctx context.Context, args []string, out, logs io.Writer) error {
+func run(ctx context.Context, args []string, out, logs io.Writer) (err error) {
 	if len(args) > 0 {
 		switch args[0] {
 		case "dev":
@@ -224,7 +224,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula maintenance enter|exit ID [--wait] | maintenance plan [--pool POOL] [--batch-size N]")
 		fmt.Fprintln(logs, "       nebula quarantine|unquarantine|drain|undrain ID | --pool POOL")
 		fmt.Fprintln(logs, "       nebula version [--json] | upgrade check|plan|start|status|advance|abort [flags]")
-		fmt.Fprintln(logs, "       nebula cluster | explain RUN [--json] | priority RUN LEVEL | drain AGENT | pause QUEUE")
+		fmt.Fprintln(logs, "       nebula cluster [RUN] [--server URL] | explain RUN [--json] | priority RUN LEVEL | drain AGENT | pause QUEUE")
 		fmt.Fprintln(logs, "       nebula ui [--db PATH] [--port PORT] [--artifacts DIR] [--config FILE]")
 		fmt.Fprintln(logs, "       nebula export --artifacts DIR DIGEST DEST")
 		fmt.Fprintln(logs, "       nebula storage [--db PATH] [--config FILE] [--older-than 30d] [--artifacts DIR] [--json]")
@@ -235,6 +235,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		fmt.Fprintln(logs, "       nebula backup | restore [--db PATH] [--artifacts DIR] BACKUP_FILE")
 		flags.PrintDefaults()
 	}
+	output := runOutput{raw: out}
 	db := flags.String("db", "", "SQLite history file for named runs")
 	id := flags.String("id", "", "unique run ID within the history file")
 	var tree bool
@@ -242,6 +243,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if len(args) > 0 && args[0] == "inspect" {
 		flags.BoolVar(&tree, "tree", false, "show the owned run tree and related runs")
 		flags.IntVar(&after, "after", 0, "continue --tree after this child invocation at the selected run")
+	} else {
+		output.flags(flags)
 	}
 	jobs := flags.Int("jobs", 0, "maximum simultaneous steps (default: pipeline setting or GOMAXPROCS, minimum 2)")
 	progress := flags.Bool("progress", false, "show standalone pipeline and step progress on stderr")
@@ -268,6 +271,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if err != nil {
 		return err
 	}
+	output.ID = *id
+	if output.asJSON {
+		defer func() { err = output.writeJSON(err) }()
+	}
 	inspect := args[0] == "inspect"
 	if (inspect && len(pos) != 0) || (!inspect && len(pos) != 1) {
 		flags.Usage()
@@ -283,10 +290,13 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		return errors.New("--progress requires a standalone run or resume")
 	}
 	if *remote {
-		if args[0] != "run" || *db != "" || host.requested() {
+		if args[0] != "run" || hasFlag(flags, "db") || host.requested() {
 			return errors.New("remote runs use the coordinator's database and host grants")
 		}
-		return submit(ctx, *server, *id, pos[0], *moduleRoot, *input, *priority, *queue, *jobs, *timeout, hasFlag(flags, "jobs"), *previews, *detach, out)
+		return submit(ctx, *server, pos[0], *moduleRoot, *input, *priority, *queue, *jobs, *timeout, hasFlag(flags, "jobs"), *previews, *detach, &output)
+	}
+	if hasFlag(flags, "server") {
+		return errors.New("--server requires --remote")
 	}
 	if *detach || *priority != "" || *queue != "" {
 		return errors.New("queue, priority and detach require --remote")
@@ -307,7 +317,11 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 		if *db == "" || *id == "" {
 			return fmt.Errorf("provide both --db and --id for a named run")
 		}
-		store, err := history.Open(ctx, *db)
+		open := history.OpenExisting
+		if args[0] == "run" {
+			open = history.Open
+		}
+		store, err := open(ctx, *db)
 		if err != nil {
 			return err
 		}
@@ -365,8 +379,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) error {
 	if *progress {
 		enableProgress(&execution, logs)
 	}
-	result, err := orchestration.ExecutePortableFile(ctx, pos[0], *moduleRoot, json.RawMessage(*input), execution, *timeout)
-	return writeRunResult(out, result, err)
+	return output.standalone(orchestration.ExecutePortableFile(ctx, pos[0], *moduleRoot, json.RawMessage(*input), execution, *timeout))
 }
 
 func (g grants) acquireArtifacts(ctx context.Context, db string, execution *engine.Run) (func(), error) {
@@ -393,18 +406,73 @@ func recordStandalone(ctx context.Context, service runs.Service, execution *engi
 	}
 }
 
-func writeRunResult(out io.Writer, result json.RawMessage, err error) error {
+// The engine's error channel is the source of truth. In particular a
+// successful pipeline can return a perfect copy of any of these envelopes.
+type runResult struct {
+	Status string          `json:"status"`
+	ID     string          `json:"id,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	*engine.WaitingError
+	Error *runFailure `json:"error,omitempty"`
+}
+
+type runFailure struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func executionResult(id string, result json.RawMessage, err error) runResult {
 	var waiting *engine.WaitingError
 	if errors.As(err, &waiting) {
-		return json.NewEncoder(out).Encode(struct {
-			Status string `json:"status"`
-			*engine.WaitingError
-		}{engine.Waiting, waiting})
+		return runResult{ID: id, Status: engine.Waiting, WaitingError: waiting}
 	}
 	if err != nil {
+		return runResult{ID: id, Status: "failed", Error: &runFailure{"execution_failed", err.Error()}}
+	}
+	if len(result) == 0 {
+		result = json.RawMessage("null")
+	}
+	return runResult{ID: id, Status: "passed", Result: result}
+}
+
+type runOutput struct {
+	raw    io.Writer
+	asJSON bool
+	runResult
+}
+
+func (o *runOutput) flags(f *flag.FlagSet) {
+	f.BoolVar(&o.asJSON, "json", false, "write the execution status and result or error as JSON")
+}
+
+// Called once on return after parsing flags, including early setup failures.
+// A dry run writes its own plan and has no execution status.
+func (o *runOutput) writeJSON(err error) error {
+	if o.Status == "" {
+		if err == nil {
+			return nil
+		}
+		o.Status, o.Error = "failed", &runFailure{"command_failed", err.Error()}
+	}
+	if writeErr := json.NewEncoder(o.raw).Encode(o.runResult); writeErr != nil {
+		return errors.Join(err, writeErr)
+	}
+	return err
+}
+
+func (o *runOutput) standalone(result json.RawMessage, err error) error {
+	o.runResult = executionResult(o.ID, result, err)
+	if o.WaitingError != nil {
+		if o.asJSON {
+			return nil
+		}
+		o.ID = "" // Preserve the original standalone wait receipt.
+		return json.NewEncoder(o.raw).Encode(o.runResult)
+	}
+	if o.asJSON || err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(out, string(result))
+	_, err = fmt.Fprintln(o.raw, string(result))
 	return err
 }
 

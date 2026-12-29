@@ -1,8 +1,10 @@
 package lint
 
 import (
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/grafana/sobek/ast"
 )
@@ -47,7 +49,10 @@ func (c call) check(fn symbol, report reporter) Requirement {
 		if len(args) > 1 {
 			c.options(fn.name, args[1], report)
 		}
+	case arrayMap:
+		c.checkCallback(0, "Array.prototype.map() passes the item, index and array", report)
 	case collectionFunc:
+		c.checkCallback(2, fn.name+"() passes the item and index", report)
 		if discarded {
 			report(c.node.Idx0(), Diagnostic{
 				Severity: "warning", Code: "NB1006",
@@ -99,6 +104,40 @@ func (c call) check(fn symbol, report reporter) Requirement {
 		return Requirement{Handler: fn.name}
 	}
 	return Requirement{}
+}
+
+func (c call) checkCallback(index int, message string, report reporter) {
+	args := c.node.ArgumentList
+	if len(args) <= index {
+		return
+	}
+	for _, arg := range args[:index] {
+		if _, spread := arg.(*ast.SpreadElement); spread {
+			return
+		}
+	}
+	callback := args[index]
+	if !c.scope.resolve(callback).unary {
+		return
+	}
+	name := "fn"
+	switch n := callback.(type) {
+	case *ast.Identifier:
+		name = n.Name.String()
+	case *ast.DotExpression:
+		if ns, ok := n.Left.(*ast.Identifier); ok {
+			name = ns.Name.String() + "." + n.Identifier.Name.String()
+		}
+	}
+	item := "item"
+	if name == item || strings.HasPrefix(name, "item.") {
+		item = "value"
+	}
+	report(callback.Idx0(), Diagnostic{
+		Severity: "warning", Code: "NB1010",
+		Message: message + " to a step that expects one argument",
+		Hint:    fmt.Sprintf("Forward just the item with an explicit callback, e.g. %s => %s(%s).", item, name, item),
+	})
 }
 
 func (c call) validArguments(name string, report reporter) bool {

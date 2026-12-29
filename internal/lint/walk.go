@@ -1,6 +1,8 @@
 package lint
 
 import (
+	"cmp"
+
 	"github.com/grafana/sobek/ast"
 	"github.com/grafana/sobek/token"
 )
@@ -8,6 +10,58 @@ import (
 func (s *scope) statements(list []ast.Statement) {
 	for _, stmt := range list {
 		s.visit(stmt)
+	}
+}
+
+func (s *scope) exportLocal(id *ast.Identifier, name string) {
+	s.uses = append(s.uses, use{scope: s, id: id})
+	if s.exports != nil {
+		// An export list may precede the declaration.
+		s.exports[name] = s.declare(id.Name.String())
+	}
+}
+
+func (s *scope) export(d *ast.ExportDeclaration) {
+	switch {
+	case d.NamedExports != nil:
+		var from symbol
+		if d.FromClause != nil {
+			from = s.namespace(d.FromClause)
+		}
+		for _, spec := range d.NamedExports.ExportsList {
+			key := spec.IdentifierName.String()
+			name := cmp.Or(spec.Alias.String(), key)
+			if d.FromClause == nil {
+				s.exportLocal(&ast.Identifier{Name: spec.IdentifierName}, name)
+			} else if s.exports != nil {
+				s.exports[name] = &binding{symbol: from, key: key}
+			}
+		}
+	case d.ExportFromClause != nil && d.ExportFromClause.Alias != "" && s.exports != nil:
+		s.exports[d.ExportFromClause.Alias.String()] = &binding{symbol: s.namespace(d.FromClause)}
+	case d.AssignExpression != nil:
+		s.visit(d.AssignExpression)
+		if s.exports != nil {
+			s.exports["default"] = &binding{scope: s, init: d.AssignExpression}
+		}
+	case d.HoistableDeclaration != nil:
+		s.visit(d.HoistableDeclaration.FunctionDeclaration)
+	case d.ClassDeclaration != nil:
+		s.visit(d.ClassDeclaration)
+	case d.Variable != nil || d.LexicalDeclaration != nil:
+		var list []*ast.Binding
+		if d.Variable != nil {
+			s.visit(d.Variable)
+			list = d.Variable.List
+		} else {
+			s.visit(d.LexicalDeclaration)
+			list = d.LexicalDeclaration.List
+		}
+		for _, decl := range list {
+			if id, ok := decl.Target.(*ast.Identifier); ok {
+				s.exportLocal(id, id.Name.String())
+			}
+		}
 	}
 }
 
@@ -171,14 +225,7 @@ func (s *scope) walk(node ast.Node, result *binding) {
 	case *ast.ImportDeclaration:
 		s.imports(n)
 	case *ast.ExportDeclaration:
-		// esbuild's ESM output normalizes exports to local declarations
-		// followed by an export list.
-		if n.NamedExports != nil && n.FromClause == nil {
-			for _, spec := range n.NamedExports.ExportsList {
-				id := &ast.Identifier{Name: spec.IdentifierName}
-				s.uses = append(s.uses, use{scope: s, id: id})
-			}
-		}
+		s.export(n)
 	case *ast.BlockStatement:
 		s.child().statements(n.List)
 	case *ast.LexicalDeclaration:
@@ -189,7 +236,9 @@ func (s *scope) walk(node ast.Node, result *binding) {
 		s.declare(n.Function.Name.Name.String())
 		s.visit(n.Function)
 	case *ast.ClassDeclaration:
-		s.declare(n.Class.Name.Name.String())
+		if n.Class.Name != nil {
+			s.declare(n.Class.Name.Name.String())
+		}
 		s.visit(n.Class)
 	case *ast.ExpressionStatement:
 		s.walk(n.Expression, &s.discarded)

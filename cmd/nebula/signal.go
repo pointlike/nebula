@@ -26,27 +26,25 @@ func signalCommand(ctx context.Context, args []string, out, logs io.Writer) erro
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if f.NArg() != 2 || m.ID == "" || m.Key == "" || (*db != "" && *server != "") {
+	if f.NArg() != 2 || m.ID == "" || m.Key == "" || hasFlag(f, "db") && (*db == "" || hasFlag(f, "server")) {
 		return errors.New("usage: nebula signal [--db PATH | --server URL] --id MESSAGE --key KEY [--data JSON] RUN NAME")
 	}
 	m.Run, m.Name, m.Data = f.Arg(0), f.Arg(1), json.RawMessage(*data)
+	// Match the coordinator's JSON encoding before applying the size
+	// limit, including on retries through a different transport.
+	if err := compactSignal(&m); err != nil {
+		return err
+	}
 	if err := history.ValidateSignal(m); err != nil {
 		return err
 	}
 	if *db == "" {
-		if *server == "" {
+		if !hasFlag(f, "server") {
 			*server = defaultServer()
 		}
 		return client(ctx, *server, "/api/signal", m, out)
 	}
-	// Match the JSON encoding of --server, including on a later retry
-	// through a different transport.
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, m.Data); err != nil {
-		return err
-	}
-	m.Data = compact.Bytes()
-	store, err := history.Open(ctx, *db)
+	store, err := history.OpenExisting(ctx, *db)
 	if err != nil {
 		return err
 	}
@@ -56,6 +54,15 @@ func signalCommand(ctx context.Context, args []string, out, logs io.Writer) erro
 		return err
 	}
 	return json.NewEncoder(out).Encode(signalReceipt(m, duplicate))
+}
+
+func compactSignal(m *history.Signal) error {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, m.Data); err != nil {
+		return history.ErrSignalInvalid
+	}
+	m.Data = compact.Bytes()
+	return nil
 }
 
 func signalReceipt(m history.Signal, duplicate bool) map[string]string {
@@ -85,6 +92,14 @@ func (c *coordinator) signal(w http.ResponseWriter, r *http.Request) {
 	if !c.canRunAction(r.Context(), u, m.Run, "signal") {
 		http.Error(w, "access denied", 403)
 		return
+	}
+	// Keep the exact bytes used for existing direct HTTP receipts. Only
+	// larger, previously rejected messages need compaction to fit.
+	if len(m.Data) > history.MaxSignalBytes {
+		if err := compactSignal(&m); err != nil {
+			http.Error(w, "invalid signal", http.StatusUnprocessableEntity)
+			return
+		}
 	}
 	duplicate, err := c.store.SendSignal(r.Context(), m)
 	switch {

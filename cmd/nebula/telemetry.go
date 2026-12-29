@@ -38,6 +38,22 @@ func (o *telemetryOptions) flags(f *flag.FlagSet) {
 	f.DurationVar(&o.interval, "otlp-interval", 15*time.Second, "OTLP metrics export interval")
 }
 
+func (o telemetryOptions) validate(listen string) error {
+	if o.application && !o.metrics && o.endpoint == "" {
+		return errors.New("--export-app-metrics requires --metrics or --otlp")
+	}
+	if o.propagate && o.endpoint == "" {
+		return errors.New("--trace-context requires --otlp")
+	}
+	if listen == "" && (o.metrics || o.endpoint != "") {
+		return errors.New("metrics and OTLP export require --listen or --project")
+	}
+	if o.endpoint != "" {
+		return otlp.Validate(o.endpoint, o.interval)
+	}
+	return nil
+}
+
 type observation struct {
 	*telemetry.Metrics
 	scheduler                            *scheduler.Scheduler

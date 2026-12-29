@@ -80,6 +80,19 @@ test("JSON fixtures pass through or fail validation before routing", () => {
   }
 })
 
+test("closed schemas check unknown events at runtime and accept explicit projections", () => {
+  const event = { type: "push", data: { ref: "dev", id: 1 } }
+  const untyped = source(key)
+  const invalid = simulateTrigger(untyped.on("push", build), event)
+  assert.equal(invalid.status, "invalid")
+  assert.match(invalid.error, /Unknown input "id"/)
+  const repo = source<{ push: typeof event.data }>(key)
+  const projected = repo.on("push", build, { input: ({ ref }) => ({ ref }) })
+  assert.deepEqual(simulateTrigger(projected, event), {
+    status: "matched", input: { ref: "dev", mode: "full" },
+  })
+})
+
 test("a provider sees a copy of the body and only selected lowercase headers", () => {
   const headers = ["X-Target"]
   const provider = defineWebhookProvider<Events>({
@@ -162,6 +175,32 @@ test("a producer fixture routes through the project without exposing its ID as p
 })
 
 function verifyTypes() {
+  const rich = source({ ...key, events: { push: raw => ({ ref: String(raw), id: 1 }) } })
+  // @ts-expect-error closed inputs reject id even though ref matches
+  rich.on("push", build)
+  // @ts-expect-error filtering still forwards the whole event
+  rich.on("push", build, { when: d => d.id > 0 })
+  const open = pipeline("open", (data: { ref: string }) => data.ref)
+  rich.on("push", open)
+  const target = pipeline("targets", p => p, { inputs: {
+    config: input.object({ ref: input.string(), debug: input.boolean({ default: false }) }),
+    tags: input.array(input.object({ tag: input.string() }), { optional: true }),
+  } })
+  type Config = { ref: string }
+  const events = source<{
+    direct: { config: Config, tags?: readonly { tag: string }[] }
+    nested: { config: Config & { id: number } }
+    array: { config: Config, tags: { tag: string, extra?: string }[] }
+    union: { config: Config } | { config: Config, extra: number }
+  }>(key)
+  events.on("direct", target)
+  events.on("nested", target, { input: d => ({ config: { ref: d.config.ref } }) })
+  // @ts-expect-error nested schema objects are closed
+  events.on("nested", target)
+  // @ts-expect-error objects in optional arrays are closed
+  events.on("array", target)
+  // @ts-expect-error all members of a union must fit
+  events.on("union", target)
   const repo = source<Events>(key)
   repo.on("push", build, { when: d => d.ref.length > 0, input: d => ({ ref: d.ref, mode: "quick" }) })
   const inferred = source({ ...key, events: { push: raw => ({ ref: String(raw) }) } })

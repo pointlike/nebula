@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
-import { child, input, mapSettled, pipeline, settled, step, type Pipeline, type Settled, type Task } from "@nebula/sdk"
+import { child, input, map, mapSettled, pipeline, settled, step, type Pipeline, type Settled, type Task } from "@nebula/sdk"
+import { sha256 } from "@nebula/sdk/steps"
 import { mock, simulate } from "@nebula/sdk/testing"
 
 test("settled is a lazy join, shares handles and observes failures without blocking the next task", async () => {
@@ -39,6 +40,22 @@ test("settled is a lazy join, shares handles and observes failures without block
   assert.deepEqual(result.trace.at(-1)?.control, [joins[0].id])
 })
 
+test("map and mapSettled pass the index to binary steps and support wrapped unary steps", async () => {
+  const label = step<(value: string, index: number) => string>("label")
+  const options = { concurrency: 1 }
+  const job = pipeline("labels", async () => [
+    await map(["a", "b"], options, label),
+    await mapSettled(["c"], options, label),
+    await map(["abc"], options, text => sha256(text)),
+  ])
+  const result = await simulate(job(), { overrides: [
+    mock(label, (value, index) => `${index}:${value}`), mock(sha256, "hash"),
+  ] })
+  assert.equal(result.status, "passed")
+  assert.deepEqual(result.output, [["0:a", "1:b"], [{ status: "passed", value: "0:c" }], ["hash"]])
+  assert.deepEqual(result.calls(sha256)[0].args, ["abc"])
+})
+
 test("mapSettled bounds active work and collects sync and async failures in item order", async () => {
   const sync = new Error("sync")
   const asyncFailure = { reason: "async" }
@@ -74,6 +91,10 @@ test("empty collections start no work and mapSettled still validates concurrency
 })
 
 async function verifyTypes() {
+  // @ts-expect-error a direct step would receive an unwanted index
+  map(["abc"], { concurrency: 1 }, sha256)
+  // @ts-expect-error custom unary steps also require an explicit callback
+  mapSettled(["abc"], { concurrency: 1 }, step<string, number>("size"))
   const read = step<() => number>("read")
   const label = pipeline("label", (n: number, tag: "a" | "b") => tag + n)
   const load: Pipeline<[], number> = pipeline("load", () => read())

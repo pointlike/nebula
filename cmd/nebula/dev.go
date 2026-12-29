@@ -65,11 +65,11 @@ func devCommand(ctx context.Context, args []string, in io.Reader, out, logs io.W
 	}
 	if *from != "" {
 		if engine.IsChildID(*from) {
-			return errors.New("use --from with the owning parent; child results are replayed at the parent boundary")
+			return d.loadError(out, errors.New("use --from with the owning parent; child results are replayed at the parent boundary"))
 		}
 		d.options.Tape, err = recording.Load(ctx, *db, *from)
 		if err != nil {
-			return err
+			return d.loadError(out, err)
 		}
 		if *export != "" {
 			return exportFixtures(*export, d.options.Tape, out)
@@ -81,10 +81,7 @@ func devCommand(ctx context.Context, args []string, in io.Reader, out, logs io.W
 	d.options.Builtins = builtinSteps(io.Discard)
 	if d.options.Auto {
 		if err := d.load(nil); err != nil {
-			if d.asJSON {
-				return writeDevReport(out, dev.Report{Status: "failed", Calls: []*dev.Call{}}, nil, err)
-			}
-			return err
+			return d.loadError(out, err)
 		}
 		_, err := d.simulate(ctx, d.options, out)
 		return err
@@ -94,6 +91,13 @@ func devCommand(ctx context.Context, args []string, in io.Reader, out, logs io.W
 		return err
 	}
 	return d.interact(ctx, w, in, out)
+}
+
+func (d *development) loadError(out io.Writer, err error) error {
+	if d.asJSON {
+		return writeDevReport(out, dev.Report{Status: "failed", Calls: []*dev.Call{}}, nil, err)
+	}
+	return err
 }
 
 func exportFixtures(path string, t *recording.Tape, out io.Writer) error {

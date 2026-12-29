@@ -30,6 +30,7 @@ func TestCollectPipelineScope(t *testing.T) {
 	scan := func(visit func(runs.Summary) bool) error {
 		for _, row := range []runs.Summary{
 			{Project: "p", Pipeline: "ci", ID: child, Revision: "RÉV", Source: "child", StartedAt: 2},
+			{Project: "p", Pipeline: "ci", ID: "isolated", Revision: "RÉV", Source: "manual", Diagnostic: true, StartedAt: 1},
 			{Project: "p", Pipeline: "ci", ID: "root", Revision: "RÉV", Source: "manual", StartedAt: 1},
 		} {
 			if !visit(row) {
@@ -51,7 +52,7 @@ func TestCollectPipelineScope(t *testing.T) {
 		scoped := q
 		scoped.Project, scoped.Pipeline = "p", "ci"
 		got, err := scoped.Collect(scan)
-		if err != nil || len(got.Runs) != 1 || got.Runs[0].Source != "manual" || got.Next != nil {
+		if err != nil || len(got.Runs) != 1 || got.Runs[0].ID != "root" || got.Runs[0].Source != "manual" || got.Next != nil {
 			t.Fatalf("pipeline search for %q: %+v, %v", search, got, err)
 		}
 	}

@@ -1,6 +1,7 @@
 package trigger
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"nebula/internal/orchestration"
 	"nebula/internal/postgres"
 )
 
@@ -79,25 +81,67 @@ func (s *Store) Decode(ctx context.Context, src Source, raw json.RawMessage) (Ev
 	return e, nil
 }
 
-// Ingest takes authenticated JSON, including only allowlisted webhook
-// metadata. Deduplicate before invoking a potentially republished decoder.
-// The second check under the write lock resolves races between producers.
+// Ingest takes authenticated, compact JSON.
 func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.RawMessage, limits Limits) (Receipt, error) {
+	return s.ingest(ctx, src, key, raw, nil, limits)
+}
+
+// WebhookInput selects the event and allowlisted headers from a request.
+type WebhookInput func(orchestration.SourceSpec) (json.RawMessage, error)
+
+// IngestWebhook takes a delivery authenticated and identified by the current
+// source. For retries, only the digest comparison uses the original selection.
+func (s *Store) IngestWebhook(ctx context.Context, src Source, key string, input WebhookInput, limits Limits) (Receipt, error) {
+	return s.ingest(ctx, src, key, nil, input, limits)
+}
+
+// Deduplicate before invoking a potentially republished decoder. The second
+// check under the write lock resolves races between producers and retention.
+func (s *Store) ingest(ctx context.Context, src Source, key string, raw json.RawMessage, input WebhookInput, limits Limits) (Receipt, error) {
 	if strings.TrimSpace(key) == "" || len(key) > 256 || !utf8.ValidString(key) ||
 		postgres.IsDB(s.db) && strings.ContainsRune(key, 0) {
 		return Receipt{}, ErrEvent
 	}
-	digest := hash(raw)
-	var event Event
-	var decodeErr error
-	known := false
-	if src.Dynamic && !src.Paused {
-		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM source_events WHERE source_id=? AND event_id=?)`,
-			src.ID, key).Scan(&known); err != nil {
+	var known, config string
+	if input != nil || src.Dynamic && !src.Paused {
+		err := s.db.QueryRowContext(ctx, `SELECT receipt,config FROM source_events WHERE source_id=? AND event_id=?`,
+			src.ID, key).Scan(&known, &config)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Receipt{}, err
 		}
 	}
-	if !known && !src.Paused {
+	var inputErr error
+	if input != nil {
+		selection := src.SourceSpec
+		if known != "" && config != src.config {
+			// Old specs may omit project and any unselected header fields.
+			var spec []byte
+			if err := s.db.QueryRowContext(ctx, `SELECT spec FROM trigger_configs WHERE hash=?`, config).Scan(&spec); err != nil {
+				return Receipt{}, err
+			}
+			var original orchestration.SourceSpec
+			if err := json.Unmarshal(spec, &original); err != nil {
+				return Receipt{}, err
+			}
+			selection = original
+		}
+		raw, inputErr = input(selection)
+		if inputErr != nil && known == "" {
+			return Receipt{}, inputErr
+		}
+	}
+	// Preserve the original json.Marshal bytes for receipt digests and
+	// pending payloads. Decode sees compact UTF-8 for signal size checks.
+	encoded := raw
+	if src.Kind == "external" && bytes.ContainsAny(raw, "<>&\u2028\u2029") {
+		var escaped bytes.Buffer
+		json.HTMLEscape(&escaped, raw)
+		encoded = escaped.Bytes()
+	}
+	digest := hash(encoded)
+	var event Event
+	var decodeErr error
+	if known == "" && !src.Paused {
 		// Avoid starting a VM for a full source. Still check for a committed
 		// receipt under the version fence.
 		if src.Pending >= limits.Events || src.PendingBytes >= limits.Bytes {
@@ -110,7 +154,7 @@ func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.Raw
 	if event.Type != "" {
 		if !src.Dynamic {
 			// External envelopes are already compacted to {type,data}.
-			payload = raw
+			payload = encoded
 		} else {
 			var err error
 			payload, err = json.Marshal(event)
@@ -138,8 +182,14 @@ func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.Raw
 	var prior, previous string
 	err = tx.QueryRowContext(ctx, `SELECT receipt,digest FROM source_events WHERE source_id=? AND event_id=?`,
 		src.ID, key).Scan(&prior, &previous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Receipt{}, err
+	}
+	if known != "" && prior != known { // expired or replaced; retry with a fresh projection and decoder
+		return Receipt{}, ErrConflict
+	}
 	if err == nil {
-		if previous != digest {
+		if inputErr != nil || previous != digest {
 			return Receipt{}, ErrEventID
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE source_events SET duplicates=duplicates+1 WHERE receipt=?`, prior); err != nil {
@@ -149,12 +199,6 @@ func (s *Store) Ingest(ctx context.Context, src Source, key string, raw json.Raw
 			return Receipt{}, err
 		}
 		return Receipt{ReceiptID: prior, Status: "duplicate"}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return Receipt{}, err
-	}
-	if known { // expired between the two reads; retry with a fresh decoder
-		return Receipt{}, ErrConflict
 	}
 	if paused {
 		return Receipt{}, ErrPaused

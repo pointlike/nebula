@@ -205,7 +205,8 @@ func TestSignalCoordinator(t *testing.T) {
 	if err := run(ctx, []string{"run", "--server", base, "--remote", "--id", "direct", filepath.Join(project, "release.ts")}, &out, io.Discard); err != nil || !strings.Contains(out.String(), `"waiting"`) {
 		t.Fatal(out.String(), err)
 	}
-	large := `[ "<` + strings.Repeat("&", (64<<10)-7) + `" ]`
+	// Exactly 64 KiB after compaction, two bytes over on the wire.
+	large := `[ "<` + strings.Repeat("&", (64<<10)-5) + `" ]`
 	for i, transport := range [][]string{{"--server", base}, {"--db", path}} {
 		args := append([]string{"signal"}, transport...)
 		args = append(args, "--id", "large", "--key", "extra", "--data", large, "direct", "other")
@@ -214,6 +215,11 @@ func TestSignalCoordinator(t *testing.T) {
 			t.Fatal(out.String(), err)
 		}
 	}
+	const prefix = `{"id":"large","run":"direct","key":"extra","name":"other","data":`
+	if got := query("admin", "/api/signal", prefix+large+`}`, 202); !strings.Contains(got, `"duplicate"`) {
+		t.Fatal(got)
+	}
+	query("admin", "/api/signal", prefix+strings.Replace(large, "<", "<<", 1)+`}`, 413)
 	endpoint := "/v1/sources/" + sources[0].ID + "/events"
 	const event = `{"id":"review-32","type":"review.finished","data":{"runId":"published","version":"v1.0","decision":"approved"}}`
 	preview := "/api/sources/" + sources[0].ID + "/test"

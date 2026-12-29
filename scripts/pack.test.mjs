@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
@@ -34,6 +34,8 @@ test("the packed SDK works in a standalone ESM project", t => {
       const config = { compilerOptions: { ...options, lib }, files: [entry] }
       writeFileSync(join(cwd, "tsconfig.json"), JSON.stringify(config))
       execFileSync(process.execPath, [tsc, "-p", "."], { cwd, stdio: "inherit" })
+      const declarations = readFileSync(join(cwd, entry.replace(/\.ts$/, ".d.ts")), "utf8")
+      assert.doesNotMatch(declarations, /node_modules|internal\/orchestration/)
     }
   }
   execFileSync(process.execPath, ["run.js"], { cwd, stdio: "inherit" })

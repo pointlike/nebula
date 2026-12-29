@@ -3,6 +3,7 @@
 package simulation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -144,8 +145,26 @@ type Modification struct {
 	Multiplier  float64                `json:"multiplier,omitempty"` // duration multiplier
 	Resources   *scheduler.Resources   `json:"resources,omitempty"`
 	Concurrency *scheduler.Concurrency `json:"concurrency,omitempty"`
-	Retry       *engine.Retry          `json:"retry,omitempty"`
+	Retry       *RetryOverride         `json:"retry,omitempty"`
 }
+
+// RetryOverride is an author-supplied policy. Only scenario input gets the
+// SDK default; decoding a captured Step must preserve its recorded delays.
+type RetryOverride engine.Retry
+
+func (r *RetryOverride) UnmarshalJSON(data []byte) error {
+	policy := engine.Retry{MaxDelayMs: engine.DefaultMaxDelayMs}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&policy); err != nil {
+		return err
+	}
+	*r = RetryOverride(policy)
+	return nil
+}
+
+func (r *RetryOverride) policy() *engine.Retry { return (*engine.Retry)(r) }
+
 type Fault struct {
 	At          Duration `json:"at,omitempty"`
 	Duration    Duration `json:"duration,omitempty"` // zero means through end

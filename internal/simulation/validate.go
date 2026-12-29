@@ -154,7 +154,7 @@ func validateScenario(s Scenario) error {
 		if m.Concurrency != nil {
 			opts.Concurrency = *m.Concurrency
 		}
-		if name == "" || !factor(m.Multiplier) || !m.Retry.Valid() || opts.Validate() != nil {
+		if name == "" || !factor(m.Multiplier) || !m.Retry.policy().Valid() || opts.Validate() != nil {
 			return fmt.Errorf("invalid step modification for %q", name)
 		}
 	}

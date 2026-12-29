@@ -5,6 +5,15 @@ import { all, child, map, pipeline, step } from "@nebula/sdk"
 import { exec } from "@nebula/sdk/build"
 import { mock, simulate } from "@nebula/sdk/testing"
 
+test("run queue identifiers follow admin grammar without requiring an existing queue", () => {
+  for (const queue of ["", "release/linux", "test x", "e\n", ".start", "-start", "α", "a".repeat(101)]) {
+    assert.throws(() => pipeline("bad", () => 1, { queue }), /Invalid run queue/)
+  }
+  for (const queue of ["0", "future.US_1-v2", "a".repeat(100)]) {
+    assert.doesNotThrow(() => pipeline("future", () => 1, { queue }))
+  }
+})
+
 test("jobs cap physical attempts across children without occupying slots during waits", async () => {
   const check = step<string, string>("check", { concurrency: { group: key => key, limit: 1 } })
   const branch = pipeline("branch", (key: string) => all([check(key), check(key + "2")]), { jobs: 1 })

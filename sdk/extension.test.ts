@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { extension, pipeline, settled, step, type Task } from "@nebula/sdk"
-import { assertCalls, assertDependsOn, mock, simulate } from "@nebula/sdk/testing"
+import { assertCalls, assertDependsOn, mock, mockSequence, simulate, type Fixture } from "@nebula/sdk/testing"
 
 function service(value: unknown) {
   if (typeof value !== "string" || !value.trim()) throw new TypeError("expected a service")
@@ -15,7 +15,21 @@ function receipt(value: unknown) {
   return { id: value.id.trim() }
 }
 
-const deploy = extension("acme.deploy", { input: service, output: receipt, retry: { attempts: 3 } })
+const deploy = extension<string, { id: string }>("acme.deploy", { input: service, output: receipt, retry: { attempts: 3 } })
+const identify = extension<string, string, { id: string }>("acme.identify", {
+  input: service,
+  output: raw => receipt(raw).id,
+})
+
+test("extension fixtures and history use the wire response; tasks use the decoded value", async () => {
+  const first: Fixture<typeof identify> = async (name, { attempt }) => ({ id: ` ${name}-${attempt} ` })
+  const result = await simulate(settled([identify(" api "), identify("web")]), {
+    overrides: [mockSequence(identify, first, { id: " svc " })],
+  })
+  assert.equal(result.status, "passed")
+  assert.deepEqual(result.output, [{ status: "passed", value: "api-1" }, { status: "passed", value: "svc" }])
+  assert.deepEqual(result.calls(identify).map(call => call.output), [{ id: " api-1 " }, { id: " svc " }])
+})
 
 test("one lazy step decodes once around all attempts, with typed mocks keyed by handler", async () => {
   let inputs = 0, outputs = 0
@@ -75,6 +89,7 @@ test("bad response rejects the shared task without retrying an already successfu
   assert.match(String(result.error), /expected a deployment ID/)
   assertCalls(result, deploy, 1)
   assert.equal(result.calls(deploy)[0].status, "passed")
+  assert.deepEqual(result.calls(deploy)[0].output, { id: 42 })
   assertCalls(result, consume, 0)
   assert.deepEqual(result.trace.map(row => row.status), ["failed", "passed", "blocked", "passed"])
 })
@@ -121,6 +136,30 @@ async function verifyTypes() {
   const task: Task<{ id: string }> = deploy("api")
   const result = await simulate(task)
   const serviceName: string = result.calls(deploy)[0].input
+  const id: Task<string> = identify("api")
+  const call = result.calls(identify)[0]
+  if (call.status === "passed") {
+    call.output.id satisfies string
+    // @ts-expect-error a physical call does not contain the decoded string
+    call.output satisfies string
+  }
+  mock(identify, { id: "svc" })
+  mock(identify, name => ({ id: name.toUpperCase() }))
+  // @ts-expect-error the raw fixture must be an object
+  const bad: Fixture<typeof identify> = "svc"
+  // @ts-expect-error the decoder needs an object, not its own result
+  mock(identify, "svc")
+  // @ts-expect-error callback fixtures also return wire data
+  mock(identify, name => name)
+  // @ts-expect-error every physical response must match the wire type
+  mockSequence(identify, { id: "svc" }, async () => "svc")
+  // @ts-expect-error declaring a wire type never narrows the decoder's input
+  extension<string, string, { id: string }>("acme.identify", { input: service, output: (raw: { id: string }) => raw.id })
+  const inferred = extension("acme.inferred", { input: service, output: raw => receipt(raw).id })
+  inferred("api") satisfies Task<string>
+  mock(inferred, (name, info) => ({ id: name.toUpperCase() + info.attempt }))
+  // @ts-expect-error the wire shape cannot be inferred from a decoder's return type
+  result.calls(inferred)[0].output satisfies string | undefined
   mock(deploy, (name, info) => ({ id: name.toUpperCase() + info.attempt }))
   const grouped = extension("acme.grouped", {
     input: service, output: receipt,

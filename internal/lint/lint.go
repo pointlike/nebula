@@ -1,4 +1,4 @@
-// Package lint checks orchestration source without loading imports or running it.
+// Package lint checks captured orchestration source without filesystem access or execution.
 package lint
 
 import (
@@ -56,6 +56,12 @@ func AnalyzeWithRequirements(filename, source string) ([]Diagnostic, []Requireme
 }
 
 func analyze(filename, source string, withRequirements bool) ([]Diagnostic, []Requirement) {
+	var a analysis
+	a.parse(filename, source)
+	return a.results(withRequirements)
+}
+
+func (a *analysis) parse(filename, source string) {
 	loader := api.LoaderTS
 	if filepath.Ext(filename) == ".js" {
 		loader = api.LoaderJS
@@ -65,32 +71,51 @@ func analyze(filename, source string, withRequirements bool) ([]Diagnostic, []Re
 	if strings.Contains(source, "sourceMappingURL=") {
 		source += "\n//# sourceMappingURL=nebula:ignored"
 	}
+	// Preserve export declarations. Converting to ESM would lower a default
+	// expression to a mutable var, losing its identity as an immutable alias.
 	js := api.Transform(source, api.TransformOptions{
-		Loader: loader, Sourcefile: filename, Format: api.FormatESModule,
+		Loader: loader, Sourcefile: filename,
 		TsconfigRaw: `{"compilerOptions":{"verbatimModuleSyntax":true}}`,
 		Sourcemap:   api.SourceMapExternal, SourcesContent: api.SourcesContentExclude,
 		Charset: api.CharsetASCII,
 	})
 	if len(js.Errors) != 0 {
-		return nil, nil
+		return
 	}
 	program, err := parser.ParseFile(nil, filename, js.Code, 0, parser.IsModule, parser.WithDisableSourceMaps)
 	if err != nil {
-		return nil, nil
+		return
 	}
-	a := analysis{firstParam: make(map[ast.Expression]*binding)}
-	root := &scope{analysis: &a}
+	a.filename, a.position = filename, positions(program.File, js.Map)
+	a.firstParam = make(map[ast.Expression]*binding)
+	root := &scope{analysis: a}
 	root.function = root
 	root.statements(program.Body)
-	return a.results(program.File, js.Map, withRequirements)
+	// Mark uses before resolving any imports. Resolution caches immutable
+	// aliases and would otherwise lose the links that forward demand.
+	for _, u := range a.uses {
+		if b := u.scope.lookup(u.id.Name.String()); b != nil {
+			if !u.ignored {
+				b.markUsed()
+			}
+		} else if d := globalDiagnostic(u.global); d.Code != "" {
+			a.report(u.id.Idx, d)
+		}
+	}
+	a.uses = nil
 }
 
 type analysis struct {
-	uses       []use
-	calls      []call
-	operands   []operand
-	firstParam map[ast.Expression]*binding
-	discarded  binding
+	graph       *graph
+	exports     map[string]*binding
+	filename    string
+	position    func(file.Idx) (int, int)
+	diagnostics []Diagnostic
+	uses        []use
+	calls       []call
+	operands    []operand
+	firstParam  map[ast.Expression]*binding
+	discarded   binding
 }
 
 type use struct {
@@ -139,28 +164,16 @@ func positions(f *file.File, data []byte) func(file.Idx) (int, int) {
 
 type reporter func(file.Idx, Diagnostic)
 
-func (a *analysis) results(f *file.File, data []byte, withRequirements bool) ([]Diagnostic, []Requirement) {
-	position := positions(f, data)
-	var diagnostics []Diagnostic
+func (a *analysis) report(idx file.Idx, d Diagnostic) {
+	d.File = a.filename
+	d.Line, d.Column = a.position(idx)
+	if d.Line != 0 {
+		a.diagnostics = append(a.diagnostics, d)
+	}
+}
+
+func (a *analysis) results(withRequirements bool) ([]Diagnostic, []Requirement) {
 	var requirements []Requirement
-	report := func(idx file.Idx, d Diagnostic) {
-		d.File = f.Name()
-		d.Line, d.Column = position(idx)
-		if d.Line != 0 {
-			diagnostics = append(diagnostics, d)
-		}
-	}
-	// Resolve after walking the whole module: a later declaration can shadow
-	// a global or SDK import, and a closure or another branch can use a task.
-	for _, u := range a.uses {
-		if b := u.scope.lookup(u.id.Name.String()); b != nil {
-			if !u.ignored {
-				b.markUsed()
-			}
-		} else if d := globalDiagnostic(u.global); d.Code != "" {
-			report(u.id.Idx, d)
-		}
-	}
 	for _, c := range a.calls {
 		fn := c.scope.resolve(c.node.Callee)
 		// Calls precede their arguments in the walk, so the callback's
@@ -170,19 +183,19 @@ func (a *analysis) results(f *file.File, data []byte, withRequirements bool) ([]
 				b.symbol = symbol{kind: workspaceHandle}
 			}
 		}
-		r := c.check(fn, report)
+		r := c.check(fn, a.report)
 		if withRequirements && r.Handler != "" {
-			r.Line, r.Column = position(c.node.Idx0())
+			r.Line, r.Column = a.position(c.node.Idx0())
 			if r.Line != 0 {
 				requirements = append(requirements, r)
 			}
 		}
 	}
 	for _, op := range a.operands {
-		op.check(report)
+		op.check(a.report)
 	}
-	slices.SortFunc(diagnostics, func(a, b Diagnostic) int {
+	slices.SortFunc(a.diagnostics, func(a, b Diagnostic) int {
 		return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
 	})
-	return diagnostics, requirements
+	return a.diagnostics, requirements
 }

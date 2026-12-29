@@ -12,6 +12,7 @@ import (
 
 	"nebula/internal/engine"
 	"nebula/internal/pgtest"
+	"nebula/internal/runs"
 )
 
 func TestCatalogRecent(t *testing.T) {
@@ -42,6 +43,35 @@ func testCatalogRecent(t *testing.T, path string) {
 	record(t, db, "stale", start(11))
 	record(t, db, "live", start(12))
 	record(t, db, "canceled", start(15), engine.Event{Kind: engine.Canceled, At: 60})
+
+	// A passing diagnostic must not turn a failed pipeline green. It is
+	// still present in global history and addressable by its exact ID.
+	if _, err := db.db.ExecContext(ctx, `
+		INSERT INTO pipeline_runs VALUES ('diag','p','ci','old','');
+		INSERT INTO run_attempts VALUES ('diag','a','a',1)`); err != nil {
+		t.Fatal(err)
+	}
+	record(t, db, "diag", start(210), engine.Event{Kind: engine.Finished, At: 211})
+	q := runs.PageQuery{Project: "p", Pipeline: "ci", Limit: 1}
+	page, err := db.Page(ctx, q)
+	if err != nil || len(page.Runs) != 1 || page.Runs[0].ID != "a" || page.Next == nil || page.Next.ID != "a" {
+		t.Fatalf("latest launch: %+v %v", page, err)
+	}
+	q.Before = page.Next
+	page, err = db.Page(ctx, q)
+	if err != nil || len(page.Runs) != 1 || page.Runs[0].ID != "Z" {
+		t.Fatalf("previous launch: %+v %v", page, err)
+	}
+	for _, query := range []runs.PageQuery{
+		{Limit: 1},
+		{Project: "p", Pipeline: "ci", ID: "diag", Limit: 1},
+		{Project: "p", Pipeline: "ci", History: true, Limit: 1},
+	} {
+		page, err := db.Page(ctx, query)
+		if err != nil || len(page.Runs) != 1 || page.Runs[0].ID != "diag" || !page.Runs[0].Diagnostic {
+			t.Fatalf("missing diagnostic for %+v: %+v %v", query, page, err)
+		}
+	}
 
 	// This pipeline alone fills the global page. Its run IDs sort in the
 	// opposite direction from start times, and completion order differs too.

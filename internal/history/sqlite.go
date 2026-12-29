@@ -117,6 +117,16 @@ func OpenAnalytics(ctx context.Context, path string) (*Store, error) {
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {
+	return open(ctx, path, "rwc")
+}
+
+// OpenExisting opens a writable history without creating a missing SQLite
+// file. Let SQLite enforce this on every connection, including reconnects.
+func OpenExisting(ctx context.Context, path string) (*Store, error) {
+	return open(ctx, path, "rw")
+}
+
+func open(ctx context.Context, path, mode string) (*Store, error) {
 	if postgres.IsPath(path) {
 		return openPostgres(ctx, path)
 	}
@@ -127,7 +137,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	file := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
 	// SendSignal must own the writer before it samples the receipt time
 	// and reads the current journal prefix. Read-only snapshots stay deferred.
-	db, err := sql.Open("sqlite", file.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_txlock=immediate")
+	db, err := sql.Open("sqlite", file.String()+"?mode="+mode+"&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +145,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	_, err = db.ExecContext(ctx, sqliteSchema)
 	if err != nil {
 		db.Close()
-		return nil, err
+		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	// A rare filter or large trace can take longer than the commit grace.
 	// Never queue writes behind these scans. sql.Open connects lazily, so

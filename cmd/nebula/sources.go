@@ -92,8 +92,15 @@ func envelope(body []byte) (string, json.RawMessage, error) {
 	if !project.ValidID(e.Type) || len(e.Data) == 0 {
 		return "", nil, trigger.ErrEvent
 	}
-	raw, err := json.Marshal(e)
-	return key, raw, err
+	// Match direct signals: count compact UTF-8 data without expanding HTML.
+	// The receipt digest still uses the original escaped representation.
+	var raw bytes.Buffer
+	enc := json.NewEncoder(&raw)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(e); err != nil {
+		return "", nil, err
+	}
+	return key, bytes.TrimSuffix(raw.Bytes(), []byte("\n")), nil
 }
 
 type webhookInput struct {
@@ -102,18 +109,20 @@ type webhookInput struct {
 	Body    json.RawMessage   `json:"body"`
 }
 
-func webhookEvent(src trigger.Source, header http.Header, body json.RawMessage) (json.RawMessage, error) {
+var errSourceEnvelope = errors.New("invalid event envelope or headers")
+
+func webhookEvent(src orchestration.SourceSpec, header http.Header, body json.RawMessage) (json.RawMessage, error) {
 	e := webhookInput{Headers: map[string]string{}, Body: body}
 	if src.EventHeader != "" {
 		if len(header.Values(src.EventHeader)) != 1 || header.Get(src.EventHeader) == "" {
-			return nil, trigger.ErrEvent
+			return nil, errSourceEnvelope
 		}
 		e.Event = header.Get(src.EventHeader)
 	}
 	for _, name := range src.Headers {
 		values := header.Values(name)
 		if len(values) > 1 {
-			return nil, trigger.ErrEvent
+			return nil, errSourceEnvelope
 		}
 		if len(values) == 1 {
 			e.Headers[strings.ToLower(name)] = values[0]
@@ -160,18 +169,23 @@ func (c *coordinator) ingest(kind string) http.HandlerFunc {
 		var raw json.RawMessage
 		if kind == "external" {
 			key, raw, err = envelope(body)
-		} else {
-			if values := r.Header.Values(src.DeliveryHeader); len(values) == 1 {
-				key = values[0]
-			}
-			raw, err = webhookEvent(src, r.Header, body)
+		} else if values := r.Header.Values(src.DeliveryHeader); len(values) == 1 {
+			key = values[0]
 		}
 		if err != nil || strings.TrimSpace(key) == "" || len(key) > 256 || !utf8.ValidString(key) {
-			http.Error(w, "invalid event envelope or headers", 400)
+			http.Error(w, errSourceEnvelope.Error(), 400)
 			return
 		}
 		settings := c.management().Config.Settings
-		receipt, err := store.Ingest(ctx, src, key, raw, trigger.Limits{Events: settings.MaxPendingEvents, Bytes: settings.MaxPendingBytes})
+		limits := trigger.Limits{Events: settings.MaxPendingEvents, Bytes: settings.MaxPendingBytes}
+		var receipt trigger.Receipt
+		if kind == "webhook" {
+			receipt, err = store.IngestWebhook(ctx, src, key, func(spec orchestration.SourceSpec) (json.RawMessage, error) {
+				return webhookEvent(spec, r.Header, body)
+			}, limits)
+		} else {
+			receipt, err = store.Ingest(ctx, src, key, raw, limits)
+		}
 		switch {
 		case err == nil:
 			if receipt.Signaled {
@@ -193,6 +207,8 @@ func (c *coordinator) ingest(kind string) http.HandlerFunc {
 				}
 			}
 			catalogResponse(w, http.StatusAccepted, receipt, nil)
+		case errors.Is(err, errSourceEnvelope):
+			http.Error(w, errSourceEnvelope.Error(), 400)
 		case errors.Is(err, trigger.ErrEventID):
 			http.Error(w, trigger.ErrEventID.Error(), 409)
 		case errors.Is(err, trigger.ErrEventSize):
@@ -261,7 +277,7 @@ func (c *coordinator) testSource(w http.ResponseWriter, r *http.Request) {
 			for key, value := range e.Headers {
 				h.Add(key, value)
 			}
-			raw, err = webhookEvent(src, h, e.Body)
+			raw, err = webhookEvent(src.SourceSpec, h, e.Body)
 		} else {
 			err = errors.New("expected a webhook body")
 		}

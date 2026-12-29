@@ -147,7 +147,7 @@ actual commands. Use test services for any external effects.
 ]
 ```
 
-Provide 1–128 uniquely named cases in a UTF-8 array up to 1 MiB. Each case
+Provide 1–128 uniquely named cases in a UTF-8 file up to 1 MiB. Each case
 requires `name`, `handler`, `input` and exactly one expectation: `output`
 (including `null`), a positive `exitCode`, `invalidResult: true` or
 `timeout: true`. Object key order and equivalent decimal spellings do not
@@ -155,6 +155,43 @@ matter; array order does. Set `"limit": "500ms"` to override the 5-second
 case deadline (at least 1 ms and less than 30 s). The suite has a 30-second
 deadline. All cases are validated before execution. Reports omit payloads
 and handler logs; a failed test gives a nonzero CLI exit status.
+
+Fixture comparisons preserve decimal precision. JavaScript `number` can
+round large integers when the SDK reads the response. Send exact IDs as
+strings and keep integer fields between `-9007199254740991` and
+`9007199254740991` inclusive. Both commands warn about unsafe integers
+and decimals that change on a round trip through `number`. With `--json`,
+the optional `warnings` array identifies the affected cases.
+
+### Test file bindings
+
+The original array format accepts unbound cases. For files, wrap the array
+in `{"version":2,"cases":[...]}`. A case may now include `bindings` keyed
+by environment variable. The handler receives temporary file paths in
+those variables, just as on a worker. For example:
+
+```json
+{
+  "bindings": {
+    "TOKEN_FILE": "synthetic-token",
+    "SIGNER": {
+      "type": "hmac.signer/v1",
+      "config": { "label": "release" },
+      "secrets": { "key": "fixture-key" }
+    }
+  }
+}
+```
+
+Use only synthetic UTF-8 strings (1–65,536 bytes each). A case can have
+up to 16 variables and 16 secret values including resource aliases. Files,
+host variables and providers cannot be selected as value sources. The
+fixtures ship in the bundle and affect its digest. The handler still runs
+as trusted host code using protocol 1.
+
+Try `nebula extension test examples/providers/signer --json` with Python 3.
+The [signer cases](../providers/signer/tests.json) exercise a valid resource
+and a rejected resource type without contacting a provider.
 
 ## Run on a worker
 

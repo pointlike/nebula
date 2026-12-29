@@ -119,8 +119,8 @@ func fleetCommand(ctx context.Context, args []string, out, logs io.Writer) error
 		}
 	case "drain", "undrain":
 		// A single-agent operator may have control access without fleet access.
-		if len(pos) == 1 && req.Empty() && !c.asJSON {
-			return control(ctx, []string{cmd, "--server", c.server, "--", pos[0]}, out, logs)
+		if len(pos) == 1 && req.Empty() {
+			return client(ctx, c.server, "/api/control", change{Action: cmd, ID: pos[0]}, out)
 		}
 	case "maintenance plan", "upgrade check", "upgrade plan", "upgrade start":
 		req.IDs = pos

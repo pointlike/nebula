@@ -74,6 +74,7 @@ type agentGrant struct {
 	Disabled bool   `json:"disabled,omitempty"`
 }
 type serverConfig struct {
+	SchemaVersion         schemaVersion              `json:"schemaVersion,omitempty"`
 	OIDC                  *oidclogin.Config          `json:"oidc"`
 	AuditRetentionDays    int                        `json:"auditRetentionDays"`
 	Retention             maintenance.Settings       `json:"retention"`
@@ -107,7 +108,7 @@ func config(path string) (serverConfig, error) {
 		return cfg, errors.New("maxPendingEvents and maxPendingBytes must be positive")
 	}
 	for name, q := range cfg.Queues {
-		if q.Weight < 1 || q.MaxConcurrentRuns < 0 || name == "" {
+		if q.Weight < 1 || q.MaxConcurrentRuns < 0 || !project.ValidID(name) {
 			return cfg, fmt.Errorf("invalid queue %q", name)
 		}
 	}

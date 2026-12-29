@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"time"
 
@@ -15,21 +13,15 @@ import (
 
 // Keep secrets out of the config, run profile, logs and API responses.
 func loadS3(path string) (*artifact.S3Config, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
 	var location struct {
-		Endpoint, Region, Bucket, Prefix string
+		SchemaVersion schemaVersion `json:"schemaVersion,omitempty"`
+		Endpoint      string        `json:"endpoint"`
+		Region        string        `json:"region"`
+		Bucket        string        `json:"bucket"`
+		Prefix        string        `json:"prefix"`
 	}
-	d := json.NewDecoder(f)
-	d.DisallowUnknownFields()
-	if err := d.Decode(&location); err != nil {
+	if err := readDeployment(path, &location); err != nil {
 		return nil, err
-	}
-	if d.Decode(new(any)) != io.EOF {
-		return nil, errors.New("expected a single S3 configuration")
 	}
 	c := &artifact.S3Config{
 		Endpoint: location.Endpoint, Region: location.Region, Bucket: location.Bucket, Prefix: location.Prefix,
